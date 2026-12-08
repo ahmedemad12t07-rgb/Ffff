@@ -1,0 +1,39 @@
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: emp-005-titan-quant-supreme
+  annotations:
+    run.googleapis.com/ingress: internal-and-cloud-load-balancing
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "0"
+        autoscaling.knative.dev/maxScale: "4"
+    spec:
+      containers:
+        - image: gcr.io/PROJECT_ID/emp005-app:latest
+          ports:
+            - containerPort: 3000
+          env:
+            - name: NODE_ENV
+              value: production
+            - name: EMP005_PYTHON_WORKER_URL
+              value: https://emp005-quant-engine-HASH.run.app
+---
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: emp005-quant-engine
+  annotations:
+    run.googleapis.com/ingress: internal
+spec:
+  template:
+    spec:
+      containers:
+        - image: gcr.io/PROJECT_ID/emp005-python:latest
+          ports:
+            - containerPort: 8081
+          env:
+            - name: PORT
+              value: "8081"

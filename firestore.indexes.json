@@ -1,0 +1,22 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "zones",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "dataset_id", "order": "ASCENDING" },
+        { "fieldPath": "timeframe", "order": "ASCENDING" },
+        { "fieldPath": "lifecycle_state", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "experiments",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "dataset_id", "order": "ASCENDING" },
+        { "fieldPath": "created_at", "order": "DESCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": []
+}

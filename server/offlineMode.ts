@@ -1,0 +1,175 @@
+import { appendAuditLog, db } from './db.ts';
+
+export interface PreservedIntegrationItem {
+  key: string;
+  label: string;
+  target: string;
+  configured: boolean;
+  source: 'DB_SETTINGS' | 'ENV' | 'NONE';
+  preview: string | null;
+}
+
+function readBooleanSetting(key: string): boolean | null {
+  try {
+    const row = db
+      .prepare(`SELECT value_json FROM institution_settings WHERE key = ?`)
+      .get(key) as { value_json: string } | undefined;
+    if (!row) return null;
+    const parsed = JSON.parse(row.value_json);
+    if (typeof parsed === 'boolean') return parsed;
+    if (typeof parsed === 'string') {
+      const norm = parsed.trim().toLowerCase();
+      if (norm === 'true') return true;
+      if (norm === 'false') return false;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function readStringSetting(key: string): string | null {
+  try {
+    const row = db
+      .prepare(`SELECT value_json FROM institution_settings WHERE key = ?`)
+      .get(key) as { value_json: string } | undefined;
+    if (!row) return null;
+    const parsed = JSON.parse(row.value_json);
+    return typeof parsed === 'string' && parsed.trim().length > 0 ? parsed.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function maskSecret(val: string): string {
+  if (val.length <= 8) return '****';
+  return `${val.slice(0, 4)}...${val.slice(-4)}`;
+}
+
+/**
+ * Checks whether OFFLINE_BUILD_MODE is active.
+ * Priority: institution_settings['OFFLINE_BUILD_MODE'] -> process.env.OFFLINE_BUILD_MODE -> true (default during build phase).
+ */
+export function isOfflineBuildMode(): boolean {
+  const dbPrimary = readBooleanSetting('OFFLINE_BUILD_MODE');
+  if (dbPrimary !== null) return dbPrimary;
+
+  const dbLegacy = readBooleanSetting('offline_build_mode');
+  if (dbLegacy !== null) return dbLegacy;
+
+  const envVal = process.env.OFFLINE_BUILD_MODE?.trim().toLowerCase();
+  if (envVal === 'true') return true;
+  if (envVal === 'false') return false;
+
+  return true;
+}
+
+export function setOfflineBuildMode(enabled: boolean, actorId = 'SYSTEM'): { offlineBuildMode: boolean; updatedAt: string } {
+  const now = new Date().toISOString();
+  const upsert = db.prepare(
+    `INSERT INTO institution_settings (key, value_json, updated_by, updated_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`
+  );
+  upsert.run('OFFLINE_BUILD_MODE', JSON.stringify(Boolean(enabled)), actorId, now);
+
+  if (enabled) {
+    db.prepare(
+      `UPDATE connectivity_checks
+       SET connection_status = 'OFFLINE_MODE',
+           last_error = NULL,
+           data_freshness = 'LOCAL_INTERNAL_ONLY',
+           health_status = 'STANDBY_OFFLINE',
+           updated_at = ?
+       WHERE service_key IN ('historical_data_api', 'market_data_api', 'deriv_api', 'broker_api')`
+    ).run(now);
+  } else {
+    db.prepare(
+      `UPDATE connectivity_checks
+       SET connection_status = 'PENDING_PROBE',
+           last_error = NULL,
+           data_freshness = 'READY_TO_SYNC',
+           health_status = 'STANDBY',
+           updated_at = ?
+       WHERE service_key IN ('historical_data_api', 'market_data_api', 'deriv_api', 'broker_api')
+         AND connection_status = 'OFFLINE_MODE'`
+    ).run(now);
+  }
+
+  return { offlineBuildMode: Boolean(enabled), updatedAt: now };
+}
+
+export function getPreservedIntegrationsStatus(): PreservedIntegrationItem[] {
+  const tdKey = process.env.INSTITUTIONAL_API_KEY?.trim() || process.env.TWELVE_DATA_API_KEY?.trim() || '';
+  const derivTokenEnv = process.env.DERIV_API_TOKEN?.trim() || '';
+  const derivTokenDb = readStringSetting('deriv_api_token') || '';
+  const derivToken = derivTokenEnv || derivTokenDb;
+
+  const derivWsEnv = process.env.DERIV_WS_URL?.trim() || '';
+  const derivWsDb = readStringSetting('deriv_ws_url') || '';
+  const derivWs = derivWsDb || derivWsEnv || 'wss://ws.derivws.com/websockets/v3?app_id=1089';
+
+  const emp003Py = process.env.EMP003_PYTHON_WORKER_URL?.trim() || '';
+  const emp005Py = process.env.EMP005_PYTHON_WORKER_URL?.trim() || '';
+  const emp005Token = process.env.EMP005_PYTHON_WORKER_TOKEN?.trim() || '';
+  const marketUrl = process.env.MARKET_DATA_API_URL?.trim() || '';
+  const brokerUrl = process.env.BROKER_API_URL?.trim() || '';
+
+  return [
+    {
+      key: 'INSTITUTIONAL_API_KEY',
+      label: 'Twelve Data Historical API (XAU/USD)',
+      target: 'https://api.twelvedata.com/time_series',
+      configured: tdKey.length > 0,
+      source: tdKey.length > 0 ? 'ENV' : 'NONE',
+      preview: tdKey.length > 0 ? maskSecret(tdKey) : null,
+    },
+    {
+      key: 'DERIV_API_TOKEN',
+      label: 'Deriv WebSocket Demo Broker & Quotes',
+      target: derivWs,
+      configured: derivToken.length > 0,
+      source: derivTokenDb ? 'DB_SETTINGS' : derivTokenEnv ? 'ENV' : 'NONE',
+      preview: derivToken.length > 0 ? maskSecret(derivToken) : null,
+    },
+    {
+      key: 'EMP003_PYTHON_WORKER_URL',
+      label: 'EMP-003 External Python Worker',
+      target: emp003Py || '—',
+      configured: emp003Py.length > 0,
+      source: emp003Py ? 'ENV' : 'NONE',
+      preview: emp003Py || null,
+    },
+    {
+      key: 'EMP005_PYTHON_WORKER_URL',
+      label: 'EMP-005 Python FastAPI Quant Engine',
+      target: emp005Py || '—',
+      configured: emp005Py.length > 0 || emp005Token.length > 0,
+      source: emp005Py || emp005Token ? 'ENV' : 'NONE',
+      preview: emp005Py || (emp005Token ? `Token ${maskSecret(emp005Token)}` : null),
+    },
+    {
+      key: 'MARKET_DATA_API_URL',
+      label: 'Optional Market Feed Endpoint',
+      target: marketUrl || '—',
+      configured: marketUrl.length > 0,
+      source: marketUrl ? 'ENV' : 'NONE',
+      preview: marketUrl || null,
+    },
+    {
+      key: 'BROKER_API_URL',
+      label: 'Optional Broker Gateway Endpoint',
+      target: brokerUrl || '—',
+      configured: brokerUrl.length > 0,
+      source: brokerUrl ? 'ENV' : 'NONE',
+      preview: brokerUrl || null,
+    },
+  ];
+}
+
+export function logOfflineBypass(actorId: string, actorRole: string, targetService: string): void {
+  appendAuditLog(actorId, actorRole, 'OFFLINE_BUILD_MODE_BYPASS', 'institution_settings', 'OFFLINE_BUILD_MODE', {
+    targetService,
+    offlineBuildMode: true,
+  });
+}

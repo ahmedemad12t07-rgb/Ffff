@@ -1,0 +1,6 @@
+# Pinned Python 3.11+ reference environment for EMP-004 TITAN SUPREME
+# Pure-stdlib core executes without third-party dependencies; optional vector/test stack pinned below.
+numpy==1.26.4
+pandas==2.2.2
+scipy==1.13.1
+pytest==8.2.2

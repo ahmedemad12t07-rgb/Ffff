@@ -1,0 +1,23 @@
+{
+  "backtestId": "BT5-1796654716975-62dd",
+  "strategyId": "EMP5-STRAT-001",
+  "strategyVersion": "1.0.0",
+  "datasetId": "E5DS-M15-1796654716948-f482",
+  "originTag": "SYNTHETIC_TEST_DATA",
+  "splitType": "FULL_RESEARCH",
+  "metrics": {
+    "winRatePct": 0,
+    "profitFactor": 0,
+    "expectancy": 0,
+    "sharpeRatio": 0,
+    "ambiguousIntrabarCount": 0,
+    "ruinHalted": false,
+    "originTag": "SYNTHETIC_TEST_DATA",
+    "totalSpreadCost": 0,
+    "totalSlippageCost": 0,
+    "totalCommissionCost": 0,
+    "totalSwapCost": 0
+  },
+  "outputHash": "af264a62dc4478860c2c6206bb621af1f9f094b4a299fd26bbec4b5d4db746af",
+  "trades": []
+}

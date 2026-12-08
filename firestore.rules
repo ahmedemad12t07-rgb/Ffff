@@ -1,0 +1,404 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default-Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Reusable Hardened Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'ahmedemad12t07@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function hasRoleDoc() {
+      return exists(/databases/$(database)/documents/emp004_roles/$(request.auth.uid));
+    }
+
+    function dbRole() {
+      return hasRoleDoc() ? get(/databases/$(database)/documents/emp004_roles/$(request.auth.uid)).data.role : 'VIEWER';
+    }
+
+    function isEmp004Writer() {
+      return isVerifiedUser() && (isAdmin() || dbRole() in ['EMP-004', 'MGR-001', 'CEO-001', 'SYS_ADMIN']);
+    }
+
+    function isAuditor() {
+      return isVerifiedUser() && (isAdmin() || dbRole() == 'MGR-004');
+    }
+
+    function isInstitutionalReader() {
+      return isVerifiedUser() && (isAdmin() || dbRole() in ['EMP-004', 'MGR-001', 'MGR-004', 'CEO-001', 'CONSUMER', 'SYS_ADMIN']);
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidPublicProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'institutionalRole', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'institutionalRole', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.institutionalRole is string && data.institutionalRole in ['CEO-001', 'MGR-001', 'EMP-004', 'MGR-004', 'CONSUMER', 'SYS_ADMIN', 'VIEWER']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 256
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoleAssignment(data) {
+      return data.keys().hasAll(['uid', 'role', 'assignedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'role', 'assignedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.role is string && data.role in ['CEO-001', 'MGR-001', 'EMP-004', 'MGR-004', 'CONSUMER', 'SYS_ADMIN', 'VIEWER']
+        && data.assignedBy is string && data.assignedBy.size() >= 1 && data.assignedBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp004Dataset(data) {
+      return data.keys().hasAll(['datasetId', 'datasetVersion', 'instrument', 'timeframe', 'sourceId', 'candleCount', 'validationStatus', 'fingerprintSha256', 'storageMode', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['datasetId', 'datasetVersion', 'instrument', 'timeframe', 'sourceId', 'candleCount', 'validationStatus', 'fingerprintSha256', 'storageMode', 'ownerUid', 'createdAt'])
+        && isValidId(data.datasetId)
+        && data.datasetVersion is string && data.datasetVersion.size() >= 1 && data.datasetVersion.size() <= 64
+        && data.instrument == 'XAUUSD'
+        && data.timeframe in ['M15', 'H1', 'H4']
+        && data.sourceId is string && data.sourceId.size() >= 1 && data.sourceId.size() <= 64
+        && data.candleCount is int && data.candleCount >= 0 && data.candleCount <= 500000
+        && data.validationStatus in ['VALID', 'DEGRADED', 'BLOCKED']
+        && data.fingerprintSha256 is string && data.fingerprintSha256.size() == 64
+        && data.storageMode in ['TEMP_UPLOAD_CLOUD_STORAGE_NOT_CONFIGURED', 'SQLITE_LOCAL', 'CLOUD_STORAGE']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp004Indicator(data) {
+      return data.keys().hasAll(['indicatorId', 'name', 'formulaVersion', 'parameterVersion', 'validationStatus', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['indicatorId', 'name', 'formulaVersion', 'parameterVersion', 'validationStatus', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.indicatorId)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.formulaVersion is string && data.formulaVersion.size() >= 1 && data.formulaVersion.size() <= 32
+        && data.parameterVersion is string && data.parameterVersion.size() >= 1 && data.parameterVersion.size() <= 32
+        && data.validationStatus in ['DESIGNED', 'IMPLEMENTED', 'TESTED', 'VALIDATED', 'DEGRADED', 'DISABLED']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp004Experiment(data) {
+      return data.keys().hasAll(['researchId', 'hypothesis', 'datasetVersion', 'formulaVersion', 'timeframe', 'auditStatus', 'reproducibilityHash', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['researchId', 'hypothesis', 'datasetVersion', 'formulaVersion', 'timeframe', 'auditStatus', 'reproducibilityHash', 'ownerUid', 'createdAt'])
+        && isValidId(data.researchId)
+        && data.hypothesis is string && data.hypothesis.size() >= 5 && data.hypothesis.size() <= 500
+        && data.datasetVersion is string && data.datasetVersion.size() >= 1 && data.datasetVersion.size() <= 64
+        && data.formulaVersion is string && data.formulaVersion.size() >= 1 && data.formulaVersion.size() <= 32
+        && data.timeframe in ['M15', 'H1', 'H4']
+        && data.auditStatus in ['UNREVIEWED', 'AUDITED_PASS', 'AUDITED_REJECTED']
+        && data.reproducibilityHash is string && data.reproducibilityHash.size() == 64
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp004Monitoring(data) {
+      return data.keys().hasAll(['snapshotId', 'operationalState', 'driftDetected', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['snapshotId', 'operationalState', 'driftDetected', 'ownerUid', 'createdAt'])
+        && isValidId(data.snapshotId)
+        && data.operationalState in ['NORMAL', 'DEGRADED', 'DATA INVALID', 'BLOCKED', 'NO CONCLUSION']
+        && data.driftDetected is bool
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp004AuditLog(data) {
+      return data.keys().hasAll(['auditId', 'actorUid', 'action', 'recordHash', 'createdAt'])
+        && data.keys().hasOnly(['auditId', 'actorUid', 'action', 'recordHash', 'createdAt'])
+        && isValidId(data.auditId)
+        && isValidId(data.actorUid)
+        && data.actorUid == request.auth.uid
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 120
+        && data.recordHash is string && data.recordHash.size() == 64
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp004ChangeRequest(data) {
+      return data.keys().hasAll(['changeId', 'reason', 'oldVersion', 'newVersion', 'reviewStatus', 'approvalStatus', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['changeId', 'reason', 'oldVersion', 'newVersion', 'reviewStatus', 'approvalStatus', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.changeId)
+        && data.reason is string && data.reason.size() >= 5 && data.reason.size() <= 400
+        && data.oldVersion is string && data.oldVersion.size() >= 1 && data.oldVersion.size() <= 64
+        && data.newVersion is string && data.newVersion.size() >= 1 && data.newVersion.size() <= 64
+        && data.reviewStatus in ['PENDING_REVIEW', 'REVIEWED']
+        && data.approvalStatus in ['PENDING', 'APPROVED', 'REJECTED']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp004Report(data) {
+      return data.keys().hasAll(['reportId', 'reportType', 'instrument', 'operationalStatus', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['reportId', 'reportType', 'instrument', 'operationalStatus', 'ownerUid', 'createdAt'])
+        && isValidId(data.reportId)
+        && data.reportType is string && data.reportType.size() >= 2 && data.reportType.size() <= 80
+        && data.instrument == 'XAUUSD'
+        && data.operationalStatus in ['NORMAL', 'DEGRADED', 'DATA INVALID', 'BLOCKED', 'NO CONCLUSION']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    // 4. Connection Health Probe Collection
+    match /test/connection {
+      allow get: if isSignedIn();
+      allow list, write: if false;
+    }
+
+    // 5. Admins Directory (Read-only for self check)
+    match /admins/{adminUid} {
+      allow get: if isVerifiedUser() && request.auth.uid == adminUid && isValidId(adminUid);
+      allow list, write: if false;
+    }
+
+    // 6. Split PII User Profiles
+    match /users/{userId}/public/{docId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && isValidId(docId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isVerifiedUser() && existing().uid == request.auth.uid;
+      allow create: if isVerifiedUser() && isValidId(userId) && isValidId(docId)
+        && request.auth.uid == userId
+        && isValidPublicProfile(incoming())
+        && incoming().institutionalRole == 'VIEWER'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(userId) && isValidId(docId)
+        && request.auth.uid == userId
+        && isValidPublicProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /users/{userId}/private/{docId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && isValidId(docId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isVerifiedUser() && existing().uid == request.auth.uid;
+      allow create: if isVerifiedUser() && isValidId(userId) && isValidId(docId)
+        && request.auth.uid == userId
+        && isValidPrivateProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(userId) && isValidId(docId)
+        && request.auth.uid == userId
+        && isValidPrivateProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 7. Role Assignments (Strict Admin-Only Write, Self/Auditor Read)
+    match /emp004_roles/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && (request.auth.uid == userId || isAdmin() || isAuditor());
+      allow list: if isAdmin() || isAuditor();
+      allow create: if isAdmin() && isValidId(userId) && isValidRoleAssignment(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(userId) && isValidRoleAssignment(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'assignedBy', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 8. EMP-004 Immutable Datasets
+    match /emp004_datasets/{datasetId} {
+      allow get: if isInstitutionalReader() && isValidId(datasetId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isInstitutionalReader());
+      allow create: if isEmp004Writer() && isValidId(datasetId)
+        && isValidEmp004Dataset(incoming())
+        && incoming().datasetId == datasetId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 9. EMP-004 Indicator Registry (EMP-004 cannot self-promote to VALIDATED)
+    match /emp004_indicators/{indicatorId} {
+      allow get: if isInstitutionalReader() && isValidId(indicatorId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isInstitutionalReader());
+      allow create: if isEmp004Writer() && isValidId(indicatorId)
+        && isValidEmp004Indicator(incoming())
+        && incoming().indicatorId == indicatorId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().validationStatus in ['DESIGNED', 'IMPLEMENTED']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(indicatorId)
+        && isValidEmp004Indicator(incoming())
+        && incoming().indicatorId == existing().indicatorId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAuditor() && incoming().diff(existing()).affectedKeys().hasOnly(['validationStatus', 'updatedAt'])) ||
+          (isEmp004Writer() && incoming().validationStatus in ['DESIGNED', 'IMPLEMENTED', 'TESTED', 'DEGRADED'] && incoming().diff(existing()).affectedKeys().hasOnly(['parameterVersion', 'validationStatus', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // 10. EMP-004 Quantitative Research Experiments (Immutable, Auditor-only auditStatus update)
+    match /emp004_experiments/{researchId} {
+      allow get: if isInstitutionalReader() && isValidId(researchId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isInstitutionalReader());
+      allow create: if isEmp004Writer() && isValidId(researchId)
+        && isValidEmp004Experiment(incoming())
+        && incoming().researchId == researchId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().auditStatus == 'UNREVIEWED'
+        && incoming().createdAt == request.time;
+      allow update: if isAuditor() && isValidId(researchId)
+        && isValidEmp004Experiment(incoming())
+        && existing().auditStatus == 'UNREVIEWED'
+        && incoming().researchId == existing().researchId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['auditStatus']);
+      allow delete: if false;
+    }
+
+    // 11. EMP-004 Drift & Model Monitoring
+    match /emp004_monitoring/{snapshotId} {
+      allow get: if isInstitutionalReader() && isValidId(snapshotId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isInstitutionalReader());
+      allow create: if isEmp004Writer() && isValidId(snapshotId)
+        && isValidEmp004Monitoring(incoming())
+        && incoming().snapshotId == snapshotId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 12. EMP-004 Append-Only Audit Logs
+    match /emp004_audit_logs/{auditId} {
+      allow get: if isInstitutionalReader() && isValidId(auditId);
+      allow list: if isVerifiedUser() && (existing().actorUid == request.auth.uid || isAuditor() || isAdmin());
+      allow create: if isVerifiedUser() && isValidId(auditId)
+        && isValidEmp004AuditLog(incoming())
+        && incoming().auditId == auditId
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 13. EMP-004 Controlled Change Requests (Separation of Duties)
+    match /emp004_change_requests/{changeId} {
+      allow get: if isInstitutionalReader() && isValidId(changeId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isAuditor() || isAdmin());
+      allow create: if isEmp004Writer() && isValidId(changeId)
+        && isValidEmp004ChangeRequest(incoming())
+        && incoming().changeId == changeId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().reviewStatus == 'PENDING_REVIEW'
+        && incoming().approvalStatus == 'PENDING'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(changeId)
+        && isValidEmp004ChangeRequest(incoming())
+        && existing().approvalStatus == 'PENDING'
+        && incoming().changeId == existing().changeId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAuditor() && incoming().ownerUid != request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['reviewStatus', 'approvalStatus', 'updatedAt'])) ||
+          isAdmin()
+        );
+      allow delete: if false;
+    }
+
+    // 14. EMP-004 Immutable Reports
+    match /emp004_reports/{reportId} {
+      allow get: if isInstitutionalReader() && isValidId(reportId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isInstitutionalReader());
+      allow create: if isEmp004Writer() && isValidId(reportId)
+        && isValidEmp004Report(incoming())
+        && incoming().reportId == reportId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 15. Legacy EMP-003 Institutional Collections (Hardened with verified role lookup)
+    match /datasets/{docId} {
+      allow get: if isInstitutionalReader() && isValidId(docId);
+      allow list: if isInstitutionalReader() && existing().createdBy == request.auth.uid;
+      allow create: if isEmp004Writer() && isValidId(docId);
+      allow update, delete: if false;
+    }
+    match /zones/{docId} {
+      allow get: if isInstitutionalReader() && isValidId(docId);
+      allow list: if isInstitutionalReader() && existing().createdBy == request.auth.uid;
+      allow create: if isEmp004Writer() && isValidId(docId);
+      allow update, delete: if false;
+    }
+    match /zone_versions/{docId} {
+      allow get: if isInstitutionalReader() && isValidId(docId);
+      allow list: if isInstitutionalReader() && existing().createdBy == request.auth.uid;
+      allow create: if isEmp004Writer() && isValidId(docId);
+      allow update, delete: if false;
+    }
+    match /experiments/{docId} {
+      allow get: if isInstitutionalReader() && isValidId(docId);
+      allow list: if isInstitutionalReader() && existing().createdBy == request.auth.uid;
+      allow create: if isEmp004Writer() && isValidId(docId);
+      allow update, delete: if false;
+    }
+    match /audit_logs/{docId} {
+      allow get: if isInstitutionalReader() && isValidId(docId);
+      allow list: if isAuditor() || isAdmin();
+      allow create: if isVerifiedUser() && isValidId(docId);
+      allow update, delete: if false;
+    }
+    match /capability_ledger/{docId} {
+      allow get: if isInstitutionalReader() && isValidId(docId);
+      allow list: if isAuditor() || isAdmin();
+      allow create, update: if isAuditor() && isValidId(docId);
+      allow delete: if false;
+    }
+    match /system_settings/{docId} {
+      allow get: if isInstitutionalReader() && isValidId(docId);
+      allow list: if isAdmin() || isAuditor();
+      allow write: if (isAdmin() || isAuditor()) && isValidId(docId);
+    }
+  }
+}

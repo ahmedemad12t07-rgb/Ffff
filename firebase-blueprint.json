@@ -1,0 +1,193 @@
+{
+  "entities": {
+    "UserProfilePublic": {
+      "title": "UserProfilePublic",
+      "description": "Public institutional display profile without PII",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "institutionalRole": { "type": "string", "enum": ["CEO-001", "MGR-001", "EMP-004", "MGR-004", "CONSUMER", "SYS_ADMIN", "VIEWER"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "institutionalRole", "createdAt", "updatedAt"]
+    },
+    "UserProfilePrivate": {
+      "title": "UserProfilePrivate",
+      "description": "Isolated PII record accessible strictly by owner or system admin",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 256 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "Emp004RoleAssignment": {
+      "title": "Emp004RoleAssignment",
+      "description": "Server/Admin-managed RBAC assignment document keyed by Firebase Auth UID",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["CEO-001", "MGR-001", "EMP-004", "MGR-004", "CONSUMER", "SYS_ADMIN", "VIEWER"] },
+        "assignedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "assignedBy", "createdAt", "updatedAt"]
+    },
+    "Emp004Dataset": {
+      "title": "Emp004Dataset",
+      "description": "Immutable XAUUSD historical dataset metadata and validation summary",
+      "type": "object",
+      "properties": {
+        "datasetId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "datasetVersion": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "instrument": { "type": "string", "enum": ["XAUUSD"] },
+        "timeframe": { "type": "string", "enum": ["M15", "H1", "H4"] },
+        "sourceId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "candleCount": { "type": "number" },
+        "validationStatus": { "type": "string", "enum": ["VALID", "DEGRADED", "BLOCKED"] },
+        "fingerprintSha256": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "storageMode": { "type": "string", "enum": ["TEMP_UPLOAD_CLOUD_STORAGE_NOT_CONFIGURED", "SQLITE_LOCAL", "CLOUD_STORAGE"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["datasetId", "datasetVersion", "instrument", "timeframe", "sourceId", "candleCount", "validationStatus", "fingerprintSha256", "storageMode", "ownerUid", "createdAt"]
+    },
+    "Emp004IndicatorRecord": {
+      "title": "Emp004IndicatorRecord",
+      "description": "Versioned EMP-004 indicator registry entry",
+      "type": "object",
+      "properties": {
+        "indicatorId": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "formulaVersion": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "parameterVersion": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "validationStatus": { "type": "string", "enum": ["DESIGNED", "IMPLEMENTED", "TESTED", "VALIDATED", "DEGRADED", "DISABLED"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["indicatorId", "name", "formulaVersion", "parameterVersion", "validationStatus", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "Emp004Experiment": {
+      "title": "Emp004Experiment",
+      "description": "Immutable quantitative research experiment record preserving negative results",
+      "type": "object",
+      "properties": {
+        "researchId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hypothesis": { "type": "string", "minLength": 5, "maxLength": 500 },
+        "datasetVersion": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "formulaVersion": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "timeframe": { "type": "string", "enum": ["M15", "H1", "H4"] },
+        "auditStatus": { "type": "string", "enum": ["UNREVIEWED", "AUDITED_PASS", "AUDITED_REJECTED"] },
+        "reproducibilityHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["researchId", "hypothesis", "datasetVersion", "formulaVersion", "timeframe", "auditStatus", "reproducibilityHash", "ownerUid", "createdAt"]
+    },
+    "Emp004MonitoringRecord": {
+      "title": "Emp004MonitoringRecord",
+      "description": "Operational and drift monitoring snapshot",
+      "type": "object",
+      "properties": {
+        "snapshotId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "operationalState": { "type": "string", "enum": ["NORMAL", "DEGRADED", "DATA INVALID", "BLOCKED", "NO CONCLUSION"] },
+        "driftDetected": { "type": "boolean" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["snapshotId", "operationalState", "driftDetected", "ownerUid", "createdAt"]
+    },
+    "Emp004AuditLog": {
+      "title": "Emp004AuditLog",
+      "description": "Append-only immutable audit log entry",
+      "type": "object",
+      "properties": {
+        "auditId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "action": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "recordHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["auditId", "actorUid", "action", "recordHash", "createdAt"]
+    },
+    "Emp004ChangeRequest": {
+      "title": "Emp004ChangeRequest",
+      "description": "Controlled formula/parameter change request audited independently by MGR-004",
+      "type": "object",
+      "properties": {
+        "changeId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reason": { "type": "string", "minLength": 5, "maxLength": 400 },
+        "oldVersion": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "newVersion": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "reviewStatus": { "type": "string", "enum": ["PENDING_REVIEW", "REVIEWED"] },
+        "approvalStatus": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["changeId", "reason", "oldVersion", "newVersion", "reviewStatus", "approvalStatus", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "Emp004Report": {
+      "title": "Emp004Report",
+      "description": "Immutable EMP-004 evidence report metadata",
+      "type": "object",
+      "properties": {
+        "reportId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportType": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "instrument": { "type": "string", "enum": ["XAUUSD"] },
+        "operationalStatus": { "type": "string", "enum": ["NORMAL", "DEGRADED", "DATA INVALID", "BLOCKED", "NO CONCLUSION"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reportId", "reportType", "instrument", "operationalStatus", "ownerUid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/public/{docId}": {
+      "schema": { "$ref": "#/entities/UserProfilePublic" },
+      "description": "Public non-PII user display profile"
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserProfilePrivate" },
+      "description": "Isolated PII profile strictly for owner or system admin"
+    },
+    "/emp004_roles/{userId}": {
+      "schema": { "$ref": "#/entities/Emp004RoleAssignment" },
+      "description": "Trusted institutional RBAC assignment table"
+    },
+    "/emp004_datasets/{datasetId}": {
+      "schema": { "$ref": "#/entities/Emp004Dataset" },
+      "description": "Immutable EMP-004 XAUUSD dataset metadata"
+    },
+    "/emp004_indicators/{indicatorId}": {
+      "schema": { "$ref": "#/entities/Emp004IndicatorRecord" },
+      "description": "Versioned EMP-004 indicator registry"
+    },
+    "/emp004_experiments/{researchId}": {
+      "schema": { "$ref": "#/entities/Emp004Experiment" },
+      "description": "Immutable EMP-004 quantitative experiment history"
+    },
+    "/emp004_monitoring/{snapshotId}": {
+      "schema": { "$ref": "#/entities/Emp004MonitoringRecord" },
+      "description": "EMP-004 drift and operational monitoring records"
+    },
+    "/emp004_audit_logs/{auditId}": {
+      "schema": { "$ref": "#/entities/Emp004AuditLog" },
+      "description": "Append-only EMP-004 audit chain"
+    },
+    "/emp004_change_requests/{changeId}": {
+      "schema": { "$ref": "#/entities/Emp004ChangeRequest" },
+      "description": "EMP-004 controlled change requests with MGR-004 separation of duties"
+    },
+    "/emp004_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/Emp004Report" },
+      "description": "Immutable EMP-004 evidence reports"
+    }
+  }
+}
