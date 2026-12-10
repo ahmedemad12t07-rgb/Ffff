@@ -400,5 +400,2021 @@ service cloud.firestore {
       allow list: if isAdmin() || isAuditor();
       allow write: if (isAdmin() || isAuditor()) && isValidId(docId);
     }
+
+    // 16. EMP-006 Hardened RBAC Helpers & Validators
+    function isValidVersionId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-.]+$');
+    }
+
+    function hasEmp006RoleDoc() {
+      return exists(/databases/$(database)/documents/emp006_roles/$(request.auth.uid));
+    }
+
+    function emp006Role() {
+      return hasEmp006RoleDoc() ? get(/databases/$(database)/documents/emp006_roles/$(request.auth.uid)).data.role : 'READ_ONLY_REVIEWER';
+    }
+
+    function isEmp006Admin() {
+      return isVerifiedUser() && (isAdmin() || emp006Role() == 'INSTITUTION_ADMIN');
+    }
+
+    function isEmp006Analyst() {
+      return isVerifiedUser() && (isEmp006Admin() || emp006Role() == 'EMPLOYEE_006');
+    }
+
+    function isEmp006Auditor() {
+      return isVerifiedUser() && (isEmp006Admin() || emp006Role() == 'AUDITOR' || isAuditor());
+    }
+
+    function isEmp006Reader() {
+      return isVerifiedUser() && (
+        isEmp006Analyst() ||
+        isEmp006Auditor() ||
+        emp006Role() == 'READ_ONLY_REVIEWER' ||
+        isInstitutionalReader()
+      );
+    }
+
+    function isValidEmp006RoleAssignment(data) {
+      return data.keys().hasAll(['uid', 'role', 'assignedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'role', 'assignedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.role in ['INSTITUTION_ADMIN', 'EMPLOYEE_006', 'AUDITOR', 'READ_ONLY_REVIEWER']
+        && data.assignedBy is string && data.assignedBy.size() >= 1 && data.assignedBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp006Dataset(data) {
+      return data.keys().hasAll(['datasetId', 'instrument', 'timeframe', 'sourceType', 'isSyntheticDemo', 'candleCount', 'qualityStatus', 'datasetHash', 'storageMode', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['datasetId', 'instrument', 'timeframe', 'sourceType', 'isSyntheticDemo', 'candleCount', 'qualityStatus', 'datasetHash', 'storageMode', 'ownerUid', 'createdAt'])
+        && isValidId(data.datasetId)
+        && data.instrument == 'XAUUSD'
+        && data.timeframe in ['M15', 'H1', 'H4']
+        && data.sourceType in ['HISTORICAL_CSV', 'TWELVE_DATA', 'SYNTHETIC_DEMO']
+        && data.isSyntheticDemo is bool
+        && data.candleCount is int && data.candleCount >= 0 && data.candleCount <= 500000
+        && data.qualityStatus in ['VALID', 'DEGRADED', 'BLOCKED']
+        && data.datasetHash is string && data.datasetHash.size() == 64
+        && data.storageMode in ['TEMP_LOCAL_GCS_NOT_BOUND', 'CLOUD_STORAGE']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp006Level(data) {
+      return data.keys().hasAll(['levelId', 'datasetId', 'timeframe', 'levelType', 'price', 'availabilityTimeIso', 'modelVersion', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['levelId', 'datasetId', 'timeframe', 'levelType', 'price', 'availabilityTimeIso', 'modelVersion', 'ownerUid', 'createdAt'])
+        && isValidId(data.levelId)
+        && isValidId(data.datasetId)
+        && data.timeframe in ['M15', 'H1', 'H4']
+        && data.levelType in ['BSL', 'SSL', 'EQH', 'EQL', 'SWING_HIGH', 'SWING_LOW', 'PDH', 'PDL', 'PWH', 'PWL', 'SESSION_HIGH', 'SESSION_LOW', 'INTERNAL_LIQUIDITY', 'EXTERNAL_LIQUIDITY', 'RANGE_HIGH', 'RANGE_LOW', 'RANGE_MIDPOINT', 'CLUSTER_ZONE']
+        && data.price is number && data.price > 0 && data.price < 1000000
+        && data.availabilityTimeIso is string && data.availabilityTimeIso.size() >= 10 && data.availabilityTimeIso.size() <= 64
+        && data.modelVersion is string && data.modelVersion.size() >= 1 && data.modelVersion.size() <= 64
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp006Event(data) {
+      return data.keys().hasAll(['eventId', 'datasetId', 'timeframe', 'eventCategory', 'state', 'normalizedDepth', 'modelVersion', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['eventId', 'datasetId', 'timeframe', 'eventCategory', 'state', 'normalizedDepth', 'modelVersion', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.eventId)
+        && isValidId(data.datasetId)
+        && data.timeframe in ['M15', 'H1', 'H4']
+        && data.eventCategory in ['SWEEP', 'BREAKOUT', 'FAILED_BREAKOUT', 'RECLAIM', 'REJECTION', 'REPEATED_SWEEP', 'OVERLAP', 'INTRABAR_AMBIGUOUS']
+        && data.state in ['OBSERVED', 'CANDIDATE', 'CONFIRMED', 'INVALIDATED', 'EXPIRED', 'UNVERIFIABLE']
+        && data.normalizedDepth is number && data.normalizedDepth >= 0 && data.normalizedDepth <= 1000
+        && data.modelVersion is string && data.modelVersion.size() >= 1 && data.modelVersion.size() <= 64
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp006StateTransition(fromState, toState) {
+      return (fromState == 'OBSERVED' && toState in ['CANDIDATE', 'INVALIDATED', 'EXPIRED', 'UNVERIFIABLE'])
+        || (fromState == 'CANDIDATE' && toState in ['CONFIRMED', 'INVALIDATED', 'EXPIRED', 'UNVERIFIABLE']);
+    }
+
+    function isValidEmp006ValidationRun(data) {
+      return data.keys().hasAll(['runId', 'datasetId', 'timeframe', 'mode', 'modelVersion', 'reproducibilityHash', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['runId', 'datasetId', 'timeframe', 'mode', 'modelVersion', 'reproducibilityHash', 'ownerUid', 'createdAt'])
+        && isValidId(data.runId)
+        && isValidId(data.datasetId)
+        && data.timeframe in ['M15', 'H1', 'H4']
+        && data.mode in ['ONLINE', 'RETROSPECTIVE']
+        && data.modelVersion is string && data.modelVersion.size() >= 1 && data.modelVersion.size() <= 64
+        && data.reproducibilityHash is string && data.reproducibilityHash.size() == 64
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp006ModelVersion(data) {
+      return data.keys().hasAll(['versionId', 'configHash', 'changeReason', 'approvalStatus', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['versionId', 'configHash', 'changeReason', 'approvalStatus', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidVersionId(data.versionId)
+        && data.configHash is string && data.configHash.size() == 64
+        && data.changeReason is string && data.changeReason.size() >= 5 && data.changeReason.size() <= 400
+        && data.approvalStatus in ['PENDING_AUDIT', 'APPROVED', 'REJECTED']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp006Report(data) {
+      return data.keys().hasAll(['reportId', 'datasetId', 'instrument', 'modelVersion', 'reportHash', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['reportId', 'datasetId', 'instrument', 'modelVersion', 'reportHash', 'ownerUid', 'createdAt'])
+        && isValidId(data.reportId)
+        && isValidId(data.datasetId)
+        && data.instrument == 'XAUUSD'
+        && data.modelVersion is string && data.modelVersion.size() >= 1 && data.modelVersion.size() <= 64
+        && data.reportHash is string && data.reportHash.size() == 64
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp006AuditLog(data) {
+      return data.keys().hasAll(['auditId', 'actorUid', 'action', 'recordHash', 'createdAt'])
+        && data.keys().hasOnly(['auditId', 'actorUid', 'action', 'recordHash', 'createdAt'])
+        && isValidId(data.auditId)
+        && isValidId(data.actorUid)
+        && data.actorUid == request.auth.uid
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 120
+        && data.recordHash is string && data.recordHash.size() == 64
+        && data.createdAt is timestamp;
+    }
+
+    // 17. EMP-006 Collection Rules (Strict RBAC, Immutability, & State Transitions)
+    match /emp006_roles/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && (request.auth.uid == userId || isEmp006Admin() || isEmp006Auditor());
+      allow list: if isEmp006Admin() || isEmp006Auditor();
+      allow create: if isEmp006Admin() && isValidId(userId) && isValidEmp006RoleAssignment(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isEmp006Admin() && isValidId(userId) && isValidEmp006RoleAssignment(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'assignedBy', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /emp006_datasets/{datasetId} {
+      allow get: if isEmp006Reader() && isValidId(datasetId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp006Reader());
+      allow create: if isEmp006Analyst() && isValidId(datasetId)
+        && isValidEmp006Dataset(incoming())
+        && incoming().datasetId == datasetId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp006_levels/{levelId} {
+      allow get: if isEmp006Reader() && isValidId(levelId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp006Reader());
+      allow create: if isEmp006Analyst() && isValidId(levelId)
+        && isValidEmp006Level(incoming())
+        && incoming().levelId == levelId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp006_events/{eventId} {
+      allow get: if isEmp006Reader() && isValidId(eventId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp006Reader());
+      allow create: if isEmp006Analyst() && isValidId(eventId)
+        && isValidEmp006Event(incoming())
+        && incoming().eventId == eventId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().state in ['OBSERVED', 'CANDIDATE', 'UNVERIFIABLE']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isEmp006Analyst() && isValidId(eventId)
+        && isValidEmp006Event(incoming())
+        && isValidEmp006StateTransition(existing().state, incoming().state)
+        && incoming().eventId == existing().eventId
+        && incoming().datasetId == existing().datasetId
+        && incoming().timeframe == existing().timeframe
+        && incoming().eventCategory == existing().eventCategory
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['state', 'normalizedDepth', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /emp006_validation_runs/{runId} {
+      allow get: if isEmp006Reader() && isValidId(runId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp006Reader());
+      allow create: if isEmp006Analyst() && isValidId(runId)
+        && isValidEmp006ValidationRun(incoming())
+        && incoming().runId == runId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp006_model_versions/{versionId} {
+      allow get: if isEmp006Reader() && isValidVersionId(versionId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp006Reader());
+      allow create: if isEmp006Analyst() && isValidVersionId(versionId)
+        && isValidEmp006ModelVersion(incoming())
+        && incoming().versionId == versionId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().approvalStatus == 'PENDING_AUDIT'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidVersionId(versionId)
+        && isValidEmp006ModelVersion(incoming())
+        && existing().approvalStatus == 'PENDING_AUDIT'
+        && incoming().versionId == existing().versionId
+        && incoming().configHash == existing().configHash
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isEmp006Auditor() && incoming().ownerUid != request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['approvalStatus', 'updatedAt'])) ||
+          isEmp006Admin()
+        );
+      allow delete: if false;
+    }
+
+    match /emp006_reports/{reportId} {
+      allow get: if isEmp006Reader() && isValidId(reportId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp006Reader());
+      allow create: if isEmp006Analyst() && isValidId(reportId)
+        && isValidEmp006Report(incoming())
+        && incoming().reportId == reportId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp006_audit_logs/{auditId} {
+      allow get: if isEmp006Reader() && isValidId(auditId);
+      allow list: if isVerifiedUser() && (existing().actorUid == request.auth.uid || isEmp006Auditor() || isEmp006Admin());
+      allow create: if isVerifiedUser() && isValidId(auditId)
+        && isValidEmp006AuditLog(incoming())
+        && incoming().auditId == auditId
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 18. EMP-007 Hardened RBAC Helpers & Validators
+    function hasEmp007RoleDoc() {
+      return exists(/databases/$(database)/documents/emp007_roles/$(request.auth.uid));
+    }
+
+    function emp007Role() {
+      return hasEmp007RoleDoc() ? get(/databases/$(database)/documents/emp007_roles/$(request.auth.uid)).data.role : 'READ_ONLY_REVIEWER';
+    }
+
+    function isEmp007Admin() {
+      return isVerifiedUser() && (isAdmin() || emp007Role() == 'INSTITUTION_ADMIN');
+    }
+
+    function isEmp007Analyst() {
+      return isVerifiedUser() && (isEmp007Admin() || emp007Role() == 'EMPLOYEE_007');
+    }
+
+    function isEmp007Auditor() {
+      return isVerifiedUser() && (isEmp007Admin() || emp007Role() == 'AUDITOR' || isAuditor());
+    }
+
+    function isEmp007Reader() {
+      return isVerifiedUser() && (
+        isEmp007Analyst() ||
+        isEmp007Auditor() ||
+        emp007Role() == 'READ_ONLY_REVIEWER' ||
+        isInstitutionalReader()
+      );
+    }
+
+    function isValidEmp007RoleAssignment(data) {
+      return data.keys().hasAll(['uid', 'role', 'assignedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'role', 'assignedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.role in ['INSTITUTION_ADMIN', 'EMPLOYEE_007', 'AUDITOR', 'READ_ONLY_REVIEWER']
+        && data.assignedBy is string && data.assignedBy.size() >= 1 && data.assignedBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp007InstrumentSpec(data) {
+      return data.keys().hasAll(['specId', 'symbol', 'contractSize', 'tickSize', 'tickValue', 'decimalPrecision', 'quoteCurrency', 'accountCurrency', 'brokerTimezone', 'priceFeed', 'effectiveDate', 'status', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['specId', 'symbol', 'contractSize', 'tickSize', 'tickValue', 'decimalPrecision', 'quoteCurrency', 'accountCurrency', 'brokerTimezone', 'priceFeed', 'effectiveDate', 'status', 'ownerUid', 'createdAt'])
+        && isValidId(data.specId)
+        && data.symbol == 'XAUUSD'
+        && data.contractSize is number && data.contractSize > 0 && data.contractSize <= 100000
+        && data.tickSize is number && data.tickSize > 0 && data.tickSize <= 100
+        && data.tickValue is number && data.tickValue > 0 && data.tickValue <= 100000
+        && data.decimalPrecision is int && data.decimalPrecision >= 0 && data.decimalPrecision <= 8
+        && data.quoteCurrency is string && data.quoteCurrency.size() >= 3 && data.quoteCurrency.size() <= 10
+        && data.accountCurrency is string && data.accountCurrency.size() >= 3 && data.accountCurrency.size() <= 10
+        && data.brokerTimezone is string && data.brokerTimezone.size() >= 2 && data.brokerTimezone.size() <= 64
+        && data.priceFeed is string && data.priceFeed.size() >= 2 && data.priceFeed.size() <= 80
+        && data.effectiveDate is string && data.effectiveDate.size() >= 10 && data.effectiveDate.size() <= 64
+        && data.status in ['CONFIGURED', 'INCOMPLETE']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp007Dataset(data) {
+      return data.keys().hasAll(['datasetId', 'instrument', 'timeframe', 'sourceType', 'isSyntheticDemo', 'candleCount', 'qualityStatus', 'datasetHash', 'storageMode', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['datasetId', 'instrument', 'timeframe', 'sourceType', 'isSyntheticDemo', 'candleCount', 'qualityStatus', 'datasetHash', 'storageMode', 'ownerUid', 'createdAt'])
+        && isValidId(data.datasetId)
+        && data.instrument == 'XAUUSD'
+        && data.timeframe in ['TICK', 'M1', 'M5', 'M15', 'H1', 'H4']
+        && data.sourceType in ['HISTORICAL_CSV', 'HISTORICAL_JSON', 'PARQUET_ADAPTER', 'SYNTHETIC_DEMO']
+        && data.isSyntheticDemo is bool
+        && data.candleCount is int && data.candleCount >= 0 && data.candleCount <= 1000000
+        && data.qualityStatus in ['VALID', 'DEGRADED', 'BLOCKED']
+        && data.datasetHash is string && data.datasetHash.size() == 64
+        && data.storageMode in ['TEMP_LOCAL_GCS_NOT_BOUND', 'CLOUD_STORAGE']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp007Experiment(data) {
+      return data.keys().hasAll(['experimentId', 'experimentType', 'datasetId', 'timeframe', 'engineId', 'modelVersion', 'totalTrades', 'netExpectancyR', 'profitFactor', 'reproducibilityHash', 'approvalStatus', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['experimentId', 'experimentType', 'datasetId', 'timeframe', 'engineId', 'modelVersion', 'totalTrades', 'netExpectancyR', 'profitFactor', 'reproducibilityHash', 'approvalStatus', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.experimentId)
+        && data.experimentType in ['ENTRY_OPTIMIZATION', 'STOP_ENGINEERING', 'TARGET_OPTIMIZATION', 'TRADE_MANAGEMENT', 'EXECUTION_SIM', 'WALK_FORWARD', 'ROBUSTNESS']
+        && isValidId(data.datasetId)
+        && data.timeframe in ['TICK', 'M1', 'M5', 'M15', 'H1', 'H4']
+        && data.engineId is string && data.engineId.size() >= 3 && data.engineId.size() <= 64
+        && isValidVersionId(data.modelVersion)
+        && data.totalTrades is int && data.totalTrades >= 0 && data.totalTrades <= 1000000
+        && data.netExpectancyR is number
+        && data.profitFactor is number
+        && data.reproducibilityHash is string && data.reproducibilityHash.size() == 64
+        && data.approvalStatus in ['UNREVIEWED', 'PENDING_AUDIT', 'APPROVED', 'REJECTED']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp007Report(data) {
+      return data.keys().hasAll(['reportId', 'reportCategory', 'datasetId', 'instrument', 'modelVersion', 'reportHash', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['reportId', 'reportCategory', 'datasetId', 'instrument', 'modelVersion', 'reportHash', 'ownerUid', 'createdAt'])
+        && isValidId(data.reportId)
+        && data.reportCategory in ['ENTRY_OPTIMIZATION', 'EXIT_OPTIMIZATION', 'EXECUTION_QUALITY', 'OPTIMIZATION_PERFORMANCE', 'RESEARCH_EVIDENCE_VALIDATION']
+        && isValidId(data.datasetId)
+        && data.instrument == 'XAUUSD'
+        && isValidVersionId(data.modelVersion)
+        && data.reportHash is string && data.reportHash.size() == 64
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp007AuditLog(data) {
+      return data.keys().hasAll(['auditId', 'actorUid', 'action', 'recordHash', 'createdAt'])
+        && data.keys().hasOnly(['auditId', 'actorUid', 'action', 'recordHash', 'createdAt'])
+        && isValidId(data.auditId)
+        && isValidId(data.actorUid)
+        && data.actorUid == request.auth.uid
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 120
+        && data.recordHash is string && data.recordHash.size() == 64
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp007FailureRecord(data) {
+      return data.keys().hasAll(['failureId', 'category', 'severity', 'engineId', 'summary', 'status', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['failureId', 'category', 'severity', 'engineId', 'summary', 'status', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.failureId)
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 64
+        && data.severity in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']
+        && data.engineId is string && data.engineId.size() >= 2 && data.engineId.size() <= 64
+        && data.summary is string && data.summary.size() >= 3 && data.summary.size() <= 500
+        && data.status in ['OPEN', 'MITIGATED', 'ACCEPTED_LIMITATION']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // 19. EMP-007 Collection Rules (Strict RBAC, Immutability, & Separation of Duties)
+    match /emp007_roles/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && (request.auth.uid == userId || isEmp007Admin() || isEmp007Auditor());
+      allow list: if isEmp007Admin() || isEmp007Auditor();
+      allow create: if isEmp007Admin() && isValidId(userId) && isValidEmp007RoleAssignment(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isEmp007Admin() && isValidId(userId) && isValidEmp007RoleAssignment(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'assignedBy', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /emp007_instrument_specs/{specId} {
+      allow get: if isEmp007Reader() && isValidId(specId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp007Reader());
+      allow create: if isEmp007Analyst() && isValidId(specId)
+        && isValidEmp007InstrumentSpec(incoming())
+        && incoming().specId == specId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp007_datasets/{datasetId} {
+      allow get: if isEmp007Reader() && isValidId(datasetId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp007Reader());
+      allow create: if isEmp007Analyst() && isValidId(datasetId)
+        && isValidEmp007Dataset(incoming())
+        && incoming().datasetId == datasetId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp007_experiments/{experimentId} {
+      allow get: if isEmp007Reader() && isValidId(experimentId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp007Reader());
+      allow create: if isEmp007Analyst() && isValidId(experimentId)
+        && isValidEmp007Experiment(incoming())
+        && incoming().experimentId == experimentId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().approvalStatus in ['UNREVIEWED', 'PENDING_AUDIT']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(experimentId)
+        && isValidEmp007Experiment(incoming())
+        && existing().approvalStatus in ['UNREVIEWED', 'PENDING_AUDIT']
+        && incoming().experimentId == existing().experimentId
+        && incoming().datasetId == existing().datasetId
+        && incoming().reproducibilityHash == existing().reproducibilityHash
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isEmp007Auditor() && incoming().ownerUid != request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['approvalStatus', 'updatedAt'])) ||
+          isEmp007Admin()
+        );
+      allow delete: if false;
+    }
+
+    match /emp007_reports/{reportId} {
+      allow get: if isEmp007Reader() && isValidId(reportId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp007Reader());
+      allow create: if isEmp007Analyst() && isValidId(reportId)
+        && isValidEmp007Report(incoming())
+        && incoming().reportId == reportId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp007_audit_logs/{auditId} {
+      allow get: if isEmp007Reader() && isValidId(auditId);
+      allow list: if isVerifiedUser() && (existing().actorUid == request.auth.uid || isEmp007Auditor() || isEmp007Admin());
+      allow create: if isVerifiedUser() && isValidId(auditId)
+        && isValidEmp007AuditLog(incoming())
+        && incoming().auditId == auditId
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp007_failure_records/{failureId} {
+      allow get: if isEmp007Reader() && isValidId(failureId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp007Reader());
+      allow create: if isEmp007Analyst() && isValidId(failureId)
+        && isValidEmp007FailureRecord(incoming())
+        && incoming().failureId == failureId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(failureId)
+        && isValidEmp007FailureRecord(incoming())
+        && incoming().failureId == existing().failureId
+        && incoming().category == existing().category
+        && incoming().engineId == existing().engineId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isEmp007Auditor() || isEmp007Admin())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 20. EMP-008 TITAN NEWS INTELLIGENCE SUPREME – Hardened RBAC Helpers & Validators
+    function hasEmp008RoleDoc() {
+      return exists(/databases/$(database)/documents/emp008_roles/$(request.auth.uid));
+    }
+
+    function emp008Role() {
+      return hasEmp008RoleDoc() ? get(/databases/$(database)/documents/emp008_roles/$(request.auth.uid)).data.role : 'MANAGER_READER';
+    }
+
+    function isEmp008Admin() {
+      return isVerifiedUser() && (isAdmin() || emp008Role() == 'SYSTEM_ADMIN');
+    }
+
+    function isEmp008Operator() {
+      return isVerifiedUser() && (isEmp008Admin() || emp008Role() in ['EMPLOYEE_OPERATOR', 'RESEARCHER', 'SERVICE_ACCOUNT']);
+    }
+
+    function isEmp008Auditor() {
+      return isVerifiedUser() && (isEmp008Admin() || emp008Role() == 'AUDITOR_READ_ONLY' || isAuditor());
+    }
+
+    function isEmp008Reader() {
+      return isVerifiedUser() && (
+        isEmp008Operator() ||
+        isEmp008Auditor() ||
+        emp008Role() == 'MANAGER_READER' ||
+        isInstitutionalReader()
+      );
+    }
+
+    function isValidEmp008RoleAssignment(data) {
+      return data.keys().hasAll(['uid', 'role', 'assignedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'role', 'assignedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.role in ['SYSTEM_ADMIN', 'EMPLOYEE_OPERATOR', 'MANAGER_READER', 'AUDITOR_READ_ONLY', 'RESEARCHER', 'SERVICE_ACCOUNT']
+        && data.assignedBy is string && data.assignedBy.size() >= 1 && data.assignedBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp008Source(data) {
+      return data.keys().hasAll(['providerId', 'providerName', 'dataCategory', 'connectionStatus', 'lastHttpStatus', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['providerId', 'providerName', 'dataCategory', 'connectionStatus', 'lastHttpStatus', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.providerId)
+        && data.providerName is string && data.providerName.size() >= 2 && data.providerName.size() <= 120
+        && data.dataCategory is string && data.dataCategory.size() >= 2 && data.dataCategory.size() <= 64
+        && data.connectionStatus in ['UNVERIFIED', 'PUBLIC_WEB_VERIFIED', 'API_DOCUMENTED', 'ACCESS_PENDING', 'CONNECTED', 'DEGRADED', 'DISCONNECTED', 'LICENSE_RESTRICTED']
+        && data.lastHttpStatus is int && data.lastHttpStatus >= 0 && data.lastHttpStatus <= 599
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp008Event(data) {
+      return data.keys().hasAll(['eventId', 'canonicalEventId', 'eventName', 'currency', 'importance', 'releaseStatus', 'reschedulingCount', 'pitStatus', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['eventId', 'canonicalEventId', 'eventName', 'currency', 'importance', 'releaseStatus', 'revisedPrevious', 'reschedulingCount', 'pitStatus', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.eventId)
+        && isValidId(data.canonicalEventId)
+        && data.eventName is string && data.eventName.size() >= 3 && data.eventName.size() <= 200
+        && data.currency is string && data.currency.size() >= 3 && data.currency.size() <= 8
+        && data.importance in ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']
+        && data.releaseStatus in ['SCHEDULED', 'RELEASED', 'DELAYED', 'RESCHEDULED', 'CANCELLED', 'UNKNOWN']
+        && (!('revisedPrevious' in data) || (data.revisedPrevious is string && data.revisedPrevious.size() <= 64))
+        && data.reschedulingCount is int && data.reschedulingCount >= 0 && data.reschedulingCount <= 100
+        && data.pitStatus in ['COMPLETE', 'PARTIAL', 'POINT_IN_TIME_INCOMPLETE', 'UNVERIFIABLE']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp008News(data) {
+      return data.keys().hasAll(['newsId', 'canonicalEventId', 'headline', 'originalPublisher', 'verificationStatus', 'sourceConfidence', 'contentHash', 'versionId', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['newsId', 'canonicalEventId', 'headline', 'originalPublisher', 'verificationStatus', 'sourceConfidence', 'contentHash', 'versionId', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.newsId)
+        && isValidId(data.canonicalEventId)
+        && data.headline is string && data.headline.size() >= 3 && data.headline.size() <= 400
+        && data.originalPublisher is string && data.originalPublisher.size() >= 2 && data.originalPublisher.size() <= 120
+        && data.verificationStatus in ['VERIFIED', 'OFFICIAL SCHEDULED', 'REPORTED', 'UNCONFIRMED', 'CORRECTED', 'CANCELLED', 'DELAYED', 'UNKNOWN']
+        && data.sourceConfidence in ['HIGH', 'MEDIUM', 'LOW', 'INSUFFICIENT EVIDENCE']
+        && data.contentHash is string && data.contentHash.size() == 64
+        && data.versionId is string && data.versionId.size() >= 1 && data.versionId.size() <= 32
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp008EventStudy(data) {
+      return data.keys().hasAll(['studyId', 'eventId', 'instrument', 'sampleSize', 'reproducibilityHash', 'approvalStatus', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['studyId', 'eventId', 'instrument', 'sampleSize', 'reproducibilityHash', 'approvalStatus', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.studyId)
+        && isValidId(data.eventId)
+        && data.instrument == 'XAUUSD'
+        && data.sampleSize is int && data.sampleSize >= 0 && data.sampleSize <= 500000
+        && data.reproducibilityHash is string && data.reproducibilityHash.size() == 64
+        && data.approvalStatus in ['UNREVIEWED', 'PENDING_AUDIT', 'APPROVED', 'REJECTED']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp008Alert(data) {
+      return data.keys().hasAll(['alertId', 'eventId', 'importance', 'deliveryStatus', 'idempotencyKey', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['alertId', 'eventId', 'importance', 'deliveryStatus', 'idempotencyKey', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.alertId)
+        && isValidId(data.eventId)
+        && data.importance in ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']
+        && data.deliveryStatus in ['CREATED', 'QUEUED', 'SENT', 'DELIVERED', 'FAILED', 'RETRY_PENDING', 'CANCELLED']
+        && data.idempotencyKey is string && data.idempotencyKey.size() >= 4 && data.idempotencyKey.size() <= 128
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp008AlertTransition(fromStatus, toStatus) {
+      return fromStatus in ['CREATED', 'QUEUED', 'RETRY_PENDING', 'SENT']
+        && toStatus in ['QUEUED', 'SENT', 'DELIVERED', 'FAILED', 'RETRY_PENDING', 'CANCELLED'];
+    }
+
+    function isValidEmp008AuditLog(data) {
+      return data.keys().hasAll(['auditId', 'actorUid', 'action', 'recordHash', 'createdAt'])
+        && data.keys().hasOnly(['auditId', 'actorUid', 'action', 'recordHash', 'createdAt'])
+        && isValidId(data.auditId)
+        && isValidId(data.actorUid)
+        && data.actorUid == request.auth.uid
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 120
+        && data.recordHash is string && data.recordHash.size() == 64
+        && data.createdAt is timestamp;
+    }
+
+    // 21. EMP-008 Collection Rules (Strict ABAC, Immutability, Separation of Duties & Terminal State Locks)
+    match /emp008_roles/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && (request.auth.uid == userId || isEmp008Admin() || isEmp008Auditor());
+      allow list: if isEmp008Admin() || isEmp008Auditor();
+      allow create: if isEmp008Admin() && isValidId(userId) && isValidEmp008RoleAssignment(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isEmp008Admin() && isValidId(userId) && isValidEmp008RoleAssignment(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'assignedBy', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /emp008_sources/{providerId} {
+      allow get: if isEmp008Reader() && isValidId(providerId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp008Reader());
+      allow create: if isEmp008Operator() && isValidId(providerId)
+        && isValidEmp008Source(incoming())
+        && incoming().providerId == providerId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isEmp008Operator() && isValidId(providerId)
+        && isValidEmp008Source(incoming())
+        && incoming().providerId == existing().providerId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['connectionStatus', 'lastHttpStatus', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /emp008_events/{eventId} {
+      allow get: if isEmp008Reader() && isValidId(eventId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp008Reader());
+      allow create: if isEmp008Operator() && isValidId(eventId)
+        && isValidEmp008Event(incoming())
+        && incoming().eventId == eventId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isEmp008Operator() && isValidId(eventId)
+        && isValidEmp008Event(incoming())
+        && incoming().eventId == existing().eventId
+        && incoming().canonicalEventId == existing().canonicalEventId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['releaseStatus', 'revisedPrevious', 'reschedulingCount', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /emp008_news/{newsId} {
+      allow get: if isEmp008Reader() && isValidId(newsId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp008Reader());
+      allow create: if isEmp008Operator() && isValidId(newsId)
+        && isValidEmp008News(incoming())
+        && incoming().newsId == newsId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isEmp008Operator() && isValidId(newsId)
+        && isValidEmp008News(incoming())
+        && incoming().newsId == existing().newsId
+        && incoming().canonicalEventId == existing().canonicalEventId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['verificationStatus', 'sourceConfidence', 'versionId', 'contentHash', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /emp008_event_studies/{studyId} {
+      allow get: if isEmp008Reader() && isValidId(studyId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp008Reader());
+      allow create: if isEmp008Operator() && isValidId(studyId)
+        && isValidEmp008EventStudy(incoming())
+        && incoming().studyId == studyId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().approvalStatus in ['UNREVIEWED', 'PENDING_AUDIT']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(studyId)
+        && isValidEmp008EventStudy(incoming())
+        && existing().approvalStatus in ['UNREVIEWED', 'PENDING_AUDIT']
+        && incoming().studyId == existing().studyId
+        && incoming().eventId == existing().eventId
+        && incoming().reproducibilityHash == existing().reproducibilityHash
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isEmp008Auditor() && incoming().ownerUid != request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['approvalStatus', 'updatedAt'])) ||
+          isEmp008Admin()
+        );
+      allow delete: if false;
+    }
+
+    match /emp008_alerts/{alertId} {
+      allow get: if isEmp008Reader() && isValidId(alertId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp008Reader());
+      allow create: if isEmp008Operator() && isValidId(alertId)
+        && isValidEmp008Alert(incoming())
+        && incoming().alertId == alertId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().deliveryStatus in ['CREATED', 'QUEUED']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isEmp008Operator() && isValidId(alertId)
+        && isValidEmp008Alert(incoming())
+        && isValidEmp008AlertTransition(existing().deliveryStatus, incoming().deliveryStatus)
+        && incoming().alertId == existing().alertId
+        && incoming().eventId == existing().eventId
+        && incoming().idempotencyKey == existing().idempotencyKey
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['deliveryStatus', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /emp008_audit_logs/{auditId} {
+      allow get: if isEmp008Reader() && isValidId(auditId);
+      allow list: if isVerifiedUser() && (existing().actorUid == request.auth.uid || isEmp008Auditor() || isEmp008Admin());
+      allow create: if isVerifiedUser() && isValidId(auditId)
+        && isValidEmp008AuditLog(incoming())
+        && incoming().auditId == auditId
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 22. EMP-009 TITAN GOLD MACROECONOMIC INTELLIGENCE – Hardened RBAC Helpers & Validators
+    function hasEmp009RoleDoc() {
+      return exists(/databases/$(database)/documents/emp009_roles/$(request.auth.uid));
+    }
+
+    function emp009Role() {
+      return hasEmp009RoleDoc() ? get(/databases/$(database)/documents/emp009_roles/$(request.auth.uid)).data.role : 'READ_ONLY_REVIEWER';
+    }
+
+    function isEmp009Admin() {
+      return isVerifiedUser() && (isAdmin() || emp009Role() == 'INSTITUTION_ADMIN');
+    }
+
+    function isEmp009Operator() {
+      return isVerifiedUser() && (isEmp009Admin() || emp009Role() == 'EMPLOYEE_009');
+    }
+
+    function isEmp009Auditor() {
+      return isVerifiedUser() && (isEmp009Admin() || emp009Role() == 'AUDITOR' || isAuditor());
+    }
+
+    function isEmp009Reader() {
+      return isVerifiedUser() && (
+        isEmp009Operator() ||
+        isEmp009Auditor() ||
+        emp009Role() == 'READ_ONLY_REVIEWER' ||
+        isInstitutionalReader()
+      );
+    }
+
+    function isValidEmp009RoleAssignment(data) {
+      return data.keys().hasAll(['uid', 'role', 'assignedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'role', 'assignedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.role in ['INSTITUTION_ADMIN', 'EMPLOYEE_009', 'AUDITOR', 'READ_ONLY_REVIEWER']
+        && data.assignedBy is string && data.assignedBy.size() >= 1 && data.assignedBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp009Source(data) {
+      return data.keys().hasAll(['sourceId', 'providerName', 'adapterCategory', 'connectionStatus', 'requiresCredentials', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['sourceId', 'providerName', 'adapterCategory', 'connectionStatus', 'requiresCredentials', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.sourceId)
+        && data.providerName is string && data.providerName.size() >= 2 && data.providerName.size() <= 120
+        && data.adapterCategory is string && data.adapterCategory.size() >= 2 && data.adapterCategory.size() <= 64
+        && data.connectionStatus in ['NOT_CONNECTED', 'CONFIGURED_OFFLINE', 'CONNECTED', 'DEGRADED', 'DISABLED']
+        && data.requiresCredentials is bool
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp009SourceRetrievalLog(data) {
+      return data.keys().hasAll(['logId', 'sourceId', 'httpStatus', 'outcome', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['logId', 'sourceId', 'httpStatus', 'outcome', 'ownerUid', 'createdAt'])
+        && isValidId(data.logId)
+        && isValidId(data.sourceId)
+        && data.httpStatus is int && data.httpStatus >= 0 && data.httpStatus <= 599
+        && data.outcome in ['OFFLINE_BLOCKED', 'CREDENTIALS_MISSING', 'SUCCESS', 'HTTP_ERROR', 'SCHEMA_INVALID']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp009Indicator(data) {
+      return data.keys().hasAll(['indicatorId', 'name', 'engineId', 'frequency', 'unit', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['indicatorId', 'name', 'engineId', 'frequency', 'unit', 'ownerUid', 'createdAt'])
+        && isValidId(data.indicatorId)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && isValidId(data.engineId)
+        && data.frequency in ['INTRADAY', 'DAILY', 'WEEKLY', 'MONTHLY', 'QUARTERLY', 'ANNUAL']
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 40
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp009MacroObservation(data) {
+      return data.keys().hasAll(['dataId', 'indicatorId', 'originalReleaseValue', 'availabilityTimestamp', 'dataVintage', 'dataStatus', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['dataId', 'indicatorId', 'originalReleaseValue', 'availabilityTimestamp', 'dataVintage', 'dataStatus', 'ownerUid', 'createdAt'])
+        && isValidId(data.dataId)
+        && isValidId(data.indicatorId)
+        && data.originalReleaseValue is number
+        && data.availabilityTimestamp is string && data.availabilityTimestamp.size() >= 10 && data.availabilityTimestamp.size() <= 64
+        && data.dataVintage is string && data.dataVintage.size() >= 4 && data.dataVintage.size() <= 64
+        && data.dataStatus in ['VERIFIED', 'ESTIMATED', 'DEMO', 'STALE', 'BLOCKED']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp009DataVintage(data) {
+      return data.keys().hasAll(['vintageId', 'indicatorId', 'vintageDate', 'revisionNumber', 'snapshotHash', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['vintageId', 'indicatorId', 'vintageDate', 'revisionNumber', 'snapshotHash', 'ownerUid', 'createdAt'])
+        && isValidId(data.vintageId)
+        && isValidId(data.indicatorId)
+        && data.vintageDate is string && data.vintageDate.size() >= 10 && data.vintageDate.size() <= 64
+        && data.revisionNumber is int && data.revisionNumber >= 0 && data.revisionNumber <= 1000
+        && data.snapshotHash is string && data.snapshotHash.size() == 64
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp009ConsensusSnapshot(data) {
+      return data.keys().hasAll(['consensusId', 'eventId', 'consensusValue', 'capturedAtIso', 'releaseAtIso', 'consensusConfidence', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['consensusId', 'eventId', 'consensusValue', 'capturedAtIso', 'releaseAtIso', 'consensusConfidence', 'ownerUid', 'createdAt'])
+        && isValidId(data.consensusId)
+        && isValidId(data.eventId)
+        && data.consensusValue is number
+        && data.capturedAtIso is string && data.capturedAtIso.size() >= 10 && data.capturedAtIso.size() <= 64
+        && data.releaseAtIso is string && data.releaseAtIso.size() >= 10 && data.releaseAtIso.size() <= 64
+        && data.capturedAtIso < data.releaseAtIso
+        && data.consensusConfidence in ['HIGH', 'MEDIUM', 'LOW', 'UNAVAILABLE']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp009EconomicEvent(data) {
+      return data.keys().hasAll(['eventId', 'indicatorId', 'eventName', 'releaseStatus', 'reschedulingCount', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['eventId', 'indicatorId', 'eventName', 'releaseStatus', 'reschedulingCount', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.eventId)
+        && isValidId(data.indicatorId)
+        && data.eventName is string && data.eventName.size() >= 2 && data.eventName.size() <= 160
+        && data.releaseStatus in ['SCHEDULED', 'RELEASED', 'REVISED', 'DELAYED', 'UNKNOWN']
+        && data.reschedulingCount is int && data.reschedulingCount >= 0 && data.reschedulingCount <= 100
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp009SurpriseResult(data) {
+      return data.keys().hasAll(['surpriseId', 'eventId', 'surpriseRaw', 'zScore', 'classification', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['surpriseId', 'eventId', 'surpriseRaw', 'zScore', 'classification', 'ownerUid', 'createdAt'])
+        && isValidId(data.surpriseId)
+        && isValidId(data.eventId)
+        && data.surpriseRaw is number
+        && data.zScore is number
+        && data.classification in ['GOLD_SUPPORTIVE', 'GOLD_NEGATIVE', 'MIXED', 'NEUTRAL', 'UNKNOWN']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp009RegimeRecord(data) {
+      return data.keys().hasAll(['regimeId', 'modelVersion', 'regimeState', 'approvalStatus', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['regimeId', 'modelVersion', 'regimeState', 'approvalStatus', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.regimeId)
+        && isValidVersionId(data.modelVersion)
+        && data.regimeState in ['REGIME_CLASSIFIED', 'MIXED_REGIME', 'UNKNOWN_REGIME', 'REGIME_TRANSITION', 'LOW_CONFIDENCE']
+        && data.approvalStatus in ['UNREVIEWED', 'PENDING_AUDIT', 'APPROVED', 'REJECTED']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp009ScenarioRecord(data) {
+      return data.keys().hasAll(['scenarioId', 'scenarioType', 'horizon', 'confidence', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['scenarioId', 'scenarioType', 'horizon', 'confidence', 'ownerUid', 'createdAt'])
+        && isValidId(data.scenarioId)
+        && data.scenarioType is string && data.scenarioType.size() >= 3 && data.scenarioType.size() <= 64
+        && data.horizon is string && data.horizon.size() >= 2 && data.horizon.size() <= 32
+        && data.confidence is number && data.confidence >= 0 && data.confidence <= 1
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp009TransmissionStudy(data) {
+      return data.keys().hasAll(['studyId', 'instrument', 'method', 'sampleSize', 'reproducibilityHash', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['studyId', 'instrument', 'method', 'sampleSize', 'reproducibilityHash', 'ownerUid', 'createdAt'])
+        && isValidId(data.studyId)
+        && data.instrument == 'XAUUSD'
+        && data.method is string && data.method.size() >= 3 && data.method.size() <= 64
+        && data.sampleSize is int && data.sampleSize >= 0 && data.sampleSize <= 500000
+        && data.reproducibilityHash is string && data.reproducibilityHash.size() == 64
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp009ResearchExperiment(data) {
+      return data.keys().hasAll(['experimentId', 'hypothesis', 'outcome', 'approvalStatus', 'reproducibilityHash', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['experimentId', 'hypothesis', 'outcome', 'approvalStatus', 'reproducibilityHash', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.experimentId)
+        && data.hypothesis is string && data.hypothesis.size() >= 4 && data.hypothesis.size() <= 300
+        && data.outcome in ['SUPPORTED', 'REJECTED', 'INCONCLUSIVE']
+        && data.approvalStatus in ['UNREVIEWED', 'PENDING_AUDIT', 'APPROVED', 'REJECTED']
+        && data.reproducibilityHash is string && data.reproducibilityHash.size() == 64
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp009TestRegistryItem(data) {
+      return data.keys().hasAll(['testId', 'suiteGroup', 'status', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['testId', 'suiteGroup', 'status', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.testId)
+        && data.suiteGroup in ['ORIGINAL_AUDIT', 'FOUNDATION_SPEC', 'REPAIR_CORE']
+        && data.status in ['PASS', 'FAIL', 'BLOCKED', 'NOT_RUN']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp009TestExecution(data) {
+      return data.keys().hasAll(['executionId', 'testId', 'result', 'evidenceHash', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['executionId', 'testId', 'result', 'evidenceHash', 'ownerUid', 'createdAt'])
+        && isValidId(data.executionId)
+        && isValidId(data.testId)
+        && data.result in ['PASS', 'FAIL', 'BLOCKED', 'NOT_RUN']
+        && data.evidenceHash is string && data.evidenceHash.size() == 64
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp009AuditEvidence(data) {
+      return data.keys().hasAll(['auditId', 'actorUid', 'action', 'recordHash', 'createdAt'])
+        && data.keys().hasOnly(['auditId', 'actorUid', 'action', 'recordHash', 'createdAt'])
+        && isValidId(data.auditId)
+        && isValidId(data.actorUid)
+        && data.actorUid == request.auth.uid
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 120
+        && data.recordHash is string && data.recordHash.size() == 64
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp009Report(data) {
+      return data.keys().hasAll(['reportId', 'reportType', 'instrument', 'modelVersion', 'reportHash', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['reportId', 'reportType', 'instrument', 'modelVersion', 'reportHash', 'ownerUid', 'createdAt'])
+        && isValidId(data.reportId)
+        && data.reportType is string && data.reportType.size() >= 3 && data.reportType.size() <= 80
+        && data.instrument == 'XAUUSD'
+        && isValidVersionId(data.modelVersion)
+        && data.reportHash is string && data.reportHash.size() == 64
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp009IntegrationMessage(data) {
+      return data.keys().hasAll(['messageId', 'peerId', 'deliveryStatus', 'payloadHash', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['messageId', 'peerId', 'deliveryStatus', 'payloadHash', 'ownerUid', 'createdAt'])
+        && isValidId(data.messageId)
+        && isValidId(data.peerId)
+        && data.deliveryStatus in ['DELIVERED', 'NOT_CONNECTED', 'BLOCKED', 'QUEUED']
+        && data.payloadHash is string && data.payloadHash.size() == 64
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp009SystemVersion(data) {
+      return data.keys().hasAll(['versionId', 'configHash', 'approvalStatus', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['versionId', 'configHash', 'approvalStatus', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidVersionId(data.versionId)
+        && data.configHash is string && data.configHash.size() == 64
+        && data.approvalStatus in ['PENDING_AUDIT', 'APPROVED', 'REJECTED']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // 23. EMP-009 Collection Rules (All 18 Collections + Roles, Strict ABAC & Separation of Duties)
+    match /emp009_roles/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && (request.auth.uid == userId || isEmp009Admin() || isEmp009Auditor());
+      allow list: if isEmp009Admin() || isEmp009Auditor();
+      allow create: if isEmp009Admin() && isValidId(userId) && isValidEmp009RoleAssignment(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isEmp009Admin() && isValidId(userId) && isValidEmp009RoleAssignment(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'assignedBy', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /emp009_sources/{sourceId} {
+      allow get: if isEmp009Reader() && isValidId(sourceId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp009Reader());
+      allow create: if isEmp009Operator() && isValidId(sourceId)
+        && isValidEmp009Source(incoming())
+        && incoming().sourceId == sourceId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isEmp009Operator() && isValidId(sourceId)
+        && isValidEmp009Source(incoming())
+        && incoming().sourceId == existing().sourceId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['connectionStatus', 'requiresCredentials', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /emp009_source_retrieval_logs/{logId} {
+      allow get: if isEmp009Reader() && isValidId(logId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp009Reader());
+      allow create: if isEmp009Operator() && isValidId(logId)
+        && isValidEmp009SourceRetrievalLog(incoming())
+        && incoming().logId == logId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp009_indicators/{indicatorId} {
+      allow get: if isEmp009Reader() && isValidId(indicatorId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp009Reader());
+      allow create: if isEmp009Operator() && isValidId(indicatorId)
+        && isValidEmp009Indicator(incoming())
+        && incoming().indicatorId == indicatorId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp009_macro_observations/{dataId} {
+      allow get: if isEmp009Reader() && isValidId(dataId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp009Reader());
+      allow create: if isEmp009Operator() && isValidId(dataId)
+        && isValidEmp009MacroObservation(incoming())
+        && incoming().dataId == dataId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp009_data_vintages/{vintageId} {
+      allow get: if isEmp009Reader() && isValidId(vintageId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp009Reader());
+      allow create: if isEmp009Operator() && isValidId(vintageId)
+        && isValidEmp009DataVintage(incoming())
+        && incoming().vintageId == vintageId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp009_consensus_snapshots/{consensusId} {
+      allow get: if isEmp009Reader() && isValidId(consensusId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp009Reader());
+      allow create: if isEmp009Operator() && isValidId(consensusId)
+        && isValidEmp009ConsensusSnapshot(incoming())
+        && incoming().consensusId == consensusId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp009_economic_events/{eventId} {
+      allow get: if isEmp009Reader() && isValidId(eventId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp009Reader());
+      allow create: if isEmp009Operator() && isValidId(eventId)
+        && isValidEmp009EconomicEvent(incoming())
+        && incoming().eventId == eventId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isEmp009Operator() && isValidId(eventId)
+        && isValidEmp009EconomicEvent(incoming())
+        && incoming().eventId == existing().eventId
+        && incoming().indicatorId == existing().indicatorId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['releaseStatus', 'reschedulingCount', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /emp009_surprise_results/{surpriseId} {
+      allow get: if isEmp009Reader() && isValidId(surpriseId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp009Reader());
+      allow create: if isEmp009Operator() && isValidId(surpriseId)
+        && isValidEmp009SurpriseResult(incoming())
+        && incoming().surpriseId == surpriseId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp009_regime_records/{regimeId} {
+      allow get: if isEmp009Reader() && isValidId(regimeId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp009Reader());
+      allow create: if isEmp009Operator() && isValidId(regimeId)
+        && isValidEmp009RegimeRecord(incoming())
+        && incoming().regimeId == regimeId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().approvalStatus in ['UNREVIEWED', 'PENDING_AUDIT']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(regimeId)
+        && isValidEmp009RegimeRecord(incoming())
+        && existing().approvalStatus in ['UNREVIEWED', 'PENDING_AUDIT']
+        && incoming().regimeId == existing().regimeId
+        && incoming().modelVersion == existing().modelVersion
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isEmp009Auditor() && incoming().ownerUid != request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['approvalStatus', 'updatedAt'])) ||
+          isEmp009Admin()
+        );
+      allow delete: if false;
+    }
+
+    match /emp009_scenario_records/{scenarioId} {
+      allow get: if isEmp009Reader() && isValidId(scenarioId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp009Reader());
+      allow create: if isEmp009Operator() && isValidId(scenarioId)
+        && isValidEmp009ScenarioRecord(incoming())
+        && incoming().scenarioId == scenarioId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp009_transmission_studies/{studyId} {
+      allow get: if isEmp009Reader() && isValidId(studyId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp009Reader());
+      allow create: if isEmp009Operator() && isValidId(studyId)
+        && isValidEmp009TransmissionStudy(incoming())
+        && incoming().studyId == studyId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp009_research_experiments/{experimentId} {
+      allow get: if isEmp009Reader() && isValidId(experimentId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp009Reader());
+      allow create: if isEmp009Operator() && isValidId(experimentId)
+        && isValidEmp009ResearchExperiment(incoming())
+        && incoming().experimentId == experimentId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().approvalStatus in ['UNREVIEWED', 'PENDING_AUDIT']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(experimentId)
+        && isValidEmp009ResearchExperiment(incoming())
+        && existing().approvalStatus in ['UNREVIEWED', 'PENDING_AUDIT']
+        && incoming().experimentId == existing().experimentId
+        && incoming().reproducibilityHash == existing().reproducibilityHash
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isEmp009Auditor() && incoming().ownerUid != request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['approvalStatus', 'updatedAt'])) ||
+          isEmp009Admin()
+        );
+      allow delete: if false;
+    }
+
+    match /emp009_test_registry/{testId} {
+      allow get: if isEmp009Reader() && isValidId(testId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp009Reader());
+      allow create: if isEmp009Operator() && isValidId(testId)
+        && isValidEmp009TestRegistryItem(incoming())
+        && incoming().testId == testId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if (isEmp009Operator() || isEmp009Auditor()) && isValidId(testId)
+        && isValidEmp009TestRegistryItem(incoming())
+        && incoming().testId == existing().testId
+        && incoming().suiteGroup == existing().suiteGroup
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /emp009_test_executions/{executionId} {
+      allow get: if isEmp009Reader() && isValidId(executionId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp009Reader());
+      allow create: if (isEmp009Operator() || isEmp009Auditor()) && isValidId(executionId)
+        && isValidEmp009TestExecution(incoming())
+        && incoming().executionId == executionId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp009_audit_evidence/{auditId} {
+      allow get: if isEmp009Reader() && isValidId(auditId);
+      allow list: if isVerifiedUser() && (existing().actorUid == request.auth.uid || isEmp009Auditor() || isEmp009Admin());
+      allow create: if isVerifiedUser() && isValidId(auditId)
+        && isValidEmp009AuditEvidence(incoming())
+        && incoming().auditId == auditId
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp009_reports/{reportId} {
+      allow get: if isEmp009Reader() && isValidId(reportId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp009Reader());
+      allow create: if isEmp009Operator() && isValidId(reportId)
+        && isValidEmp009Report(incoming())
+        && incoming().reportId == reportId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp009_integration_messages/{messageId} {
+      allow get: if isEmp009Reader() && isValidId(messageId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp009Reader());
+      allow create: if isEmp009Operator() && isValidId(messageId)
+        && isValidEmp009IntegrationMessage(incoming())
+        && incoming().messageId == messageId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp009_system_versions/{versionId} {
+      allow get: if isEmp009Reader() && isValidVersionId(versionId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp009Reader());
+      allow create: if isEmp009Operator() && isValidVersionId(versionId)
+        && isValidEmp009SystemVersion(incoming())
+        && incoming().versionId == versionId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().approvalStatus == 'PENDING_AUDIT'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidVersionId(versionId)
+        && isValidEmp009SystemVersion(incoming())
+        && existing().approvalStatus == 'PENDING_AUDIT'
+        && incoming().versionId == existing().versionId
+        && incoming().configHash == existing().configHash
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isEmp009Auditor() && incoming().ownerUid != request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['approvalStatus', 'updatedAt'])) ||
+          isEmp009Admin()
+        );
+      allow delete: if false;
+    }
+
+    // 24. EMP-012 SUPREME QUANTITATIVE RISK & PROBABILITY ANALYST – RBAC & Validators
+    function hasEmp012RoleDoc() {
+      return exists(/databases/$(database)/documents/emp012_roles/$(request.auth.uid));
+    }
+
+    function emp012Role() {
+      return hasEmp012RoleDoc() ? get(/databases/$(database)/documents/emp012_roles/$(request.auth.uid)).data.role : 'READ_ONLY_REVIEWER';
+    }
+
+    function isEmp012Admin() {
+      return isVerifiedUser() && (isAdmin() || emp012Role() in ['INSTITUTION_ADMIN', 'CEO_001', 'MGR_003']);
+    }
+
+    function isEmp012Operator() {
+      return isVerifiedUser() && (isEmp012Admin() || emp012Role() == 'EMP_012');
+    }
+
+    function isEmp012Auditor() {
+      return isVerifiedUser() && (isEmp012Admin() || emp012Role() == 'MGR_004' || isAuditor());
+    }
+
+    function isEmp012Reader() {
+      return isVerifiedUser() && (
+        isEmp012Operator() ||
+        isEmp012Auditor() ||
+        emp012Role() == 'READ_ONLY_REVIEWER' ||
+        isInstitutionalReader()
+      );
+    }
+
+    function isValidEmp012RoleAssignment(data) {
+      return data.keys().hasAll(['uid', 'role', 'assignedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'role', 'assignedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.role in ['INSTITUTION_ADMIN', 'CEO_001', 'MGR_003', 'MGR_004', 'EMP_012', 'READ_ONLY_REVIEWER']
+        && data.assignedBy is string && data.assignedBy.size() >= 1 && data.assignedBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp012Spec(data) {
+      return data.keys().hasAll(['specId', 'instrument', 'accountType', 'accountCurrency', 'isVerified', 'specHash', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['specId', 'instrument', 'accountType', 'accountCurrency', 'isVerified', 'specHash', 'ownerUid', 'createdAt'])
+        && isValidId(data.specId)
+        && data.instrument == 'XAUUSD'
+        && data.accountType in ['CENT', 'STANDARD', 'UNKNOWN']
+        && data.accountCurrency in ['USC', 'USD', 'EUR', 'UNKNOWN']
+        && data.isVerified is bool
+        && data.specHash is string && data.specHash.size() == 64
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp012Dataset(data) {
+      return data.keys().hasAll(['datasetId', 'version', 'strategyId', 'instrument', 'dataScope', 'tradeCount', 'datasetHash', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['datasetId', 'version', 'strategyId', 'instrument', 'dataScope', 'tradeCount', 'datasetHash', 'ownerUid', 'createdAt'])
+        && isValidId(data.datasetId)
+        && data.version is int && data.version >= 1 && data.version <= 10000
+        && data.strategyId is string && data.strategyId.size() >= 2 && data.strategyId.size() <= 64
+        && data.instrument == 'XAUUSD'
+        && data.dataScope in ['BACKTEST', 'DEMO']
+        && data.tradeCount is int && data.tradeCount >= 1 && data.tradeCount <= 50000
+        && data.datasetHash is string && data.datasetHash.size() == 64
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp012EngineRun(data) {
+      return data.keys().hasAll(['runId', 'datasetId', 'seed', 'reproducibilityHash', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['runId', 'datasetId', 'seed', 'reproducibilityHash', 'ownerUid', 'createdAt'])
+        && isValidId(data.runId)
+        && isValidId(data.datasetId)
+        && data.seed is int && data.seed >= 1 && data.seed <= 2147483647
+        && data.reproducibilityHash is string && data.reproducibilityHash.size() == 64
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp012GateDecision(data) {
+      return data.keys().hasAll(['decisionId', 'datasetId', 'gateId', 'approvalStatus', 'ownerUid', 'approverUid', 'createdAt'])
+        && data.keys().hasOnly(['decisionId', 'datasetId', 'gateId', 'approvalStatus', 'ownerUid', 'approverUid', 'createdAt'])
+        && isValidId(data.decisionId)
+        && isValidId(data.datasetId)
+        && data.gateId is string && data.gateId.matches('^GATE-(0[1-9]|1[0-6])$')
+        && data.approvalStatus in ['APPROVED', 'REJECTED']
+        && isValidId(data.ownerUid)
+        && isValidId(data.approverUid)
+        && data.approverUid == request.auth.uid
+        && data.ownerUid != request.auth.uid
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp012Report(data) {
+      return data.keys().hasAll(['reportId', 'datasetId', 'reportType', 'reportHash', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['reportId', 'datasetId', 'reportType', 'reportHash', 'ownerUid', 'createdAt'])
+        && isValidId(data.reportId)
+        && isValidId(data.datasetId)
+        && data.reportType is string && data.reportType.size() >= 3 && data.reportType.size() <= 64
+        && data.reportHash is string && data.reportHash.size() == 64
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp012Alert(data) {
+      return data.keys().hasAll(['alertId', 'datasetId', 'severity', 'status', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['alertId', 'datasetId', 'severity', 'status', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.alertId)
+        && isValidId(data.datasetId)
+        && data.severity in ['INFO', 'WARNING', 'CRITICAL', 'BLOCKER']
+        && data.status in ['OPEN', 'ACKNOWLEDGED', 'RESOLVED']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp012AuditLog(data) {
+      return data.keys().hasAll(['auditId', 'actorUid', 'action', 'recordHash', 'createdAt'])
+        && data.keys().hasOnly(['auditId', 'actorUid', 'action', 'recordHash', 'createdAt'])
+        && isValidId(data.auditId)
+        && isValidId(data.actorUid)
+        && data.actorUid == request.auth.uid
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 120
+        && data.recordHash is string && data.recordHash.size() == 64
+        && data.createdAt is timestamp;
+    }
+
+    // 25. EMP-012 Collection Rules
+    match /emp012_roles/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && (request.auth.uid == userId || isEmp012Admin() || isEmp012Auditor());
+      allow list: if isEmp012Admin() || isEmp012Auditor();
+      allow create: if isEmp012Admin() && isValidId(userId) && isValidEmp012RoleAssignment(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isEmp012Admin() && isValidId(userId) && isValidEmp012RoleAssignment(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'assignedBy', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /emp012_specs/{specId} {
+      allow get: if isEmp012Reader() && isValidId(specId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp012Reader());
+      allow create: if isEmp012Operator() && isValidId(specId)
+        && isValidEmp012Spec(incoming())
+        && incoming().specId == specId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp012_datasets/{datasetId} {
+      allow get: if isEmp012Reader() && isValidId(datasetId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp012Reader());
+      allow create: if isEmp012Operator() && isValidId(datasetId)
+        && isValidEmp012Dataset(incoming())
+        && incoming().datasetId == datasetId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp012_engine_runs/{runId} {
+      allow get: if isEmp012Reader() && isValidId(runId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp012Reader());
+      allow create: if isEmp012Operator() && isValidId(runId)
+        && isValidEmp012EngineRun(incoming())
+        && incoming().runId == runId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp012_gate_decisions/{decisionId} {
+      allow get: if isEmp012Reader() && isValidId(decisionId);
+      allow list: if isVerifiedUser() && (existing().approverUid == request.auth.uid || isEmp012Reader());
+      allow create: if (isEmp012Admin() || isEmp012Auditor()) && isValidId(decisionId)
+        && isValidEmp012GateDecision(incoming())
+        && incoming().decisionId == decisionId
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp012_reports/{reportId} {
+      allow get: if isEmp012Reader() && isValidId(reportId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp012Reader());
+      allow create: if isEmp012Operator() && isValidId(reportId)
+        && isValidEmp012Report(incoming())
+        && incoming().reportId == reportId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp012_alerts/{alertId} {
+      allow get: if isEmp012Reader() && isValidId(alertId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp012Reader());
+      allow create: if isEmp012Operator() && isValidId(alertId)
+        && isValidEmp012Alert(incoming())
+        && incoming().alertId == alertId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if (isEmp012Operator() || isEmp012Auditor()) && isValidId(alertId)
+        && isValidEmp012Alert(incoming())
+        && incoming().alertId == existing().alertId
+        && incoming().datasetId == existing().datasetId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /emp012_audit_logs/{auditId} {
+      allow get: if isEmp012Reader() && isValidId(auditId);
+      allow list: if isVerifiedUser() && (existing().actorUid == request.auth.uid || isEmp012Auditor() || isEmp012Admin());
+      allow create: if isVerifiedUser() && isValidId(auditId)
+        && isValidEmp012AuditLog(incoming())
+        && incoming().auditId == auditId
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 26. EMP-013 TITAN EXECUTION INTEGRITY MONITOR – RBAC & Validators
+    function hasEmp013RoleDoc() {
+      return exists(/databases/$(database)/documents/emp013_roles/$(request.auth.uid));
+    }
+
+    function emp013Role() {
+      return hasEmp013RoleDoc() ? get(/databases/$(database)/documents/emp013_roles/$(request.auth.uid)).data.role : 'READ_ONLY_VIEWER';
+    }
+
+    function isEmp013Admin() {
+      return isVerifiedUser() && (isAdmin() || emp013Role() in ['CEO', 'SYSTEM_ADMIN']);
+    }
+
+    function isEmp013Operator() {
+      return isVerifiedUser() && (isEmp013Admin() || emp013Role() in ['RISK_MANAGER', 'EXECUTION_MONITOR', 'TEST_ENGINEER']);
+    }
+
+    function isEmp013Auditor() {
+      return isVerifiedUser() && (isEmp013Admin() || emp013Role() == 'INDEPENDENT_AUDITOR' || isAuditor());
+    }
+
+    function isEmp013Reader() {
+      return isVerifiedUser() && (
+        isEmp013Operator() ||
+        isEmp013Auditor() ||
+        emp013Role() == 'READ_ONLY_VIEWER' ||
+        isInstitutionalReader()
+      );
+    }
+
+    function isValidEmp013RoleAssignment(data) {
+      return data.keys().hasAll(['uid', 'role', 'assignedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'role', 'assignedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.role in ['CEO', 'RISK_MANAGER', 'EXECUTION_MONITOR', 'INDEPENDENT_AUDITOR', 'TEST_ENGINEER', 'SYSTEM_ADMIN', 'READ_ONLY_VIEWER']
+        && data.assignedBy is string && data.assignedBy.size() >= 1 && data.assignedBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp013ContractSpec(data) {
+      return data.keys().hasAll(['specId', 'symbol', 'accountType', 'accountCurrency', 'isVerified', 'specHash', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['specId', 'symbol', 'accountType', 'accountCurrency', 'isVerified', 'specHash', 'ownerUid', 'createdAt'])
+        && isValidId(data.specId)
+        && data.symbol == 'XAUUSD'
+        && data.accountType in ['CENT', 'STANDARD']
+        && data.accountCurrency is string && data.accountCurrency.size() >= 3 && data.accountCurrency.size() <= 10
+        && data.isVerified is bool
+        && data.specHash is string && data.specHash.size() == 64
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp013Order(data) {
+      return data.keys().hasAll(['orderId', 'taskId', 'operatingMode', 'state', 'verificationState', 'requestedVolume', 'filledVolume', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orderId', 'taskId', 'operatingMode', 'state', 'verificationState', 'requestedVolume', 'filledVolume', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.orderId)
+        && isValidId(data.taskId)
+        && data.operatingMode in ['SIMULATION', 'PAPER', 'DEMO']
+        && data.state in ['CREATED', 'VALIDATION_PENDING', 'VALIDATED', 'SUBMITTED', 'ACKNOWLEDGED', 'PARTIALLY_FILLED', 'FILLED', 'REJECTED', 'CANCELLED', 'UNKNOWN', 'RECONCILIATION_REQUIRED', 'VERIFIED']
+        && data.verificationState in ['UNVERIFIED', 'VERIFIED', 'RECONCILIATION_REQUIRED', 'FAILED']
+        && data.requestedVolume is number && data.requestedVolume > 0 && data.requestedVolume <= 500
+        && data.filledVolume is number && data.filledVolume >= 0 && data.filledVolume <= 500
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp013HaltEvent(data) {
+      return data.keys().hasAll(['haltId', 'state', 'reason', 'requestedByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['haltId', 'state', 'reason', 'requestedByUid', 'resumedByUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.haltId)
+        && data.state in ['NORMAL', 'HALT_REQUESTED', 'HALT_ACTIVE', 'HALT_FAILED', 'HALT_CLEARED', 'RESUME_PENDING', 'RESUMED']
+        && data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 64
+        && isValidId(data.requestedByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp013Reconciliation(data) {
+      return data.keys().hasAll(['reconciliationId', 'orderId', 'outcome', 'evidenceRef', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['reconciliationId', 'orderId', 'outcome', 'evidenceRef', 'ownerUid', 'createdAt'])
+        && isValidId(data.reconciliationId)
+        && isValidId(data.orderId)
+        && data.outcome in ['MATCHED', 'MISMATCHED', 'PARTIALLY_MATCHED', 'UNKNOWN', 'DATA_MISSING', 'RECONCILIATION_FAILED']
+        && data.evidenceRef is string && data.evidenceRef.size() >= 3 && data.evidenceRef.size() <= 128
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp013Incident(data) {
+      return data.keys().hasAll(['incidentId', 'category', 'severity', 'status', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['incidentId', 'category', 'severity', 'status', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.incidentId)
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 64
+        && data.severity in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']
+        && data.status in ['OPEN', 'ESCALATED', 'RESOLVED']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp013EvidenceRecord(data) {
+      return data.keys().hasAll(['eventId', 'orderId', 'integrityHash', 'actorUid', 'createdAt'])
+        && data.keys().hasOnly(['eventId', 'orderId', 'integrityHash', 'actorUid', 'createdAt'])
+        && isValidId(data.eventId)
+        && data.orderId is string && data.orderId.size() >= 2 && data.orderId.size() <= 128
+        && data.integrityHash is string && data.integrityHash.size() == 64
+        && isValidId(data.actorUid)
+        && data.actorUid == request.auth.uid
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp013Report(data) {
+      return data.keys().hasAll(['reportId', 'reportType', 'reportHash', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['reportId', 'reportType', 'reportHash', 'ownerUid', 'createdAt'])
+        && isValidId(data.reportId)
+        && data.reportType is string && data.reportType.size() >= 3 && data.reportType.size() <= 64
+        && data.reportHash is string && data.reportHash.size() == 64
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp013TestRun(data) {
+      return data.keys().hasAll(['runId', 'totalTests', 'passedCount', 'passRatePct', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['runId', 'totalTests', 'passedCount', 'passRatePct', 'ownerUid', 'createdAt'])
+        && isValidId(data.runId)
+        && data.totalTests is int && data.totalTests >= 1 && data.totalTests <= 500
+        && data.passedCount is int && data.passedCount >= 0 && data.passedCount <= 500
+        && data.passRatePct is number
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp013AuditLog(data) {
+      return data.keys().hasAll(['auditId', 'actorUid', 'action', 'eventHash', 'createdAt'])
+        && data.keys().hasOnly(['auditId', 'actorUid', 'action', 'eventHash', 'createdAt'])
+        && isValidId(data.auditId)
+        && isValidId(data.actorUid)
+        && data.actorUid == request.auth.uid
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 120
+        && data.eventHash is string && data.eventHash.size() == 64
+        && data.createdAt is timestamp;
+    }
+
+    // 27. EMP-013 Collection Rules
+    match /emp013_roles/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && (request.auth.uid == userId || isEmp013Admin() || isEmp013Auditor());
+      allow list: if isEmp013Admin() || isEmp013Auditor();
+      allow create: if isEmp013Admin() && isValidId(userId) && isValidEmp013RoleAssignment(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isEmp013Admin() && isValidId(userId) && isValidEmp013RoleAssignment(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'assignedBy', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /emp013_contract_specs/{specId} {
+      allow get: if isEmp013Reader() && isValidId(specId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp013Reader());
+      allow create: if isEmp013Operator() && isValidId(specId)
+        && isValidEmp013ContractSpec(incoming())
+        && incoming().specId == specId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp013_orders/{orderId} {
+      allow get: if isEmp013Reader() && isValidId(orderId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp013Reader());
+      allow create: if isEmp013Operator() && isValidId(orderId)
+        && isValidEmp013Order(incoming())
+        && incoming().orderId == orderId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if (isEmp013Operator() || isEmp013Auditor()) && isValidId(orderId)
+        && isValidEmp013Order(incoming())
+        && incoming().orderId == existing().orderId
+        && incoming().taskId == existing().taskId
+        && incoming().operatingMode == existing().operatingMode
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['state', 'verificationState', 'filledVolume', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /emp013_halt_events/{haltId} {
+      allow get: if isEmp013Reader() && isValidId(haltId);
+      allow list: if isEmp013Reader();
+      allow create: if isEmp013Operator() && isValidId(haltId)
+        && isValidEmp013HaltEvent(incoming())
+        && incoming().haltId == haltId
+        && incoming().requestedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if (isEmp013Admin() || isEmp013Auditor()) && isValidId(haltId)
+        && isValidEmp013HaltEvent(incoming())
+        && incoming().haltId == existing().haltId
+        && incoming().requestedByUid == existing().requestedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (!(incoming().state == 'RESUMED') || (incoming().resumedByUid == request.auth.uid && incoming().resumedByUid != existing().requestedByUid))
+        && incoming().diff(existing()).affectedKeys().hasOnly(['state', 'resumedByUid', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /emp013_reconciliations/{reconciliationId} {
+      allow get: if isEmp013Reader() && isValidId(reconciliationId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp013Reader());
+      allow create: if (isEmp013Operator() || isEmp013Auditor()) && isValidId(reconciliationId)
+        && isValidEmp013Reconciliation(incoming())
+        && incoming().reconciliationId == reconciliationId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp013_incidents/{incidentId} {
+      allow get: if isEmp013Reader() && isValidId(incidentId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp013Reader());
+      allow create: if isEmp013Operator() && isValidId(incidentId)
+        && isValidEmp013Incident(incoming())
+        && incoming().incidentId == incidentId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if (isEmp013Operator() || isEmp013Auditor()) && isValidId(incidentId)
+        && isValidEmp013Incident(incoming())
+        && incoming().incidentId == existing().incidentId
+        && incoming().category == existing().category
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /emp013_evidence_records/{eventId} {
+      allow get: if isEmp013Reader() && isValidId(eventId);
+      allow list: if isVerifiedUser() && (existing().actorUid == request.auth.uid || isEmp013Auditor() || isEmp013Admin());
+      allow create: if isVerifiedUser() && isValidId(eventId)
+        && isValidEmp013EvidenceRecord(incoming())
+        && incoming().eventId == eventId
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp013_reports/{reportId} {
+      allow get: if isEmp013Reader() && isValidId(reportId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp013Reader());
+      allow create: if isEmp013Operator() && isValidId(reportId)
+        && isValidEmp013Report(incoming())
+        && incoming().reportId == reportId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp013_test_runs/{runId} {
+      allow get: if isEmp013Reader() && isValidId(runId);
+      allow list: if isVerifiedUser() && (existing().ownerUid == request.auth.uid || isEmp013Reader());
+      allow create: if isEmp013Operator() && isValidId(runId)
+        && isValidEmp013TestRun(incoming())
+        && incoming().runId == runId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /emp013_audit_logs/{auditId} {
+      allow get: if isEmp013Reader() && isValidId(auditId);
+      allow list: if isVerifiedUser() && (existing().actorUid == request.auth.uid || isEmp013Auditor() || isEmp013Admin());
+      allow create: if isVerifiedUser() && isValidId(auditId)
+        && isValidEmp013AuditLog(incoming())
+        && incoming().auditId == auditId
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 28. EMP-014 TITAN INDEPENDENT DECISION AUDITOR – RBAC & Rules
+    function hasEmp014RoleDoc() {
+      return exists(/databases/$(database)/documents/emp014_roles/$(request.auth.uid));
+    }
+    function emp014Role() {
+      return hasEmp014RoleDoc() ? get(/databases/$(database)/documents/emp014_roles/$(request.auth.uid)).data.role : 'READ_ONLY_AUDITOR';
+    }
+    function isEmp014Founder() {
+      return isVerifiedUser() && (isAdmin() || emp014Role() == 'FOUNDER');
+    }
+    function isEmp014Auditor() {
+      return isVerifiedUser() && (isEmp014Founder() || emp014Role() in ['CEO', 'MGR_004', 'AUDITOR_EMP014']);
+    }
+
+    match /emp014_roles/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId);
+      allow list: if isEmp014Auditor();
+      allow create, update: if isEmp014Founder() && isValidId(userId);
+      allow delete: if false;
+    }
+    match /emp014_tasks/{taskId} {
+      allow get: if isVerifiedUser() && isValidId(taskId);
+      allow list: if isVerifiedUser();
+      allow create: if isEmp014Auditor() && isValidId(taskId);
+      allow update, delete: if false;
+    }
+    match /emp014_findings/{findingId} {
+      allow get: if isVerifiedUser() && isValidId(findingId);
+      allow list: if isVerifiedUser();
+      allow create: if isEmp014Auditor() && isValidId(findingId);
+      allow update: if isEmp014Auditor() && isValidId(findingId);
+      allow delete: if isEmp014Founder();
+    }
+    match /emp014_reports/{reportId} {
+      allow get: if isVerifiedUser() && isValidId(reportId);
+      allow list: if isVerifiedUser();
+      allow create: if isEmp014Auditor() && isValidId(reportId);
+      allow update, delete: if false;
+    }
+    match /emp014_audit_logs/{auditId} {
+      allow get: if isVerifiedUser() && isValidId(auditId);
+      allow list: if isVerifiedUser();
+      allow create: if isVerifiedUser() && isValidId(auditId);
+      allow update, delete: if false;
+    }
+
+    // 29. Persistent Multi-User Workspaces, Transactions & Trading Sessions
+    function isValidInstitutionWorkspace(data) {
+      return data.keys().hasAll(['userId', 'ownerUid', 'lastPage', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'ownerUid', 'lastPage', 'activeFiltersJson', 'draftStateJson', 'preferencesJson', 'lastTransactionId', 'updatedAt'])
+        && isValidId(data.userId)
+        && isValidId(data.ownerUid)
+        && data.lastPage is string && data.lastPage.size() >= 1 && data.lastPage.size() <= 64
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInstitutionTransaction(data) {
+      return data.keys().hasAll(['txId', 'ownerUid', 'txType', 'symbol', 'title', 'summary', 'status', 'pageContext', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['txId', 'ownerUid', 'txType', 'symbol', 'title', 'summary', 'status', 'pageContext', 'createdAt', 'updatedAt'])
+        && isValidId(data.txId)
+        && isValidId(data.ownerUid)
+        && data.txType is string && data.txType.size() >= 2 && data.txType.size() <= 64
+        && data.symbol is string && data.symbol.size() >= 2 && data.symbol.size() <= 32
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 200
+        && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 500
+        && data.status is string && data.status.size() >= 2 && data.status.size() <= 32
+        && data.pageContext is string && data.pageContext.size() >= 2 && data.pageContext.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTradingSessionRecord(data) {
+      return data.keys().hasAll(['sessionId', 'ownerUid', 'accountRef', 'symbol', 'mode', 'openingBalance', 'currentBalance', 'realizedPnl', 'operationsCount', 'status', 'openedAt', 'updatedAt'])
+        && data.keys().hasOnly(['sessionId', 'ownerUid', 'accountRef', 'symbol', 'mode', 'openingBalance', 'currentBalance', 'closingBalance', 'realizedPnl', 'operationsCount', 'status', 'openedAt', 'closedAt', 'closingReportId', 'updatedAt'])
+        && isValidId(data.sessionId)
+        && isValidId(data.ownerUid)
+        && data.accountRef is string && data.accountRef.size() >= 2 && data.accountRef.size() <= 64
+        && data.symbol is string && data.symbol.size() >= 3 && data.symbol.size() <= 32
+        && data.mode in ['SIMULATION', 'PAPER_ANALYSIS']
+        && data.openingBalance is number && data.openingBalance > 0
+        && data.currentBalance is number
+        && data.realizedPnl is number
+        && data.operationsCount is int && data.operationsCount >= 0
+        && data.status in ['OPEN', 'CLOSED']
+        && data.openedAt is string && data.openedAt.size() >= 10 && data.openedAt.size() <= 64
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTradingSessionOperation(data) {
+      return data.keys().hasAll(['opId', 'sessionId', 'ownerUid', 'side', 'symbol', 'volume', 'entryPrice', 'pnl', 'balanceAfter', 'status', 'createdAt'])
+        && data.keys().hasOnly(['opId', 'sessionId', 'ownerUid', 'side', 'symbol', 'volume', 'entryPrice', 'exitPrice', 'pnl', 'balanceAfter', 'status', 'createdAt'])
+        && isValidId(data.opId)
+        && isValidId(data.sessionId)
+        && isValidId(data.ownerUid)
+        && data.side in ['BUY', 'SELL', 'ADJUSTMENT']
+        && data.symbol is string && data.symbol.size() >= 3 && data.symbol.size() <= 32
+        && data.volume is number && data.volume > 0
+        && data.entryPrice is number && data.entryPrice > 0
+        && data.pnl is number
+        && data.balanceAfter is number
+        && data.status is string && data.status.size() >= 2 && data.status.size() <= 32
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTradingSessionReport(data) {
+      return data.keys().hasAll(['reportId', 'sessionId', 'ownerUid', 'openingBalance', 'closingBalance', 'totalPnl', 'totalOperations', 'buyCount', 'sellCount', 'reportHash', 'createdAt'])
+        && data.keys().hasOnly(['reportId', 'sessionId', 'ownerUid', 'openingBalance', 'closingBalance', 'totalPnl', 'totalOperations', 'buyCount', 'sellCount', 'reportHash', 'createdAt'])
+        && isValidId(data.reportId)
+        && isValidId(data.sessionId)
+        && isValidId(data.ownerUid)
+        && data.openingBalance is number && data.openingBalance > 0
+        && data.closingBalance is number
+        && data.totalPnl is number
+        && data.totalOperations is int && data.totalOperations >= 0
+        && data.buyCount is int && data.buyCount >= 0
+        && data.sellCount is int && data.sellCount >= 0
+        && data.reportHash is string && data.reportHash.size() == 64
+        && data.createdAt is timestamp;
+    }
+
+    match /institution_workspaces/{docId} {
+      allow get: if isVerifiedUser() && isValidId(docId) && (docId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && existing().ownerUid == request.auth.uid;
+      allow create: if isVerifiedUser() && isValidId(docId)
+        && isValidInstitutionWorkspace(incoming())
+        && incoming().userId == docId
+        && incoming().ownerUid == request.auth.uid
+        && docId == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(docId)
+        && isValidInstitutionWorkspace(incoming())
+        && existing().ownerUid == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /institution_transactions/{txId} {
+      allow get: if isVerifiedUser() && isValidId(txId) && (existing().ownerUid == request.auth.uid || isAdmin() || isAuditor());
+      allow list: if isVerifiedUser() && existing().ownerUid == request.auth.uid;
+      allow create: if isVerifiedUser() && isValidId(txId)
+        && isValidInstitutionTransaction(incoming())
+        && incoming().txId == txId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(txId)
+        && isValidInstitutionTransaction(incoming())
+        && existing().ownerUid == request.auth.uid
+        && incoming().txId == existing().txId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'summary', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /trading_sessions/{sessionId} {
+      allow get: if isVerifiedUser() && isValidId(sessionId) && (existing().ownerUid == request.auth.uid || isAdmin() || isAuditor());
+      allow list: if isVerifiedUser() && existing().ownerUid == request.auth.uid;
+      allow create: if isVerifiedUser() && isValidId(sessionId)
+        && isValidTradingSessionRecord(incoming())
+        && incoming().sessionId == sessionId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().status == 'OPEN'
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(sessionId)
+        && isValidTradingSessionRecord(incoming())
+        && existing().ownerUid == request.auth.uid
+        && existing().status == 'OPEN'
+        && incoming().sessionId == existing().sessionId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().openingBalance == existing().openingBalance
+        && incoming().openedAt == existing().openedAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['currentBalance', 'closingBalance', 'realizedPnl', 'operationsCount', 'status', 'closedAt', 'closingReportId', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /trading_session_operations/{opId} {
+      allow get: if isVerifiedUser() && isValidId(opId) && (existing().ownerUid == request.auth.uid || isAdmin() || isAuditor());
+      allow list: if isVerifiedUser() && existing().ownerUid == request.auth.uid;
+      allow create: if isVerifiedUser() && isValidId(opId)
+        && isValidTradingSessionOperation(incoming())
+        && incoming().opId == opId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /trading_session_reports/{reportId} {
+      allow get: if isVerifiedUser() && isValidId(reportId) && (existing().ownerUid == request.auth.uid || isAdmin() || isAuditor());
+      allow list: if isVerifiedUser() && existing().ownerUid == request.auth.uid;
+      allow create: if isVerifiedUser() && isValidId(reportId)
+        && isValidTradingSessionReport(incoming())
+        && incoming().reportId == reportId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
   }
 }
+
+
+

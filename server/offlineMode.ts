@@ -114,8 +114,19 @@ export function getPreservedIntegrationsStatus(): PreservedIntegrationItem[] {
   const emp005Token = process.env.EMP005_PYTHON_WORKER_TOKEN?.trim() || '';
   const marketUrl = process.env.MARKET_DATA_API_URL?.trim() || '';
   const brokerUrl = process.env.BROKER_API_URL?.trim() || '';
+  const mt5BridgeEnv = process.env.MT5_BRIDGE_URL?.trim() || '';
+  const mt5BridgeDb = readStringSetting('MT5_BRIDGE_URL') || readStringSetting('mt5_bridge_url') || '';
+  const mt5Bridge = mt5BridgeEnv || mt5BridgeDb;
 
   return [
+    {
+      key: 'MT5_BRIDGE_URL',
+      label: 'MetaTrader 5 Bridge REST API (Live Balance & Price)',
+      target: mt5Bridge || '—',
+      configured: mt5Bridge.length > 0,
+      source: mt5BridgeDb ? 'DB_SETTINGS' : mt5BridgeEnv ? 'ENV' : 'NONE',
+      preview: mt5Bridge.length > 0 ? (mt5Bridge.length > 18 ? `${mt5Bridge.slice(0, 12)}...${mt5Bridge.slice(-6)}` : mt5Bridge) : null,
+    },
     {
       key: 'INSTITUTIONAL_API_KEY',
       label: 'Twelve Data Historical API (XAU/USD)',

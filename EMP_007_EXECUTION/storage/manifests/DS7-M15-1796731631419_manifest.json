@@ -1,0 +1,29 @@
+{
+  "reportId": "DQ7-1796731631420",
+  "datasetId": "DS7-M15-1796731631419",
+  "format": "CSV",
+  "formatValid": true,
+  "missingColumns": [],
+  "duplicateTimestamps": [],
+  "invalidPricesCount": 0,
+  "missingRecordsCount": 0,
+  "chronologicalErrors": 0,
+  "ohlcIntegrityErrors": 0,
+  "timezoneConflicts": [],
+  "detectedGaps": [
+    {
+      "fromTs": 1769991300000,
+      "toTs": 1769994000000,
+      "gapMinutes": 45,
+      "expectedMinutes": 15
+    }
+  ],
+  "qualityStatus": "DEGRADED",
+  "limitations": [
+    "Degraded: 1 intra-week missing bar gaps detected."
+  ],
+  "datasetHash": "01de1158e0ca69cf020eaa4a2e50903b30de00ddfa91a3709042a59175ce463d",
+  "originalStoragePath": "/app/applet/EMP_007_EXECUTION/storage/originals/DS7-M15-1796731631419_raw.csv",
+  "normalizedVersion": "NORM-V1-ca67066b0d20",
+  "createdAt": "2026-12-08T12:07:11.419Z"
+}

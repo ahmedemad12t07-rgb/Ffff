@@ -1,0 +1,28 @@
+{
+  "employeeId": "EMP-009",
+  "officialName": "TITAN GOLD MACROECONOMIC INTELLIGENCE",
+  "specVersion": "3.0",
+  "modelVersion": "EMP009-QUANT-MACRO-v3.0.0",
+  "institution": "SUPREME GOLD AI INSTITUTION",
+  "directManager": "MGR-001",
+  "executiveAuthority": "CEO-001",
+  "instrument": "XAUUSD",
+  "exactEngineCount": 20,
+  "engines": [
+    "ENGINE-001", "ENGINE-002", "ENGINE-003", "ENGINE-004", "ENGINE-005",
+    "ENGINE-006", "ENGINE-007", "ENGINE-008", "ENGINE-009", "ENGINE-010",
+    "ENGINE-011", "ENGINE-012", "ENGINE-013", "ENGINE-014", "ENGINE-015",
+    "ENGINE-016", "ENGINE-017", "ENGINE-018", "ENGINE-019", "ENGINE-020"
+  ],
+  "prohibitedAuthorities": [
+    "LIVE_ORDER_EXECUTION",
+    "TRADE_RECOMMENDATION_SIGNALS",
+    "CAPITAL_RISK_OVERRIDE",
+    "SL_TP_SIZING",
+    "LEVERAGE_MARGIN_MANAGEMENT"
+  ],
+  "collectionsCount": 18,
+  "adaptersCount": 10,
+  "scenariosCount": 11,
+  "dashboardPagesCount": 28
+}

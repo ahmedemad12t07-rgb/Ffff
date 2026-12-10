@@ -111,17 +111,18 @@ export const ThreeNeuralNetwork: React.FC<ThreeNeuralNetworkProps> = ({
     });
 
     // Compute hierarchical coordinates for the 20 units
+    const safeAgents = Array.isArray(agents) ? agents : [];
     const nodePositions = new Map<string, THREE.Vector3>();
-    const ceo = agents.find((a) => a.id === 'CEO-001');
+    const ceo = safeAgents.find((a) => a.id === 'CEO-001');
     if (ceo) nodePositions.set(ceo.id, new THREE.Vector3(0, 2.5, 0));
 
-    const managers = agents.filter((a) => a.tier === 'DIRECTOR');
+    const managers = safeAgents.filter((a) => a.tier === 'DIRECTOR');
     managers.forEach((m, idx) => {
       const angle = (idx / Math.max(managers.length, 1)) * Math.PI * 2 - Math.PI / 4;
       nodePositions.set(m.id, new THREE.Vector3(Math.cos(angle) * 2.8, 1.0, Math.sin(angle) * 2.8));
     });
 
-    const specialists = agents.filter((a) => a.tier === 'SPECIALIST');
+    const specialists = safeAgents.filter((a) => a.tier === 'SPECIALIST');
     managers.forEach((m, mIdx) => {
       const children = specialists.filter((s) => s.supervisor_id === m.id);
       const baseAngle = (mIdx / Math.max(managers.length, 1)) * Math.PI * 2 - Math.PI / 4;

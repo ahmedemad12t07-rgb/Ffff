@@ -159,16 +159,25 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
 
       {/* Section 2: Institution 8 Status Cards */}
       <section aria-label="حالة المؤسسة">
-        <div className="mb-3 flex items-center justify-between">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-bold text-[#F5F5F5]">حالة المؤسسة التشغيلية</h2>
-          <button
-            type="button"
-            onClick={loadDashboard}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#292E38] bg-[#151922] px-3 py-1.5 text-xs text-[#9298A5] hover:text-[#F4D675]"
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-            <span>تحديث الحالة</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('trading-sessions')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-3 py-1.5 text-xs font-semibold text-[#F4D675] hover:bg-[#D4AF37]/20"
+            >
+              <span>جلسات التداول الدائمة</span>
+            </button>
+            <button
+              type="button"
+              onClick={loadDashboard}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#292E38] bg-[#151922] px-3 py-1.5 text-xs text-[#9298A5] hover:text-[#F4D675]"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>تحديث الحالة</span>
+            </button>
+          </div>
         </div>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           {statusCards.map((c) => (

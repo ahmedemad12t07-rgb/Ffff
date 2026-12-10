@@ -1,12 +1,17 @@
 import 'dotenv/config';
 import express from 'express';
+import http from 'node:http';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
-import { initDatabase } from './server/db.ts';
+import { createServer as createViteServer, type ViteDevServer } from 'vite';
+import { db, initDatabase } from './server/db.ts';
+import { hydrateFromPostgresOnDemand } from './server/persistence/postgresStore.ts';
 import { registerApiRoutes } from './server/routes.ts';
 
 async function startServer() {
   initDatabase();
+  await hydrateFromPostgresOnDemand(db).catch((err) => {
+    console.warn('[Persistence] PostgreSQL startup hydration skipped:', err instanceof Error ? err.message : err);
+  });
 
   const app = express();
   app.set('trust proxy', 1);
@@ -14,11 +19,18 @@ async function startServer() {
 
   registerApiRoutes(app);
 
+  const httpServer = http.createServer(app);
   const isProd = process.env.NODE_ENV === 'production';
+  let vite: ViteDevServer | null = null;
 
   if (!isProd) {
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
+    const disableHmr = process.env.DISABLE_HMR === 'true';
+    vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: !disableHmr,
+        ws: disableHmr ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -31,9 +43,41 @@ async function startServer() {
   }
 
   const PORT = 3000;
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`SUPREME GOLD AI INSTITUTION server running on http://0.0.0.0:${PORT}`);
+  let retriesLeft = 5;
+
+  const listenWithRetry = () => {
+    httpServer.listen(PORT, '0.0.0.0', () => {
+      console.log(`SUPREME GOLD AI INSTITUTION server running on http://0.0.0.0:${PORT}`);
+    });
+  };
+
+  httpServer.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE' && retriesLeft > 0) {
+      retriesLeft -= 1;
+      console.warn(`Port ${PORT} busy during restart, retrying in 500ms (${retriesLeft} left)...`);
+      setTimeout(listenWithRetry, 500);
+      return;
+    }
+    console.error('Server listen error:', err);
+    process.exit(1);
   });
+
+  const shutdown = async () => {
+    try {
+      if (vite) {
+        await vite.close();
+      }
+      httpServer.close(() => process.exit(0));
+      setTimeout(() => process.exit(0), 2000).unref();
+    } catch {
+      process.exit(0);
+    }
+  };
+
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+
+  listenWithRetry();
 }
 
 startServer().catch((err) => {

@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   BarChart3,
   Bell,
   Bot,
   Brain,
+  Briefcase,
   CandlestickChart,
   ChevronRight,
   ClipboardCheck,
@@ -13,6 +14,7 @@ import {
   Crown,
   FileText,
   GitCompare,
+  Globe,
   Layers,
   LayoutDashboard,
   ListTodo,
@@ -24,12 +26,22 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import { apiRequest, setSessionToken } from './lib/api';
-import type { AuthUser, NavPageId } from './types';
+import {
+  logoutAuthSession,
+  persistWorkspaceState,
+  refreshAccessToken,
+  restoreAuthSession,
+  setOnSessionExpired,
+  setOnSessionUpdated,
+  shouldProactivelyRefreshToken,
+} from './lib/api';
+import { syncInstitutionWorkspaceToFirestore } from './firebase';
+import type { AuthSessionResponse, AuthUser, NavPageId } from './types';
 import { AuthScreen } from './components/AuthScreen';
 import { BrandLogo } from './components/BrandLogo';
 import { SplashScreen } from './components/SplashScreen';
 import { DashboardPage } from './pages/DashboardPage';
+import { TradingSessionsPage } from './pages/TradingSessionsPage';
 import { CeoPage } from './pages/CeoPage';
 import { Mgr1Page } from './pages/Mgr1Page';
 import { Emp001Page } from './pages/Emp001Page';
@@ -49,10 +61,19 @@ import { AuditPage } from './pages/AuditPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { Emp004Page } from './pages/Emp004Page';
 import { Emp005Page } from './pages/Emp005Page';
+import { Emp006Page } from './pages/Emp006Page';
+import { Emp007Page } from './pages/Emp007Page';
+import { Emp008Page } from './pages/Emp008Page';
+import { Emp009Page } from './pages/Emp009Page';
+import { Emp011Page } from './pages/Emp011Page';
+import { Emp012Page } from './pages/Emp012Page';
+import { Emp013Page } from './pages/Emp013Page';
+import { Emp015Page } from './pages/Emp015Page';
 import { AlertsPage, ConnectivityPage, SettingsPage } from './pages/SettingsConnectivityAlertsPage';
 
 const NAV_ITEMS: Array<{ id: NavPageId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'dashboard', label: 'لوحة القيادة', icon: LayoutDashboard },
+  { id: 'trading-sessions', label: 'جلسات التداول الدائمة', icon: Briefcase },
   { id: 'ceo', label: 'الرئيس التنفيذي', icon: Crown },
   { id: 'mgr1', label: 'مدير السوق MGR-001', icon: Compass },
   { id: 'emp001', label: 'هيكل الذهب EMP-001 TITAN', icon: CandlestickChart },
@@ -60,6 +81,14 @@ const NAV_ITEMS: Array<{ id: NavPageId; label: string; icon: React.ComponentType
   { id: 'emp003', label: 'السيولة والدعوم EMP-003', icon: Layers },
   { id: 'emp004', label: 'المؤشرات والتذبذب EMP-004', icon: Cpu },
   { id: 'emp005', label: 'الاستراتيجيات الكمية EMP-005', icon: BarChart3 },
+  { id: 'emp006', label: 'السيولة وسلوك السوق EMP-006', icon: Activity },
+  { id: 'emp007', label: 'تنفيذ الصفقات والدخول EMP-007', icon: Cpu },
+  { id: 'emp008', label: 'استخبارات الأخبار EMP-008', icon: FileText },
+  { id: 'emp009', label: 'الاقتصاد الكلي للذهب EMP-009', icon: Globe },
+  { id: 'emp011', label: 'إدارة رأس المال EMP-011', icon: ShieldCheck },
+  { id: 'emp012', label: 'المخاطر والاحتمالات EMP-012', icon: BarChart3 },
+  { id: 'emp013', label: 'نزاهة التنفيذ EMP-013', icon: ShieldCheck },
+  { id: 'emp015', label: 'الاختبارات والإحصاءات EMP-015', icon: BarChart3 },
   { id: 'mgr2', label: 'مدير الاستراتيجيات MGR-002', icon: GitCompare },
   { id: 'mgr3', label: 'مدير المخاطر MGR-003', icon: ShieldAlert },
   { id: 'mgr4', label: 'مدير التدقيق والجودة MGR-004', icon: ShieldCheck },
@@ -77,7 +106,8 @@ const NAV_ITEMS: Array<{ id: NavPageId; label: string; icon: React.ComponentType
   { id: 'alerts', label: 'مركز التنبيهات', icon: Bell },
 ];
 
-const MOBILE_PRIMARY: NavPageId[] = ['dashboard', 'market', 'risk', 'agents', 'ceo'];
+const VALID_PAGE_IDS = new Set<string>(NAV_ITEMS.map((i) => i.id));
+const MOBILE_PRIMARY: NavPageId[] = ['dashboard', 'trading-sessions', 'market', 'risk', 'agents'];
 
 export default function App() {
   const [showSplash, setShowSplash] = useState(true);
@@ -86,33 +116,93 @@ export default function App() {
   const [activePage, setActivePage] = useState<NavPageId>('dashboard');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [autoAuthPending, setAutoAuthPending] = useState(true);
+  const [sessionRestorePending, setSessionRestorePending] = useState(true);
+  const [sessionExpiredNotice, setSessionExpiredNotice] = useState<string | null>(null);
+  const isReauthModeRef = useRef(false);
 
   useEffect(() => {
-    apiRequest<{ token: string; user: AuthUser; permissions: string[] }>('/api/auth/owner-auto', {
-      method: 'POST',
-    })
+    setOnSessionUpdated((payload: AuthSessionResponse) => {
+      setUser(payload.user);
+      setPermissions(payload.permissions);
+      setSessionExpiredNotice(null);
+      isReauthModeRef.current = false;
+    });
+
+    setOnSessionExpired((reason: string) => {
+      isReauthModeRef.current = true;
+      setSessionExpiredNotice(reason);
+    });
+
+    restoreAuthSession()
       .then((res) => {
-        setSessionToken(res.token);
-        setUser(res.user);
-        setPermissions(res.permissions);
-      })
-      .catch(() => {
-        // Fallback to AuthScreen if auto-auth fails
+        if (res.authenticated) {
+          setUser(res.user);
+          setPermissions(res.permissions);
+          const restoredPage = res.workspaceState?.last_page;
+          if (restoredPage && VALID_PAGE_IDS.has(restoredPage)) {
+            setActivePage(restoredPage as NavPageId);
+          }
+        }
       })
       .finally(() => {
-        setAutoAuthPending(false);
+        setSessionRestorePending(false);
       });
+
+    return () => {
+      setOnSessionUpdated(null);
+      setOnSessionExpired(null);
+    };
   }, []);
 
-  const handleAuthenticated = (authUser: AuthUser, perms: string[]) => {
-    setUser(authUser);
-    setPermissions(perms);
-    setActivePage('dashboard');
+  // Keep user session silently refreshed during active use
+  useEffect(() => {
+    if (!user || sessionExpiredNotice) return;
+
+    const triggerCheck = () => {
+      if (shouldProactivelyRefreshToken()) {
+        void refreshAccessToken();
+      }
+    };
+
+    const intervalId = window.setInterval(triggerCheck, 1000 * 60 * 3);
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        triggerCheck();
+      }
+    };
+
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [user, sessionExpiredNotice]);
+
+  const handleAuthenticated = (payload: AuthSessionResponse) => {
+    const wasReauth = isReauthModeRef.current;
+    isReauthModeRef.current = false;
+    setSessionExpiredNotice(null);
+    setUser(payload.user);
+    setPermissions(payload.permissions);
+
+    // If re-authenticating after expiry, keep the user's current activePage & in-progress UI intact!
+    if (!wasReauth) {
+      const savedPage = payload.workspaceState?.last_page;
+      if (savedPage && VALID_PAGE_IDS.has(savedPage)) {
+        setActivePage(savedPage as NavPageId);
+      } else {
+        setActivePage('dashboard');
+      }
+    }
   };
 
-  const handleLogout = () => {
-    setSessionToken(null);
+  const handleLogout = async () => {
+    await logoutAuthSession();
+    isReauthModeRef.current = false;
+    setSessionExpiredNotice(null);
     setUser(null);
     setPermissions([]);
   };
@@ -121,10 +211,10 @@ export default function App() {
     return <SplashScreen onComplete={() => setShowSplash(false)} />;
   }
 
-  if (autoAuthPending && !user) {
+  if (sessionRestorePending && !user) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#08090D] text-sm text-[#9298A5]">
-        جارٍ فتح لوحة القيادة بصلاحيات المالك...
+        جارٍ استعادة الجلسة الدائمة ومساحة العمل المحفوظة...
       </div>
     );
   }
@@ -136,12 +226,24 @@ export default function App() {
   const navigate = (page: NavPageId) => {
     setActivePage(page);
     setMobileMenuOpen(false);
+    void persistWorkspaceState({ lastPage: page });
+    void syncInstitutionWorkspaceToFirestore({ lastPage: page }).catch(() => {});
   };
 
   const canAccessCeo = permissions.includes('ceo_command');
 
   return (
     <div className="flex min-h-screen bg-[#08090D] text-[#F5F5F5]">
+      {/* Non-destructive Re-Auth Overlay when an auth session genuinely expires */}
+      {sessionExpiredNotice && (
+        <AuthScreen
+          isReauthOverlay
+          defaultEmail={user.email}
+          sessionExpiredNotice={sessionExpiredNotice}
+          onAuthenticated={handleAuthenticated}
+        />
+      )}
+
       {/* Desktop Fixed Collapsible Sidebar */}
       <aside
         className={`no-print hidden border-l border-[#292E38] bg-[#11141B] transition-all duration-200 lg:flex lg:flex-col ${
@@ -217,9 +319,18 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-3">
-            <span className="font-mono-num hidden text-xs text-[#9298A5] md:inline" dir="ltr">
-              {new Date().toLocaleDateString('en-GB')}
-            </span>
+            <button
+              type="button"
+              onClick={() => navigate('trading-sessions')}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
+                activePage === 'trading-sessions'
+                  ? 'border-[#D4AF37] bg-[#D4AF37]/15 text-[#F4D675]'
+                  : 'border-[#292E38] bg-[#151922] text-[#9298A5] hover:text-[#F4D675]'
+              }`}
+            >
+              <Briefcase className="h-3.5 w-3.5 text-[#D4AF37]" />
+              <span className="hidden md:inline">جلسات التداول</span>
+            </button>
             <button
               type="button"
               onClick={() => navigate('connectivity')}
@@ -251,6 +362,7 @@ export default function App() {
         {/* Active Page Body */}
         <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-6">
           {activePage === 'dashboard' && <DashboardPage onNavigate={navigate} />}
+          {activePage === 'trading-sessions' && <TradingSessionsPage currentUser={user} />}
           {activePage === 'ceo' && <CeoPage />}
           {activePage === 'mgr1' && <Mgr1Page />}
           {activePage === 'emp001' && <Emp001Page />}
@@ -258,6 +370,14 @@ export default function App() {
           {activePage === 'emp003' && <Emp003Page />}
           {activePage === 'emp004' && <Emp004Page />}
           {activePage === 'emp005' && <Emp005Page />}
+          {activePage === 'emp006' && <Emp006Page />}
+          {activePage === 'emp007' && <Emp007Page />}
+          {activePage === 'emp008' && <Emp008Page />}
+          {activePage === 'emp009' && <Emp009Page />}
+          {activePage === 'emp011' && <Emp011Page />}
+          {activePage === 'emp012' && <Emp012Page />}
+          {activePage === 'emp013' && <Emp013Page />}
+          {activePage === 'emp015' && <Emp015Page />}
           {activePage === 'mgr2' && <Mgr2Page />}
           {activePage === 'mgr3' && <Mgr3Page />}
           {activePage === 'mgr4' && <Mgr4Page />}

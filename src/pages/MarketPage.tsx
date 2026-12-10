@@ -103,6 +103,24 @@ export const MarketPage: React.FC = () => {
     }
   };
 
+  const handleSyncMt5Price = async () => {
+    setBusy(true);
+    setError(null);
+    setMsg(null);
+    try {
+      const res = await apiRequest<{ success: boolean; quote: { bid: number; ask: number; spread: number; last: number }; message: string }>('/api/mt5/sync-price', {
+        method: 'POST',
+        body: JSON.stringify({ symbol: 'XAUUSD' }),
+      });
+      setMsg(res.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر جلب السعر من جسر MT5');
+    } finally {
+      await loadMarket(timeframe);
+      setBusy(false);
+    }
+  };
+
   const handleLoadDemo = async () => {
     setBusy(true);
     setError(null);
@@ -186,6 +204,15 @@ export const MarketPage: React.FC = () => {
           >
             <RefreshCw className="h-3.5 w-3.5" />
             <span>جلب تاريخي (Twelve Data)</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleSyncMt5Price}
+            disabled={busy}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#20B486]/40 bg-[#20B486]/15 px-3.5 py-2 text-xs font-bold text-[#20B486] hover:bg-[#20B486]/25"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
+            <span>جلب سعر MT5 Bridge</span>
           </button>
           <button
             type="button"

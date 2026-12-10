@@ -1,0 +1,23 @@
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: emp006-titan-liquidity-supreme
+  labels:
+    institution: supreme-gold-ai
+    employee-id: emp-006
+spec:
+  template:
+    spec:
+      containers:
+        - image: gcr.io/gen-lang-client-0145742209/emp006-titan-liquidity:3.0.0
+          ports:
+            - containerPort: 8080
+          env:
+            - name: OFFLINE_BUILD_MODE
+              value: "false"
+            - name: EMP006_INSTRUMENT
+              value: "XAUUSD"
+          resources:
+            limits:
+              cpu: "2"
+              memory: 2Gi

@@ -1,0 +1,479 @@
+// EMP-011 – SUPREME CAPITAL MANAGEMENT SPECIALIST (Version 4.0)
+// Complete Prisma ORM Schema covering all 28 institutional tables with PKs, FKs, Indexes, Versions & Idempotency
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Role {
+  id          String       @id @db.VarChar(64)
+  name        String       @unique @db.VarChar(120)
+  description String
+  rank        Int
+  permissions Permission[]
+  users       User[]
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@map("roles")
+}
+
+model Permission {
+  id            Int     @id @default(autoincrement())
+  roleId        String  @map("role_id") @db.VarChar(64)
+  permissionKey String  @map("permission_key") @db.VarChar(120)
+  allowed       Boolean @default(false)
+  role          Role    @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionKey])
+  @@index([roleId])
+  @@map("permissions")
+}
+
+model User {
+  id           String    @id @db.VarChar(64)
+  email        String    @unique @db.VarChar(256)
+  fullName     String    @map("full_name") @db.VarChar(160)
+  passwordHash String    @map("password_hash")
+  roleId       String    @map("role_id") @db.VarChar(64)
+  status       String    @default("ACTIVE") @db.VarChar(32)
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  lastLoginAt  DateTime? @map("last_login_at") @db.Timestamptz(6)
+  role         Role      @relation(fields: [roleId], references: [id])
+
+  @@index([roleId])
+  @@map("users")
+}
+
+model AccountProfile {
+  id                     String            @id @db.VarChar(64)
+  accountType            String            @map("account_type") @db.VarChar(32)
+  brokerAccountType      String            @map("broker_account_type") @db.VarChar(64)
+  accountCurrency        String            @map("account_currency") @db.VarChar(16)
+  displayCurrency        String            @map("display_currency") @db.VarChar(16)
+  displayUnit            String            @map("display_unit") @db.VarChar(32)
+  moneyScale             Decimal?          @map("money_scale") @db.Decimal(24, 8)
+  centConversionVerified Boolean           @default(false) @map("cent_conversion_verified")
+  centVerificationSource String?           @map("cent_verification_source") @db.VarChar(160)
+  broker                 String            @db.VarChar(120)
+  platform               String            @db.VarChar(64)
+  accountUnitConvention  String            @map("account_unit_convention") @db.VarChar(120)
+  status                 String            @default("NOT_ESTABLISHED") @db.VarChar(32)
+  version                Int               @default(1)
+  createdAt              DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  snapshots              AccountSnapshot[]
+  openPositions          OpenPosition[]
+  pendingOrders          PendingOrder[]
+
+  @@map("account_profiles")
+}
+
+model AccountSnapshot {
+  id                     String         @id @db.VarChar(80)
+  accountId              String         @map("account_id") @db.VarChar(64)
+  balance                Decimal        @db.Decimal(24, 8)
+  equity                 Decimal        @db.Decimal(24, 8)
+  credit                 Decimal        @default(0) @db.Decimal(24, 8)
+  freeMargin             Decimal        @map("free_margin") @db.Decimal(24, 8)
+  usedMargin             Decimal        @map("used_margin") @db.Decimal(24, 8)
+  realizedPnlToday       Decimal        @default(0) @map("realized_pnl_today") @db.Decimal(24, 8)
+  floatingPnl            Decimal        @default(0) @map("floating_pnl") @db.Decimal(24, 8)
+  peakEquity             Decimal        @map("peak_equity") @db.Decimal(24, 8)
+  dailyStartingEquity    Decimal        @map("daily_starting_equity") @db.Decimal(24, 8)
+  dailyResetTimezone     String         @map("daily_reset_timezone") @db.VarChar(64)
+  consecutiveLosses      Int            @default(0) @map("consecutive_losses")
+  leverage               Int
+  accountStatus          String         @map("account_status") @db.VarChar(32)
+  source                 String         @db.VarChar(120)
+  snapshotTimestampUtc   DateTime       @map("snapshot_timestamp_utc") @db.Timestamptz(6)
+  version                Int
+  idempotencyKey         String?        @unique @map("idempotency_key") @db.VarChar(128)
+  createdAt              DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  account                AccountProfile @relation(fields: [accountId], references: [id])
+
+  @@index([accountId, snapshotTimestampUtc])
+  @@map("account_snapshots")
+}
+
+model BrokerProfile {
+  id             String                @id @db.VarChar(64)
+  brokerName     String                @unique @map("broker_name") @db.VarChar(120)
+  platform       String                @db.VarChar(64)
+  readOnlyBridge Boolean               @default(true) @map("read_only_bridge")
+  createdAt      DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  specifications BrokerSpecification[]
+
+  @@map("broker_profiles")
+}
+
+model BrokerSpecification {
+  id                        String        @id @db.VarChar(80)
+  brokerProfileId           String        @map("broker_profile_id") @db.VarChar(64)
+  symbol                    String        @db.VarChar(20)
+  contractSize              Decimal       @map("contract_size") @db.Decimal(24, 8)
+  tickSize                  Decimal       @map("tick_size") @db.Decimal(24, 8)
+  tickValue                 Decimal       @map("tick_value") @db.Decimal(24, 8)
+  profitCurrency            String        @map("profit_currency") @db.VarChar(16)
+  marginCurrency            String        @map("margin_currency") @db.VarChar(16)
+  contractCurrency          String        @map("contract_currency") @db.VarChar(16)
+  minVolume                 Decimal       @map("min_volume") @db.Decimal(24, 8)
+  maxVolume                 Decimal       @map("max_volume") @db.Decimal(24, 8)
+  volumeStep                Decimal       @map("volume_step") @db.Decimal(24, 8)
+  marginRequirementMode     String        @map("margin_requirement_mode") @db.VarChar(32)
+  marginRateOrLeverage      Decimal       @map("margin_rate_or_leverage") @db.Decimal(24, 8)
+  initialMarginPerLot       Decimal?      @map("initial_margin_per_lot") @db.Decimal(24, 8)
+  stopLevelPoints           Decimal       @default(0) @map("stop_level_points") @db.Decimal(24, 8)
+  commissionModel           String        @map("commission_model") @db.VarChar(32)
+  commissionValue           Decimal       @default(0) @map("commission_value") @db.Decimal(24, 8)
+  swapLongPerLot            Decimal       @default(0) @map("swap_long_per_lot") @db.Decimal(24, 8)
+  swapShortPerLot           Decimal       @default(0) @map("swap_short_per_lot") @db.Decimal(24, 8)
+  swapMode                  String        @default("CURRENCY") @map("swap_mode") @db.VarChar(32)
+  tradingSessionsJson       Json          @map("trading_sessions_json")
+  contractCalculationMode   String        @map("contract_calculation_mode") @db.VarChar(32)
+  executionSpecification    String        @map("execution_specification")
+  source                    String        @db.VarChar(120)
+  verified                  Boolean       @default(false)
+  verificationTimestampUtc  DateTime      @map("verification_timestamp_utc") @db.Timestamptz(6)
+  version                   String        @db.VarChar(32)
+  createdAt                 DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  brokerProfile             BrokerProfile @relation(fields: [brokerProfileId], references: [id])
+
+  @@unique([symbol, version])
+  @@index([symbol, verified])
+  @@map("broker_specifications")
+}
+
+model RiskPolicy {
+  id                       String           @id @db.VarChar(80)
+  version                  String           @unique @db.VarChar(32)
+  status                   String           @db.VarChar(32)
+  riskBaseMode             String           @map("risk_base_mode") @db.VarChar(32)
+  riskPerTradePct          Decimal          @map("risk_per_trade_pct") @db.Decimal(12, 4)
+  dailyRiskLimitPct        Decimal          @map("daily_risk_limit_pct") @db.Decimal(12, 4)
+  maxOpenRiskPct           Decimal          @map("max_open_risk_pct") @db.Decimal(12, 4)
+  maxDailyDrawdownPct      Decimal          @map("max_daily_drawdown_pct") @db.Decimal(12, 4)
+  maxTotalDrawdownPct      Decimal          @map("max_total_drawdown_pct") @db.Decimal(12, 4)
+  maxMarginUtilizationPct  Decimal          @map("max_margin_utilization_pct") @db.Decimal(12, 4)
+  minFreeMarginAmount      Decimal          @map("min_free_margin_amount") @db.Decimal(24, 8)
+  minMarginLevelPct        Decimal          @map("min_margin_level_pct") @db.Decimal(12, 4)
+  maxConsecutiveLosses     Int              @map("max_consecutive_losses")
+  maxPortfolioExposureLots Decimal          @map("max_portfolio_exposure_lots") @db.Decimal(24, 8)
+  maxGrossExposureBase     Decimal          @map("max_gross_exposure_base") @db.Decimal(24, 8)
+  emergencyStopThresholdPct Decimal         @map("emergency_stop_threshold_pct") @db.Decimal(12, 4)
+  dailyResetTimezone       String           @map("daily_reset_timezone") @db.VarChar(64)
+  rationale                String
+  createdBy                String           @map("created_by") @db.VarChar(64)
+  approvedBy               String?          @map("approved_by") @db.VarChar(64)
+  approvedAtUtc            DateTime?        @map("approved_at_utc") @db.Timestamptz(6)
+  createdAtUtc             DateTime         @default(now()) @map("created_at_utc") @db.Timestamptz(6)
+  approvals                PolicyApproval[]
+
+  @@index([status])
+  @@map("risk_policies")
+}
+
+model PolicyApproval {
+  id            String     @id @db.VarChar(80)
+  policyId      String     @map("policy_id") @db.VarChar(80)
+  approvedBy    String     @map("approved_by") @db.VarChar(64)
+  approverRole  String     @map("approver_role") @db.VarChar(64)
+  decision      String     @db.VarChar(32)
+  notes         String
+  approvedAtUtc DateTime   @default(now()) @map("approved_at_utc") @db.Timestamptz(6)
+  policy        RiskPolicy @relation(fields: [policyId], references: [id])
+
+  @@index([policyId])
+  @@map("policy_approvals")
+}
+
+model MarketDataSnapshot {
+  id           String   @id @db.VarChar(80)
+  symbol       String   @db.VarChar(20)
+  bid          Decimal  @db.Decimal(24, 8)
+  ask          Decimal  @db.Decimal(24, 8)
+  spreadPoints Decimal  @map("spread_points") @db.Decimal(24, 8)
+  source       String   @db.VarChar(120)
+  isDemo       Boolean  @default(true) @map("is_demo")
+  maxAgeSec    Int      @map("max_age_sec")
+  timestampUtc DateTime @map("timestamp_utc") @db.Timestamptz(6)
+  createdAtUtc DateTime @default(now()) @map("created_at_utc") @db.Timestamptz(6)
+
+  @@index([symbol, timestampUtc])
+  @@map("market_data_snapshots")
+}
+
+model CurrencyRate {
+  id           String   @id @db.VarChar(80)
+  pair         String   @db.VarChar(16)
+  fromCurrency String   @map("from_currency") @db.VarChar(16)
+  toCurrency   String   @map("to_currency") @db.VarChar(16)
+  rate         Decimal  @db.Decimal(24, 8)
+  direction    String   @db.VarChar(32)
+  source       String   @db.VarChar(120)
+  maxAgeSec    Int      @map("max_age_sec")
+  timestampUtc DateTime @map("timestamp_utc") @db.Timestamptz(6)
+  createdAtUtc DateTime @default(now()) @map("created_at_utc") @db.Timestamptz(6)
+
+  @@index([pair, timestampUtc])
+  @@map("currency_rates")
+}
+
+model ProposedTrade {
+  id             String         @id @db.VarChar(80)
+  requestId      String         @unique @map("request_id") @db.VarChar(80)
+  idempotencyKey String?        @unique @map("idempotency_key") @db.VarChar(128)
+  symbol         String         @db.VarChar(20)
+  direction      String         @db.VarChar(16)
+  entryPrice     Decimal        @map("entry_price") @db.Decimal(24, 8)
+  stopLoss       Decimal        @map("stop_loss") @db.Decimal(24, 8)
+  takeProfit     Decimal?       @map("take_profit") @db.Decimal(24, 8)
+  submittedBy    String         @map("submitted_by") @db.VarChar(64)
+  payloadJson    Json           @map("payload_json")
+  createdAtUtc   DateTime       @default(now()) @map("created_at_utc") @db.Timestamptz(6)
+  decisions      RiskDecision[]
+
+  @@index([symbol, createdAtUtc])
+  @@map("proposed_trades")
+}
+
+model OpenPosition {
+  id           String         @id @db.VarChar(80)
+  accountId    String         @map("account_id") @db.VarChar(64)
+  symbol       String         @db.VarChar(20)
+  direction    String         @db.VarChar(16)
+  volumeLots   Decimal        @map("volume_lots") @db.Decimal(24, 8)
+  entryPrice   Decimal        @map("entry_price") @db.Decimal(24, 8)
+  currentPrice Decimal        @map("current_price") @db.Decimal(24, 8)
+  stopLoss     Decimal?       @map("stop_loss") @db.Decimal(24, 8)
+  takeProfit   Decimal?       @map("take_profit") @db.Decimal(24, 8)
+  floatingPnl  Decimal        @map("floating_pnl") @db.Decimal(24, 8)
+  usedMargin   Decimal        @map("used_margin") @db.Decimal(24, 8)
+  openedAtUtc  DateTime       @map("opened_at_utc") @db.Timestamptz(6)
+  account      AccountProfile @relation(fields: [accountId], references: [id])
+
+  @@index([accountId, symbol])
+  @@map("open_positions")
+}
+
+model PendingOrder {
+  id           String         @id @db.VarChar(80)
+  accountId    String         @map("account_id") @db.VarChar(64)
+  symbol       String         @db.VarChar(20)
+  direction    String         @db.VarChar(16)
+  orderType    String         @map("order_type") @db.VarChar(32)
+  volumeLots   Decimal        @map("volume_lots") @db.Decimal(24, 8)
+  entryPrice   Decimal        @map("entry_price") @db.Decimal(24, 8)
+  stopLoss     Decimal?       @map("stop_loss") @db.Decimal(24, 8)
+  takeProfit   Decimal?       @map("take_profit") @db.Decimal(24, 8)
+  createdAtUtc DateTime       @map("created_at_utc") @db.Timestamptz(6)
+  account      AccountProfile @relation(fields: [accountId], references: [id])
+
+  @@index([accountId, symbol])
+  @@map("pending_orders")
+}
+
+model CalculationRecord {
+  id                 String   @id @db.VarChar(80)
+  formulaVersion     String   @map("formula_version") @db.VarChar(32)
+  inputsHash         String   @map("inputs_hash") @db.VarChar(64)
+  inputsJson         Json     @map("inputs_json")
+  outputsJson        Json     @map("outputs_json")
+  crossCheckPassed   Boolean  @map("cross_check_passed")
+  createdAtUtc       DateTime @default(now()) @map("created_at_utc") @db.Timestamptz(6)
+
+  @@index([inputsHash])
+  @@map("calculation_records")
+}
+
+model PositionSizingResultRow {
+  id                  String   @id @db.VarChar(80)
+  requestId           String   @map("request_id") @db.VarChar(80)
+  flooredVolumeLots   Decimal  @map("floored_volume_lots") @db.Decimal(24, 8)
+  rawVolumeLots       Decimal  @map("raw_volume_lots") @db.Decimal(24, 8)
+  recalculatedLoss    Decimal  @map("recalculated_loss") @db.Decimal(24, 8)
+  solverMethod        String   @map("solver_method") @db.VarChar(32)
+  valid               Boolean
+  createdAtUtc        DateTime @default(now()) @map("created_at_utc") @db.Timestamptz(6)
+
+  @@index([requestId])
+  @@map("position_sizing_results")
+}
+
+model MarginResultRow {
+  id                       String   @id @db.VarChar(80)
+  requestId                String   @map("request_id") @db.VarChar(80)
+  usedMargin               Decimal  @map("used_margin") @db.Decimal(24, 8)
+  freeMargin               Decimal  @map("free_margin") @db.Decimal(24, 8)
+  postTradeFreeMargin      Decimal  @map("post_trade_free_margin") @db.Decimal(24, 8)
+  postTradeMarginLevelPct  Decimal? @map("post_trade_margin_level_pct") @db.Decimal(16, 4)
+  marginSafe               Boolean  @map("margin_safe")
+  createdAtUtc             DateTime @default(now()) @map("created_at_utc") @db.Timestamptz(6)
+
+  @@index([requestId])
+  @@map("margin_results")
+}
+
+model ExposureSnapshot {
+  id                 String   @id @db.VarChar(80)
+  grossExposureBase  Decimal  @map("gross_exposure_base") @db.Decimal(24, 8)
+  netExposureBase    Decimal  @map("net_exposure_base") @db.Decimal(24, 8)
+  portfolioRiskPct   Decimal  @map("portfolio_risk_pct") @db.Decimal(12, 4)
+  detailsJson        Json     @map("details_json")
+  createdAtUtc       DateTime @default(now()) @map("created_at_utc") @db.Timestamptz(6)
+
+  @@map("exposure_snapshots")
+}
+
+model RiskDecision {
+  id                          String        @id @db.VarChar(80)
+  idempotencyKey              String?       @unique @map("idempotency_key") @db.VarChar(128)
+  requestId                   String        @map("request_id") @db.VarChar(80)
+  decision                    String        @db.VarChar(32)
+  protectionLevel             String        @map("protection_level") @db.VarChar(48)
+  reasonCodesJson             Json          @map("reason_codes_json")
+  validatedInputsHash         String        @map("validated_inputs_hash") @db.VarChar(64)
+  accountSnapshotRef          String        @map("account_snapshot_ref") @db.VarChar(96)
+  brokerSpecVersion           String        @map("broker_spec_version") @db.VarChar(32)
+  policyVersion               String        @map("policy_version") @db.VarChar(32)
+  softwareVersion             String        @map("software_version") @db.VarChar(32)
+  formulaVersion              String        @map("formula_version") @db.VarChar(32)
+  calculationResultsJson      Json          @map("calculation_results_json")
+  independentCrossCheckPassed Boolean       @map("independent_cross_check_passed")
+  issuedAtUtc                 DateTime      @map("issued_at_utc") @db.Timestamptz(6)
+  expiresAtUtc                DateTime      @map("expires_at_utc") @db.Timestamptz(6)
+  auditRef                    String        @map("audit_ref") @db.VarChar(96)
+  proposedTrade               ProposedTrade @relation(fields: [requestId], references: [requestId])
+
+  @@index([decision, issuedAtUtc])
+  @@map("risk_decisions")
+}
+
+model AuditEvent {
+  seqId        Int      @id @default(autoincrement()) @map("seq_id")
+  eventId      String   @unique @map("event_id") @db.VarChar(96)
+  actorId      String   @map("actor_id") @db.VarChar(64)
+  actorRole    String   @map("actor_role") @db.VarChar(64)
+  action       String   @db.VarChar(120)
+  entityType   String   @map("entity_type") @db.VarChar(64)
+  entityId     String   @map("entity_id") @db.VarChar(96)
+  detailsJson  Json     @map("details_json")
+  prevHash     String   @map("prev_hash") @db.VarChar(64)
+  recordHash   String   @map("record_hash") @db.VarChar(64)
+  createdAtUtc DateTime @default(now()) @map("created_at_utc") @db.Timestamptz(6)
+
+  @@index([entityType, entityId])
+  @@map("audit_events")
+}
+
+model EmergencyEvent {
+  id               String    @id @db.VarChar(80)
+  protectionLevel  String    @map("protection_level") @db.VarChar(48)
+  triggersJson     Json      @map("triggers_json")
+  actionsJson      Json      @map("actions_json")
+  halted           Boolean
+  recovered        Boolean   @default(false)
+  recoveredBy      String?   @map("recovered_by") @db.VarChar(64)
+  recoveredAtUtc   DateTime? @map("recovered_at_utc") @db.Timestamptz(6)
+  createdAtUtc     DateTime  @default(now()) @map("created_at_utc") @db.Timestamptz(6)
+
+  @@index([halted, createdAtUtc])
+  @@map("emergency_events")
+}
+
+model SimulationRun {
+  id             String   @id @db.VarChar(80)
+  simulationType String   @map("simulation_type") @db.VarChar(32)
+  seed           Int?
+  inputsJson     Json     @map("inputs_json")
+  resultsJson    Json     @map("results_json")
+  createdBy      String   @map("created_by") @db.VarChar(64)
+  createdAtUtc   DateTime @default(now()) @map("created_at_utc") @db.Timestamptz(6)
+
+  @@index([simulationType, createdAtUtc])
+  @@map("simulation_runs")
+}
+
+model HistoricalDataset {
+  id                  String   @id @db.VarChar(80)
+  datasetName         String   @map("dataset_name") @db.VarChar(160)
+  source              String   @db.VarChar(120)
+  brokerSpecVersion   String   @map("broker_spec_version") @db.VarChar(32)
+  fingerprintSha256   String   @unique @map("fingerprint_sha256") @db.VarChar(64)
+  validationStatus    String   @map("validation_status") @db.VarChar(32)
+  barCount            Int      @map("bar_count")
+  summaryJson         Json     @map("summary_json")
+  createdAtUtc        DateTime @default(now()) @map("created_at_utc") @db.Timestamptz(6)
+
+  @@map("historical_datasets")
+}
+
+model TestExecution {
+  id              String   @id @db.VarChar(80)
+  runBatchId      String   @map("run_batch_id") @db.VarChar(80)
+  testId          String   @map("test_id") @db.VarChar(32)
+  objective       String
+  status          String   @db.VarChar(16)
+  evidence        String
+  softwareVersion String   @map("software_version") @db.VarChar(32)
+  executedAtUtc   DateTime @map("executed_at_utc") @db.Timestamptz(6)
+
+  @@index([runBatchId, testId])
+  @@map("test_executions")
+}
+
+model IntegrationRecord {
+  id            String   @id @db.VarChar(80)
+  peerId        String   @map("peer_id") @db.VarChar(64)
+  contractVer   String   @map("contract_ver") @db.VarChar(32)
+  direction     String   @db.VarChar(32)
+  status        String   @db.VarChar(32)
+  payloadJson   Json     @map("payload_json")
+  auditRef      String   @map("audit_ref") @db.VarChar(96)
+  createdAtUtc  DateTime @default(now()) @map("created_at_utc") @db.Timestamptz(6)
+
+  @@index([peerId, createdAtUtc])
+  @@map("integration_records")
+}
+
+model Incident {
+  id             String    @id @db.VarChar(80)
+  errorClass     String    @map("error_class") @db.VarChar(64)
+  severity       String    @db.VarChar(32)
+  message        String
+  fallbackTaken  String    @map("fallback_taken")
+  resolved       Boolean   @default(false)
+  resolvedBy     String?   @map("resolved_by") @db.VarChar(64)
+  createdAtUtc   DateTime  @default(now()) @map("created_at_utc") @db.Timestamptz(6)
+
+  @@map("incidents")
+}
+
+model ReportRecord {
+  id                  String   @id @db.VarChar(80)
+  reportCode          String   @map("report_code") @db.VarChar(64)
+  accountSnapshotRef  String   @map("account_snapshot_ref") @db.VarChar(96)
+  brokerSpecVersion   String   @map("broker_spec_version") @db.VarChar(32)
+  riskPolicyVersion   String   @map("risk_policy_version") @db.VarChar(32)
+  calculationVersion  String   @map("calculation_version") @db.VarChar(32)
+  reportHash          String   @map("report_hash") @db.VarChar(64)
+  payloadJson         Json     @map("payload_json")
+  createdAtUtc        DateTime @default(now()) @map("created_at_utc") @db.Timestamptz(6)
+
+  @@index([reportCode, createdAtUtc])
+  @@map("report_records")
+}
+
+model SystemVersion {
+  id              String   @id @db.VarChar(64)
+  softwareVersion String   @map("software_version") @db.VarChar(32)
+  formulaVersion  String   @map("formula_version") @db.VarChar(32)
+  schemaVersion   String   @map("schema_version") @db.VarChar(32)
+  status          String   @db.VarChar(32)
+  createdAtUtc    DateTime @default(now()) @map("created_at_utc") @db.Timestamptz(6)
+
+  @@map("system_versions")
+}

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Calculator, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { Mt5BridgePanel } from '../components/Mt5BridgePanel';
 
 interface RiskPayload {
   profile: {
@@ -437,6 +438,9 @@ export const RiskPage: React.FC = () => {
               </div>
             </form>
           </div>
+
+          {/* Real MetaTrader 5 Bridge Sync */}
+          <Mt5BridgePanel onSyncComplete={loadRisk} />
 
           <form onSubmit={handleLinkAccount} className="luxury-surface grid grid-cols-3 items-end gap-3 rounded-2xl p-5 text-xs">
             <div>

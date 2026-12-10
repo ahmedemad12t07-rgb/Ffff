@@ -1,0 +1,57 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 1796 >>
+stream
+BT
+/F1 10 Tf
+42 750 Td
+14 TL
+(SUPREME GOLD AI INSTITUTION - EMP-007 TITAN EXECUTION SUPREME) Tj T*
+(ENTRY OPTIMIZATION REPORT \(RPT7-ENTRY_-1796731703449\)) Tj T*
+(Instrument: XAUUSD | Model: EMP7-ALG-V3.0.0 | Dataset: DS7-M15-1796731631046) Tj T*
+(Report Hash \(SHA-256\): ff2ad82df648602fb9d1b57ae3603921993ff8abf3fb50c8cc75e4bb0aeb5400) Tj T*
+(Generated At: 2026-12-08T12:08:23.449Z) Tj T*
+(--------------------------------------------------------------------------) Tj T*
+(Methodology: Deterministic XAUUSD execution optimization using 30 modular engines across M15 data \(NORM-V1-7f239f0849a1\).) Tj T*
+(Limitations:) Tj T*
+(  1. DEMONSTRATION DATA: Report references synthetic XAUUSD demonstration bars.) Tj T*
+(  2. OHLC bars cannot prove tick-level intrabar ordering; simultaneous SL/TP hits are marked ambi) Tj T*
+(  3. EMP-008 live news feed is NOT CONFIGURED.) Tj T*
+(--------------------------------------------------------------------------) Tj T*
+(Experiments Summary:) Tj T*
+(  EXP7-1796731703338-c582 | ENTRY_OPTIMIZATION | N=11 | E[R]=1.0733 | PF=4.5257 | Net=$1530.85) Tj T*
+(  EXP7-1796731703319-4d04 | ENTRY_OPTIMIZATION | N=11 | E[R]=1.0733 | PF=4.5257 | Net=$1530.85) Tj T*
+(  EXP7-1796731703297-f48d | ENTRY_OPTIMIZATION | N=11 | E[R]=1.0733 | PF=4.5257 | Net=$1530.85) Tj T*
+(  EXP7-1796731703272-48da | ENTRY_OPTIMIZATION | N=11 | E[R]=1.0733 | PF=4.5257 | Net=$1530.85) Tj T*
+(  EXP7-1796731703241-9e2f | EXECUTION_SIM | N=11 | E[R]=1.0733 | PF=4.5257 | Net=$1530.85) Tj T*
+(  EXP7-1796731703198-d8ed | EXECUTION_SIM | N=11 | E[R]=1.0733 | PF=4.5257 | Net=$1530.85) Tj T*
+(  EXP7-1796731631583-0803 | EXECUTION_SIM | N=11 | E[R]=1.0733 | PF=4.5257 | Net=$1530.85) Tj T*
+(  EXP7-1796731631508-b33b | EXECUTION_SIM | N=11 | E[R]=1.0733 | PF=4.5257 | Net=$1530.85) Tj T*
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000002089 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+2159
+%%EOF

@@ -146,6 +146,1077 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["reportId", "reportType", "instrument", "operationalStatus", "ownerUid", "createdAt"]
+    },
+    "Emp006RoleAssignment": {
+      "title": "Emp006RoleAssignment",
+      "description": "RBAC assignment for EMP-006 Titan Liquidity Supreme",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["INSTITUTION_ADMIN", "EMPLOYEE_006", "AUDITOR", "READ_ONLY_REVIEWER"] },
+        "assignedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "assignedBy", "createdAt", "updatedAt"]
+    },
+    "Emp006Dataset": {
+      "title": "Emp006Dataset",
+      "description": "Immutable XAUUSD OHLC/tick dataset metadata and validation report for EMP-006",
+      "type": "object",
+      "properties": {
+        "datasetId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instrument": { "type": "string", "enum": ["XAUUSD"] },
+        "timeframe": { "type": "string", "enum": ["M15", "H1", "H4"] },
+        "sourceType": { "type": "string", "enum": ["HISTORICAL_CSV", "TWELVE_DATA", "SYNTHETIC_DEMO"] },
+        "isSyntheticDemo": { "type": "boolean" },
+        "candleCount": { "type": "number" },
+        "qualityStatus": { "type": "string", "enum": ["VALID", "DEGRADED", "BLOCKED"] },
+        "datasetHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "storageMode": { "type": "string", "enum": ["TEMP_LOCAL_GCS_NOT_BOUND", "CLOUD_STORAGE"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["datasetId", "instrument", "timeframe", "sourceType", "isSyntheticDemo", "candleCount", "qualityStatus", "datasetHash", "storageMode", "ownerUid", "createdAt"]
+    },
+    "Emp006LiquidityLevel": {
+      "title": "Emp006LiquidityLevel",
+      "description": "Immutable detected liquidity reference level with creation/confirmation/availability timestamps",
+      "type": "object",
+      "properties": {
+        "levelId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "datasetId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "timeframe": { "type": "string", "enum": ["M15", "H1", "H4"] },
+        "levelType": { "type": "string", "enum": ["BSL", "SSL", "EQH", "EQL", "SWING_HIGH", "SWING_LOW", "PDH", "PDL", "PWH", "PWL", "SESSION_HIGH", "SESSION_LOW", "INTERNAL_LIQUIDITY", "EXTERNAL_LIQUIDITY", "RANGE_HIGH", "RANGE_LOW", "RANGE_MIDPOINT", "CLUSTER_ZONE"] },
+        "price": { "type": "number" },
+        "availabilityTimeIso": { "type": "string", "minLength": 10, "maxLength": 64 },
+        "modelVersion": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["levelId", "datasetId", "timeframe", "levelType", "price", "availabilityTimeIso", "modelVersion", "ownerUid", "createdAt"]
+    },
+    "Emp006LiquidityEvent": {
+      "title": "Emp006LiquidityEvent",
+      "description": "Liquidity event adhering to append-only 6-state machine",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "datasetId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "timeframe": { "type": "string", "enum": ["M15", "H1", "H4"] },
+        "eventCategory": { "type": "string", "enum": ["SWEEP", "BREAKOUT", "FAILED_BREAKOUT", "RECLAIM", "REJECTION", "REPEATED_SWEEP", "OVERLAP", "INTRABAR_AMBIGUOUS"] },
+        "state": { "type": "string", "enum": ["OBSERVED", "CANDIDATE", "CONFIRMED", "INVALIDATED", "EXPIRED", "UNVERIFIABLE"] },
+        "normalizedDepth": { "type": "number" },
+        "modelVersion": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "datasetId", "timeframe", "eventCategory", "state", "normalizedDepth", "modelVersion", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "Emp006ValidationRun": {
+      "title": "Emp006ValidationRun",
+      "description": "Immutable statistical validation, baseline comparison, and OOS run metadata",
+      "type": "object",
+      "properties": {
+        "runId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "datasetId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "timeframe": { "type": "string", "enum": ["M15", "H1", "H4"] },
+        "mode": { "type": "string", "enum": ["ONLINE", "RETROSPECTIVE"] },
+        "modelVersion": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "reproducibilityHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["runId", "datasetId", "timeframe", "mode", "modelVersion", "reproducibilityHash", "ownerUid", "createdAt"]
+    },
+    "Emp006ModelVersion": {
+      "title": "Emp006ModelVersion",
+      "description": "Versioned EMP-006 algorithm governance record with independent auditor approval",
+      "type": "object",
+      "properties": {
+        "versionId": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-.]+$" },
+        "configHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "changeReason": { "type": "string", "minLength": 5, "maxLength": 400 },
+        "approvalStatus": { "type": "string", "enum": ["PENDING_AUDIT", "APPROVED", "REJECTED"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["versionId", "configHash", "changeReason", "approvalStatus", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "Emp006Report": {
+      "title": "Emp006Report",
+      "description": "Immutable 15-section institutional research report metadata for EMP-006",
+      "type": "object",
+      "properties": {
+        "reportId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "datasetId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "instrument": { "type": "string", "enum": ["XAUUSD"] },
+        "modelVersion": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "reportHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reportId", "datasetId", "instrument", "modelVersion", "reportHash", "ownerUid", "createdAt"]
+    },
+    "Emp006AuditLog": {
+      "title": "Emp006AuditLog",
+      "description": "Append-only immutable audit entry for EMP-006",
+      "type": "object",
+      "properties": {
+        "auditId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "action": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "recordHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["auditId", "actorUid", "action", "recordHash", "createdAt"]
+    },
+    "Emp007RoleAssignment": {
+      "title": "Emp007RoleAssignment",
+      "description": "Trusted institutional RBAC assignment record for EMP-007",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["INSTITUTION_ADMIN", "EMPLOYEE_007", "AUDITOR", "READ_ONLY_REVIEWER"] },
+        "assignedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "assignedBy", "createdAt", "updatedAt"]
+    },
+    "Emp007InstrumentSpec": {
+      "title": "Emp007InstrumentSpec",
+      "description": "Configurable XAUUSD broker/instrument execution specification for EMP-007",
+      "type": "object",
+      "properties": {
+        "specId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "symbol": { "type": "string", "enum": ["XAUUSD"] },
+        "contractSize": { "type": "number" },
+        "tickSize": { "type": "number" },
+        "tickValue": { "type": "number" },
+        "decimalPrecision": { "type": "integer" },
+        "quoteCurrency": { "type": "string", "minLength": 3, "maxLength": 10 },
+        "accountCurrency": { "type": "string", "minLength": 3, "maxLength": 10 },
+        "brokerTimezone": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "priceFeed": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "effectiveDate": { "type": "string", "minLength": 10, "maxLength": 64 },
+        "status": { "type": "string", "enum": ["CONFIGURED", "INCOMPLETE"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["specId", "symbol", "contractSize", "tickSize", "tickValue", "decimalPrecision", "quoteCurrency", "accountCurrency", "brokerTimezone", "priceFeed", "effectiveDate", "status", "ownerUid", "createdAt"]
+    },
+    "Emp007Dataset": {
+      "title": "Emp007Dataset",
+      "description": "Immutable normalized XAUUSD dataset metadata for EMP-007",
+      "type": "object",
+      "properties": {
+        "datasetId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instrument": { "type": "string", "enum": ["XAUUSD"] },
+        "timeframe": { "type": "string", "enum": ["TICK", "M1", "M5", "M15", "H1", "H4"] },
+        "sourceType": { "type": "string", "enum": ["HISTORICAL_CSV", "HISTORICAL_JSON", "PARQUET_ADAPTER", "SYNTHETIC_DEMO"] },
+        "isSyntheticDemo": { "type": "boolean" },
+        "candleCount": { "type": "integer" },
+        "qualityStatus": { "type": "string", "enum": ["VALID", "DEGRADED", "BLOCKED"] },
+        "datasetHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "storageMode": { "type": "string", "enum": ["TEMP_LOCAL_GCS_NOT_BOUND", "CLOUD_STORAGE"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["datasetId", "instrument", "timeframe", "sourceType", "isSyntheticDemo", "candleCount", "qualityStatus", "datasetHash", "storageMode", "ownerUid", "createdAt"]
+    },
+    "Emp007Experiment": {
+      "title": "Emp007Experiment",
+      "description": "EMP-007 entry/exit/execution optimization experiment metadata with independent audit gating",
+      "type": "object",
+      "properties": {
+        "experimentId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "experimentType": { "type": "string", "enum": ["ENTRY_OPTIMIZATION", "STOP_ENGINEERING", "TARGET_OPTIMIZATION", "TRADE_MANAGEMENT", "EXECUTION_SIM", "WALK_FORWARD", "ROBUSTNESS"] },
+        "datasetId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "timeframe": { "type": "string", "enum": ["TICK", "M1", "M5", "M15", "H1", "H4"] },
+        "engineId": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "modelVersion": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "totalTrades": { "type": "integer" },
+        "netExpectancyR": { "type": "number" },
+        "profitFactor": { "type": "number" },
+        "reproducibilityHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "approvalStatus": { "type": "string", "enum": ["UNREVIEWED", "PENDING_AUDIT", "APPROVED", "REJECTED"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["experimentId", "experimentType", "datasetId", "timeframe", "engineId", "modelVersion", "totalTrades", "netExpectancyR", "profitFactor", "reproducibilityHash", "approvalStatus", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "Emp007Report": {
+      "title": "Emp007Report",
+      "description": "Immutable EMP-007 official optimization or validation report metadata",
+      "type": "object",
+      "properties": {
+        "reportId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportCategory": { "type": "string", "enum": ["ENTRY_OPTIMIZATION", "EXIT_OPTIMIZATION", "EXECUTION_QUALITY", "OPTIMIZATION_PERFORMANCE", "RESEARCH_EVIDENCE_VALIDATION"] },
+        "datasetId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "instrument": { "type": "string", "enum": ["XAUUSD"] },
+        "modelVersion": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "reportHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reportId", "reportCategory", "datasetId", "instrument", "modelVersion", "reportHash", "ownerUid", "createdAt"]
+    },
+    "Emp007AuditLog": {
+      "title": "Emp007AuditLog",
+      "description": "Append-only immutable audit entry for EMP-007",
+      "type": "object",
+      "properties": {
+        "auditId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "action": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "recordHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["auditId", "actorUid", "action", "recordHash", "createdAt"]
+    },
+    "Emp007FailureRecord": {
+      "title": "Emp007FailureRecord",
+      "description": "EMP-007 failed entry/exit/execution diagnostics record",
+      "type": "object",
+      "properties": {
+        "failureId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "severity": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"] },
+        "engineId": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "summary": { "type": "string", "minLength": 3, "maxLength": 500 },
+        "status": { "type": "string", "enum": ["OPEN", "MITIGATED", "ACCEPTED_LIMITATION"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["failureId", "category", "severity", "engineId", "summary", "status", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "Emp008RoleAssignment": {
+      "title": "Emp008RoleAssignment",
+      "description": "Trusted institutional RBAC assignment record for EMP-008",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["SYSTEM_ADMIN", "EMPLOYEE_OPERATOR", "MANAGER_READER", "AUDITOR_READ_ONLY", "RESEARCHER", "SERVICE_ACCOUNT"] },
+        "assignedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "assignedBy", "createdAt", "updatedAt"]
+    },
+    "Emp008SourceRecord": {
+      "title": "Emp008SourceRecord",
+      "description": "EMP-008 evidence-based official data source connectivity record",
+      "type": "object",
+      "properties": {
+        "providerId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "providerName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "dataCategory": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "connectionStatus": { "type": "string", "enum": ["UNVERIFIED", "PUBLIC_WEB_VERIFIED", "API_DOCUMENTED", "ACCESS_PENDING", "CONNECTED", "DEGRADED", "DISCONNECTED", "LICENSE_RESTRICTED"] },
+        "lastHttpStatus": { "type": "integer" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["providerId", "providerName", "dataCategory", "connectionStatus", "lastHttpStatus", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "Emp008EconomicEvent": {
+      "title": "Emp008EconomicEvent",
+      "description": "EMP-008 bitemporal canonical economic event with immutable first-print anchor",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "canonicalEventId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventName": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "currency": { "type": "string", "minLength": 3, "maxLength": 8 },
+        "importance": { "type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"] },
+        "releaseStatus": { "type": "string", "enum": ["SCHEDULED", "RELEASED", "DELAYED", "RESCHEDULED", "CANCELLED", "UNKNOWN"] },
+        "revisedPrevious": { "type": "string", "maxLength": 64 },
+        "reschedulingCount": { "type": "integer" },
+        "pitStatus": { "type": "string", "enum": ["COMPLETE", "PARTIAL", "POINT_IN_TIME_INCOMPLETE", "UNVERIFIABLE"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "canonicalEventId", "eventName", "currency", "importance", "releaseStatus", "reschedulingCount", "pitStatus", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "Emp008NewsRecord": {
+      "title": "Emp008NewsRecord",
+      "description": "EMP-008 verified economic news item with original source provenance and content hash",
+      "type": "object",
+      "properties": {
+        "newsId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "canonicalEventId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "headline": { "type": "string", "minLength": 3, "maxLength": 400 },
+        "originalPublisher": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "verificationStatus": { "type": "string", "enum": ["VERIFIED", "OFFICIAL SCHEDULED", "REPORTED", "UNCONFIRMED", "CORRECTED", "CANCELLED", "DELAYED", "UNKNOWN"] },
+        "sourceConfidence": { "type": "string", "enum": ["HIGH", "MEDIUM", "LOW", "INSUFFICIENT EVIDENCE"] },
+        "contentHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "versionId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["newsId", "canonicalEventId", "headline", "originalPublisher", "verificationStatus", "sourceConfidence", "contentHash", "versionId", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "Emp008EventStudy": {
+      "title": "Emp008EventStudy",
+      "description": "EMP-008 reproducible XAUUSD market reaction event study with independent audit approval",
+      "type": "object",
+      "properties": {
+        "studyId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "instrument": { "type": "string", "enum": ["XAUUSD"] },
+        "sampleSize": { "type": "integer" },
+        "reproducibilityHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "approvalStatus": { "type": "string", "enum": ["UNREVIEWED", "PENDING_AUDIT", "APPROVED", "REJECTED"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studyId", "eventId", "instrument", "sampleSize", "reproducibilityHash", "approvalStatus", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "Emp008AlertRecord": {
+      "title": "Emp008AlertRecord",
+      "description": "EMP-008 idempotent news risk alert metadata",
+      "type": "object",
+      "properties": {
+        "alertId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "importance": { "type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"] },
+        "deliveryStatus": { "type": "string", "enum": ["CREATED", "QUEUED", "SENT", "DELIVERED", "FAILED", "RETRY_PENDING", "CANCELLED"] },
+        "idempotencyKey": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["alertId", "eventId", "importance", "deliveryStatus", "idempotencyKey", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "Emp008AuditLog": {
+      "title": "Emp008AuditLog",
+      "description": "Append-only immutable SHA-256 audit log entry for EMP-008",
+      "type": "object",
+      "properties": {
+        "auditId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "action": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "recordHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["auditId", "actorUid", "action", "recordHash", "createdAt"]
+    },
+    "Emp009RoleAssignment": {
+      "title": "Emp009RoleAssignment",
+      "description": "Trusted institutional RBAC assignment record for EMP-009",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["INSTITUTION_ADMIN", "EMPLOYEE_009", "AUDITOR", "READ_ONLY_REVIEWER"] },
+        "assignedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "assignedBy", "createdAt", "updatedAt"]
+    },
+    "Emp009Source": {
+      "title": "Emp009Source",
+      "description": "Registered institutional macroeconomic data source adapter (never stores secrets)",
+      "type": "object",
+      "properties": {
+        "sourceId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "providerName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "adapterCategory": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "connectionStatus": { "type": "string", "enum": ["NOT_CONNECTED", "CONFIGURED_OFFLINE", "CONNECTED", "DEGRADED", "DISABLED"] },
+        "requiresCredentials": { "type": "boolean" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sourceId", "providerName", "adapterCategory", "connectionStatus", "requiresCredentials", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "Emp009SourceRetrievalLog": {
+      "title": "Emp009SourceRetrievalLog",
+      "description": "Immutable source adapter retrieval and probe log",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sourceId": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "httpStatus": { "type": "integer" },
+        "outcome": { "type": "string", "enum": ["OFFLINE_BLOCKED", "CREDENTIALS_MISSING", "SUCCESS", "HTTP_ERROR", "SCHEMA_INVALID"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["logId", "sourceId", "httpStatus", "outcome", "ownerUid", "createdAt"]
+    },
+    "Emp009Indicator": {
+      "title": "Emp009Indicator",
+      "description": "Registered macroeconomic indicator metadata",
+      "type": "object",
+      "properties": {
+        "indicatorId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "engineId": { "type": "string", "minLength": 5, "maxLength": 32 },
+        "frequency": { "type": "string", "enum": ["INTRADAY", "DAILY", "WEEKLY", "MONTHLY", "QUARTERLY", "ANNUAL"] },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["indicatorId", "name", "engineId", "frequency", "unit", "ownerUid", "createdAt"]
+    },
+    "Emp009MacroObservation": {
+      "title": "Emp009MacroObservation",
+      "description": "Immutable point-in-time macroeconomic observation preserving original release value",
+      "type": "object",
+      "properties": {
+        "dataId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "indicatorId": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "originalReleaseValue": { "type": "number" },
+        "availabilityTimestamp": { "type": "string", "minLength": 10, "maxLength": 64 },
+        "dataVintage": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "dataStatus": { "type": "string", "enum": ["VERIFIED", "ESTIMATED", "DEMO", "STALE", "BLOCKED"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dataId", "indicatorId", "originalReleaseValue", "availabilityTimestamp", "dataVintage", "dataStatus", "ownerUid", "createdAt"]
+    },
+    "Emp009DataVintage": {
+      "title": "Emp009DataVintage",
+      "description": "Immutable vintage snapshot for exact historical point-in-time reconstruction",
+      "type": "object",
+      "properties": {
+        "vintageId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "indicatorId": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "vintageDate": { "type": "string", "minLength": 10, "maxLength": 64 },
+        "revisionNumber": { "type": "integer" },
+        "snapshotHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["vintageId", "indicatorId", "vintageDate", "revisionNumber", "snapshotHash", "ownerUid", "createdAt"]
+    },
+    "Emp009ConsensusSnapshot": {
+      "title": "Emp009ConsensusSnapshot",
+      "description": "Immutable pre-release consensus snapshot enforcing capture before release",
+      "type": "object",
+      "properties": {
+        "consensusId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "consensusValue": { "type": "number" },
+        "capturedAtIso": { "type": "string", "minLength": 10, "maxLength": 64 },
+        "releaseAtIso": { "type": "string", "minLength": 10, "maxLength": 64 },
+        "consensusConfidence": { "type": "string", "enum": ["HIGH", "MEDIUM", "LOW", "UNAVAILABLE"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["consensusId", "eventId", "consensusValue", "capturedAtIso", "releaseAtIso", "consensusConfidence", "ownerUid", "createdAt"]
+    },
+    "Emp009EconomicEvent": {
+      "title": "Emp009EconomicEvent",
+      "description": "Macroeconomic event record linked to indicator and source provenance",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "indicatorId": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "eventName": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "releaseStatus": { "type": "string", "enum": ["SCHEDULED", "RELEASED", "REVISED", "DELAYED", "UNKNOWN"] },
+        "reschedulingCount": { "type": "integer" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "indicatorId", "eventName", "releaseStatus", "reschedulingCount", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "Emp009SurpriseResult": {
+      "title": "Emp009SurpriseResult",
+      "description": "Immutable economic surprise and gold transmission classification record",
+      "type": "object",
+      "properties": {
+        "surpriseId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "surpriseRaw": { "type": "number" },
+        "zScore": { "type": "number" },
+        "classification": { "type": "string", "enum": ["GOLD_SUPPORTIVE", "GOLD_NEGATIVE", "MIXED", "NEUTRAL", "UNKNOWN"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["surpriseId", "eventId", "surpriseRaw", "zScore", "classification", "ownerUid", "createdAt"]
+    },
+    "Emp009RegimeRecord": {
+      "title": "Emp009RegimeRecord",
+      "description": "Model-versioned quantitative macro regime classification with separation of duties",
+      "type": "object",
+      "properties": {
+        "regimeId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "modelVersion": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "regimeState": { "type": "string", "enum": ["REGIME_CLASSIFIED", "MIXED_REGIME", "UNKNOWN_REGIME", "REGIME_TRANSITION", "LOW_CONFIDENCE"] },
+        "approvalStatus": { "type": "string", "enum": ["UNREVIEWED", "PENDING_AUDIT", "APPROVED", "REJECTED"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["regimeId", "modelVersion", "regimeState", "approvalStatus", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "Emp009ScenarioRecord": {
+      "title": "Emp009ScenarioRecord",
+      "description": "Macro scenario specification strictly non-executable and informational",
+      "type": "object",
+      "properties": {
+        "scenarioId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scenarioType": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "horizon": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "confidence": { "type": "number" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["scenarioId", "scenarioType", "horizon", "confidence", "ownerUid", "createdAt"]
+    },
+    "Emp009TransmissionStudy": {
+      "title": "Emp009TransmissionStudy",
+      "description": "Macro-to-gold transmission and event attribution study metadata",
+      "type": "object",
+      "properties": {
+        "studyId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "instrument": { "type": "string", "enum": ["XAUUSD"] },
+        "method": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "sampleSize": { "type": "integer" },
+        "reproducibilityHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studyId", "instrument", "method", "sampleSize", "reproducibilityHash", "ownerUid", "createdAt"]
+    },
+    "Emp009ResearchExperiment": {
+      "title": "Emp009ResearchExperiment",
+      "description": "Quantitative validation experiment preserving failed and negative findings",
+      "type": "object",
+      "properties": {
+        "experimentId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hypothesis": { "type": "string", "minLength": 4, "maxLength": 300 },
+        "outcome": { "type": "string", "enum": ["SUPPORTED", "REJECTED", "INCONCLUSIVE"] },
+        "approvalStatus": { "type": "string", "enum": ["UNREVIEWED", "PENDING_AUDIT", "APPROVED", "REJECTED"] },
+        "reproducibilityHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["experimentId", "hypothesis", "outcome", "approvalStatus", "reproducibilityHash", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "Emp009TestRegistryItem": {
+      "title": "Emp009TestRegistryItem",
+      "description": "Unified test registry entry preserving TEST-001..025, EMP009-TEST-001..015, and REPAIR-001..005",
+      "type": "object",
+      "properties": {
+        "testId": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "suiteGroup": { "type": "string", "enum": ["ORIGINAL_AUDIT", "FOUNDATION_SPEC", "REPAIR_CORE"] },
+        "status": { "type": "string", "enum": ["PASS", "FAIL", "BLOCKED", "NOT_RUN"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["testId", "suiteGroup", "status", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "Emp009TestExecution": {
+      "title": "Emp009TestExecution",
+      "description": "Immutable executable test run record with input and evidence hashes",
+      "type": "object",
+      "properties": {
+        "executionId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "testId": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "result": { "type": "string", "enum": ["PASS", "FAIL", "BLOCKED", "NOT_RUN"] },
+        "evidenceHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["executionId", "testId", "result", "evidenceHash", "ownerUid", "createdAt"]
+    },
+    "Emp009AuditEvidence": {
+      "title": "Emp009AuditEvidence",
+      "description": "Append-only immutable SHA-256 audit log and evidence chain for EMP-009",
+      "type": "object",
+      "properties": {
+        "auditId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "action": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "recordHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["auditId", "actorUid", "action", "recordHash", "createdAt"]
+    },
+    "Emp009Report": {
+      "title": "Emp009Report",
+      "description": "Immutable EMP-009 institutional macro intelligence report metadata",
+      "type": "object",
+      "properties": {
+        "reportId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportType": { "type": "string", "minLength": 3, "maxLength": 80 },
+        "instrument": { "type": "string", "enum": ["XAUUSD"] },
+        "modelVersion": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "reportHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reportId", "reportType", "instrument", "modelVersion", "reportHash", "ownerUid", "createdAt"]
+    },
+    "Emp009IntegrationMessage": {
+      "title": "Emp009IntegrationMessage",
+      "description": "Versioned institutional contract message between EMP-009 and peer units",
+      "type": "object",
+      "properties": {
+        "messageId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "peerId": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "deliveryStatus": { "type": "string", "enum": ["DELIVERED", "NOT_CONNECTED", "BLOCKED", "QUEUED"] },
+        "payloadHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["messageId", "peerId", "deliveryStatus", "payloadHash", "ownerUid", "createdAt"]
+    },
+    "Emp009SystemVersion": {
+      "title": "Emp009SystemVersion",
+      "description": "EMP-009 model and schema version control record with independent auditor gate",
+      "type": "object",
+      "properties": {
+        "versionId": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-.]+$" },
+        "configHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "approvalStatus": { "type": "string", "enum": ["PENDING_AUDIT", "APPROVED", "REJECTED"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["versionId", "configHash", "approvalStatus", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "Emp012RoleAssignment": {
+      "title": "Emp012RoleAssignment",
+      "description": "EMP-012 institutional RBAC assignment writable strictly by admin",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "role": { "type": "string", "enum": ["INSTITUTION_ADMIN", "CEO_001", "MGR_003", "MGR_004", "EMP_012", "READ_ONLY_REVIEWER"] },
+        "assignedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "assignedBy", "createdAt", "updatedAt"]
+    },
+    "Emp012Spec": {
+      "title": "Emp012Spec",
+      "description": "Immutable XAUUSD Cent Account broker specification metadata",
+      "type": "object",
+      "properties": {
+        "specId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "instrument": { "type": "string", "enum": ["XAUUSD"] },
+        "accountType": { "type": "string", "enum": ["CENT", "STANDARD", "UNKNOWN"] },
+        "accountCurrency": { "type": "string", "enum": ["USC", "USD", "EUR", "UNKNOWN"] },
+        "isVerified": { "type": "boolean" },
+        "specHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["specId", "instrument", "accountType", "accountCurrency", "isVerified", "specHash", "ownerUid", "createdAt"]
+    },
+    "Emp012Dataset": {
+      "title": "Emp012Dataset",
+      "description": "Immutable EMP-012 XAUUSD historical backtest or demo dataset metadata",
+      "type": "object",
+      "properties": {
+        "datasetId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "version": { "type": "integer", "minimum": 1 },
+        "strategyId": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "instrument": { "type": "string", "enum": ["XAUUSD"] },
+        "dataScope": { "type": "string", "enum": ["BACKTEST", "DEMO"] },
+        "tradeCount": { "type": "integer", "minimum": 1 },
+        "datasetHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["datasetId", "version", "strategyId", "instrument", "dataScope", "tradeCount", "datasetHash", "ownerUid", "createdAt"]
+    },
+    "Emp012EngineRun": {
+      "title": "Emp012EngineRun",
+      "description": "Immutable deterministic EMP-012 30-engine quantitative run record",
+      "type": "object",
+      "properties": {
+        "runId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "datasetId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "seed": { "type": "integer", "minimum": 1 },
+        "reproducibilityHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["runId", "datasetId", "seed", "reproducibilityHash", "ownerUid", "createdAt"]
+    },
+    "Emp012GateDecision": {
+      "title": "Emp012GateDecision",
+      "description": "Immutable non-self-approved MGR-003/MGR-004/CEO-001 gate sign-off",
+      "type": "object",
+      "properties": {
+        "decisionId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "datasetId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "gateId": { "type": "string", "pattern": "^GATE-(0[1-9]|1[0-6])$" },
+        "approvalStatus": { "type": "string", "enum": ["APPROVED", "REJECTED"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "approverUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["decisionId", "datasetId", "gateId", "approvalStatus", "ownerUid", "approverUid", "createdAt"]
+    },
+    "Emp012Report": {
+      "title": "Emp012Report",
+      "description": "Immutable EMP-012 quantitative evidence dossier",
+      "type": "object",
+      "properties": {
+        "reportId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "datasetId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "reportType": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "reportHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reportId", "datasetId", "reportType", "reportHash", "ownerUid", "createdAt"]
+    },
+    "Emp012Alert": {
+      "title": "Emp012Alert",
+      "description": "EMP-012 quantitative tail/drawdown/drift risk alert",
+      "type": "object",
+      "properties": {
+        "alertId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "datasetId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "severity": { "type": "string", "enum": ["INFO", "WARNING", "CRITICAL", "BLOCKER"] },
+        "status": { "type": "string", "enum": ["OPEN", "ACKNOWLEDGED", "RESOLVED"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["alertId", "datasetId", "severity", "status", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "Emp012AuditLog": {
+      "title": "Emp012AuditLog",
+      "description": "Append-only EMP-012 audit trail",
+      "type": "object",
+      "properties": {
+        "auditId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "action": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "recordHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["auditId", "actorUid", "action", "recordHash", "createdAt"]
+    },
+    "Emp013RoleAssignment": {
+      "title": "Emp013RoleAssignment",
+      "description": "EMP-013 7-role institutional RBAC assignment",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "role": { "type": "string", "enum": ["CEO", "RISK_MANAGER", "EXECUTION_MONITOR", "INDEPENDENT_AUDITOR", "TEST_ENGINEER", "SYSTEM_ADMIN", "READ_ONLY_VIEWER"] },
+        "assignedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "assignedBy", "createdAt", "updatedAt"]
+    },
+    "Emp013ContractSpec": {
+      "title": "Emp013ContractSpec",
+      "description": "Immutable verified XAUUSD Cent/Standard contract specification",
+      "type": "object",
+      "properties": {
+        "specId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "symbol": { "type": "string", "enum": ["XAUUSD"] },
+        "accountType": { "type": "string", "enum": ["CENT", "STANDARD"] },
+        "accountCurrency": { "type": "string", "minLength": 3, "maxLength": 10 },
+        "isVerified": { "type": "boolean" },
+        "specHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["specId", "symbol", "accountType", "accountCurrency", "isVerified", "specHash", "ownerUid", "createdAt"]
+    },
+    "Emp013Order": {
+      "title": "Emp013Order",
+      "description": "Monitored EMP-013 XAUUSD non-real order state snapshot",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "taskId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "operatingMode": { "type": "string", "enum": ["SIMULATION", "PAPER", "DEMO"] },
+        "state": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "verificationState": { "type": "string", "enum": ["UNVERIFIED", "VERIFIED", "RECONCILIATION_REQUIRED", "FAILED"] },
+        "requestedVolume": { "type": "number" },
+        "filledVolume": { "type": "number" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "taskId", "operatingMode", "state", "verificationState", "requestedVolume", "filledVolume", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "Emp013HaltEvent": {
+      "title": "Emp013HaltEvent",
+      "description": "Emergency HALT protection state with separation of duties",
+      "type": "object",
+      "properties": {
+        "haltId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "state": { "type": "string", "enum": ["NORMAL", "HALT_REQUESTED", "HALT_ACTIVE", "HALT_FAILED", "HALT_CLEARED", "RESUME_PENDING", "RESUMED"] },
+        "reason": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "requestedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "resumedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["haltId", "state", "reason", "requestedByUid", "createdAt", "updatedAt"]
+    },
+    "Emp013Reconciliation": {
+      "title": "Emp013Reconciliation",
+      "description": "Immutable 5-way reconciliation snapshot",
+      "type": "object",
+      "properties": {
+        "reconciliationId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "orderId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "outcome": { "type": "string", "enum": ["MATCHED", "MISMATCHED", "PARTIALLY_MATCHED", "UNKNOWN", "DATA_MISSING", "RECONCILIATION_FAILED"] },
+        "evidenceRef": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reconciliationId", "orderId", "outcome", "evidenceRef", "ownerUid", "createdAt"]
+    },
+    "Emp013Incident": {
+      "title": "Emp013Incident",
+      "description": "Execution integrity incident record",
+      "type": "object",
+      "properties": {
+        "incidentId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "category": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "severity": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"] },
+        "status": { "type": "string", "enum": ["OPEN", "ESCALATED", "RESOLVED"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["incidentId", "category", "severity", "status", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "Emp013EvidenceRecord": {
+      "title": "Emp013EvidenceRecord",
+      "description": "Append-only hash-chained immutable evidence event",
+      "type": "object",
+      "properties": {
+        "eventId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "orderId": { "type": "string", "minLength": 2, "maxLength": 128 },
+        "integrityHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventId", "orderId", "integrityHash", "actorUid", "createdAt"]
+    },
+    "Emp013Report": {
+      "title": "Emp013Report",
+      "description": "Immutable EMP-013 official execution report metadata",
+      "type": "object",
+      "properties": {
+        "reportId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "reportType": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "reportHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reportId", "reportType", "reportHash", "ownerUid", "createdAt"]
+    },
+    "Emp013TestRun": {
+      "title": "Emp013TestRun",
+      "description": "Immutable 35-test acceptance suite verification record",
+      "type": "object",
+      "properties": {
+        "runId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "totalTests": { "type": "integer" },
+        "passedCount": { "type": "integer" },
+        "passRatePct": { "type": "number" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["runId", "totalTests", "passedCount", "passRatePct", "ownerUid", "createdAt"]
+    },
+    "Emp013AuditLog": {
+      "title": "Emp013AuditLog",
+      "description": "Append-only EMP-013 audit trail",
+      "type": "object",
+      "properties": {
+        "auditId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "action": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "eventHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["auditId", "actorUid", "action", "eventHash", "createdAt"]
+    },
+    "Emp014RoleAssignment": {
+      "title": "Emp014RoleAssignment",
+      "description": "EMP-014 9-role institutional RBAC assignment",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "role": { "type": "string", "enum": ["FOUNDER", "CEO", "MGR_004", "AUDITOR_EMP014", "MGR_001", "MGR_002", "MGR_003", "EMPLOYEE", "READ_ONLY_AUDITOR"] },
+        "assignedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "assignedBy", "createdAt", "updatedAt"]
+    },
+    "Emp014Task": {
+      "title": "Emp014Task",
+      "description": "EMP-014 independent audit task",
+      "type": "object",
+      "properties": {
+        "taskId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "targetUnit": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "auditScope": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "objective": { "type": "string", "minLength": 5, "maxLength": 500 },
+        "status": { "type": "string", "enum": ["PENDING", "IN_PROGRESS", "COMPLETED", "BLOCKED"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["taskId", "targetUnit", "auditScope", "objective", "status", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "Emp014Finding": {
+      "title": "Emp014Finding",
+      "description": "EMP-014 audit finding record",
+      "type": "object",
+      "properties": {
+        "findingId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "taskId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "unitId": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "title": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "severity": { "type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"] },
+        "status": { "type": "string", "enum": ["OPEN", "UNDER_INVESTIGATION", "CORRECTION_REQUIRED", "RETEST_PENDING", "VERIFIED_FIXED", "CLOSED", "REJECTED_WITH_REASON"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["findingId", "taskId", "unitId", "title", "severity", "status", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "Emp014Report": {
+      "title": "Emp014Report",
+      "description": "EMP-014 official audit report",
+      "type": "object",
+      "properties": {
+        "reportId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "reportType": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "reportHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reportId", "reportType", "reportHash", "ownerUid", "createdAt"]
+    },
+    "Emp014AuditLog": {
+      "title": "Emp014AuditLog",
+      "description": "Append-only EMP-014 audit trail",
+      "type": "object",
+      "properties": {
+        "auditId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "action": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "eventHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["auditId", "actorUid", "action", "eventHash", "createdAt"]
+    },
+    "InstitutionWorkspaceState": {
+      "title": "InstitutionWorkspaceState",
+      "description": "Per-user persistent workspace recovery snapshot (last active page, preferences, filters)",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "lastPage": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "activeFiltersJson": { "type": "string", "maxLength": 4000 },
+        "draftStateJson": { "type": "string", "maxLength": 8000 },
+        "preferencesJson": { "type": "string", "maxLength": 4000 },
+        "lastTransactionId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "ownerUid", "lastPage", "updatedAt"]
+    },
+    "InstitutionTransaction": {
+      "title": "InstitutionTransaction",
+      "description": "Durable user-scoped institutional transaction record",
+      "type": "object",
+      "properties": {
+        "txId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "txType": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "symbol": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "summary": { "type": "string", "minLength": 2, "maxLength": 500 },
+        "status": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "pageContext": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["txId", "ownerUid", "txType", "symbol", "title", "summary", "status", "pageContext", "createdAt", "updatedAt"]
+    },
+    "TradingSessionRecord": {
+      "title": "TradingSessionRecord",
+      "description": "Persistent manual-open, manual-close trading session without time-based auto-expiry",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "accountRef": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "symbol": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "mode": { "type": "string", "enum": ["SIMULATION", "PAPER_ANALYSIS"] },
+        "openingBalance": { "type": "number" },
+        "currentBalance": { "type": "number" },
+        "closingBalance": { "type": "number" },
+        "realizedPnl": { "type": "number" },
+        "operationsCount": { "type": "integer" },
+        "status": { "type": "string", "enum": ["OPEN", "CLOSED"] },
+        "openedAt": { "type": "string", "minLength": 10, "maxLength": 64 },
+        "closedAt": { "type": "string", "maxLength": 64 },
+        "closingReportId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sessionId", "ownerUid", "accountRef", "symbol", "mode", "openingBalance", "currentBalance", "realizedPnl", "operationsCount", "status", "openedAt", "updatedAt"]
+    },
+    "TradingSessionOperation": {
+      "title": "TradingSessionOperation",
+      "description": "Immutable trading session operation record (BUY/SELL/ADJUSTMENT)",
+      "type": "object",
+      "properties": {
+        "opId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "sessionId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "side": { "type": "string", "enum": ["BUY", "SELL", "ADJUSTMENT"] },
+        "symbol": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "volume": { "type": "number" },
+        "entryPrice": { "type": "number" },
+        "exitPrice": { "type": "number" },
+        "pnl": { "type": "number" },
+        "balanceAfter": { "type": "number" },
+        "status": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["opId", "sessionId", "ownerUid", "side", "symbol", "volume", "entryPrice", "pnl", "balanceAfter", "status", "createdAt"]
+    },
+    "TradingSessionReport": {
+      "title": "TradingSessionReport",
+      "description": "Immutable closing report generated upon confirmed manual termination of a trading session",
+      "type": "object",
+      "properties": {
+        "reportId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "sessionId": { "type": "string", "minLength": 3, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "openingBalance": { "type": "number" },
+        "closingBalance": { "type": "number" },
+        "totalPnl": { "type": "number" },
+        "totalOperations": { "type": "integer" },
+        "buyCount": { "type": "integer" },
+        "sellCount": { "type": "integer" },
+        "reportHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reportId", "sessionId", "ownerUid", "openingBalance", "closingBalance", "totalPnl", "totalOperations", "buyCount", "sellCount", "reportHash", "createdAt"]
     }
   },
   "firestore": {
@@ -188,6 +1259,282 @@
     "/emp004_reports/{reportId}": {
       "schema": { "$ref": "#/entities/Emp004Report" },
       "description": "Immutable EMP-004 evidence reports"
+    },
+    "/emp006_roles/{userId}": {
+      "schema": { "$ref": "#/entities/Emp006RoleAssignment" },
+      "description": "EMP-006 RBAC assignments writable only by INSTITUTION_ADMIN"
+    },
+    "/emp006_datasets/{datasetId}": {
+      "schema": { "$ref": "#/entities/Emp006Dataset" },
+      "description": "Immutable EMP-006 XAUUSD dataset metadata"
+    },
+    "/emp006_levels/{levelId}": {
+      "schema": { "$ref": "#/entities/Emp006LiquidityLevel" },
+      "description": "Immutable EMP-006 detected liquidity reference levels"
+    },
+    "/emp006_events/{eventId}": {
+      "schema": { "$ref": "#/entities/Emp006LiquidityEvent" },
+      "description": "EMP-006 liquidity events governed by 6-state machine transitions"
+    },
+    "/emp006_validation_runs/{runId}": {
+      "schema": { "$ref": "#/entities/Emp006ValidationRun" },
+      "description": "Immutable EMP-006 statistical validation and replay run records"
+    },
+    "/emp006_model_versions/{versionId}": {
+      "schema": { "$ref": "#/entities/Emp006ModelVersion" },
+      "description": "EMP-006 algorithm versions with AUDITOR separation of duties"
+    },
+    "/emp006_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/Emp006Report" },
+      "description": "Immutable EMP-006 15-section institutional reports"
+    },
+    "/emp006_audit_logs/{auditId}": {
+      "schema": { "$ref": "#/entities/Emp006AuditLog" },
+      "description": "Append-only EMP-006 immutable audit log"
+    },
+    "/emp007_roles/{userId}": {
+      "schema": { "$ref": "#/entities/Emp007RoleAssignment" },
+      "description": "EMP-007 RBAC assignments writable only by INSTITUTION_ADMIN"
+    },
+    "/emp007_instrument_specs/{specId}": {
+      "schema": { "$ref": "#/entities/Emp007InstrumentSpec" },
+      "description": "Immutable EMP-007 versioned XAUUSD broker/instrument specifications"
+    },
+    "/emp007_datasets/{datasetId}": {
+      "schema": { "$ref": "#/entities/Emp007Dataset" },
+      "description": "Immutable EMP-007 XAUUSD dataset metadata"
+    },
+    "/emp007_experiments/{experimentId}": {
+      "schema": { "$ref": "#/entities/Emp007Experiment" },
+      "description": "EMP-007 optimization experiments with AUDITOR separation of duties"
+    },
+    "/emp007_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/Emp007Report" },
+      "description": "Immutable EMP-007 optimization & validation reports"
+    },
+    "/emp007_audit_logs/{auditId}": {
+      "schema": { "$ref": "#/entities/Emp007AuditLog" },
+      "description": "Append-only EMP-007 immutable audit log"
+    },
+    "/emp007_failure_records/{failureId}": {
+      "schema": { "$ref": "#/entities/Emp007FailureRecord" },
+      "description": "EMP-007 failed entry/exit diagnostic records"
+    },
+    "/emp008_roles/{userId}": {
+      "schema": { "$ref": "#/entities/Emp008RoleAssignment" },
+      "description": "EMP-008 RBAC assignments writable strictly by SYSTEM_ADMIN"
+    },
+    "/emp008_sources/{providerId}": {
+      "schema": { "$ref": "#/entities/Emp008SourceRecord" },
+      "description": "EMP-008 official data source registry and probe evidence"
+    },
+    "/emp008_events/{eventId}": {
+      "schema": { "$ref": "#/entities/Emp008EconomicEvent" },
+      "description": "EMP-008 canonical economic calendar events with immutable identity"
+    },
+    "/emp008_news/{newsId}": {
+      "schema": { "$ref": "#/entities/Emp008NewsRecord" },
+      "description": "EMP-008 verified news records and confidence provenance"
+    },
+    "/emp008_event_studies/{studyId}": {
+      "schema": { "$ref": "#/entities/Emp008EventStudy" },
+      "description": "EMP-008 XAUUSD event study results with independent auditor sign-off"
+    },
+    "/emp008_alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/Emp008AlertRecord" },
+      "description": "EMP-008 idempotent news risk alerts"
+    },
+    "/emp008_audit_logs/{auditId}": {
+      "schema": { "$ref": "#/entities/Emp008AuditLog" },
+      "description": "Append-only immutable EMP-008 audit trail"
+    },
+    "/emp009_roles/{userId}": {
+      "schema": { "$ref": "#/entities/Emp009RoleAssignment" },
+      "description": "EMP-009 RBAC role assignments writable strictly by INSTITUTION_ADMIN"
+    },
+    "/emp009_sources/{sourceId}": {
+      "schema": { "$ref": "#/entities/Emp009Source" },
+      "description": "EMP-009 10 modular macro source adapters metadata"
+    },
+    "/emp009_source_retrieval_logs/{logId}": {
+      "schema": { "$ref": "#/entities/Emp009SourceRetrievalLog" },
+      "description": "Immutable EMP-009 source retrieval execution log"
+    },
+    "/emp009_indicators/{indicatorId}": {
+      "schema": { "$ref": "#/entities/Emp009Indicator" },
+      "description": "EMP-009 macroeconomic indicator metadata registry"
+    },
+    "/emp009_macro_observations/{dataId}": {
+      "schema": { "$ref": "#/entities/Emp009MacroObservation" },
+      "description": "Immutable EMP-009 point-in-time macro observations"
+    },
+    "/emp009_data_vintages/{vintageId}": {
+      "schema": { "$ref": "#/entities/Emp009DataVintage" },
+      "description": "Immutable EMP-009 macro data vintage snapshots"
+    },
+    "/emp009_consensus_snapshots/{consensusId}": {
+      "schema": { "$ref": "#/entities/Emp009ConsensusSnapshot" },
+      "description": "Immutable EMP-009 pre-release consensus snapshots"
+    },
+    "/emp009_economic_events/{eventId}": {
+      "schema": { "$ref": "#/entities/Emp009EconomicEvent" },
+      "description": "EMP-009 economic events registry"
+    },
+    "/emp009_surprise_results/{surpriseId}": {
+      "schema": { "$ref": "#/entities/Emp009SurpriseResult" },
+      "description": "Immutable EMP-009 economic surprise calculations"
+    },
+    "/emp009_regime_records/{regimeId}": {
+      "schema": { "$ref": "#/entities/Emp009RegimeRecord" },
+      "description": "EMP-009 versioned quantitative macro regime records with auditor separation of duties"
+    },
+    "/emp009_scenario_records/{scenarioId}": {
+      "schema": { "$ref": "#/entities/Emp009ScenarioRecord" },
+      "description": "EMP-009 immutable informational macro scenarios"
+    },
+    "/emp009_transmission_studies/{studyId}": {
+      "schema": { "$ref": "#/entities/Emp009TransmissionStudy" },
+      "description": "Immutable EMP-009 macro-to-gold attribution and event studies"
+    },
+    "/emp009_research_experiments/{experimentId}": {
+      "schema": { "$ref": "#/entities/Emp009ResearchExperiment" },
+      "description": "EMP-009 quantitative research experiments preserving negative results"
+    },
+    "/emp009_test_registry/{testId}": {
+      "schema": { "$ref": "#/entities/Emp009TestRegistryItem" },
+      "description": "EMP-009 unified 45+ test registry"
+    },
+    "/emp009_test_executions/{executionId}": {
+      "schema": { "$ref": "#/entities/Emp009TestExecution" },
+      "description": "Immutable EMP-009 executable test run evidence"
+    },
+    "/emp009_audit_evidence/{auditId}": {
+      "schema": { "$ref": "#/entities/Emp009AuditEvidence" },
+      "description": "Append-only EMP-009 immutable SHA-256 audit evidence"
+    },
+    "/emp009_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/Emp009Report" },
+      "description": "Immutable EMP-009 institutional reports"
+    },
+    "/emp009_integration_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Emp009IntegrationMessage" },
+      "description": "Immutable EMP-009 peer integration contract messages"
+    },
+    "/emp009_system_versions/{versionId}": {
+      "schema": { "$ref": "#/entities/Emp009SystemVersion" },
+      "description": "EMP-009 system and model versions with auditor sign-off"
+    },
+    "/emp012_roles/{userId}": {
+      "schema": { "$ref": "#/entities/Emp012RoleAssignment" },
+      "description": "EMP-012 RBAC assignments writable strictly by admin"
+    },
+    "/emp012_specs/{specId}": {
+      "schema": { "$ref": "#/entities/Emp012Spec" },
+      "description": "Immutable EMP-012 XAUUSD Cent Account specifications"
+    },
+    "/emp012_datasets/{datasetId}": {
+      "schema": { "$ref": "#/entities/Emp012Dataset" },
+      "description": "Immutable EMP-012 XAUUSD datasets"
+    },
+    "/emp012_engine_runs/{runId}": {
+      "schema": { "$ref": "#/entities/Emp012EngineRun" },
+      "description": "Immutable EMP-012 30-engine calculation runs"
+    },
+    "/emp012_gate_decisions/{decisionId}": {
+      "schema": { "$ref": "#/entities/Emp012GateDecision" },
+      "description": "Non-self-approved EMP-012 institutional gate decisions"
+    },
+    "/emp012_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/Emp012Report" },
+      "description": "Immutable EMP-012 quantitative evidence dossiers"
+    },
+    "/emp012_alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/Emp012Alert" },
+      "description": "EMP-012 quantitative risk alerts"
+    },
+    "/emp012_audit_logs/{auditId}": {
+      "schema": { "$ref": "#/entities/Emp012AuditLog" },
+      "description": "Append-only EMP-012 immutable audit trail"
+    },
+    "/emp013_roles/{userId}": {
+      "schema": { "$ref": "#/entities/Emp013RoleAssignment" },
+      "description": "EMP-013 7-role RBAC assignments writable strictly by CEO/SYSTEM_ADMIN"
+    },
+    "/emp013_contract_specs/{specId}": {
+      "schema": { "$ref": "#/entities/Emp013ContractSpec" },
+      "description": "Immutable EMP-013 XAUUSD contract specifications"
+    },
+    "/emp013_orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Emp013Order" },
+      "description": "Monitored EMP-013 execution order state snapshots (SIMULATION/PAPER/DEMO only)"
+    },
+    "/emp013_halt_events/{haltId}": {
+      "schema": { "$ref": "#/entities/Emp013HaltEvent" },
+      "description": "Emergency HALT protection events with non-self-resume separation of duties"
+    },
+    "/emp013_reconciliations/{reconciliationId}": {
+      "schema": { "$ref": "#/entities/Emp013Reconciliation" },
+      "description": "Immutable EMP-013 5-way reconciliation records"
+    },
+    "/emp013_incidents/{incidentId}": {
+      "schema": { "$ref": "#/entities/Emp013Incident" },
+      "description": "EMP-013 execution integrity incidents"
+    },
+    "/emp013_evidence_records/{eventId}": {
+      "schema": { "$ref": "#/entities/Emp013EvidenceRecord" },
+      "description": "Append-only immutable SHA-256 execution evidence ledger"
+    },
+    "/emp013_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/Emp013Report" },
+      "description": "Immutable EMP-013 12 official execution reports"
+    },
+    "/emp013_test_runs/{runId}": {
+      "schema": { "$ref": "#/entities/Emp013TestRun" },
+      "description": "Immutable EMP-013 35-test acceptance runs"
+    },
+    "/emp013_audit_logs/{auditId}": {
+      "schema": { "$ref": "#/entities/Emp013AuditLog" },
+      "description": "Append-only EMP-013 security and governance audit trail"
+    },
+    "/emp014_roles/{userId}": {
+      "schema": { "$ref": "#/entities/Emp014RoleAssignment" },
+      "description": "EMP-014 9-role institutional RBAC assignments"
+    },
+    "/emp014_tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/Emp014Task" },
+      "description": "EMP-014 independent audit task"
+    },
+    "/emp014_findings/{findingId}": {
+      "schema": { "$ref": "#/entities/Emp014Finding" },
+      "description": "EMP-014 audit findings registry"
+    },
+    "/emp014_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/Emp014Report" },
+      "description": "EMP-014 official audit reports"
+    },
+    "/emp014_audit_logs/{auditId}": {
+      "schema": { "$ref": "#/entities/Emp014AuditLog" },
+      "description": "Append-only EMP-014 audit trail"
+    },
+    "/institution_workspaces/{userId}": {
+      "schema": { "$ref": "#/entities/InstitutionWorkspaceState" },
+      "description": "Per-user workspace state recovery document"
+    },
+    "/institution_transactions/{txId}": {
+      "schema": { "$ref": "#/entities/InstitutionTransaction" },
+      "description": "Persistent user-scoped institutional transactions"
+    },
+    "/trading_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/TradingSessionRecord" },
+      "description": "Permanent manual-open/manual-close trading sessions"
+    },
+    "/trading_session_operations/{opId}": {
+      "schema": { "$ref": "#/entities/TradingSessionOperation" },
+      "description": "Immutable trading session operations ledger"
+    },
+    "/trading_session_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/TradingSessionReport" },
+      "description": "Immutable trading session closing reports"
     }
   }
 }

@@ -7,16 +7,39 @@ import {
   appendAuditLog,
   createAlert,
   db,
+  getDatabaseFilePath,
 } from './db.ts';
 import {
+  ACCESS_TOKEN_TTL_MS,
+  REFRESH_SESSION_TTL_MS,
+  clearRefreshCookie,
+  createPersistentSession,
+  getRefreshTokenFromReq,
   getUserPermissions,
   hashPassword,
+  isValidCookieCsrfRequest,
   requireAuth,
   requirePermission,
   requireRole,
+  revokeSessionByRefreshTokenOrId,
+  rotateOrRefreshSession,
+  setRefreshCookie,
   signSessionToken,
+  verifyFirebaseIdToken,
   verifyPassword,
+  verifySessionToken,
 } from './auth.ts';
+import {
+  getPersistenceStatus,
+  hydrateFromPostgresOnDemand,
+  schedulePostgresSnapshotSync,
+  syncTradingOperationToPostgres,
+  syncTradingReportToPostgres,
+  syncTradingSessionToPostgres,
+  syncTransactionToPostgres,
+  syncUserToPostgres,
+  syncWorkspaceToPostgres,
+} from './persistence/postgresStore.ts';
 import {
   analyzeTimeframeStructure,
   generateExplicitDemoCandles,
@@ -136,6 +159,7 @@ import {
   type ViolationType,
 } from './engines/qualityAuditDirectorEngine.ts';
 import { derivEngine } from './engines/derivEngine.ts';
+import { mt5BridgeEngine } from './engines/mt5BridgeEngine.ts';
 import {
   getPreservedIntegrationsStatus,
   isOfflineBuildMode,
@@ -239,6 +263,15 @@ import type {
 } from '../emp004/src/types/contracts.ts';
 import { runEmp004TestSuite } from '../emp004/tests/testSuite.ts';
 import { registerEmp005Routes } from '../EMP_005_QUANT/backend/routes/registerEmp005Routes.ts';
+import { registerEmp006Routes } from '../EMP_006_LIQUIDITY/backend_ts/registerEmp006Routes.ts';
+import { registerEmp007Routes } from '../EMP_007_EXECUTION/backend/registerEmp007Routes.ts';
+import { registerEmp008Routes } from '../EMP_008_NEWS/backend/registerEmp008Routes.ts';
+import { registerEmp009Routes } from '../EMP_009/src/api/registerEmp009Routes.ts';
+import { registerEmp011Routes } from '../EMP_011/server/api/registerEmp011Routes.ts';
+import { registerEmp012Routes } from '../EMP_012/services/api/registerEmp012Routes.ts';
+import { registerEmp013Routes } from '../EMP_013/server/api/registerEmp013Routes.ts';
+import { registerEmp014Routes } from '../EMP_014/server/api/registerEmp014Routes.ts';
+import { registerEmp015Routes } from '../EMP_015/server/api/registerEmp015Routes.ts';
 
 function getSettingValue<T>(key: string, fallback: T): T {
   const row = db.prepare(`SELECT value_json FROM institution_settings WHERE key = ?`).get(key) as
@@ -264,12 +297,88 @@ export function registerApiRoutes(app: Express): void {
   // ==========================
   const OWNER_EMAIL = 'ahmedemad12t07@gmail.com';
 
-  const issueOwnerSession = () => {
+  const safeJsonParse = <T>(raw: string | null | undefined, fallback: T): T => {
+    if (!raw) return fallback;
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      return fallback;
+    }
+  };
+
+  const ensureUserWorkspaceState = (userId: string) => {
+    const existing = db
+      .prepare(
+        `SELECT user_id, last_page, active_filters_json, draft_state_json, preferences_json, last_transaction_id, updated_at
+         FROM user_workspace_state WHERE user_id = ?`
+      )
+      .get(userId) as
+      | {
+          user_id: string;
+          last_page: string;
+          active_filters_json: string;
+          draft_state_json: string;
+          preferences_json: string;
+          last_transaction_id: string | null;
+          updated_at: string;
+        }
+      | undefined;
+
+    if (existing) {
+      return {
+        user_id: existing.user_id,
+        last_page: existing.last_page || 'dashboard',
+        active_filters: safeJsonParse<Record<string, unknown>>(existing.active_filters_json, {}),
+        draft_state: safeJsonParse<Record<string, unknown>>(existing.draft_state_json, {}),
+        preferences: safeJsonParse<Record<string, unknown>>(existing.preferences_json, {}),
+        last_transaction_id: existing.last_transaction_id,
+        updated_at: existing.updated_at,
+      };
+    }
+
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO user_workspace_state (user_id, last_page, active_filters_json, draft_state_json, preferences_json, last_transaction_id, updated_at)
+       VALUES (?, 'dashboard', '{}', '{}', '{}', NULL, ?)`
+    ).run(userId, now);
+
+    void syncWorkspaceToPostgres({
+      user_id: userId,
+      last_page: 'dashboard',
+      active_filters_json: '{}',
+      draft_state_json: '{}',
+      preferences_json: '{}',
+      last_transaction_id: null,
+      updated_at: now,
+    });
+
+    return {
+      user_id: userId,
+      last_page: 'dashboard',
+      active_filters: {},
+      draft_state: {},
+      preferences: {},
+      last_transaction_id: null,
+      updated_at: now,
+    };
+  };
+
+  const issueOwnerSession = (req: Request, res: Response, rememberMe = true) => {
     const now = new Date().toISOString();
     let row = db
-      .prepare(`SELECT id, email, full_name, role_id, status FROM users WHERE email = ?`)
+      .prepare(`SELECT id, email, full_name, password_hash, role_id, status, firebase_uid, created_at, last_login_at FROM users WHERE email = ?`)
       .get(OWNER_EMAIL) as
-      | { id: string; email: string; full_name: string; role_id: string; status: string }
+      | {
+          id: string;
+          email: string;
+          full_name: string;
+          password_hash: string;
+          role_id: string;
+          status: string;
+          firebase_uid: string | null;
+          created_at: string;
+          last_login_at: string | null;
+        }
       | undefined;
 
     if (!row) {
@@ -280,7 +389,17 @@ export function registerApiRoutes(app: Express): void {
         `INSERT INTO users (id, email, full_name, password_hash, role_id, status, created_at, last_login_at)
          VALUES (?, ?, ?, ?, 'SUPER ADMIN', 'ACTIVE', ?, ?)`
       ).run(userId, OWNER_EMAIL, fullName, randomPassHash, now, now);
-      row = { id: userId, email: OWNER_EMAIL, full_name: fullName, role_id: 'SUPER ADMIN', status: 'ACTIVE' };
+      row = {
+        id: userId,
+        email: OWNER_EMAIL,
+        full_name: fullName,
+        password_hash: randomPassHash,
+        role_id: 'SUPER ADMIN',
+        status: 'ACTIVE',
+        firebase_uid: null,
+        created_at: now,
+        last_login_at: now,
+      };
       appendAuditLog(userId, 'SUPER ADMIN', 'OWNER_AUTO_PROVISION', 'users', userId, { email: OWNER_EMAIL });
     } else {
       if (row.role_id !== 'SUPER ADMIN' || row.status !== 'ACTIVE') {
@@ -290,12 +409,31 @@ export function registerApiRoutes(app: Express): void {
       } else {
         db.prepare(`UPDATE users SET last_login_at = ? WHERE id = ?`).run(now, row.id);
       }
+      row.last_login_at = now;
     }
 
-    const user = { id: row.id, email: row.email, full_name: row.full_name, role_id: 'SUPER ADMIN', status: 'ACTIVE' };
-    const token = signSessionToken(user);
-    appendAuditLog(row.id, 'SUPER ADMIN', 'OWNER_DIRECT_LOGIN', 'users', row.id, { email: row.email });
-    return { token, user, permissions: getUserPermissions('SUPER ADMIN') };
+    void syncUserToPostgres(row);
+
+    const user = {
+      id: row.id,
+      email: row.email,
+      full_name: row.full_name,
+      role_id: 'SUPER ADMIN',
+      status: 'ACTIVE',
+      firebase_uid: row.firebase_uid,
+    };
+    const session = createPersistentSession(user, rememberMe, String(req.headers['user-agent'] || ''));
+    setRefreshCookie(res, req, session.refreshToken, rememberMe ? REFRESH_SESSION_TTL_MS : ACCESS_TOKEN_TTL_MS);
+    const workspaceState = ensureUserWorkspaceState(user.id);
+    appendAuditLog(row.id, 'SUPER ADMIN', 'OWNER_DIRECT_LOGIN', 'users', row.id, { email: row.email, sessionId: session.sessionId });
+    return {
+      token: session.accessToken,
+      expiresAt: session.expiresAt,
+      sessionId: session.sessionId,
+      user,
+      permissions: getUserPermissions('SUPER ADMIN'),
+      workspaceState,
+    };
   };
 
   app.get('/api/auth/status', (_req: Request, res: Response) => {
@@ -309,8 +447,8 @@ export function registerApiRoutes(app: Express): void {
     });
   });
 
-  app.post('/api/auth/owner-auto', (_req: Request, res: Response) => {
-    res.json(issueOwnerSession());
+  app.post('/api/auth/owner-auto', (req: Request, res: Response) => {
+    res.json(issueOwnerSession(req, res, true));
   });
 
   app.post('/api/auth/bootstrap', (req: Request, res: Response) => {
@@ -319,15 +457,17 @@ export function registerApiRoutes(app: Express): void {
       res.status(409).json({ error: 'تم تهيئة المؤسسة مسبقاً. يرجى تسجيل الدخول.' });
       return;
     }
-    const { email, password, fullName, role } = req.body as {
+    const { email, password, fullName, role, rememberMe } = req.body as {
       email?: string;
       password?: string;
       fullName?: string;
       role?: string;
+      rememberMe?: boolean;
     };
     const cleanEmail = (email || '').trim().toLowerCase();
+    const keepSignedIn = rememberMe !== false;
     if (cleanEmail === OWNER_EMAIL) {
-      res.status(201).json(issueOwnerSession());
+      res.status(201).json(issueOwnerSession(req, res, keepSignedIn));
       return;
     }
     if (!cleanEmail || !cleanEmail.includes('@') || !password || password.length < 8) {
@@ -337,23 +477,51 @@ export function registerApiRoutes(app: Express): void {
     const assignedRole = role === 'CEO' ? 'CEO' : 'SUPER ADMIN';
     const userId = `USR-${Date.now()}`;
     const now = new Date().toISOString();
+    const cleanFullName = (fullName || 'المؤسس الأعلى للمنظومة').trim();
+    const passwordHash = hashPassword(password);
 
     db.prepare(
       `INSERT INTO users (id, email, full_name, password_hash, role_id, status, created_at, last_login_at)
        VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?)`
-    ).run(userId, cleanEmail, (fullName || 'المؤسس الأعلى للمنظومة').trim(), hashPassword(password), assignedRole, now, now);
+    ).run(userId, cleanEmail, cleanFullName, passwordHash, assignedRole, now, now);
+
+    void syncUserToPostgres({
+      id: userId,
+      email: cleanEmail,
+      full_name: cleanFullName,
+      password_hash: passwordHash,
+      role_id: assignedRole,
+      status: 'ACTIVE',
+      firebase_uid: null,
+      created_at: now,
+      last_login_at: now,
+    });
 
     appendAuditLog(userId, assignedRole, 'BOOTSTRAP_ADMIN', 'users', userId, { email: cleanEmail, role: assignedRole });
     addSystemEvent('AUTH', 'INFO', 'تهيئة الحساب القيادي الأول', `تم إنشاء حساب ${assignedRole} للبريد ${cleanEmail}`, userId);
 
-    const user = { id: userId, email: cleanEmail, full_name: (fullName || 'المؤسس الأعلى للمنظومة').trim(), role_id: assignedRole, status: 'ACTIVE' };
-    const token = signSessionToken(user);
-    res.status(201).json({ token, user, permissions: getUserPermissions(assignedRole) });
+    const user = { id: userId, email: cleanEmail, full_name: cleanFullName, role_id: assignedRole, status: 'ACTIVE' };
+    const session = createPersistentSession(user, keepSignedIn, String(req.headers['user-agent'] || ''));
+    setRefreshCookie(res, req, session.refreshToken, keepSignedIn ? REFRESH_SESSION_TTL_MS : ACCESS_TOKEN_TTL_MS);
+    const workspaceState = ensureUserWorkspaceState(user.id);
+    res.status(201).json({
+      token: session.accessToken,
+      expiresAt: session.expiresAt,
+      sessionId: session.sessionId,
+      user,
+      permissions: getUserPermissions(assignedRole),
+      workspaceState,
+    });
   });
 
   app.post('/api/auth/login', (req: Request, res: Response) => {
-    const { email, password } = req.body as { email?: string; password?: string };
+    const { email, password, rememberMe } = req.body as {
+      email?: string;
+      password?: string;
+      rememberMe?: boolean;
+    };
     const cleanEmail = (email || '').trim().toLowerCase();
+    const keepSignedIn = rememberMe !== false;
     if (!cleanEmail) {
       res.status(400).json({ error: 'يرجى إدخال البريد الإلكتروني.' });
       return;
@@ -361,19 +529,28 @@ export function registerApiRoutes(app: Express): void {
 
     // Direct passwordless Owner / Super Admin login
     if (cleanEmail === OWNER_EMAIL) {
-      res.json(issueOwnerSession());
+      res.json(issueOwnerSession(req, res, keepSignedIn));
       return;
     }
 
     if (!password) {
-      res.status(401).json({ error: 'الدخول المباشر بدون كلمة مرور متاح لبريد المالك فقط (ahmedemad12t07@gmail.com).' });
+      res.status(401).json({ error: 'كلمة المرور مطلوبة لحسابات الموظفين والمستخدمين.' });
       return;
     }
 
     const row = db
-      .prepare(`SELECT id, email, full_name, password_hash, role_id, status FROM users WHERE email = ?`)
+      .prepare(`SELECT id, email, full_name, password_hash, role_id, status, firebase_uid, created_at FROM users WHERE email = ?`)
       .get(cleanEmail) as
-      | { id: string; email: string; full_name: string; password_hash: string; role_id: string; status: string }
+      | {
+          id: string;
+          email: string;
+          full_name: string;
+          password_hash: string;
+          role_id: string;
+          status: string;
+          firebase_uid: string | null;
+          created_at: string;
+        }
       | undefined;
 
     if (!row || !verifyPassword(password, row.password_hash)) {
@@ -388,11 +565,118 @@ export function registerApiRoutes(app: Express): void {
 
     const now = new Date().toISOString();
     db.prepare(`UPDATE users SET last_login_at = ? WHERE id = ?`).run(now, row.id);
-    const user = { id: row.id, email: row.email, full_name: row.full_name, role_id: row.role_id, status: row.status };
-    const token = signSessionToken(user);
-    appendAuditLog(row.id, row.role_id, 'LOGIN_SUCCESS', 'users', row.id, { email: row.email });
+    void syncUserToPostgres({ ...row, last_login_at: now });
 
-    res.json({ token, user, permissions: getUserPermissions(row.role_id) });
+    const user = {
+      id: row.id,
+      email: row.email,
+      full_name: row.full_name,
+      role_id: row.role_id,
+      status: row.status,
+      firebase_uid: row.firebase_uid,
+    };
+    const session = createPersistentSession(user, keepSignedIn, String(req.headers['user-agent'] || ''));
+    setRefreshCookie(res, req, session.refreshToken, keepSignedIn ? REFRESH_SESSION_TTL_MS : ACCESS_TOKEN_TTL_MS);
+    const workspaceState = ensureUserWorkspaceState(user.id);
+    appendAuditLog(row.id, row.role_id, 'LOGIN_SUCCESS', 'users', row.id, { email: row.email, sessionId: session.sessionId });
+
+    res.json({
+      token: session.accessToken,
+      expiresAt: session.expiresAt,
+      sessionId: session.sessionId,
+      user,
+      permissions: getUserPermissions(row.role_id),
+      workspaceState,
+    });
+  });
+
+  app.post('/api/auth/firebase-login', async (req: Request, res: Response) => {
+    const { idToken, rememberMe } = req.body as { idToken?: string; rememberMe?: boolean };
+    if (!idToken || typeof idToken !== 'string') {
+      res.status(400).json({ error: 'رمز Firebase Auth مطلوب.' });
+      return;
+    }
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({ error: 'تعذر التحقق من رمز Firebase Auth أو أن البريد الإلكتروني غير موثق.' });
+      return;
+    }
+
+    const keepSignedIn = rememberMe !== false;
+    const now = new Date().toISOString();
+
+    if (verified.email === OWNER_EMAIL) {
+      const ownerPayload = issueOwnerSession(req, res, keepSignedIn);
+      db.prepare(`UPDATE users SET firebase_uid = COALESCE(firebase_uid, ?) WHERE id = ?`).run(verified.uid, ownerPayload.user.id);
+      res.json(ownerPayload);
+      return;
+    }
+
+    let row = db
+      .prepare(`SELECT id, email, full_name, password_hash, role_id, status, firebase_uid, created_at FROM users WHERE firebase_uid = ? OR email = ?`)
+      .get(verified.uid, verified.email) as
+      | {
+          id: string;
+          email: string;
+          full_name: string;
+          password_hash: string;
+          role_id: string;
+          status: string;
+          firebase_uid: string | null;
+          created_at: string;
+        }
+      | undefined;
+
+    if (!row) {
+      const userId = `USR-FB-${Date.now()}`;
+      const randomPassHash = hashPassword(crypto.randomBytes(24).toString('hex'));
+      const fullName = (verified.name || verified.email.split('@')[0] || 'مستخدم Google').trim();
+      db.prepare(
+        `INSERT INTO users (id, email, full_name, password_hash, role_id, status, firebase_uid, created_at, last_login_at)
+         VALUES (?, ?, ?, ?, 'VIEWER', 'ACTIVE', ?, ?, ?)`
+      ).run(userId, verified.email, fullName, randomPassHash, verified.uid, now, now);
+      row = {
+        id: userId,
+        email: verified.email,
+        full_name: fullName,
+        password_hash: randomPassHash,
+        role_id: 'VIEWER',
+        status: 'ACTIVE',
+        firebase_uid: verified.uid,
+        created_at: now,
+      };
+      appendAuditLog(userId, 'VIEWER', 'FIREBASE_PROVISION', 'users', userId, { email: verified.email });
+    } else {
+      if (row.status !== 'ACTIVE') {
+        res.status(403).json({ error: 'هذا الحساب معلق أو موقوف من الإدارة.' });
+        return;
+      }
+      db.prepare(`UPDATE users SET firebase_uid = COALESCE(firebase_uid, ?), last_login_at = ? WHERE id = ?`).run(verified.uid, now, row.id);
+      row.firebase_uid = row.firebase_uid || verified.uid;
+    }
+
+    void syncUserToPostgres({ ...row, last_login_at: now });
+    const user = {
+      id: row.id,
+      email: row.email,
+      full_name: row.full_name,
+      role_id: row.role_id,
+      status: row.status,
+      firebase_uid: row.firebase_uid,
+    };
+    const session = createPersistentSession(user, keepSignedIn, String(req.headers['user-agent'] || ''));
+    setRefreshCookie(res, req, session.refreshToken, keepSignedIn ? REFRESH_SESSION_TTL_MS : ACCESS_TOKEN_TTL_MS);
+    const workspaceState = ensureUserWorkspaceState(user.id);
+    appendAuditLog(row.id, row.role_id, 'FIREBASE_LOGIN_SUCCESS', 'users', row.id, { email: row.email, sessionId: session.sessionId });
+
+    res.json({
+      token: session.accessToken,
+      expiresAt: session.expiresAt,
+      sessionId: session.sessionId,
+      user,
+      permissions: getUserPermissions(row.role_id),
+      workspaceState,
+    });
   });
 
   app.post('/api/auth/register', (req: Request, res: Response) => {
@@ -401,8 +685,14 @@ export function registerApiRoutes(app: Express): void {
       res.status(403).json({ error: 'التسجيل الذاتي مغلق حالياً وفق سياسة المؤسسة. اطلب من مدير النظام إنشاء حسابك.' });
       return;
     }
-    const { email, password, fullName } = req.body as { email?: string; password?: string; fullName?: string };
+    const { email, password, fullName, rememberMe } = req.body as {
+      email?: string;
+      password?: string;
+      fullName?: string;
+      rememberMe?: boolean;
+    };
     const cleanEmail = (email || '').trim().toLowerCase();
+    const keepSignedIn = rememberMe !== false;
     if (!cleanEmail || !cleanEmail.includes('@') || !password || password.length < 8) {
       res.status(400).json({ error: 'يرجى إدخال بريد إلكتروني صالح وكلمة مرور من 8 أحرف على الأقل.' });
       return;
@@ -415,15 +705,159 @@ export function registerApiRoutes(app: Express): void {
 
     const userId = `USR-${Date.now()}`;
     const now = new Date().toISOString();
+    const cleanFullName = (fullName || 'عضو مراقب').trim();
+    const passwordHash = hashPassword(password);
     // Always register as VIEWER to prevent privilege escalation
     db.prepare(
       `INSERT INTO users (id, email, full_name, password_hash, role_id, status, created_at, last_login_at)
        VALUES (?, ?, ?, ?, 'VIEWER', 'ACTIVE', ?, ?)`
-    ).run(userId, cleanEmail, (fullName || 'عضو مراقب').trim(), hashPassword(password), now, now);
+    ).run(userId, cleanEmail, cleanFullName, passwordHash, now, now);
+
+    void syncUserToPostgres({
+      id: userId,
+      email: cleanEmail,
+      full_name: cleanFullName,
+      password_hash: passwordHash,
+      role_id: 'VIEWER',
+      status: 'ACTIVE',
+      firebase_uid: null,
+      created_at: now,
+      last_login_at: now,
+    });
 
     appendAuditLog(userId, 'VIEWER', 'SELF_REGISTER', 'users', userId, { email: cleanEmail });
-    const user = { id: userId, email: cleanEmail, full_name: (fullName || 'عضو مراقب').trim(), role_id: 'VIEWER', status: 'ACTIVE' };
-    res.status(201).json({ token: signSessionToken(user), user, permissions: getUserPermissions('VIEWER') });
+    const user = { id: userId, email: cleanEmail, full_name: cleanFullName, role_id: 'VIEWER', status: 'ACTIVE' };
+    const session = createPersistentSession(user, keepSignedIn, String(req.headers['user-agent'] || ''));
+    setRefreshCookie(res, req, session.refreshToken, keepSignedIn ? REFRESH_SESSION_TTL_MS : ACCESS_TOKEN_TTL_MS);
+    const workspaceState = ensureUserWorkspaceState(user.id);
+    res.status(201).json({
+      token: session.accessToken,
+      expiresAt: session.expiresAt,
+      sessionId: session.sessionId,
+      user,
+      permissions: getUserPermissions('VIEWER'),
+      workspaceState,
+    });
+  });
+
+  app.post('/api/auth/session/restore', (req: Request, res: Response) => {
+    if (!isValidCookieCsrfRequest(req)) {
+      res.status(403).json({ error: 'طلب استعادة الجلسة مرفوض أمنياً (CSRF).' });
+      return;
+    }
+    const rawRefresh = getRefreshTokenFromReq(req);
+    if (!rawRefresh) {
+      res.json({ authenticated: false });
+      return;
+    }
+    const rotated = rotateOrRefreshSession(rawRefresh, String(req.headers['user-agent'] || ''));
+    if (!rotated) {
+      clearRefreshCookie(res, req);
+      res.json({ authenticated: false });
+      return;
+    }
+    const maxAge = Math.max(60_000, Date.parse(rotated.refreshExpiresAt) - Date.now());
+    setRefreshCookie(res, req, rotated.refreshToken, maxAge);
+    const workspaceState = ensureUserWorkspaceState(rotated.user.id);
+    res.json({
+      authenticated: true,
+      token: rotated.accessToken,
+      expiresAt: rotated.expiresAt,
+      sessionId: rotated.sessionId,
+      user: rotated.user,
+      permissions: rotated.permissions,
+      workspaceState,
+    });
+  });
+
+  app.post('/api/auth/refresh', (req: Request, res: Response) => {
+    if (!isValidCookieCsrfRequest(req)) {
+      res.status(403).json({ error: 'طلب تجديد الجلسة مرفوض أمنياً (CSRF).' });
+      return;
+    }
+    const rawRefresh = getRefreshTokenFromReq(req);
+    if (!rawRefresh) {
+      res.status(401).json({ error: 'لا توجد جلسة نشطة قابلة للتجديد، يرجى تسجيل الدخول.' });
+      return;
+    }
+    const rotated = rotateOrRefreshSession(rawRefresh, String(req.headers['user-agent'] || ''));
+    if (!rotated) {
+      clearRefreshCookie(res, req);
+      res.status(401).json({ error: 'انتهت صلاحية الجلسة، يرجى تسجيل الدخول.' });
+      return;
+    }
+    const maxAge = Math.max(60_000, Date.parse(rotated.refreshExpiresAt) - Date.now());
+    setRefreshCookie(res, req, rotated.refreshToken, maxAge);
+    const workspaceState = ensureUserWorkspaceState(rotated.user.id);
+    res.json({
+      token: rotated.accessToken,
+      expiresAt: rotated.expiresAt,
+      sessionId: rotated.sessionId,
+      user: rotated.user,
+      permissions: rotated.permissions,
+      workspaceState,
+    });
+  });
+
+  app.post('/api/auth/logout', (req: Request, res: Response) => {
+    const rawRefresh = getRefreshTokenFromReq(req);
+    if (rawRefresh && !isValidCookieCsrfRequest(req)) {
+      res.status(403).json({ error: 'طلب تسجيل الخروج مرفوض أمنياً (CSRF).' });
+      return;
+    }
+    const authHeader = req.headers.authorization;
+    let sessionId: string | null = null;
+    if (authHeader?.startsWith('Bearer ')) {
+      const payload = verifySessionToken(authHeader.slice(7).trim());
+      if (payload?.sid) sessionId = payload.sid;
+    }
+    revokeSessionByRefreshTokenOrId({ refreshToken: rawRefresh, sessionId });
+    clearRefreshCookie(res, req);
+    // Deliberately NEVER modifies trading_sessions, user_workspace_state, or institution_transactions
+    res.json({ ok: true, tradingSessionsPreserved: true });
+  });
+
+  app.get('/api/auth/sessions', requireAuth, (req: Request, res: Response) => {
+    const rows = db
+      .prepare(
+        `SELECT id, remember_me, user_agent, expires_at, last_active_at, revoked_at, created_at
+         FROM user_sessions WHERE user_id = ? ORDER BY created_at DESC LIMIT 20`
+      )
+      .all(req.user!.id) as Array<{
+      id: string;
+      remember_me: number;
+      user_agent: string | null;
+      expires_at: string;
+      last_active_at: string;
+      revoked_at: string | null;
+      created_at: string;
+    }>;
+    res.json(
+      rows.map((s) => ({
+        ...s,
+        isCurrent: s.id === req.sessionId,
+        active: !s.revoked_at && Date.parse(s.expires_at) > Date.now(),
+      }))
+    );
+  });
+
+  app.delete('/api/auth/sessions/:id', requireAuth, (req: Request, res: Response) => {
+    const target = db
+      .prepare(`SELECT id, user_id FROM user_sessions WHERE id = ?`)
+      .get(req.params.id) as { id: string; user_id: string } | undefined;
+    if (!target) {
+      res.status(404).json({ error: 'الجلسة غير موجودة.' });
+      return;
+    }
+    if (target.user_id !== req.user!.id && req.user!.role_id !== 'SUPER ADMIN') {
+      res.status(403).json({ error: 'غير مصرح بإنهاء جلسة مستخدم آخر.' });
+      return;
+    }
+    revokeSessionByRefreshTokenOrId({ sessionId: target.id });
+    if (target.id === req.sessionId) {
+      clearRefreshCookie(res, req);
+    }
+    res.json({ ok: true });
   });
 
   app.post('/api/auth/recover', (req: Request, res: Response) => {
@@ -489,7 +923,9 @@ export function registerApiRoutes(app: Express): void {
   app.get('/api/auth/me', requireAuth, (req: Request, res: Response) => {
     res.json({
       user: req.user,
+      sessionId: req.sessionId ?? null,
       permissions: Array.from(req.permissions ?? []),
+      workspaceState: ensureUserWorkspaceState(req.user!.id),
     });
   });
 
@@ -1728,6 +2164,9 @@ export function registerApiRoutes(app: Express): void {
       }
     }
 
+    // 5. MetaTrader 5 Bridge probe
+    await mt5BridgeEngine.testConnection();
+
     appendAuditLog(req.user!.id, req.user!.role_id, 'PROBE_CONNECTIVITY', 'connectivity_checks', 'ALL', {});
     res.json(db.prepare(`SELECT * FROM connectivity_checks ORDER BY service_key ASC`).all());
   });
@@ -1845,6 +2284,70 @@ export function registerApiRoutes(app: Express): void {
     res.json(derivEngine.getOpenPositions());
   });
 
+  // ==========================
+  // METATRADER 5 BRIDGE API ENDPOINTS (Balance & Price Feed)
+  // ==========================
+  app.get('/api/mt5/status', requireAuth, (_req: Request, res: Response) => {
+    res.json(mt5BridgeEngine.getStatus());
+  });
+
+  app.post('/api/mt5/config', requireAuth, requirePermission('manage_settings'), (req: Request, res: Response) => {
+    const { bridgeUrl } = (req.body || {}) as { bridgeUrl?: string };
+    if (!bridgeUrl) {
+      res.status(400).json({ error: 'مطلوب توفير رابط الجسر MT5_BRIDGE_URL.' });
+      return;
+    }
+    mt5BridgeEngine.saveConfig(bridgeUrl, req.user!.id);
+    appendAuditLog(req.user!.id, req.user!.role_id, 'UPDATE_MT5_CONFIG', 'institution_settings', 'MT5_BRIDGE_URL', {
+      bridgeUrl: mt5BridgeEngine.maskUrl(bridgeUrl),
+    });
+    res.json(mt5BridgeEngine.getStatus());
+  });
+
+  app.post('/api/mt5/test-connection', requireAuth, async (_req: Request, res: Response) => {
+    const result = await mt5BridgeEngine.testConnection();
+    res.json(result);
+  });
+
+  app.post('/api/mt5/sync-balance', requireAuth, async (req: Request, res: Response) => {
+    const result = await mt5BridgeEngine.fetchAccountInfo(req.user!.id, req.user!.role_id);
+    if (result.success) {
+      res.json({
+        success: true,
+        account: result.account,
+        message: `تم جلب وتحديث رصيد الحساب بنجاح: ${result.account?.balance.toLocaleString()} ${result.account?.currency} (${result.account?.broker})`,
+      });
+    } else {
+      res.status(400).json(result);
+    }
+  });
+
+  app.post('/api/mt5/sync-price', requireAuth, async (req: Request, res: Response) => {
+    const { symbol = 'XAUUSD' } = (req.body || {}) as { symbol?: string };
+    const result = await mt5BridgeEngine.fetchGoldQuote(symbol, req.user!.id, req.user!.role_id);
+    if (result.success) {
+      res.json({
+        success: true,
+        quote: result.quote,
+        message: `تم جلب وتحديث سعر ${symbol} بنجاح: Bid ${result.quote?.bid} / Ask ${result.quote?.ask} (Spread: ${result.quote?.spread})`,
+      });
+    } else {
+      res.status(400).json(result);
+    }
+  });
+
+  app.post('/api/mt5/sync-all', requireAuth, async (req: Request, res: Response) => {
+    const result = await mt5BridgeEngine.syncAll(req.user!.id, req.user!.role_id);
+    if (result.success) {
+      res.json({
+        ...result,
+        message: 'تمت المزامنة الشاملة للرصيد والأسعار من جسر MT5 بنجاح.',
+      });
+    } else {
+      res.status(400).json(result);
+    }
+  });
+
   app.get('/api/settings', requireAuth, (_req: Request, res: Response) => {
     const rows = db.prepare(`SELECT key, value_json, updated_at FROM institution_settings`).all() as Array<{
       key: string;
@@ -1942,11 +2445,29 @@ export function registerApiRoutes(app: Express): void {
       res.status(400).json({ error: 'الدور الوظيفي غير صالح.' });
       return;
     }
+    const dup = db.prepare(`SELECT id FROM users WHERE email = ?`).get(cleanEmail);
+    if (dup) {
+      res.status(409).json({ error: 'هذا البريد الإلكتروني مسجل مسبقاً.' });
+      return;
+    }
     const id = `USR-${Date.now()}`;
     const now = new Date().toISOString();
+    const cleanFullName = (fullName || cleanEmail).trim();
+    const passwordHash = hashPassword(password);
     db.prepare(
       `INSERT INTO users (id, email, full_name, password_hash, role_id, status, created_at) VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?)`
-    ).run(id, cleanEmail, (fullName || cleanEmail).trim(), hashPassword(password), roleId, now);
+    ).run(id, cleanEmail, cleanFullName, passwordHash, roleId, now);
+    void syncUserToPostgres({
+      id,
+      email: cleanEmail,
+      full_name: cleanFullName,
+      password_hash: passwordHash,
+      role_id: roleId,
+      status: 'ACTIVE',
+      firebase_uid: null,
+      created_at: now,
+      last_login_at: null,
+    });
     appendAuditLog(req.user!.id, req.user!.role_id, 'CREATE_USER', 'users', id, { email: cleanEmail, roleId });
     res.status(201).json(db.prepare(`SELECT id, email, full_name, role_id, status, created_at FROM users WHERE id = ?`).get(id));
   });
@@ -1955,6 +2476,24 @@ export function registerApiRoutes(app: Express): void {
     const { roleId, status } = req.body as { roleId?: string; status?: string };
     if (roleId) db.prepare(`UPDATE users SET role_id = ? WHERE id = ?`).run(roleId, req.params.id);
     if (status) db.prepare(`UPDATE users SET status = ? WHERE id = ?`).run(status, req.params.id);
+    const fullRow = db
+      .prepare(`SELECT id, email, full_name, password_hash, role_id, status, firebase_uid, created_at, last_login_at FROM users WHERE id = ?`)
+      .get(req.params.id) as
+      | {
+          id: string;
+          email: string;
+          full_name: string;
+          password_hash: string;
+          role_id: string;
+          status: string;
+          firebase_uid: string | null;
+          created_at: string;
+          last_login_at: string | null;
+        }
+      | undefined;
+    if (fullRow) {
+      void syncUserToPostgres(fullRow);
+    }
     appendAuditLog(req.user!.id, req.user!.role_id, 'UPDATE_USER', 'users', req.params.id, { roleId, status });
     res.json(db.prepare(`SELECT id, email, full_name, role_id, status, created_at, last_login_at FROM users WHERE id = ?`).get(req.params.id));
   });
@@ -4937,6 +5476,950 @@ export function registerApiRoutes(app: Express): void {
   // 23. EMP-005 TITAN QUANT SUPREME – QUANTITATIVE STRATEGY ENGINEERING API
   // ═══════════════════════════════════════════════════════════════════════════
   registerEmp005Routes(app);
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 24. EMP-006 TITAN LIQUIDITY SUPREME – LIQUIDITY & MARKET BEHAVIOR API
+  // ═══════════════════════════════════════════════════════════════════════════
+  registerEmp006Routes(app);
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 25. EMP-007 TITAN EXECUTION SUPREME – ENTRY, EXIT & EXECUTION OPTIMIZATION API
+  // ═══════════════════════════════════════════════════════════════════════════
+  registerEmp007Routes(app);
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 26. EMP-008 TITAN NEWS INTELLIGENCE SUPREME – MACRO NEWS & EVENT STUDY API
+  // ═══════════════════════════════════════════════════════════════════════════
+  registerEmp008Routes(app);
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 27. EMP-009 TITAN GOLD MACROECONOMIC INTELLIGENCE – V3.0 MACRO & PIT API
+  // ═══════════════════════════════════════════════════════════════════════════
+  registerEmp009Routes(app);
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 28. EMP-011 SUPREME CAPITAL MANAGEMENT SPECIALIST – V4.0 RISK & CAPITAL API
+  // ═══════════════════════════════════════════════════════════════════════════
+  registerEmp011Routes(app);
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 29. EMP-012 SUPREME QUANTITATIVE RISK & PROBABILITY ANALYST – V3.0 API
+  // ═══════════════════════════════════════════════════════════════════════════
+  registerEmp012Routes(app);
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 30. EMP-013 TITAN EXECUTION INTEGRITY MONITOR – V2.0 API
+  // ═══════════════════════════════════════════════════════════════════════════
+  registerEmp013Routes(app);
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 31. EMP-014 TITAN INDEPENDENT DECISION AUDITOR – V2.0 API
+  // ═══════════════════════════════════════════════════════════════════════════
+  registerEmp014Routes(app);
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 32. EMP-015 TESTING, STATISTICS & PERFORMANCE ENGINEER – V1.0 API
+  // ═══════════════════════════════════════════════════════════════════════════
+  registerEmp015Routes(app);
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 33. PERSISTENT WORKSPACE, INSTITUTIONAL TRANSACTIONS & TRADING SESSIONS
+  // ═══════════════════════════════════════════════════════════════════════════
+  app.get('/api/workspace/state', requireAuth, (req: Request, res: Response) => {
+    res.json(ensureUserWorkspaceState(req.user!.id));
+  });
+
+  app.put('/api/workspace/state', requireAuth, (req: Request, res: Response) => {
+    const body = (req.body || {}) as {
+      lastPage?: string;
+      activeFilters?: Record<string, unknown>;
+      draftState?: Record<string, unknown>;
+      preferences?: Record<string, unknown>;
+      lastTransactionId?: string | null;
+    };
+    const current = ensureUserWorkspaceState(req.user!.id);
+    const nextPage =
+      typeof body.lastPage === 'string' && /^[a-z0-9_-]{1,64}$/i.test(body.lastPage.trim())
+        ? body.lastPage.trim()
+        : current.last_page;
+    const nextFilters =
+      body.activeFilters && typeof body.activeFilters === 'object' ? body.activeFilters : current.active_filters;
+    const nextDraft =
+      body.draftState && typeof body.draftState === 'object' ? body.draftState : current.draft_state;
+    const nextPrefs =
+      body.preferences && typeof body.preferences === 'object' ? body.preferences : current.preferences;
+    const nextLastTx =
+      typeof body.lastTransactionId === 'string' ? body.lastTransactionId : current.last_transaction_id;
+    const now = new Date().toISOString();
+
+    const activeFiltersJson = JSON.stringify(nextFilters);
+    const draftStateJson = JSON.stringify(nextDraft);
+    const preferencesJson = JSON.stringify(nextPrefs);
+
+    db.prepare(
+      `UPDATE user_workspace_state
+       SET last_page = ?, active_filters_json = ?, draft_state_json = ?, preferences_json = ?, last_transaction_id = ?, updated_at = ?
+       WHERE user_id = ?`
+    ).run(nextPage, activeFiltersJson, draftStateJson, preferencesJson, nextLastTx, now, req.user!.id);
+
+    void syncWorkspaceToPostgres({
+      user_id: req.user!.id,
+      last_page: nextPage,
+      active_filters_json: activeFiltersJson,
+      draft_state_json: draftStateJson,
+      preferences_json: preferencesJson,
+      last_transaction_id: nextLastTx,
+      updated_at: now,
+    });
+
+    res.json({
+      user_id: req.user!.id,
+      last_page: nextPage,
+      active_filters: nextFilters,
+      draft_state: nextDraft,
+      preferences: nextPrefs,
+      last_transaction_id: nextLastTx,
+      updated_at: now,
+    });
+  });
+
+  app.get('/api/transactions', requireAuth, (req: Request, res: Response) => {
+    const scopeAll = req.query.scope === 'all' && ['SUPER ADMIN', 'AUDITOR'].includes(req.user!.role_id);
+    const limit = Math.min(250, Math.max(1, Number(req.query.limit || 100)));
+    const rows = scopeAll
+      ? (db.prepare(`SELECT * FROM institution_transactions ORDER BY created_at DESC LIMIT ?`).all(limit) as Array<Record<string, unknown>>)
+      : (db
+          .prepare(`SELECT * FROM institution_transactions WHERE user_id = ? ORDER BY created_at DESC LIMIT ?`)
+          .all(req.user!.id, limit) as Array<Record<string, unknown>>);
+
+    res.json(
+      rows.map((r) => ({
+        ...r,
+        payload: safeJsonParse(String(r.payload_json || '{}'), {}),
+      }))
+    );
+  });
+
+  app.post('/api/transactions', requireAuth, (req: Request, res: Response) => {
+    const { txType, symbol, title, summary, payload, status, pageContext } = req.body as {
+      txType?: string;
+      symbol?: string;
+      title?: string;
+      summary?: string;
+      payload?: Record<string, unknown>;
+      status?: string;
+      pageContext?: string;
+    };
+    const cleanTitle = (title || '').trim();
+    const cleanSummary = (summary || '').trim();
+    if (!cleanTitle || !cleanSummary) {
+      res.status(400).json({ error: 'العنوان والملخص مطلوبان لحفظ المعاملة المؤسسية.' });
+      return;
+    }
+    const id = `TX-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const now = new Date().toISOString();
+    const payloadJson = JSON.stringify(payload && typeof payload === 'object' ? payload : {});
+    const cleanTxType = (txType || 'INSTITUTION_ACTION').trim().slice(0, 64);
+    const cleanSymbol = (symbol || 'XAUUSD').trim().slice(0, 32);
+    const cleanStatus = (status || 'SAVED').trim().slice(0, 32);
+    const cleanPage = (pageContext || 'dashboard').trim().slice(0, 64);
+
+    db.prepare(
+      `INSERT INTO institution_transactions (id, user_id, user_email, user_role, tx_type, symbol, title, summary, payload_json, status, page_context, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      req.user!.id,
+      req.user!.email,
+      req.user!.role_id,
+      cleanTxType,
+      cleanSymbol,
+      cleanTitle,
+      cleanSummary,
+      payloadJson,
+      cleanStatus,
+      cleanPage,
+      now,
+      now
+    );
+
+    ensureUserWorkspaceState(req.user!.id);
+    db.prepare(`UPDATE user_workspace_state SET last_transaction_id = ?, updated_at = ? WHERE user_id = ?`).run(
+      id,
+      now,
+      req.user!.id
+    );
+
+    const record = {
+      id,
+      user_id: req.user!.id,
+      user_email: req.user!.email,
+      user_role: req.user!.role_id,
+      tx_type: cleanTxType,
+      symbol: cleanSymbol,
+      title: cleanTitle,
+      summary: cleanSummary,
+      payload_json: payloadJson,
+      status: cleanStatus,
+      page_context: cleanPage,
+      created_at: now,
+      updated_at: now,
+    };
+    void syncTransactionToPostgres(record);
+    schedulePostgresSnapshotSync(db);
+    appendAuditLog(req.user!.id, req.user!.role_id, 'TRANSACTION_RECORDED', 'institution_transactions', id, {
+      txType: cleanTxType,
+      symbol: cleanSymbol,
+    });
+
+    res.status(201).json({ ...record, payload: safeJsonParse(payloadJson, {}) });
+  });
+
+  app.patch('/api/transactions/:id', requireAuth, (req: Request, res: Response) => {
+    const existing = db.prepare(`SELECT * FROM institution_transactions WHERE id = ?`).get(req.params.id) as
+      | {
+          id: string;
+          user_id: string;
+          user_email: string;
+          user_role: string;
+          tx_type: string;
+          symbol: string;
+          title: string;
+          summary: string;
+          payload_json: string;
+          status: string;
+          page_context: string;
+          created_at: string;
+          updated_at: string;
+        }
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'المعاملة غير موجودة.' });
+      return;
+    }
+    if (existing.user_id !== req.user!.id && req.user!.role_id !== 'SUPER ADMIN') {
+      res.status(403).json({ error: 'غير مصرح بتعديل معاملة مستخدم آخر.' });
+      return;
+    }
+    const { status, summary, payload } = req.body as {
+      status?: string;
+      summary?: string;
+      payload?: Record<string, unknown>;
+    };
+    const now = new Date().toISOString();
+    const nextStatus = typeof status === 'string' && status.trim() ? status.trim().slice(0, 32) : existing.status;
+    const nextSummary = typeof summary === 'string' && summary.trim() ? summary.trim() : existing.summary;
+    const nextPayloadJson = payload && typeof payload === 'object' ? JSON.stringify(payload) : existing.payload_json;
+
+    db.prepare(`UPDATE institution_transactions SET status = ?, summary = ?, payload_json = ?, updated_at = ? WHERE id = ?`).run(
+      nextStatus,
+      nextSummary,
+      nextPayloadJson,
+      now,
+      existing.id
+    );
+
+    const updated = {
+      ...existing,
+      status: nextStatus,
+      summary: nextSummary,
+      payload_json: nextPayloadJson,
+      updated_at: now,
+    };
+    void syncTransactionToPostgres(updated);
+    appendAuditLog(req.user!.id, req.user!.role_id, 'TRANSACTION_UPDATED', 'institution_transactions', existing.id, {
+      status: nextStatus,
+    });
+    res.json({ ...updated, payload: safeJsonParse(nextPayloadJson, {}) });
+  });
+
+  app.get('/api/persistence/status', requireAuth, async (_req: Request, res: Response) => {
+    const status = await getPersistenceStatus(db, getDatabaseFilePath());
+    res.json(status);
+  });
+
+  app.post(
+    '/api/persistence/hydrate-from-cloud',
+    requireAuth,
+    requireRole(['SUPER ADMIN', 'CEO', 'AUDITOR']),
+    async (req: Request, res: Response) => {
+      const result = await hydrateFromPostgresOnDemand(db);
+      appendAuditLog(req.user!.id, req.user!.role_id, 'POSTGRES_HYDRATE', 'database', 'supreme_gold.db', result);
+      res.json(result);
+    }
+  );
+
+  // ==========================
+  // TRADING SESSIONS MANAGEMENT (NO AUTO-EXPIRY · MANUAL OPEN & CONFIRMED MANUAL CLOSE)
+  // ==========================
+  type TradingSessionRow = {
+    id: string;
+    user_id: string;
+    user_email: string;
+    account_ref: string;
+    symbol: string;
+    mode: string;
+    opening_balance: number;
+    current_balance: number;
+    closing_balance: number | null;
+    realized_pnl: number;
+    operations_count: number;
+    status: 'OPEN' | 'CLOSED';
+    opened_at: string;
+    closed_at: string | null;
+    notes: string | null;
+    closing_report_id: string | null;
+    updated_at: string;
+  };
+
+  type TradingOpRow = {
+    id: string;
+    session_id: string;
+    user_id: string;
+    side: 'BUY' | 'SELL' | 'ADJUSTMENT';
+    symbol: string;
+    volume: number;
+    entry_price: number;
+    exit_price: number | null;
+    pnl: number;
+    balance_after: number;
+    notes: string | null;
+    status: string;
+    created_at: string;
+  };
+
+  type TradingReportRow = {
+    id: string;
+    session_id: string;
+    user_id: string;
+    opening_balance: number;
+    closing_balance: number;
+    total_pnl: number;
+    total_operations: number;
+    buy_count: number;
+    sell_count: number;
+    summary_json: string;
+    report_hash: string;
+    created_at: string;
+  };
+
+  const canManageTradingSessions = (roleId: string): boolean => roleId !== 'VIEWER';
+
+  app.get('/api/trading-sessions', requireAuth, (req: Request, res: Response) => {
+    const scopeAll = req.query.scope === 'all' && ['SUPER ADMIN', 'AUDITOR', 'CEO'].includes(req.user!.role_id);
+    const openSessions = (
+      scopeAll
+        ? db.prepare(`SELECT * FROM trading_sessions WHERE status = 'OPEN' ORDER BY opened_at DESC`).all()
+        : db.prepare(`SELECT * FROM trading_sessions WHERE user_id = ? AND status = 'OPEN' ORDER BY opened_at DESC`).all(req.user!.id)
+    ) as TradingSessionRow[];
+
+    const archivedSessions = (
+      scopeAll
+        ? db.prepare(`SELECT * FROM trading_sessions WHERE status = 'CLOSED' ORDER BY closed_at DESC, opened_at DESC LIMIT 100`).all()
+        : db
+            .prepare(`SELECT * FROM trading_sessions WHERE user_id = ? AND status = 'CLOSED' ORDER BY closed_at DESC, opened_at DESC LIMIT 100`)
+            .all(req.user!.id)
+    ) as TradingSessionRow[];
+
+    const activeRaw = openSessions[0] || null;
+    const activeOperations = activeRaw
+      ? (db
+          .prepare(`SELECT * FROM trading_session_operations WHERE session_id = ? ORDER BY created_at DESC`)
+          .all(activeRaw.id) as TradingOpRow[])
+      : [];
+
+    const activeSession = activeRaw
+      ? {
+          ...activeRaw,
+          operations: activeOperations,
+        }
+      : null;
+
+    const archivedWithReports = archivedSessions.map((sess) => {
+      const rep = db.prepare(`SELECT * FROM trading_session_reports WHERE session_id = ?`).get(sess.id) as
+        | TradingReportRow
+        | undefined;
+      return {
+        ...sess,
+        closingReport: rep ? { ...rep, summary: safeJsonParse(rep.summary_json, {}) } : null,
+      };
+    });
+
+    res.json({
+      activeSession,
+      openSessions,
+      archivedSessions: archivedWithReports,
+    });
+  });
+
+  app.get('/api/trading-sessions/:id', requireAuth, (req: Request, res: Response) => {
+    const session = db.prepare(`SELECT * FROM trading_sessions WHERE id = ?`).get(req.params.id) as
+      | TradingSessionRow
+      | undefined;
+    if (!session) {
+      res.status(404).json({ error: 'جلسة التداول غير موجودة.' });
+      return;
+    }
+    if (session.user_id !== req.user!.id && !['SUPER ADMIN', 'AUDITOR', 'CEO'].includes(req.user!.role_id)) {
+      res.status(403).json({ error: 'غير مصرح بعرض جلسة تداول تخص مستخدماً آخر.' });
+      return;
+    }
+    const operations = db
+      .prepare(`SELECT * FROM trading_session_operations WHERE session_id = ? ORDER BY created_at DESC`)
+      .all(session.id) as TradingOpRow[];
+    const rep = db.prepare(`SELECT * FROM trading_session_reports WHERE session_id = ?`).get(session.id) as
+      | TradingReportRow
+      | undefined;
+    res.json({
+      session,
+      operations,
+      closingReport: rep ? { ...rep, summary: safeJsonParse(rep.summary_json, {}) } : null,
+    });
+  });
+
+  app.post('/api/trading-sessions/open', requireAuth, (req: Request, res: Response) => {
+    if (!canManageTradingSessions(req.user!.role_id)) {
+      res.status(403).json({ error: 'دور VIEWER للعرض فقط ولا يملك صلاحية فتح جلسة تداول.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      accountRef?: string;
+      symbol?: string;
+      mode?: string;
+      openingBalance?: number;
+      notes?: string;
+    };
+    const accountRef = (body.accountRef || 'ACC-PRIMARY').trim().slice(0, 64) || 'ACC-PRIMARY';
+    const symbol = (body.symbol || 'XAUUSD').trim().toUpperCase().slice(0, 32) || 'XAUUSD';
+    const mode = body.mode === 'PAPER_ANALYSIS' ? 'PAPER_ANALYSIS' : 'SIMULATION';
+    const openingBalance = Number(body.openingBalance);
+    if (!Number.isFinite(openingBalance) || openingBalance <= 0) {
+      res.status(400).json({ error: 'يرجى إدخال رصيد افتتاحي صحيح أكبر من صفر.' });
+      return;
+    }
+    const notes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 500) : null;
+
+    const existingOpen = db
+      .prepare(`SELECT id FROM trading_sessions WHERE user_id = ? AND account_ref = ? AND status = 'OPEN'`)
+      .get(req.user!.id, accountRef) as { id: string } | undefined;
+    if (existingOpen) {
+      res.status(409).json({
+        error: `توجد جلسة تداول مفتوحة بالفعل على الحساب (${accountRef}) برقم ${existingOpen.id}. أغلقها أولاً قبل فتح جلسة جديدة.`,
+        existingSessionId: existingOpen.id,
+      });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const id = `TSES-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const newSession: TradingSessionRow = {
+      id,
+      user_id: req.user!.id,
+      user_email: req.user!.email,
+      account_ref: accountRef,
+      symbol,
+      mode,
+      opening_balance: Number(openingBalance.toFixed(2)),
+      current_balance: Number(openingBalance.toFixed(2)),
+      closing_balance: null,
+      realized_pnl: 0,
+      operations_count: 0,
+      status: 'OPEN',
+      opened_at: now,
+      closed_at: null,
+      notes,
+      closing_report_id: null,
+      updated_at: now,
+    };
+
+    try {
+      const tx = db.transaction(() => {
+        db.prepare(
+          `INSERT INTO trading_sessions (
+             id, user_id, user_email, account_ref, symbol, mode, opening_balance, current_balance,
+             closing_balance, realized_pnl, operations_count, status, opened_at, closed_at, notes, closing_report_id, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, 'OPEN', ?, NULL, ?, NULL, ?)`
+        ).run(
+          newSession.id,
+          newSession.user_id,
+          newSession.user_email,
+          newSession.account_ref,
+          newSession.symbol,
+          newSession.mode,
+          newSession.opening_balance,
+          newSession.current_balance,
+          newSession.opened_at,
+          newSession.notes,
+          newSession.updated_at
+        );
+
+        const txId = `TX-TSOPEN-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+        const txPayload = JSON.stringify({
+          sessionId: newSession.id,
+          accountRef,
+          symbol,
+          mode,
+          openingBalance: newSession.opening_balance,
+        });
+        db.prepare(
+          `INSERT INTO institution_transactions (id, user_id, user_email, user_role, tx_type, symbol, title, summary, payload_json, status, page_context, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'TRADING_SESSION_OPENED', ?, ?, ?, ?, 'OPEN', 'trading-sessions', ?, ?)`
+        ).run(
+          txId,
+          req.user!.id,
+          req.user!.email,
+          req.user!.role_id,
+          symbol,
+          `فتح جلسة تداول ${newSession.id}`,
+          `تم فتح جلسة ${symbol} (${mode}) برصيد افتتاحي ${newSession.opening_balance}`,
+          txPayload,
+          now,
+          now
+        );
+        void syncTransactionToPostgres({
+          id: txId,
+          user_id: req.user!.id,
+          user_email: req.user!.email,
+          user_role: req.user!.role_id,
+          tx_type: 'TRADING_SESSION_OPENED',
+          symbol,
+          title: `فتح جلسة تداول ${newSession.id}`,
+          summary: `تم فتح جلسة ${symbol} (${mode}) برصيد افتتاحي ${newSession.opening_balance}`,
+          payload_json: txPayload,
+          status: 'OPEN',
+          page_context: 'trading-sessions',
+          created_at: now,
+          updated_at: now,
+        });
+      });
+      tx();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('UNIQUE') || msg.includes('idx_one_open_trading_session')) {
+        res.status(409).json({ error: `توجد جلسة تداول مفتوحة بالفعل على الحساب (${accountRef}).` });
+        return;
+      }
+      throw err;
+    }
+
+    void syncTradingSessionToPostgres(newSession);
+    schedulePostgresSnapshotSync(db);
+    appendAuditLog(req.user!.id, req.user!.role_id, 'TRADING_SESSION_OPENED', 'trading_sessions', newSession.id, {
+      accountRef,
+      symbol,
+      mode,
+      openingBalance: newSession.opening_balance,
+    });
+
+    res.status(201).json({ session: newSession, operations: [] });
+  });
+
+  app.post('/api/trading-sessions/:id/operations', requireAuth, (req: Request, res: Response) => {
+    if (!canManageTradingSessions(req.user!.role_id)) {
+      res.status(403).json({ error: 'دور VIEWER للعرض فقط ولا يملك صلاحية تسجيل عمليات تداول.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      side?: string;
+      symbol?: string;
+      volume?: number;
+      entryPrice?: number;
+      exitPrice?: number | null;
+      pnl?: number;
+      notes?: string;
+    };
+    const side = body.side === 'SELL' ? 'SELL' : body.side === 'ADJUSTMENT' ? 'ADJUSTMENT' : body.side === 'BUY' ? 'BUY' : null;
+    if (!side) {
+      res.status(400).json({ error: 'نوع العملية يجب أن يكون BUY أو SELL أو ADJUSTMENT.' });
+      return;
+    }
+    const volume = Number(body.volume);
+    const entryPrice = Number(body.entryPrice);
+    const exitPrice = body.exitPrice === null || body.exitPrice === undefined || body.exitPrice === ('' as unknown as number)
+      ? null
+      : Number(body.exitPrice);
+    const pnl = Number(body.pnl ?? 0);
+
+    if (!Number.isFinite(volume) || volume <= 0) {
+      res.status(400).json({ error: 'حجم اللوت / الكمية يجب أن يكون أكبر من صفر.' });
+      return;
+    }
+    if (!Number.isFinite(entryPrice) || entryPrice <= 0) {
+      res.status(400).json({ error: 'سعر الدخول يجب أن يكون أكبر من صفر.' });
+      return;
+    }
+    if (exitPrice !== null && (!Number.isFinite(exitPrice) || exitPrice <= 0)) {
+      res.status(400).json({ error: 'سعر الخروج غير صالح.' });
+      return;
+    }
+    if (!Number.isFinite(pnl)) {
+      res.status(400).json({ error: 'قيمة الربح/الخسارة غير صالحة.' });
+      return;
+    }
+
+    const opNotes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 400) : null;
+    const now = new Date().toISOString();
+    const opId = `TOP-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+
+    let resultPayload: { session: TradingSessionRow; operation: TradingOpRow } | { errorStatus: number; error: string };
+
+    const tx = db.transaction(() => {
+      const session = db.prepare(`SELECT * FROM trading_sessions WHERE id = ?`).get(req.params.id) as
+        | TradingSessionRow
+        | undefined;
+      if (!session) {
+        resultPayload = { errorStatus: 404, error: 'جلسة التداول غير موجودة.' };
+        return;
+      }
+      if (session.user_id !== req.user!.id && req.user!.role_id !== 'SUPER ADMIN') {
+        resultPayload = { errorStatus: 403, error: 'غير مصرح بإضافة عمليات إلى جلسة مستخدم آخر.' };
+        return;
+      }
+      if (session.status !== 'OPEN') {
+        resultPayload = { errorStatus: 409, error: 'هذه الجلسة مغلقة ومؤرشفة نهائياً ولا يمكن إضافة عمليات عليها.' };
+        return;
+      }
+
+      const opSymbol = (body.symbol || session.symbol || 'XAUUSD').trim().toUpperCase().slice(0, 32);
+      const roundedPnl = Number(pnl.toFixed(2));
+      const nextRealizedPnl = Number((session.realized_pnl + roundedPnl).toFixed(2));
+      const nextBalance = Number((session.opening_balance + nextRealizedPnl).toFixed(2));
+      const nextCount = session.operations_count + 1;
+
+      const op: TradingOpRow = {
+        id: opId,
+        session_id: session.id,
+        user_id: req.user!.id,
+        side,
+        symbol: opSymbol,
+        volume: Number(volume.toFixed(4)),
+        entry_price: Number(entryPrice.toFixed(4)),
+        exit_price: exitPrice !== null ? Number(exitPrice.toFixed(4)) : null,
+        pnl: roundedPnl,
+        balance_after: nextBalance,
+        notes: opNotes,
+        status: 'RECORDED',
+        created_at: now,
+      };
+
+      db.prepare(
+        `INSERT INTO trading_session_operations (
+           id, session_id, user_id, side, symbol, volume, entry_price, exit_price, pnl, balance_after, notes, status, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'RECORDED', ?)`
+      ).run(
+        op.id,
+        op.session_id,
+        op.user_id,
+        op.side,
+        op.symbol,
+        op.volume,
+        op.entry_price,
+        op.exit_price,
+        op.pnl,
+        op.balance_after,
+        op.notes,
+        op.created_at
+      );
+
+      db.prepare(
+        `UPDATE trading_sessions
+         SET current_balance = ?, realized_pnl = ?, operations_count = ?, updated_at = ?
+         WHERE id = ?`
+      ).run(nextBalance, nextRealizedPnl, nextCount, now, session.id);
+
+      const updatedSession: TradingSessionRow = {
+        ...session,
+        current_balance: nextBalance,
+        realized_pnl: nextRealizedPnl,
+        operations_count: nextCount,
+        updated_at: now,
+      };
+
+      const txId = `TX-TOP-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+      const txPayload = JSON.stringify({
+        sessionId: session.id,
+        operationId: op.id,
+        side,
+        volume: op.volume,
+        entryPrice: op.entry_price,
+        exitPrice: op.exit_price,
+        pnl: op.pnl,
+        balanceAfter: nextBalance,
+      });
+      db.prepare(
+        `INSERT INTO institution_transactions (id, user_id, user_email, user_role, tx_type, symbol, title, summary, payload_json, status, page_context, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'TRADING_OPERATION', ?, ?, ?, ?, 'RECORDED', 'trading-sessions', ?, ?)`
+      ).run(
+        txId,
+        req.user!.id,
+        req.user!.email,
+        req.user!.role_id,
+        opSymbol,
+        `عملية ${side} على ${opSymbol}`,
+        `جلسة ${session.id} · PnL: ${op.pnl >= 0 ? '+' : ''}${op.pnl} · الرصيد: ${nextBalance}`,
+        txPayload,
+        now,
+        now
+      );
+
+      void syncTradingOperationToPostgres(op);
+      void syncTradingSessionToPostgres(updatedSession);
+      void syncTransactionToPostgres({
+        id: txId,
+        user_id: req.user!.id,
+        user_email: req.user!.email,
+        user_role: req.user!.role_id,
+        tx_type: 'TRADING_OPERATION',
+        symbol: opSymbol,
+        title: `عملية ${side} على ${opSymbol}`,
+        summary: `جلسة ${session.id} · PnL: ${op.pnl >= 0 ? '+' : ''}${op.pnl} · الرصيد: ${nextBalance}`,
+        payload_json: txPayload,
+        status: 'RECORDED',
+        page_context: 'trading-sessions',
+        created_at: now,
+        updated_at: now,
+      });
+
+      resultPayload = { session: updatedSession, operation: op };
+    });
+
+    tx();
+
+    if ('errorStatus' in resultPayload!) {
+      res.status(resultPayload.errorStatus).json({ error: resultPayload.error });
+      return;
+    }
+
+    schedulePostgresSnapshotSync(db);
+    appendAuditLog(req.user!.id, req.user!.role_id, 'TRADING_OPERATION_RECORDED', 'trading_session_operations', opId, {
+      sessionId: req.params.id,
+      side,
+      pnl,
+    });
+
+    res.status(201).json(resultPayload!);
+  });
+
+  app.post('/api/trading-sessions/:id/close', requireAuth, (req: Request, res: Response) => {
+    if (!canManageTradingSessions(req.user!.role_id)) {
+      res.status(403).json({ error: 'دور VIEWER للعرض فقط ولا يملك صلاحية إنهاء جلسة التداول.' });
+      return;
+    }
+    const { confirmed, closingNotes } = (req.body || {}) as {
+      confirmed?: boolean;
+      closingNotes?: string;
+    };
+    if (confirmed !== true) {
+      res.status(400).json({ error: 'يجب تأكيد عملية إنهاء الجلسة صراحةً (confirmed: true).' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const reportId = `TSREP-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+
+    let closeResult:
+      | { session: TradingSessionRow; closingReport: TradingReportRow & { summary: Record<string, unknown> }; operations: TradingOpRow[] }
+      | { errorStatus: number; error: string };
+
+    const tx = db.transaction(() => {
+      const session = db.prepare(`SELECT * FROM trading_sessions WHERE id = ?`).get(req.params.id) as
+        | TradingSessionRow
+        | undefined;
+      if (!session) {
+        closeResult = { errorStatus: 404, error: 'جلسة التداول غير موجودة.' };
+        return;
+      }
+      if (session.user_id !== req.user!.id && req.user!.role_id !== 'SUPER ADMIN') {
+        closeResult = { errorStatus: 403, error: 'غير مصرح بإنهاء جلسة تداول تخص مستخدماً آخر.' };
+        return;
+      }
+      if (session.status !== 'OPEN') {
+        closeResult = { errorStatus: 409, error: 'هذه الجلسة مغلقة مسبقاً بالفعل.' };
+        return;
+      }
+
+      const ops = db
+        .prepare(`SELECT * FROM trading_session_operations WHERE session_id = ? ORDER BY created_at ASC`)
+        .all(session.id) as TradingOpRow[];
+
+      const totalOperations = ops.length;
+      const buyCount = ops.filter((o) => o.side === 'BUY').length;
+      const sellCount = ops.filter((o) => o.side === 'SELL').length;
+      const adjustmentCount = ops.filter((o) => o.side === 'ADJUSTMENT').length;
+      const winningOps = ops.filter((o) => o.pnl > 0).length;
+      const losingOps = ops.filter((o) => o.pnl < 0).length;
+      const totalPnl = Number(ops.reduce((acc, o) => acc + Number(o.pnl || 0), 0).toFixed(2));
+      const closingBalance = Number((session.opening_balance + totalPnl).toFixed(2));
+      const returnPct = session.opening_balance > 0 ? Number(((totalPnl / session.opening_balance) * 100).toFixed(2)) : 0;
+
+      const summaryObj = {
+        sessionId: session.id,
+        accountRef: session.account_ref,
+        symbol: session.symbol,
+        mode: session.mode,
+        openedAt: session.opened_at,
+        closedAt: now,
+        closedByUserId: req.user!.id,
+        closedByEmail: req.user!.email,
+        openingBalance: session.opening_balance,
+        closingBalance,
+        totalPnl,
+        returnPct,
+        totalOperations,
+        buyCount,
+        sellCount,
+        adjustmentCount,
+        winningOps,
+        losingOps,
+        closingNotes: typeof closingNotes === 'string' && closingNotes.trim() ? closingNotes.trim().slice(0, 500) : session.notes,
+        operationsSnapshot: ops.map((o) => ({
+          id: o.id,
+          side: o.side,
+          symbol: o.symbol,
+          volume: o.volume,
+          entry_price: o.entry_price,
+          exit_price: o.exit_price,
+          pnl: o.pnl,
+          balance_after: o.balance_after,
+          created_at: o.created_at,
+        })),
+      };
+
+      const summaryJson = JSON.stringify(summaryObj);
+      const reportHash = crypto.createHash('sha256').update(summaryJson).digest('hex');
+
+      const reportRow: TradingReportRow = {
+        id: reportId,
+        session_id: session.id,
+        user_id: session.user_id,
+        opening_balance: session.opening_balance,
+        closing_balance: closingBalance,
+        total_pnl: totalPnl,
+        total_operations: totalOperations,
+        buy_count: buyCount,
+        sell_count: sellCount,
+        summary_json: summaryJson,
+        report_hash: reportHash,
+        created_at: now,
+      };
+
+      db.prepare(
+        `INSERT INTO trading_session_reports (
+           id, session_id, user_id, opening_balance, closing_balance, total_pnl,
+           total_operations, buy_count, sell_count, summary_json, report_hash, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        reportRow.id,
+        reportRow.session_id,
+        reportRow.user_id,
+        reportRow.opening_balance,
+        reportRow.closing_balance,
+        reportRow.total_pnl,
+        reportRow.total_operations,
+        reportRow.buy_count,
+        reportRow.sell_count,
+        reportRow.summary_json,
+        reportRow.report_hash,
+        reportRow.created_at
+      );
+
+      db.prepare(
+        `UPDATE trading_sessions
+         SET status = 'CLOSED', current_balance = ?, closing_balance = ?, realized_pnl = ?, operations_count = ?,
+             closed_at = ?, closing_report_id = ?, notes = COALESCE(?, notes), updated_at = ?
+         WHERE id = ?`
+      ).run(
+        closingBalance,
+        closingBalance,
+        totalPnl,
+        totalOperations,
+        now,
+        reportRow.id,
+        typeof closingNotes === 'string' && closingNotes.trim() ? closingNotes.trim().slice(0, 500) : null,
+        now,
+        session.id
+      );
+
+      const closedSession: TradingSessionRow = {
+        ...session,
+        status: 'CLOSED',
+        current_balance: closingBalance,
+        closing_balance: closingBalance,
+        realized_pnl: totalPnl,
+        operations_count: totalOperations,
+        closed_at: now,
+        closing_report_id: reportRow.id,
+        notes: typeof closingNotes === 'string' && closingNotes.trim() ? closingNotes.trim().slice(0, 500) : session.notes,
+        updated_at: now,
+      };
+
+      const txId = `TX-TSCLOSE-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+      const txPayload = JSON.stringify({
+        sessionId: session.id,
+        reportId: reportRow.id,
+        reportHash,
+        openingBalance: session.opening_balance,
+        closingBalance,
+        totalPnl,
+        totalOperations,
+      });
+      db.prepare(
+        `INSERT INTO institution_transactions (id, user_id, user_email, user_role, tx_type, symbol, title, summary, payload_json, status, page_context, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'TRADING_SESSION_CLOSED', ?, ?, ?, ?, 'CLOSED', 'trading-sessions', ?, ?)`
+      ).run(
+        txId,
+        req.user!.id,
+        req.user!.email,
+        req.user!.role_id,
+        session.symbol,
+        `إنهاء وأرشفة جلسة ${session.id}`,
+        `الرصيد الختامي: ${closingBalance} · إجمالي PnL: ${totalPnl >= 0 ? '+' : ''}${totalPnl} · العمليات: ${totalOperations}`,
+        txPayload,
+        now,
+        now
+      );
+
+      void syncTradingReportToPostgres(reportRow);
+      void syncTradingSessionToPostgres(closedSession);
+      void syncTransactionToPostgres({
+        id: txId,
+        user_id: req.user!.id,
+        user_email: req.user!.email,
+        user_role: req.user!.role_id,
+        tx_type: 'TRADING_SESSION_CLOSED',
+        symbol: session.symbol,
+        title: `إنهاء وأرشفة جلسة ${session.id}`,
+        summary: `الرصيد الختامي: ${closingBalance} · إجمالي PnL: ${totalPnl >= 0 ? '+' : ''}${totalPnl} · العمليات: ${totalOperations}`,
+        payload_json: txPayload,
+        status: 'CLOSED',
+        page_context: 'trading-sessions',
+        created_at: now,
+        updated_at: now,
+      });
+
+      closeResult = {
+        session: closedSession,
+        closingReport: { ...reportRow, summary: summaryObj },
+        operations: ops.slice().reverse(),
+      };
+    });
+
+    tx();
+
+    if ('errorStatus' in closeResult!) {
+      res.status(closeResult.errorStatus).json({ error: closeResult.error });
+      return;
+    }
+
+    schedulePostgresSnapshotSync(db);
+    appendAuditLog(req.user!.id, req.user!.role_id, 'TRADING_SESSION_CLOSED', 'trading_sessions', req.params.id, {
+      reportId,
+      closingBalance: closeResult!.session.closing_balance,
+      totalPnl: closeResult!.session.realized_pnl,
+    });
+
+    res.json(closeResult!);
+  });
 }
 
 

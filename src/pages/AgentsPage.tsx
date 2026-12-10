@@ -37,8 +37,13 @@ export const AgentsPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
 
   const loadAgents = useCallback(async () => {
-    const res = await apiRequest<AgentRecord[]>('/api/agents');
-    setAgents(res);
+    const res = await apiRequest<AgentRecord[] | { agents?: AgentRecord[] }>('/api/agents');
+    const normalized = Array.isArray(res)
+      ? res
+      : res && typeof res === 'object' && Array.isArray((res as { agents?: AgentRecord[] }).agents)
+        ? (res as { agents: AgentRecord[] }).agents
+        : [];
+    setAgents(normalized);
   }, []);
 
   useEffect(() => {
@@ -79,9 +84,10 @@ export const AgentsPage: React.FC = () => {
     }
   };
 
-  const ceo = agents.find((a) => a.id === 'CEO-001');
-  const managers = agents.filter((a) => a.tier === 'DIRECTOR');
-  const specialists = agents.filter((a) => a.tier === 'SPECIALIST');
+  const safeAgents = Array.isArray(agents) ? agents : [];
+  const ceo = safeAgents.find((a) => a.id === 'CEO-001');
+  const managers = safeAgents.filter((a) => a.tier === 'DIRECTOR');
+  const specialists = safeAgents.filter((a) => a.tier === 'SPECIALIST');
 
   return (
     <div className="space-y-6">

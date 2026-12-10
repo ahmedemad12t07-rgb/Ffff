@@ -1,32 +1,200 @@
-// In-memory session token store (never persisted in localStorage/sessionStorage)
-let authTokenMemory: string | null = null;
+import type { AuthSessionResponse, WorkspaceState } from '../types';
 
-export function setSessionToken(token: string | null): void {
+// In-memory access token store (never persisted in localStorage/sessionStorage; refresh cookie is HttpOnly)
+let authTokenMemory: string | null = null;
+let tokenExpiresAtMemory: number | null = null;
+let inflightRefreshPromise: Promise<AuthSessionResponse | null> | null = null;
+
+type SessionUpdatedHandler = (payload: AuthSessionResponse) => void;
+type SessionExpiredHandler = (reason: string) => void;
+
+let onSessionUpdatedHandler: SessionUpdatedHandler | null = null;
+let onSessionExpiredHandler: SessionExpiredHandler | null = null;
+
+const PROACTIVE_REFRESH_WINDOW_MS = 1000 * 60 * 10; // Refresh automatically when < 10 minutes remain
+
+export function setSessionToken(token: string | null, expiresAtIso?: string | null): void {
   authTokenMemory = token;
+  if (token && expiresAtIso) {
+    const parsed = Date.parse(expiresAtIso);
+    tokenExpiresAtMemory = Number.isFinite(parsed) ? parsed : null;
+  } else {
+    tokenExpiresAtMemory = null;
+  }
 }
 
 export function getSessionToken(): string | null {
   return authTokenMemory;
 }
 
+export function getSessionTokenExpiresAt(): number | null {
+  return tokenExpiresAtMemory;
+}
+
+export function shouldProactivelyRefreshToken(): boolean {
+  if (!authTokenMemory || !tokenExpiresAtMemory) return false;
+  return tokenExpiresAtMemory - Date.now() <= PROACTIVE_REFRESH_WINDOW_MS;
+}
+
+export function setOnSessionUpdated(handler: SessionUpdatedHandler | null): void {
+  onSessionUpdatedHandler = handler;
+}
+
+export function setOnSessionExpired(handler: SessionExpiredHandler | null): void {
+  onSessionExpiredHandler = handler;
+}
+
+async function parseApiJson<T>(res: Response, path: string): Promise<T> {
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    const text = await res.text().catch(() => '');
+    throw new Error(
+      `استجابة غير صالحة من الخادم (${res.status}) للمسار ${path}: ${text.slice(0, 80) || 'ليست JSON'}`
+    );
+  }
+  const data = (await res.json()) as T & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || `خطأ في الخادم (${res.status})`);
+  }
+  return data;
+}
+
+export async function refreshAccessToken(): Promise<AuthSessionResponse | null> {
+  if (inflightRefreshPromise) {
+    return inflightRefreshPromise;
+  }
+
+  inflightRefreshPromise = (async () => {
+    try {
+      const res = await fetch('/api/auth/refresh', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SupremeGoldClient',
+        },
+      });
+      if (!res.ok) {
+        return null;
+      }
+      const data = await parseApiJson<AuthSessionResponse>(res, '/api/auth/refresh');
+      if (data.token) {
+        setSessionToken(data.token, data.expiresAt);
+        onSessionUpdatedHandler?.(data);
+        return data;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      inflightRefreshPromise = null;
+    }
+  })();
+
+  return inflightRefreshPromise;
+}
+
+export async function restoreAuthSession(): Promise<
+  | ({ authenticated: true } & AuthSessionResponse)
+  | { authenticated: false }
+> {
+  try {
+    const res = await fetch('/api/auth/session/restore', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'SupremeGoldClient',
+      },
+    });
+    if (!res.ok) return { authenticated: false };
+    const data = await parseApiJson<
+      | ({ authenticated: true } & AuthSessionResponse)
+      | { authenticated: false }
+    >(res, '/api/auth/session/restore');
+    if (data.authenticated && 'token' in data && data.token) {
+      setSessionToken(data.token, data.expiresAt);
+      return data;
+    }
+    return { authenticated: false };
+  } catch {
+    return { authenticated: false };
+  }
+}
+
+export async function logoutAuthSession(): Promise<void> {
+  const token = authTokenMemory;
+  setSessionToken(null, null);
+  try {
+    await fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'SupremeGoldClient',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+    });
+  } catch {
+    // Best-effort server logout
+  }
+}
+
+export async function persistWorkspaceState(patch: {
+  lastPage?: string;
+  activeFilters?: Record<string, unknown>;
+  draftState?: Record<string, unknown>;
+  preferences?: Record<string, unknown>;
+  lastTransactionId?: string | null;
+}): Promise<WorkspaceState | null> {
+  if (!authTokenMemory) return null;
+  try {
+    return await apiRequest<WorkspaceState>('/api/workspace/state', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
+  } catch {
+    return null;
+  }
+}
+
 export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...((options.headers as Record<string, string>) || {}),
+  const isAuthEndpoint = path.startsWith('/api/auth/');
+
+  if (!isAuthEndpoint && authTokenMemory && shouldProactivelyRefreshToken()) {
+    await refreshAccessToken();
+  }
+
+  const performFetch = async (): Promise<Response> => {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'SupremeGoldClient',
+      ...((options.headers as Record<string, string>) || {}),
+    };
+    if (authTokenMemory) {
+      headers.Authorization = `Bearer ${authTokenMemory}`;
+    }
+    return fetch(path, {
+      ...options,
+      credentials: 'include',
+      headers,
+    });
   };
 
-  if (authTokenMemory) {
-    headers.Authorization = `Bearer ${authTokenMemory}`;
+  let res = await performFetch();
+
+  if (res.status === 401 && !isAuthEndpoint) {
+    const refreshed = await refreshAccessToken();
+    if (refreshed?.token) {
+      res = await performFetch();
+    } else {
+      const hadSession = Boolean(authTokenMemory);
+      setSessionToken(null, null);
+      if (hadSession) {
+        onSessionExpiredHandler?.('انتهت صلاحية جلسة المصادقة، وتم الاحتفاظ بصفحتك وبياناتك الحالية.');
+      }
+    }
   }
 
-  const res = await fetch(path, {
-    ...options,
-    headers,
-  });
-
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `خطأ في الخادم (${res.status})`);
-  }
-  return data as T;
+  return parseApiJson<T>(res, path);
 }

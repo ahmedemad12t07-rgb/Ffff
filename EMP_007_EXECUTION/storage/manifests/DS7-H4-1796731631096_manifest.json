@@ -1,0 +1,20 @@
+{
+  "reportId": "DQ7-1796731631101",
+  "datasetId": "DS7-H4-1796731631096",
+  "format": "SYNTHETIC_DEMO",
+  "formatValid": true,
+  "missingColumns": [],
+  "duplicateTimestamps": [],
+  "invalidPricesCount": 0,
+  "missingRecordsCount": 0,
+  "chronologicalErrors": 0,
+  "ohlcIntegrityErrors": 0,
+  "timezoneConflicts": [],
+  "detectedGaps": [],
+  "qualityStatus": "VALID",
+  "limitations": [],
+  "datasetHash": "d9415ce79e44161fc6608859d735cf5e06d85a6fb97e7c7cc8e45b78e2a0b8aa",
+  "originalStoragePath": "/app/applet/EMP_007_EXECUTION/storage/originals/DS7-H4-1796731631096_raw.csv",
+  "normalizedVersion": "NORM-V1-e86caadfcf21",
+  "createdAt": "2026-12-08T12:07:11.096Z"
+}

@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Bell, Check, DatabaseBackup, RefreshCw, ShieldCheck, UserPlus, Wifi, WifiOff, Zap } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import type { PersistenceStatusResponse } from '../types';
 import { DerivBrokerPanel } from '../components/DerivBrokerPanel';
+import { Mt5BridgePanel } from '../components/Mt5BridgePanel';
 
 // ==========================================
 // 1. CONNECTIVITY MONITOR PAGE (9 SERVICES)
@@ -140,6 +142,9 @@ export const ConnectivityPage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* MetaTrader 5 Bridge Panel */}
+      <Mt5BridgePanel onSyncComplete={loadConn} />
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         {services.map((s) => (
@@ -293,26 +298,30 @@ export const SettingsPage: React.FC = () => {
   const [roles, setRoles] = useState<Array<{ id: string; arabic_name: string; description: string }>>([]);
   const [backups, setBackups] = useState<Array<{ id: string; file_path: string; size_bytes: number; created_at: string }>>([]);
   const [versions, setVersions] = useState<Array<{ version_tag: string; engine_tag: string; notes: string; status: string }>>([]);
-
+  const [persistenceStatus, setPersistenceStatus] = useState<PersistenceStatusResponse | null>(null);
   const [newUser, setNewUser] = useState({ email: '', fullName: '', password: '', roleId: 'ANALYST' });
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const loadSettings = useCallback(async () => {
-    const res = await apiRequest<{
-      settings: Record<string, unknown>;
-      offlineBuildMode: boolean;
-      preservedIntegrations: typeof preservedIntegrations;
-      roles: typeof roles;
-      backups: typeof backups;
-      versions: typeof versions;
-    }>('/api/settings');
+    const [res, pStat] = await Promise.all([
+      apiRequest<{
+        settings: Record<string, unknown>;
+        offlineBuildMode: boolean;
+        preservedIntegrations: typeof preservedIntegrations;
+        roles: typeof roles;
+        backups: typeof backups;
+        versions: typeof versions;
+      }>('/api/settings'),
+      apiRequest<PersistenceStatusResponse>('/api/persistence/status').catch(() => null),
+    ]);
     setSettings(res.settings);
     setOfflineBuildMode(Boolean(res.offlineBuildMode));
     setPreservedIntegrations(res.preservedIntegrations || []);
     setRoles(res.roles);
     setBackups(res.backups);
     setVersions(res.versions);
+    if (pStat) setPersistenceStatus(pStat);
 
     try {
       const u = await apiRequest<typeof users>('/api/users');
@@ -607,11 +616,72 @@ export const SettingsPage: React.FC = () => {
           )}
 
           {(sec === '6. Broker Settings' || sec === '5. Market Data Settings' || sec === '7. Account Configuration') && (
-            <DerivBrokerPanel />
+            <div className="space-y-6">
+              <Mt5BridgePanel onSyncComplete={loadSettings} />
+              <DerivBrokerPanel />
+            </div>
+          )}
+
+          {sec === '10. Database Settings' && (
+            <div className="space-y-4 text-xs">
+              {persistenceStatus ? (
+                <>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="rounded-lg border border-[#292E38] bg-[#08090D] p-4">
+                      <div className="font-en font-bold text-[#20B486]">SQLite Institutional Engine (ACTIVE)</div>
+                      <div className="mt-1 text-[#9298A5]">
+                        التشغيل غير المدمر (Non-Destructive Startup): <span className="font-en text-[#F5F5F5]">ENABLED</span>
+                      </div>
+                      <div className="font-mono-num mt-1 truncate text-[11px] text-[#9298A5]" dir="ltr">
+                        {persistenceStatus.sqlite.dbPath}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-[#292E38] bg-[#08090D] p-4">
+                      <div className={`font-en font-bold ${persistenceStatus.postgresql.connected ? 'text-[#20B486]' : 'text-[#F2A93B]'}`}>
+                        PostgreSQL Dual-Persistence: {persistenceStatus.postgresql.mode}
+                      </div>
+                      <div className="mt-1 text-[#9298A5]">
+                        {persistenceStatus.postgresql.connected
+                          ? 'مزامنة تلقائية نشطة مع قاعدة PostgreSQL.'
+                          : 'أضف DATABASE_URL أو SQL_HOST/SQL_USER/SQL_PASSWORD/SQL_DB_NAME في متغيرات البيئة لتفعيل المزامنة الثنائية.'}
+                      </div>
+                      {persistenceStatus.postgresql.error && (
+                        <div className="mt-1 text-[#E34D59]">{persistenceStatus.postgresql.error}</div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+                    <div className="rounded-lg border border-[#292E38] bg-[#08090D] p-3">
+                      <div className="text-[#9298A5]">المستخدمون</div>
+                      <div className="font-mono-num mt-1 font-bold text-[#F5F5F5]">{persistenceStatus.counts.users}</div>
+                    </div>
+                    <div className="rounded-lg border border-[#292E38] bg-[#08090D] p-3">
+                      <div className="text-[#9298A5]">جلسات الدخول النشطة</div>
+                      <div className="font-mono-num mt-1 font-bold text-[#F5F5F5]">{persistenceStatus.counts.activeAuthSessions}</div>
+                    </div>
+                    <div className="rounded-lg border border-[#292E38] bg-[#08090D] p-3">
+                      <div className="text-[#9298A5]">المعاملات المحفوظة</div>
+                      <div className="font-mono-num mt-1 font-bold text-[#F5F5F5]">{persistenceStatus.counts.transactions}</div>
+                    </div>
+                    <div className="rounded-lg border border-[#292E38] bg-[#08090D] p-3">
+                      <div className="text-[#9298A5]">جلسات التداول المفتوحة</div>
+                      <div className="font-mono-num mt-1 font-bold text-[#20B486]">{persistenceStatus.counts.openTradingSessions}</div>
+                    </div>
+                    <div className="rounded-lg border border-[#292E38] bg-[#08090D] p-3">
+                      <div className="text-[#9298A5]">جلسات التداول المؤرشفة</div>
+                      <div className="font-mono-num mt-1 font-bold text-[#F4D675]">{persistenceStatus.counts.archivedTradingSessions}</div>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="text-[#9298A5]">جارٍ تحميل حالة قاعدة البيانات...</div>
+              )}
+            </div>
           )}
 
           {sec !== '2. User Management' &&
             sec !== '3. Roles & Permissions' &&
+            sec !== '10. Database Settings' &&
             sec !== '11. Backup Settings' &&
             sec !== '15. Version Management' &&
             sec !== '6. Broker Settings' &&

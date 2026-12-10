@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { db } from '../db.ts';
+import { mt5BridgeEngine } from '../engines/mt5BridgeEngine.ts';
 import type {
   Candle,
   Emp002DatasetSplit,
@@ -23,16 +24,20 @@ export function inspectAndSyncMarketSources(): MarketSource[] {
   const now = new Date().toISOString();
   const hasMarketApi = Boolean(process.env.MARKET_DATA_API_URL?.trim());
   const hasBrokerApi = Boolean(process.env.BROKER_API_URL?.trim());
-  const hasMt5Bridge = Boolean(process.env.MT5_BRIDGE_URL?.trim());
+  const mt5Status = mt5BridgeEngine.getStatus();
+  const hasMt5Bridge = mt5Status.configured;
+  const mt5Live = mt5Status.connected;
 
   // Update external source connection statuses honestly based on real env config (without claiming CONNECTED_LIVE until tested)
   db.prepare(
     `UPDATE emp002_sources SET connection_status = ?, connection_evidence = ?, updated_at = ? WHERE source_id = 'SRC-MT5-RO'`
   ).run(
-    'PENDING',
-    hasMt5Bridge
-      ? 'MT5_BRIDGE_URL configured in server env; real connection handshake not yet verified.'
-      : 'Adapter interface implemented; MT5_BRIDGE_URL not configured in environment.',
+    mt5Live ? 'CONNECTED_LIVE' : 'PENDING',
+    mt5Live
+      ? `MT5_BRIDGE_URL متصل ونشط (${mt5Status.bridgeUrlMasked}) - تم التحقق من الرصيد والأسعار الحية`
+      : hasMt5Bridge
+        ? `MT5_BRIDGE_URL مهيأ (${mt5Status.bridgeUrlMasked})؛ في انتظار فحص الاتصال وقراءة الرصيد/الأسعار.`
+        : 'Adapter interface implemented; MT5_BRIDGE_URL not configured in environment/settings.',
     now
   );
   db.prepare(

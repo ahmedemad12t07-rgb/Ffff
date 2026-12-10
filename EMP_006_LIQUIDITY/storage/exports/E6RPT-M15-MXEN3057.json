@@ -1,0 +1,315 @@
+{
+  "reportId": "E6RPT-M15-MXEN3057",
+  "datasetId": "E6DS-M15-MXEN301D-5C18",
+  "timeframe": "M15",
+  "validationRunId": "E6VAL-M15-MXEN3053-AF4E",
+  "modelVersion": "EMP6-SOD-MXEN22JT",
+  "reportHash": "eafd3abbc80ee384bb85281a894a296d9148da782f5602689c96374696951e7d",
+  "ownerUid": "USR-OWNER-1796654703002",
+  "sections": [
+    {
+      "sectionNumber": 1,
+      "title": "1. Executive Mandate & Zero-Live-Trading Boundary",
+      "status": "VERIFIED",
+      "summary": "EMP-006 TITAN LIQUIDITY SUPREME operates strictly for XAUUSD research, historical analysis, and demo validation. Live order execution is hard-blocked (403).",
+      "metrics": {
+        "employeeId": "EMP-006",
+        "instrument": "XAUUSD",
+        "liveTradingAuthority": false,
+        "modelVersion": "EMP6-SOD-MXEN22JT"
+      }
+    },
+    {
+      "sectionNumber": 2,
+      "title": "2. Dataset Provenance, Storage & Data Quality Audit",
+      "status": "BLOCKED",
+      "summary": "Dataset E6DS-M15-MXEN301D-5C18 (SYNTHETIC_DEMO, synthetic=true) audited with 110 bars; status=BLOCKED.",
+      "metrics": {
+        "datasetHash": "d1c985dcdbb18a02993613273e33ac263e6329f139ca8b3bf4c84a7fdf372256",
+        "storageMode": "TEMP_LOCAL_GCS_NOT_BOUND",
+        "issuesCount": 2,
+        "stats": {
+          "gapCount": 0,
+          "duplicateCount": 0,
+          "ohlcViolationCount": 2,
+          "jumpOutlierCount": 0,
+          "mixedSourceCount": 0,
+          "comexSpotMixedCount": 0,
+          "bidAskQuoteCount": 110,
+          "quoteDesyncCount": 0,
+          "dstTransitionDays": 0
+        }
+      }
+    },
+    {
+      "sectionNumber": 3,
+      "title": "3. Temporal Normalization & NY DST Transitions",
+      "status": "VERIFIED",
+      "summary": "Canonical UTC timestamps normalized with America/New_York EST/EDT session boundary tracking (0 DST transition days).",
+      "metrics": {
+        "startIso": "2025-03-07T00:00:00.000Z",
+        "endIso": "2025-03-08T03:15:00.000Z",
+        "dstTransitionDays": 0
+      }
+    },
+    {
+      "sectionNumber": 4,
+      "title": "4. Liquidity Reference Pool Inventory (Unit 01)",
+      "status": "VERIFIED",
+      "summary": "Detected 67 reference structures (BSL, SSL, EQH/EQL, causal Swings, PDH/PDL, PWH/PWL, Sessions, Cluster Zones preserving origin IDs).",
+      "metrics": {
+        "totalLevels": 67,
+        "eqhCount": 1,
+        "eqlCount": 1,
+        "clusterCount": 10
+      }
+    },
+    {
+      "sectionNumber": 5,
+      "title": "5. Liquidity Event State Machine & Disambiguation (Unit 02)",
+      "status": "VERIFIED",
+      "summary": "Classified 59 events across append-only 6-state machine: Sweeps=36, Breakouts=16, Failed Breakouts=7, Intrabar Ambiguous=0.",
+      "metrics": {
+        "totalEvents": 59,
+        "sweepCount": 36,
+        "boCount": 16,
+        "failBoCount": 7,
+        "ambigCount": 0
+      }
+    },
+    {
+      "sectionNumber": 6,
+      "title": "6. Post-Event Behavior, Displacement & MFE/MAE (Unit 03)",
+      "status": "VERIFIED",
+      "summary": "Evaluated 59/59 completed observation horizons; Incomplete windows explicitly blocked; Body Ratio guarded on zero-range bars.",
+      "metrics": {
+        "completedObservations": 59,
+        "displacements": 21,
+        "fvgCount": 37
+      }
+    },
+    {
+      "sectionNumber": 7,
+      "title": "7. Exploratory Hypotheses Registry (Strictly Tagged)",
+      "status": "ADVISORY",
+      "summary": "Identified 60 inducement and liquidity-magnet draws, strictly isolated under RESEARCH_HYPOTHESIS tags pending OOS confirmation.",
+      "metrics": {
+        "totalHypotheses": 60,
+        "tagEnforced": "RESEARCH_HYPOTHESIS"
+      }
+    },
+    {
+      "sectionNumber": 8,
+      "title": "8. Multi-Timeframe Confluence & Deduplication (Unit 04)",
+      "status": "VERIFIED",
+      "summary": "H4 External / H1 Intermediate / M15 Operational dependency graph aligned with shared-origin deduplication preventing double counting.",
+      "metrics": {
+        "deduplicatedPools": 0,
+        "conflictsCount": 0
+      }
+    },
+    {
+      "sectionNumber": 9,
+      "title": "9. Microstructure, Bid/Ask Spread & Order-Book Boundary (Unit 05)",
+      "status": "UNVERIFIABLE",
+      "summary": "Bid/Ask spread metrics computed; tick volume disclaimed as non-exchange; resting stop-cluster order book explicitly marked UNVERIFIABLE without L2/L3 depth.",
+      "metrics": {
+        "spreadStats": {
+          "meanSpread": 0.303,
+          "medianSpread": 0.28,
+          "p95Spread": 0.28,
+          "maxSpread": 0.96,
+          "anomalyCount": 4
+        },
+        "tickVolumeIsExchange": false,
+        "orderBookStatus": "UNVERIFIABLE"
+      }
+    },
+    {
+      "sectionNumber": 10,
+      "title": "10. Temporal Splits (Training / Validation / OOS / Walk-Forward)",
+      "status": "VERIFIED",
+      "summary": "Evaluated 5 strict chronological partitions preventing future-to-past contamination.",
+      "metrics": {
+        "splits": [
+          {
+            "splitName": "TRAINING",
+            "barStartIndex": 0,
+            "barEndIndex": 54,
+            "startIso": "2025-03-07T00:00:00.000Z",
+            "endIso": "2025-03-07T13:30:00.000Z",
+            "eventCount": 28,
+            "precision": 0.25,
+            "recall": null,
+            "falsePositiveRate": 0,
+            "meanReversalAtr": -0.3731,
+            "brierScore": 0.274
+          },
+          {
+            "splitName": "VALIDATION",
+            "barStartIndex": 55,
+            "barEndIndex": 81,
+            "startIso": "2025-03-07T13:45:00.000Z",
+            "endIso": "2025-03-07T20:15:00.000Z",
+            "eventCount": 22,
+            "precision": 0.5909,
+            "recall": null,
+            "falsePositiveRate": 0,
+            "meanReversalAtr": -0.1506,
+            "brierScore": 0.274
+          },
+          {
+            "splitName": "OUT_OF_SAMPLE",
+            "barStartIndex": 82,
+            "barEndIndex": 109,
+            "startIso": "2025-03-07T20:30:00.000Z",
+            "endIso": "2025-03-08T03:15:00.000Z",
+            "eventCount": 9,
+            "precision": 0.3333,
+            "recall": null,
+            "falsePositiveRate": 0.2222,
+            "meanReversalAtr": -0.7746,
+            "brierScore": 0.274
+          },
+          {
+            "splitName": "WALK_FORWARD_FOLD_1",
+            "barStartIndex": 38,
+            "barEndIndex": 73,
+            "startIso": "2025-03-07T09:30:00.000Z",
+            "endIso": "2025-03-07T18:15:00.000Z",
+            "eventCount": 42,
+            "precision": 0.381,
+            "recall": null,
+            "falsePositiveRate": 0,
+            "meanReversalAtr": -0.2743,
+            "brierScore": 0.274
+          },
+          {
+            "splitName": "WALK_FORWARD_FOLD_2",
+            "barStartIndex": 74,
+            "barEndIndex": 109,
+            "startIso": "2025-03-07T18:30:00.000Z",
+            "endIso": "2025-03-08T03:15:00.000Z",
+            "eventCount": 13,
+            "precision": 0.5385,
+            "recall": null,
+            "falsePositiveRate": 0.1538,
+            "meanReversalAtr": -0.2221,
+            "brierScore": 0.274
+          }
+        ]
+      }
+    },
+    {
+      "sectionNumber": 11,
+      "title": "11. Four Mandatory Baselines & Multiple-Testing Control",
+      "status": "VERIFIED",
+      "summary": "Benchmarked against Unconditional, Simple Level-Crossing, Volatility-Matched, and Session-Matched baselines with Bonferroni (alpha=0.0125) and Benjamini-Hochberg control.",
+      "metrics": {
+        "baselinesCount": 4,
+        "bhRejected": 1
+      }
+    },
+    {
+      "sectionNumber": 12,
+      "title": "12. Probability Calibration & Block Bootstrap CIs",
+      "status": "VERIFIED",
+      "summary": "Brier=0.274, ECE=0.1506; 95% Block Bootstrap (250 iters) computed; heuristic scores blocked from probability display.",
+      "metrics": {
+        "calibration": {
+          "calibratedModelFitted": true,
+          "brierScore": 0.274,
+          "expectedCalibrationError": 0.1506,
+          "bins": [
+            {
+              "binLabel": "0.00–0.25",
+              "count": 0,
+              "meanPredicted": 0,
+              "observedFrequency": 0
+            },
+            {
+              "binLabel": "0.25–0.50",
+              "count": 0,
+              "meanPredicted": 0,
+              "observedFrequency": 0
+            },
+            {
+              "binLabel": "0.50–0.75",
+              "count": 43,
+              "meanPredicted": 0.5459,
+              "observedFrequency": 0.3953
+            },
+            {
+              "binLabel": "0.75–1.00",
+              "count": 0,
+              "meanPredicted": 0,
+              "observedFrequency": 0
+            }
+          ],
+          "heuristicGuardNotice": "heuristicQualityScore is strictly blocked from display as a calibrated probability. Brier & ECE require a fitted calibration model over completed observations."
+        },
+        "confidenceIntervals": {
+          "confidenceLevel": 0.95,
+          "blockBootstrapIterations": 250,
+          "blockSizeBars": 6,
+          "reversalHitRateCi": [
+            0.1395,
+            0.6512
+          ],
+          "meanReversalAtrCi": [
+            -0.9421,
+            -0.0335
+          ],
+          "sweepFalseBreakoutRatioCi": [
+            0.8372,
+            0.8372
+          ]
+        }
+      }
+    },
+    {
+      "sectionNumber": 13,
+      "title": "13. Drift Monitoring (PSI) & Zero-Lookahead Verification",
+      "status": "VERIFIED",
+      "summary": "Depth PSI=0.1121 (driftDetected=false); Lookahead check passed=true.",
+      "metrics": {
+        "driftMonitoring": {
+          "psiDepthScore": 0.1121,
+          "psiThreshold": 0.25,
+          "driftDetected": false,
+          "baselinePeriodMeanDepth": 0.5473,
+          "recentPeriodMeanDepth": 0.5417
+        },
+        "lookaheadAudit": {
+          "checkedLevels": 67,
+          "checkedEvents": 59,
+          "zeroLookaheadViolations": true,
+          "violations": []
+        }
+      }
+    },
+    {
+      "sectionNumber": 14,
+      "title": "14. Model Version Lineage & Immutable Audit Trail",
+      "status": "VERIFIED",
+      "summary": "Active algorithm EMP6-SOD-MXEN22JT with SHA-256 audit hash chain integrity=true (46 entries).",
+      "metrics": {
+        "modelVersion": "EMP6-SOD-MXEN22JT",
+        "auditChainValid": true,
+        "totalRecords": 46
+      }
+    },
+    {
+      "sectionNumber": 15,
+      "title": "15. Institutional Handoff Contracts & Explicit Limitations",
+      "status": "ADVISORY",
+      "summary": "All 11 institutional contracts ready; explicit limitations: GCS cloud upload and external FastAPI worker runtime operate in local manifest fallback while OFFLINE_BUILD_MODE = true.",
+      "metrics": {
+        "contractsSupported": 11,
+        "storageMode": "TEMP_LOCAL_GCS_NOT_BOUND",
+        "offlineBuildMode": true
+      }
+    }
+  ],
+  "createdAt": "2026-12-08T11:52:04.987Z"
+}

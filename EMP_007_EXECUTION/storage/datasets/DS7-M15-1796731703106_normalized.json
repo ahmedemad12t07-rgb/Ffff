@@ -1,0 +1,79 @@
+{
+  "dataset": {
+    "datasetId": "DS7-M15-1796731703106",
+    "name": "TEST_T36_GAP_FIXTURE",
+    "instrument": "XAUUSD",
+    "timeframe": "M15",
+    "sourceType": "HISTORICAL_CSV",
+    "dataClass": "HISTORICAL_UPLOAD",
+    "isSyntheticDemo": false,
+    "specId": "SPEC-XAUUSD-DEMO-V1",
+    "candleCount": 5,
+    "startTs": 1769990400000,
+    "endTs": 1769995800000,
+    "qualityStatus": "DEGRADED",
+    "datasetHash": "01de1158e0ca69cf020eaa4a2e50903b30de00ddfa91a3709042a59175ce463d",
+    "normalizedVersion": "NORM-V1-ca67066b0d20",
+    "originalFilePath": "/app/applet/EMP_007_EXECUTION/storage/originals/DS7-M15-1796731703106_raw.csv",
+    "storageMode": "TEMP_LOCAL_GCS_NOT_BOUND",
+    "createdBy": "USR-OWNER-1796654703002",
+    "createdAt": "2026-12-08T12:08:23.106Z"
+  },
+  "bars": [
+    {
+      "ts": 1769990400000,
+      "isoTime": "2026-02-02T00:00:00.000Z",
+      "open": 2850,
+      "high": 2852,
+      "low": 2849,
+      "close": 2851,
+      "spreadPrice": 0.22,
+      "volume": 0,
+      "isClosed": true
+    },
+    {
+      "ts": 1769991300000,
+      "isoTime": "2026-02-02T00:15:00.000Z",
+      "open": 2851,
+      "high": 2853,
+      "low": 2850,
+      "close": 2852,
+      "spreadPrice": 0.22,
+      "volume": 0,
+      "isClosed": true
+    },
+    {
+      "ts": 1769994000000,
+      "isoTime": "2026-02-02T01:00:00.000Z",
+      "open": 2852,
+      "high": 2854,
+      "low": 2851,
+      "close": 2853,
+      "spreadPrice": 0.22,
+      "volume": 0,
+      "isClosed": true
+    },
+    {
+      "ts": 1769994900000,
+      "isoTime": "2026-02-02T01:15:00.000Z",
+      "open": 2853,
+      "high": 2855,
+      "low": 2852,
+      "close": 2854,
+      "spreadPrice": 0.22,
+      "volume": 0,
+      "isClosed": true
+    },
+    {
+      "ts": 1769995800000,
+      "isoTime": "2026-02-02T01:30:00.000Z",
+      "open": 2854,
+      "high": 2856,
+      "low": 2853,
+      "close": 2855,
+      "spreadPrice": 0.22,
+      "volume": 0,
+      "isClosed": true
+    }
+  ]
+}

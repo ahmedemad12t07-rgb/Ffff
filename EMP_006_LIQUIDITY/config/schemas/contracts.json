@@ -1,0 +1,78 @@
+{
+  "schemaVersion": "EMP006-CONTRACT-V3.0.0",
+  "instrument": "XAUUSD",
+  "prohibitedActions": [
+    "LIVE_ORDER_SUBMISSION",
+    "BROKER_POSITION_OPEN",
+    "EXECUTION_ROUTING",
+    "LIVE_CAPITAL_ALLOCATION"
+  ],
+  "consumers": [
+    {
+      "targetId": "EMP-001",
+      "name": "Market Structure Analyst",
+      "contractType": "STRUCTURAL_SWING_HANDOFF",
+      "payloadFields": ["contractVersion", "instrument", "timeframe", "availabilityTimeIso", "swingReferences", "internalExternalClassification"]
+    },
+    {
+      "targetId": "EMP-002",
+      "name": "Order Block Analyst",
+      "contractType": "SWEEP_DISPLACEMENT_OB_CONTEXT",
+      "payloadFields": ["contractVersion", "instrument", "timeframe", "sweepEventIds", "displacementEvents", "voidFvgOverlap"]
+    },
+    {
+      "targetId": "EMP-003",
+      "name": "Supply & Demand Zone Analyst",
+      "contractType": "LIQUIDITY_ZONE_OVERLAY",
+      "payloadFields": ["contractVersion", "instrument", "timeframe", "clusterZones", "originReferenceIds", "bslSslClusters"]
+    },
+    {
+      "targetId": "EMP-004",
+      "name": "Custom Indicators & Statistical Validation",
+      "contractType": "VOLATILITY_CALIBRATION_EXCHANGE",
+      "payloadFields": ["contractVersion", "instrument", "timeframe", "atrBaseline", "spreadZScores", "outOfSampleMetrics"]
+    },
+    {
+      "targetId": "EMP-005",
+      "name": "Titan Quant Supreme",
+      "contractType": "QUANT_FEATURE_SIGNAL_PACKET",
+      "payloadFields": ["contractVersion", "instrument", "timeframe", "causalFeatureSnapshot", "postEventMetrics", "baselineComparison", "modelVersion"]
+    },
+    {
+      "targetId": "EMP-010",
+      "name": "Risk & Execution Guard",
+      "contractType": "LIQUIDITY_RISK_ADVISORY_ONLY",
+      "payloadFields": ["contractVersion", "instrument", "timeframe", "spreadAnomalies", "sweepClusterDensity", "liveTradingAuthority", "disclaimer"]
+    },
+    {
+      "targetId": "MGR-002",
+      "name": "Director of Strategy & Opportunities",
+      "contractType": "EXECUTIVE_LIQUIDITY_DOSSIER",
+      "payloadFields": ["contractVersion", "instrument", "h4Context", "h1Context", "m15Operational", "researchHypotheses", "baselineDelta"]
+    },
+    {
+      "targetId": "MGR-003",
+      "name": "Risk Committee Manager",
+      "contractType": "MICROSTRUCTURE_STRESS_REPORT",
+      "payloadFields": ["contractVersion", "instrument", "maxSpreadBps", "failedBreakoutRate", "intrabarAmbiguityRate", "driftStatus"]
+    },
+    {
+      "targetId": "MGR-004",
+      "name": "Chief Validation & Audit Officer",
+      "contractType": "GOVERNANCE_EVIDENCE_BUNDLE",
+      "payloadFields": ["contractVersion", "modelVersion", "configHash", "testSuitePassRate", "calibrationBrier", "multipleTestingCorrection"]
+    },
+    {
+      "targetId": "EMP-014",
+      "name": "Research Memory & Lineage Archivist",
+      "contractType": "IMMUTABLE_EVENT_LINEAGE",
+      "payloadFields": ["contractVersion", "datasetHash", "eventIds", "transitionLogHashes", "reproducibilityHash"]
+    },
+    {
+      "targetId": "EMP-015",
+      "name": "Institutional Report Publisher",
+      "contractType": "REPORT_PUBLICATION_ARTIFACT",
+      "payloadFields": ["contractVersion", "reportId", "reportHash", "sectionCount", "exportFormats"]
+    }
+  ]
+}

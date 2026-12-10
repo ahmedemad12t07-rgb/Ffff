@@ -1,0 +1,57 @@
+{
+  "versionId": "EMP6-ALG-V3.0.0",
+  "instrument": "XAUUSD",
+  "tickSize": 0.01,
+  "pipSize": 0.1,
+  "pointDecimals": 2,
+  "atrPeriod": 14,
+  "swing": {
+    "leftWindowBars": 3,
+    "rightWindowBars": 3,
+    "causalDelayStrict": true
+  },
+  "equalLevels": {
+    "alphaAtr": 0.15,
+    "epsilonCapPrice": 1.25,
+    "minTouches": 2,
+    "clusterWindowBars": 48
+  },
+  "zones": {
+    "mergeMultiplierAtr": 0.2,
+    "preserveOriginReferenceIds": true
+  },
+  "events": {
+    "minSweepDepthAtr": 0.03,
+    "sweepMaxCloseBeyondLevelAtr": 0.05,
+    "breakoutMinCloseBeyondLevelAtr": 0.12,
+    "breakoutContinuationBars": 2,
+    "failedBreakoutMaxBars": 3,
+    "reclaimBars": 2,
+    "levelExpiryBarsM15": 96,
+    "levelExpiryBarsH1": 48,
+    "levelExpiryBarsH4": 24,
+    "maxTestsBeforeExhaustion": 4,
+    "invalidateOnFullBodyCloseBeyondAtr": 0.35
+  },
+  "behavior": {
+    "displacementRangeAtrThreshold": 1.5,
+    "displacementBodyRatioThreshold": 0.65,
+    "followThroughObservationBars": 8,
+    "mfeMaeHorizonBars": 12,
+    "fvgMinGapAtr": 0.15
+  },
+  "microstructure": {
+    "spreadAnomalyZThreshold": 2.5,
+    "maxQuoteDesyncSeconds": 5,
+    "tickVolumeIsNonExchangeDisclaimer": true,
+    "comexSpotSeparated": true
+  },
+  "validation": {
+    "bootstrapIterations": 250,
+    "blockSizeBars": 6,
+    "confidenceLevel": 0.95,
+    "multipleTestingAlpha": 0.05,
+    "driftPsiThreshold": 0.25,
+    "minEffectiveSampleSize": 10
+  }
+}

@@ -451,13 +451,16 @@ function seedEmp005Defaults(): void {
     }
   }
 
-  // Update EMP-005 agent record honestly (IMPLEMENTED, NOT_TESTED until tests run, NOT_APPROVED until independent review)
+  // Update EMP-005 agent identity without resetting persisted status/test/approval state
   db.prepare(
     `UPDATE agents
      SET name_ar = ?, name_en = ?, role_title = ?, supervisor_id = 'MGR-002',
-         status = 'IDLE', implementation_status = 'IMPLEMENTED', test_status = 'NOT_TESTED',
-         approval_status = 'NOT_APPROVED', independence_level = 'NO_LIVE_TRADING_RESEARCH_ONLY',
-         responsibilities_json = ?, permissions_json = ?, last_updated = ?
+         status = COALESCE(NULLIF(status, ''), 'IDLE'),
+         implementation_status = 'IMPLEMENTED',
+         test_status = COALESCE(NULLIF(test_status, ''), 'NOT_TESTED'),
+         approval_status = COALESCE(NULLIF(approval_status, ''), 'NOT_APPROVED'),
+         independence_level = 'NO_LIVE_TRADING_RESEARCH_ONLY',
+         responsibilities_json = ?, permissions_json = ?
      WHERE id = 'EMP-005'`
   ).run(
     'مهندس الاستراتيجيات الكمي TITAN QUANT SUPREME',
@@ -468,8 +471,7 @@ function seedEmp005Defaults(): void {
       'تشغيل محاكي الاختبار التاريخي المدفوع بالأحداث وتكاليف التداول الأربعة',
       'إجراء التحقق الإحصائي وOOS وWalk-Forward وكشف الإفراط في الملاءمة ومونت كارلو بدون صلاحية تداول حقيقي',
     ]),
-    JSON.stringify(['quantitative_research', 'event_driven_backtest', 'statistical_validation', 'zero_live_trading']),
-    now
+    JSON.stringify(['quantitative_research', 'event_driven_backtest', 'statistical_validation', 'zero_live_trading'])
   );
 
   // Seed default Research Project

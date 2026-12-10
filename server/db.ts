@@ -10,6 +10,10 @@ if (!fs.existsSync(dataDir)) {
 
 const dbPath = path.join(dataDir, 'supreme_gold.db');
 
+export function getDatabaseFilePath(): string {
+  return dbPath;
+}
+
 function openSafeDatabase(targetPath: string): Database.Database {
   const instance = new Database(targetPath);
   try {
@@ -82,6 +86,112 @@ export function initDatabase(): void {
       used_at TEXT,
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS user_sessions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      refresh_token_hash TEXT NOT NULL UNIQUE,
+      access_jti TEXT NOT NULL,
+      remember_me INTEGER NOT NULL DEFAULT 1,
+      user_agent TEXT,
+      expires_at TEXT NOT NULL,
+      last_active_at TEXT NOT NULL,
+      revoked_at TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS user_workspace_state (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      last_page TEXT NOT NULL DEFAULT 'dashboard',
+      active_filters_json TEXT NOT NULL DEFAULT '{}',
+      draft_state_json TEXT NOT NULL DEFAULT '{}',
+      preferences_json TEXT NOT NULL DEFAULT '{}',
+      last_transaction_id TEXT,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS institution_transactions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id),
+      user_email TEXT NOT NULL,
+      user_role TEXT NOT NULL,
+      tx_type TEXT NOT NULL,
+      symbol TEXT NOT NULL DEFAULT 'XAUUSD',
+      title TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'SAVED',
+      page_context TEXT NOT NULL DEFAULT 'dashboard',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS trading_sessions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id),
+      user_email TEXT NOT NULL,
+      account_ref TEXT NOT NULL DEFAULT 'ACC-PRIMARY',
+      symbol TEXT NOT NULL DEFAULT 'XAUUSD',
+      mode TEXT NOT NULL DEFAULT 'SIMULATION',
+      opening_balance REAL NOT NULL,
+      current_balance REAL NOT NULL,
+      closing_balance REAL,
+      realized_pnl REAL NOT NULL DEFAULT 0,
+      operations_count INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('OPEN', 'CLOSED')),
+      opened_at TEXT NOT NULL,
+      closed_at TEXT,
+      notes TEXT,
+      closing_report_id TEXT,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_one_open_trading_session_per_user_account
+      ON trading_sessions(user_id, account_ref)
+      WHERE status = 'OPEN';
+
+    CREATE TABLE IF NOT EXISTS trading_session_operations (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES trading_sessions(id),
+      user_id TEXT NOT NULL REFERENCES users(id),
+      side TEXT NOT NULL CHECK(side IN ('BUY', 'SELL', 'ADJUSTMENT')),
+      symbol TEXT NOT NULL DEFAULT 'XAUUSD',
+      volume REAL NOT NULL,
+      entry_price REAL NOT NULL,
+      exit_price REAL,
+      pnl REAL NOT NULL DEFAULT 0,
+      balance_after REAL NOT NULL,
+      notes TEXT,
+      status TEXT NOT NULL DEFAULT 'RECORDED',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS trading_session_reports (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL UNIQUE REFERENCES trading_sessions(id),
+      user_id TEXT NOT NULL REFERENCES users(id),
+      opening_balance REAL NOT NULL,
+      closing_balance REAL NOT NULL,
+      total_pnl REAL NOT NULL,
+      total_operations INTEGER NOT NULL,
+      buy_count INTEGER NOT NULL,
+      sell_count INTEGER NOT NULL,
+      summary_json TEXT NOT NULL,
+      report_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TRIGGER IF NOT EXISTS trg_trading_session_reports_no_delete
+    BEFORE DELETE ON trading_session_reports
+    BEGIN
+      SELECT RAISE(ABORT, 'TRADING_SESSION_REPORT_IMMUTABLE_NO_DELETE');
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_trading_session_reports_no_update
+    BEFORE UPDATE ON trading_session_reports
+    BEGIN
+      SELECT RAISE(ABORT, 'TRADING_SESSION_REPORT_IMMUTABLE_NO_UPDATE');
+    END;
 
     CREATE TABLE IF NOT EXISTS agents (
       id TEXT PRIMARY KEY,
@@ -2842,6 +2952,11 @@ export function initDatabase(): void {
   } catch {
     // column already exists
   }
+  try {
+    db.exec(`ALTER TABLE users ADD COLUMN firebase_uid TEXT;`);
+  } catch {
+    // column already exists
+  }
 
   seedInitialReferenceData();
   seedV3FoundationData();
@@ -3320,6 +3435,7 @@ function seedInitialReferenceData(): void {
   // Connectivity Registry (honestly starting NOT_TESTED or CONNECTED for internal SQLite DB)
   const services: Array<[string, string, string, string]> = [
     ['deriv_api', 'Deriv API (WebSocket frxXAUUSD & Demo Broker)', 'NOT_CONFIGURED', 'UNCONFIGURED'],
+    ['mt5_bridge', 'MetaTrader 5 Bridge (Balance & Price)', 'NOT_CONFIGURED', 'UNCONFIGURED'],
     ['market_data_api', 'Market Data API (XAUUSD)', 'NOT_TESTED', 'UNKNOWN'],
     ['historical_data_api', 'Historical Data API (Twelve Data XAU/USD)', 'NOT_TESTED', 'UNKNOWN'],
     ['economic_calendar_api', 'Economic Calendar API', 'NOT_TESTED', 'UNKNOWN'],
@@ -5184,7 +5300,7 @@ function seedMgr4V2Data(): void {
 function seedEmp001Data(): void {
   const now = new Date().toISOString();
 
-  // Align EMP-001 official identity & read-only mission without claiming APPROVED/CONNECTED prematurely
+  // Align EMP-001 official identity & read-only mission without resetting existing approval_status
   db.prepare(
     `UPDATE agents SET
       name_en = 'TITAN SUPREME – XAUUSD MARKET STRUCTURE & QUANTITATIVE STRUCTURAL RESEARCH',
@@ -5193,10 +5309,9 @@ function seedEmp001Data(): void {
       supervisor_id = 'MGR-001',
       creation_status = 'CREATED',
       implementation_status = 'IMPLEMENTED',
-      approval_status = 'NOT_APPROVED',
-      last_updated = ?
+      approval_status = COALESCE(NULLIF(approval_status, ''), 'NOT_APPROVED')
      WHERE id = 'EMP-001'`
-  ).run(now);
+  ).run();
 
   // Default provisional parameter version explicitly labeled UNVALIDATED
   db.prepare(
@@ -5260,7 +5375,7 @@ function seedEmp001Data(): void {
 function seedEmp002Data(): void {
   const now = new Date().toISOString();
 
-  // Align EMP-002 official identity & read-only mission without claiming APPROVED/CONNECTED_LIVE prematurely
+  // Align EMP-002 official identity & read-only mission without resetting existing approval_status
   db.prepare(
     `UPDATE agents SET
       name_en = 'TITAN SUPREME – XAUUSD CANDLESTICK & PRICE ACTION INTELLIGENCE ANALYST',
@@ -5269,10 +5384,9 @@ function seedEmp002Data(): void {
       supervisor_id = 'MGR-001',
       creation_status = 'CREATED',
       implementation_status = 'IMPLEMENTED',
-      approval_status = 'NOT_APPROVED',
-      last_updated = ?
+      approval_status = COALESCE(NULLIF(approval_status, ''), 'NOT_APPROVED')
      WHERE id = 'EMP-002'`
-  ).run(now);
+  ).run();
 
   // MarketInstrument: XAUUSD
   db.prepare(
@@ -5539,13 +5653,16 @@ function seedEmp003Data(): void {
     permIns.run('EMP_003', pk, 1);
   }
 
-  // Align EMP-003 agent identity strictly to SUPPORT, RESISTANCE & SUPPLY-DEMAND INTELLIGENCE
+  // Align EMP-003 agent identity strictly without resetting persisted status/test/approval state
   db.prepare(
     `UPDATE agents
      SET name_ar = ?, name_en = ?, role_title = ?, supervisor_id = 'MGR-001',
-         status = 'IDLE', implementation_status = 'IMPLEMENTED', test_status = 'NOT_TESTED',
-         approval_status = 'NOT_APPROVED', independence_level = 'STRICT_READ_ONLY',
-         responsibilities_json = ?, permissions_json = ?, last_updated = ?
+         status = COALESCE(NULLIF(status, ''), 'IDLE'),
+         implementation_status = 'IMPLEMENTED',
+         test_status = COALESCE(NULLIF(test_status, ''), 'NOT_TESTED'),
+         approval_status = COALESCE(NULLIF(approval_status, ''), 'NOT_APPROVED'),
+         independence_level = 'STRICT_READ_ONLY',
+         responsibilities_json = ?, permissions_json = ?
      WHERE id = 'EMP-003'`
   ).run(
     'محلل الدعوم والمقاومات والعرض والطلب TITAN SUPREME',
@@ -5556,8 +5673,7 @@ function seedEmp003Data(): void {
       'حساب الهندسة الكمية للمناطق وتجميع IoU ومتجه الأدلة المستقلة',
       'تتبع ردود الفعل المستقلة والاختراق وإعادة الاختبار والإبطال دون تنفيذ تداول',
     ]),
-    JSON.stringify(['read_market_data', 'discover_zones', 'run_quant_research', 'zero_trade_execution']),
-    now
+    JSON.stringify(['read_market_data', 'discover_zones', 'run_quant_research', 'zero_trade_execution'])
   );
 
   // Market Sources Registry (honest connectivity: CSV/SQLite local vs Deriv/TwelveData)
@@ -5714,13 +5830,16 @@ function seedEmp004Data(): void {
     permIns.run('CONSUMER', pk, 1);
   }
 
-  // Align EMP-004 identity in agents table
+  // Align EMP-004 identity in agents table without resetting persisted status/test/approval state
   db.prepare(
     `UPDATE agents
      SET name_ar = ?, name_en = ?, role_title = ?, supervisor_id = 'MGR-001',
-         status = 'IDLE', implementation_status = 'IMPLEMENTED', test_status = 'NOT_TESTED',
-         approval_status = 'NOT_APPROVED', independence_level = 'STRICT_QUANT_READ_ONLY',
-         responsibilities_json = ?, permissions_json = ?, last_updated = ?
+         status = COALESCE(NULLIF(status, ''), 'IDLE'),
+         implementation_status = 'IMPLEMENTED',
+         test_status = COALESCE(NULLIF(test_status, ''), 'NOT_TESTED'),
+         approval_status = COALESCE(NULLIF(approval_status, ''), 'NOT_APPROVED'),
+         independence_level = 'STRICT_QUANT_READ_ONLY',
+         responsibilities_json = ?, permissions_json = ?
      WHERE id = 'EMP-004'`
   ).run(
     'مهندس المؤشرات الفنية والتذبذب الكمي TITAN SUPREME',
@@ -5731,8 +5850,7 @@ function seedEmp004Data(): void {
       'هندسة الخصائص الإحصائية وتحليل الاعتمادية والتكرار والأنظمة الكمية',
       'إجراء تجارب البحث الكمي والمعايرة الاحتمالية دون تنفيذ صفقات أو قرارات تداول',
     ]),
-    JSON.stringify(['read_market_data', 'compute_indicators', 'run_quant_research', 'zero_trade_execution']),
-    now
+    JSON.stringify(['read_market_data', 'compute_indicators', 'run_quant_research', 'zero_trade_execution'])
   );
 
   // Formula Registry (Explicit ID, Version, Warmup, Init, Edge Cases)
