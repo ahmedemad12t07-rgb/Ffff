@@ -434,7 +434,7 @@ export const Mgr4Page: React.FC = () => {
 
   const loadState = useCallback(async () => {
     try {
-      const data = await apiRequest<Mgr4State>('/mgr4/state');
+      const data = await apiRequest<Mgr4State>('/api/mgr4/state');
       setState(data);
       if (data.strategies.length > 0 && !selectedStrategyId) {
         setSelectedStrategyId(data.strategies[0].id);
@@ -509,7 +509,7 @@ export const Mgr4Page: React.FC = () => {
               disabled={busy !== null}
               onClick={() =>
                 void runAction('tests', async () => {
-                  const res = await apiRequest<{ passedCount: number; totalCount: number }>('/mgr4/tests/run', { method: 'POST', body: '{}' });
+                  const res = await apiRequest<{ passedCount: number; totalCount: number }>('/api/mgr4/tests/run', { method: 'POST', body: '{}' });
                   setFeedback({ type: 'ok', text: `تم تنفيذ اختبارات القبول بنجاح (${res.passedCount}/${res.totalCount} PASS).` });
                 })
               }
@@ -524,8 +524,8 @@ export const Mgr4Page: React.FC = () => {
               disabled={busy !== null}
               onClick={() =>
                 void runAction('sync', async () => {
-                  await apiRequest('/mgr4/sync-governance', { method: 'POST', body: '{}' });
-                  await apiRequest('/mgr4/v2/sync-gates', { method: 'POST', body: '{}' });
+                  await apiRequest('/api/mgr4/sync-governance', { method: 'POST', body: '{}' });
+                  await apiRequest('/api/mgr4/v2/sync-gates', { method: 'POST', body: '{}' });
                   setFeedback({ type: 'ok', text: 'تمت مزامنة الاختبارات الـ 24 والبوابات الـ 20 وتقييم الـ 20 وحدة وفحص SQLite.' });
                 })
               }
@@ -541,7 +541,7 @@ export const Mgr4Page: React.FC = () => {
               onClick={() =>
                 void runAction('block-mgr3', async () => {
                   try {
-                    await apiRequest('/mgr4/mgr3/RISK-VETO-PROBE/override-attempt', { method: 'POST', body: '{}' });
+                    await apiRequest('/api/mgr4/mgr3/RISK-VETO-PROBE/override-attempt', { method: 'POST', body: '{}' });
                   } catch (err) {
                     setFeedback({ type: 'ok', text: `حماية الصلاحيات فعالة: ${err instanceof Error ? err.message : 'تم رفض تجاوز MGR-003'}` });
                   }
@@ -558,7 +558,7 @@ export const Mgr4Page: React.FC = () => {
               disabled={busy !== null || sm.passedTests < 35 || sm.openFindingsCount > 0}
               onClick={() =>
                 void runAction('approve', async () => {
-                  const res = await apiRequest<{ approvedBy: string }>('/mgr4/approve', { method: 'POST', body: '{}' });
+                  const res = await apiRequest<{ approvedBy: string }>('/api/mgr4/approve', { method: 'POST', body: '{}' });
                   setFeedback({ type: 'ok', text: `تم اعتماد MGR-004 V2.0 مستقلاً بواسطة ${res.approvedBy}.` });
                 })
               }
@@ -800,7 +800,7 @@ export const Mgr4Page: React.FC = () => {
                   disabled={busy !== null}
                   onClick={() =>
                     void runAction('audit-cycle', async () => {
-                      const res = await apiRequest<{ audit_id: string; final_decision: string }>('/mgr4/audit-cycle', {
+                      const res = await apiRequest<{ audit_id: string; final_decision: string }>('/api/mgr4/audit-cycle', {
                         method: 'POST',
                         body: JSON.stringify({
                           subjectType: auditSubjectType,
@@ -849,7 +849,7 @@ export const Mgr4Page: React.FC = () => {
                 disabled={busy !== null}
                 onClick={() =>
                   void runAction('audit-ceo', async () => {
-                    const res = await apiRequest<{ compliant: boolean; decision: string; finding: Record<string, unknown> | null }>('/mgr4/audit-ceo', {
+                    const res = await apiRequest<{ compliant: boolean; decision: string; finding: Record<string, unknown> | null }>('/api/mgr4/audit-ceo', {
                       method: 'POST',
                       body: JSON.stringify({
                         actionTitle: ceoActionTitle,
@@ -909,7 +909,7 @@ export const Mgr4Page: React.FC = () => {
                             onClick={() =>
                               void runAction(`ovr-${ac.audit_id}`, async () => {
                                 try {
-                                  await apiRequest(`/mgr4/audits/${ac.audit_id}/override-attempt`, { method: 'POST', body: '{}' });
+                                  await apiRequest(`/api/mgr4/audits/${ac.audit_id}/override-attempt`, { method: 'POST', body: '{}' });
                                 } catch (err) {
                                   setFeedback({ type: 'ok', text: err instanceof Error ? err.message : 'تم رفض التجاوز.' });
                                 }
@@ -1016,7 +1016,7 @@ export const Mgr4Page: React.FC = () => {
                       netPnl: idx % 2 === 0 ? 110 : -70,
                       unitCurrency: 'USC',
                     }));
-                    const out = await apiRequest<Record<string, unknown>>('/mgr4/statistical-audit', {
+                    const out = await apiRequest<Record<string, unknown>>('/api/mgr4/statistical-audit', {
                       method: 'POST',
                       body: JSON.stringify({
                         trades: sampleTrades,
@@ -1072,7 +1072,7 @@ export const Mgr4Page: React.FC = () => {
                   disabled={!selectedStrategyId || busy !== null}
                   onClick={() =>
                     void runAction('strat-audit', async () => {
-                      const out = await apiRequest<Record<string, unknown>>(`/mgr4/audit-strategy/${selectedStrategyId}`, {
+                      const out = await apiRequest<Record<string, unknown>>(`/api/mgr4/audit-strategy/${selectedStrategyId}`, {
                         method: 'POST',
                         body: '{}',
                       });
@@ -1272,7 +1272,7 @@ export const Mgr4Page: React.FC = () => {
                 disabled={busy !== null}
                 onClick={() =>
                   void runAction('add-finding', async () => {
-                    await apiRequest('/mgr4/findings', {
+                    await apiRequest('/api/mgr4/findings', {
                       method: 'POST',
                       body: JSON.stringify({
                         source: 'MGR-004 Command Center UI',
@@ -1340,7 +1340,7 @@ export const Mgr4Page: React.FC = () => {
                 disabled={busy !== null || !releaseTitle.trim()}
                 onClick={() =>
                   void runAction('release-audit', async () => {
-                    const out = await apiRequest<{ decision: string; releaseAllowed: boolean }>('/mgr4/release-audit', {
+                    const out = await apiRequest<{ decision: string; releaseAllowed: boolean }>('/api/mgr4/release-audit', {
                       method: 'POST',
                       body: JSON.stringify({
                         title: releaseTitle,
@@ -1396,7 +1396,7 @@ export const Mgr4Page: React.FC = () => {
                           type="button"
                           onClick={() =>
                             void runAction(`close-${f.finding_id}`, async () => {
-                              await apiRequest(`/mgr4/findings/${f.finding_id}/closure`, {
+                              await apiRequest(`/api/mgr4/findings/${f.finding_id}/closure`, {
                                 method: 'PATCH',
                                 body: JSON.stringify({
                                   closureStatus: 'VERIFIED_FIXED',
@@ -1442,7 +1442,7 @@ export const Mgr4Page: React.FC = () => {
                   disabled={busy !== null}
                   onClick={() =>
                     void runAction('gen-report', async () => {
-                      const rep = await apiRequest<{ report_id: string }>('/mgr4/reports', {
+                      const rep = await apiRequest<{ report_id: string }>('/api/mgr4/reports', {
                         method: 'POST',
                         body: JSON.stringify({ reportType: selectedReportType }),
                       });
@@ -1643,7 +1643,7 @@ export const Mgr4Page: React.FC = () => {
                   disabled={busy !== null}
                   onClick={() =>
                     void runAction('five-layer', async () => {
-                      const r = await apiRequest<{ audit_id: string; overall_decision: string }>('/mgr4/v2/five-layer-audit', {
+                      const r = await apiRequest<{ audit_id: string; overall_decision: string }>('/api/mgr4/v2/five-layer-audit', {
                         method: 'POST',
                         body: JSON.stringify({ subjectType: 'FULL_INSTITUTION', subjectId: 'INSTITUTION-V2' }),
                       });
@@ -1694,7 +1694,7 @@ export const Mgr4Page: React.FC = () => {
                   disabled={busy !== null}
                   onClick={() =>
                     void runAction('red-team', async () => {
-                      const r = await apiRequest<{ scenarioKey: string; defenseHeld: boolean }>('/mgr4/v2/red-team', {
+                      const r = await apiRequest<{ scenarioKey: string; defenseHeld: boolean }>('/api/mgr4/v2/red-team', {
                         method: 'POST',
                         body: JSON.stringify({ scenarioKey: rtScenario }),
                       });
@@ -1717,7 +1717,7 @@ export const Mgr4Page: React.FC = () => {
                   type="button"
                   onClick={() =>
                     void runAction('ai-audit', async () => {
-                      const r = await apiRequest<{ decision: string; hallucinations: string[] }>('/mgr4/v2/ai-model-audit', {
+                      const r = await apiRequest<{ decision: string; hallucinations: string[] }>('/api/mgr4/v2/ai-model-audit', {
                         method: 'POST',
                         body: JSON.stringify({ modelText: aiProbeText }),
                       });
@@ -1756,7 +1756,7 @@ export const Mgr4Page: React.FC = () => {
                 type="button"
                 onClick={() =>
                   void runAction('sync-gates', async () => {
-                    await apiRequest('/mgr4/v2/sync-gates', { method: 'POST', body: '{}' });
+                    await apiRequest('/api/mgr4/v2/sync-gates', { method: 'POST', body: '{}' });
                     setFeedback({ type: 'ok', text: 'تم تحديث وتقييم البوابات الـ 20 من الأدلة الفعلية.' });
                   })
                 }
@@ -1803,7 +1803,7 @@ export const Mgr4Page: React.FC = () => {
                   type="button"
                   onClick={() =>
                     void runAction('ew', async () => {
-                      await apiRequest('/mgr4/v2/early-warnings', { method: 'POST', body: '{}' });
+                      await apiRequest('/api/mgr4/v2/early-warnings', { method: 'POST', body: '{}' });
                       setFeedback({ type: 'ok', text: 'تم تحديث إشارات الإنذار المبكر للجودة.' });
                     })
                   }
@@ -1841,7 +1841,7 @@ export const Mgr4Page: React.FC = () => {
                   type="button"
                   onClick={() =>
                     void runAction('inv', async () => {
-                      await apiRequest('/mgr4/v2/investigations', {
+                      await apiRequest('/api/mgr4/v2/investigations', {
                         method: 'POST',
                         body: JSON.stringify({ title: invTitle, methodologyUsed: invMethod, rootCauseSummary: invRoot, impactAssessment: invImpact, failureReproduced: true }),
                       });
@@ -1867,7 +1867,7 @@ export const Mgr4Page: React.FC = () => {
                   type="button"
                   onClick={() =>
                     void runAction('send-msg', async () => {
-                      await apiRequest('/mgr4/v2/messages', {
+                      await apiRequest('/api/mgr4/v2/messages', {
                         method: 'POST',
                         body: JSON.stringify({ receiverId: msgReceiver, messageType: 'QUALITY_DIRECTIVE', evidenceReference: msgEvidence, priority: 'HIGH' }),
                       });
@@ -1888,7 +1888,7 @@ export const Mgr4Page: React.FC = () => {
                   {m.status === 'SENT' ? (
                     <button
                       type="button"
-                      onClick={() => void runAction(`ack-${m.message_id}`, async () => { await apiRequest(`/mgr4/v2/messages/${m.message_id}/ack`, { method: 'POST', body: '{}' }); })}
+                      onClick={() => void runAction(`ack-${m.message_id}`, async () => { await apiRequest(`/api/mgr4/v2/messages/${m.message_id}/ack`, { method: 'POST', body: '{}' }); })}
                       className="rounded border border-[#2BD47D]/40 bg-[#2BD47D]/10 px-2 py-1 text-[10px] font-bold text-[#2BD47D]"
                     >
                       تأكيد الاستلام
@@ -1909,7 +1909,7 @@ export const Mgr4Page: React.FC = () => {
                   type="button"
                   onClick={() =>
                     void runAction('self-imp', async () => {
-                      await apiRequest('/mgr4/v2/self-improvement', {
+                      await apiRequest('/api/mgr4/v2/self-improvement', {
                         method: 'POST',
                         body: JSON.stringify({ weaknessIdentified: impWeakness, evidence: 'Telemetry & Audit Review', rootCause: 'Coverage enhancement', proposedChange: impChange }),
                       });
@@ -1924,7 +1924,7 @@ export const Mgr4Page: React.FC = () => {
                   type="button"
                   onClick={() =>
                     void runAction('sec-audit', async () => {
-                      const r = await apiRequest<{ sec: { secure: boolean; triggersVerified: number } }>('/mgr4/v2/security-audit', { method: 'POST', body: '{}' });
+                      const r = await apiRequest<{ sec: { secure: boolean; triggersVerified: number } }>('/api/mgr4/v2/security-audit', { method: 'POST', body: '{}' });
                       setFeedback({ type: 'ok', text: `فحص الأمن والخط الجنائي: secure=${String(r.sec.secure)}, triggers=${r.sec.triggersVerified}/4` });
                     })
                   }

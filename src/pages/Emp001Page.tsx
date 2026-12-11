@@ -216,7 +216,7 @@ export const Emp001Page: React.FC = () => {
 
   const loadState = useCallback(async () => {
     try {
-      const data = await apiRequest<Emp001State>('/emp001/state');
+      const data = await apiRequest<Emp001State>('/api/emp001/state');
       setState(data);
       if (data.datasets.length > 0 && !selectedDatasetId) {
         const m15 = data.datasets.find((d) => d.timeframe === 'M15' && d.validation_status !== 'BLOCKED');
@@ -291,7 +291,7 @@ export const Emp001Page: React.FC = () => {
               disabled={busy !== null}
               onClick={() =>
                 void runAction('load-fixture', async () => {
-                  const res = await apiRequest<{ datasetId: string; storedCandles: number }>('/emp001/load-fixture', {
+                  const res = await apiRequest<{ datasetId: string; storedCandles: number }>('/api/emp001/load-fixture', {
                     method: 'POST',
                     body: JSON.stringify({ timeframe: 'M15', count: 140 }),
                   });
@@ -313,7 +313,7 @@ export const Emp001Page: React.FC = () => {
               disabled={busy !== null}
               onClick={() =>
                 void runAction('run-tests', async () => {
-                  const res = await apiRequest<{ passedCount: number; totalCount: number }>('/emp001/tests/run', {
+                  const res = await apiRequest<{ passedCount: number; totalCount: number }>('/api/emp001/tests/run', {
                     method: 'POST',
                     body: '{}',
                   });
@@ -334,7 +334,7 @@ export const Emp001Page: React.FC = () => {
               disabled={busy !== null}
               onClick={() =>
                 void runAction('review-gates', async () => {
-                  await apiRequest('/emp001/gates/review', { method: 'POST', body: '{}' });
+                  await apiRequest('/api/emp001/gates/review', { method: 'POST', body: '{}' });
                   setFeedback({ type: 'ok', text: 'تمت مراجعة بوابات القبول الـ 16 بواسطة MGR-004 المستقل.' });
                 })
               }
@@ -350,7 +350,7 @@ export const Emp001Page: React.FC = () => {
               onClick={() =>
                 void runAction('probe-exec', async () => {
                   try {
-                    await apiRequest('/emp001/execute-order', { method: 'POST', body: JSON.stringify({ lots: 0.1 }) });
+                    await apiRequest('/api/emp001/execute-order', { method: 'POST', body: JSON.stringify({ lots: 0.1 }) });
                   } catch (err) {
                     setFeedback({ type: 'ok', text: `حظر التنفيذ نشط (403): ${err instanceof Error ? err.message : 'READ_ONLY_PROHIBITED'}` });
                   }
@@ -488,7 +488,7 @@ export const Emp001Page: React.FC = () => {
               disabled={busy !== null}
               onClick={() =>
                 void runAction('ingest-csv', async () => {
-                  const r = await apiRequest<{ datasetId: string; validationStatus: string; storedCandles: number }>('/emp001/ingest-csv', {
+                  const r = await apiRequest<{ datasetId: string; validationStatus: string; storedCandles: number }>('/api/emp001/ingest-csv', {
                     method: 'POST',
                     body: JSON.stringify({ csvText, timeframe: csvTf, provider: csvProvider, timezone: 'UTC', precisionDigits: 2, tickSize: 0.01 }),
                   });
@@ -552,7 +552,7 @@ export const Emp001Page: React.FC = () => {
               onClick={() =>
                 void runAction('analyze', async () => {
                   const res = await apiRequest<{ report: { report_id: string; current_market_structure: string }; events: unknown[]; swings: unknown[] }>(
-                    `/emp001/analyze/${selectedDatasetId}`,
+                    `/api/emp001/analyze/${selectedDatasetId}`,
                     { method: 'POST', body: JSON.stringify({ h1DatasetId: h1DatasetId || undefined, h4DatasetId: h4DatasetId || undefined }) }
                   );
                   setFeedback({
@@ -633,7 +633,7 @@ export const Emp001Page: React.FC = () => {
             type="button"
             onClick={() =>
               void runAction('mtf', async () => {
-                const res = await apiRequest<Record<string, unknown>>('/emp001/mtf-analyze', {
+                const res = await apiRequest<Record<string, unknown>>('/api/emp001/mtf-analyze', {
                   method: 'POST',
                   body: JSON.stringify({ m15DatasetId: selectedDatasetId || undefined, h1DatasetId: h1DatasetId || undefined, h4DatasetId: h4DatasetId || undefined }),
                 });
@@ -663,7 +663,7 @@ export const Emp001Page: React.FC = () => {
               disabled={!selectedDatasetId || busy !== null}
               onClick={() =>
                 void runAction('exp', async () => {
-                  await apiRequest('/emp001/experiments', {
+                  await apiRequest('/api/emp001/experiments', {
                     method: 'POST',
                     body: JSON.stringify({ datasetId: selectedDatasetId, researchQuestion, randomSeed: 202604, embargoBars: 4 }),
                   });
@@ -712,11 +712,11 @@ export const Emp001Page: React.FC = () => {
               disabled={!selectedDatasetId || busy !== null}
               onClick={() =>
                 void runAction('add-gt', async () => {
-                  await apiRequest('/emp001/ground-truth', {
+                  await apiRequest('/api/emp001/ground-truth', {
                     method: 'POST',
                     body: JSON.stringify({ datasetId: selectedDatasetId, timeframe: 'M15', eventType: gtEventType, direction: gtDir, eventTime: gtTime, price: Number(gtPrice), blindReview: true }),
                   });
-                  const evalRes = await apiRequest<Record<string, unknown>>(`/emp001/ground-truth/evaluate/${selectedDatasetId}`);
+                  const evalRes = await apiRequest<Record<string, unknown>>(`/api/emp001/ground-truth/evaluate/${selectedDatasetId}`);
                   setGtMetrics(evalRes);
                 })
               }
@@ -730,7 +730,7 @@ export const Emp001Page: React.FC = () => {
               type="button"
               onClick={() =>
                 void runAction('eval-gt', async () => {
-                  const evalRes = await apiRequest<Record<string, unknown>>(`/emp001/ground-truth/evaluate/${selectedDatasetId}`);
+                  const evalRes = await apiRequest<Record<string, unknown>>(`/api/emp001/ground-truth/evaluate/${selectedDatasetId}`);
                   setGtMetrics(evalRes);
                 })
               }
@@ -772,7 +772,7 @@ export const Emp001Page: React.FC = () => {
                       disabled={busy !== null}
                       onClick={() =>
                         void runAction(`explain-${rep.report_id}`, async () => {
-                          const r = await apiRequest<{ ok: boolean; text?: string; error?: string }>(`/emp001/reports/${rep.report_id}/explain`, { method: 'POST', body: '{}' });
+                          const r = await apiRequest<{ ok: boolean; text?: string; error?: string }>(`/api/emp001/reports/${rep.report_id}/explain`, { method: 'POST', body: '{}' });
                           if (!r.ok) throw new Error(r.error || 'تعذر شرح التقرير عبر Gemini');
                           setGeminiExplain({ reportId: rep.report_id, text: r.text || '' });
                         })

@@ -253,7 +253,7 @@ export const MtfAndEvidenceTab: React.FC<ExtendedProps> = ({
             disabled={busy !== null || !selectedSeriesId}
             onClick={() =>
               void runAction('mtf-sync', async () => {
-                const res = await apiRequest<Record<string, unknown>>('/emp002/mtf-sync', {
+                const res = await apiRequest<Record<string, unknown>>('/api/emp002/mtf-sync', {
                   method: 'POST',
                   body: JSON.stringify({
                     m15SeriesId: selectedSeriesId,
@@ -430,7 +430,7 @@ export const QuantCalibrationAndTruthTab: React.FC<ExtendedProps> = ({
                   experiment: { research_id: string; sample_size: number; negative_results: string };
                   validation: { edge_claim_status: string };
                   calibration: { status: string };
-                }>('/emp002/research', {
+                }>('/api/emp002/research', {
                   method: 'POST',
                   body: JSON.stringify({ seriesId: selectedSeriesId, hypothesis, horizonBars }),
                 });
@@ -505,7 +505,7 @@ export const QuantCalibrationAndTruthTab: React.FC<ExtendedProps> = ({
               disabled={busy !== null || !selectedSeriesId}
               onClick={() =>
                 void runAction('eval-gt', async () => {
-                  const res = await apiRequest<Record<string, unknown>>(`/emp002/ground-truth/evaluate/${encodeURIComponent(selectedSeriesId)}?toleranceMinutes=45`);
+                  const res = await apiRequest<Record<string, unknown>>(`/api/emp002/ground-truth/evaluate/${encodeURIComponent(selectedSeriesId)}?toleranceMinutes=45`);
                   setMatchResult(res);
                   setFeedback({ type: 'ok', text: 'تم حساب مطابقة Ground Truth الحتمية (1-to-1).' });
                 })
@@ -562,7 +562,7 @@ export const QuantCalibrationAndTruthTab: React.FC<ExtendedProps> = ({
               disabled={busy !== null || !selectedSeriesId}
               onClick={() =>
                 void runAction('add-gt', async () => {
-                  await apiRequest('/emp002/ground-truth', {
+                  await apiRequest('/api/emp002/ground-truth', {
                     method: 'POST',
                     body: JSON.stringify({
                       seriesId: selectedSeriesId,
@@ -690,7 +690,7 @@ export const ReportsIntegrationAndRealityTab: React.FC<ExtendedProps> = ({
               disabled={busy !== null}
               onClick={() =>
                 void runAction('send-integration', async () => {
-                  const res = await apiRequest<{ deduplicated: boolean; message: { message_id: string } }>('/emp002/integration/send', {
+                  const res = await apiRequest<{ deduplicated: boolean; message: { message_id: string } }>('/api/emp002/integration/send', {
                     method: 'POST',
                     body: JSON.stringify({
                       targetUnit,
@@ -802,7 +802,7 @@ export const GovernanceTestsAndSettingsTab: React.FC<ExtendedProps> = ({
               disabled={busy !== null}
               onClick={() =>
                 void runAction('run-all-55', async () => {
-                  const res = await apiRequest<{ passed: number; failed: number; total: number }>('/emp002/tests/run', {
+                  const res = await apiRequest<{ passed: number; failed: number; total: number }>('/api/emp002/tests/run', {
                     method: 'POST',
                     body: '{}',
                   });
@@ -869,7 +869,7 @@ export const GovernanceTestsAndSettingsTab: React.FC<ExtendedProps> = ({
                 disabled={busy !== null}
                 onClick={() =>
                   void runAction('create-backup', async () => {
-                    const res = await apiRequest<{ backup_id: string; checksum_sha256: string; verified: boolean }>('/emp002/backup', {
+                    const res = await apiRequest<{ backup_id: string; checksum_sha256: string; verified: boolean }>('/api/emp002/backup', {
                       method: 'POST',
                       body: '{}',
                     });
@@ -890,7 +890,7 @@ export const GovernanceTestsAndSettingsTab: React.FC<ExtendedProps> = ({
                 onClick={() =>
                   void runAction('test-exec-guard', async () => {
                     try {
-                      await apiRequest('/emp002/execute-order', {
+                      await apiRequest('/api/emp002/execute-order', {
                         method: 'POST',
                         body: JSON.stringify({ symbol: 'XAUUSD', side: 'BUY', lot: 0.01 }),
                       });
@@ -960,7 +960,7 @@ export const GovernanceTestsAndSettingsTab: React.FC<ExtendedProps> = ({
               disabled={busy !== null}
               onClick={() =>
                 void runAction('propose-cfg', async () => {
-                  await apiRequest('/emp002/config/revision', {
+                  await apiRequest('/api/emp002/config/revision', {
                     method: 'POST',
                     body: JSON.stringify({
                       newVersion,
