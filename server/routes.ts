@@ -48,10 +48,24 @@ import {
 } from './engines/marketEngine.ts';
 import {
   fetchTwelveDataGoldCandles,
+  fetchTwelveDataLiveQuote,
+  getStoredLatestGoldQuote,
   getTwelveDataKeyInfo,
   probeTwelveDataConnection,
   syncTwelveDataHistoricalToMarketDb,
 } from './engines/twelveDataEngine.ts';
+import {
+  closeDemoTrade,
+  getDemoTradingState,
+  initOrResetDemoAccount,
+  markToMarketOpenPositions,
+  openDemoTrade,
+} from './engines/demoTradingEngine.ts';
+import {
+  getAutonomousHealthAndStatus,
+  runMasterAutonomousCycle,
+  setFullAutoEnabled,
+} from './engines/autonomousLoopEngine.ts';
 import {
   calculatePositionSize,
   getRiskProfile,
@@ -286,9 +300,43 @@ function getSettingValue<T>(key: string, fallback: T): T {
 }
 
 export function registerApiRoutes(app: Express): void {
-  // Healthcheck
+  // Healthcheck (includes unified autonomous engine, lastCycle & lastTrade telemetry)
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ status: 'ok', system: 'SUPREME CEO V3.0', timestamp: new Date().toISOString() });
+    const autoState = getAutonomousHealthAndStatus();
+    res.json({
+      status: 'ok',
+      system: 'SUPREME CEO V3.0',
+      timestamp: new Date().toISOString(),
+      ...autoState,
+    });
+  });
+
+  app.get('/api/autonomous/status', requireAuth, (_req: Request, res: Response) => {
+    res.json(getAutonomousHealthAndStatus());
+  });
+
+  app.post('/api/autonomous/toggle', requireAuth, (req: Request, res: Response) => {
+    if (req.user!.role_id === 'VIEWER') {
+      res.status(403).json({ error: 'دور VIEWER للعرض فقط ولا يملك صلاحية تغيير وضع التشغيل الذاتي.' });
+      return;
+    }
+    const enabled = Boolean(req.body?.enabled);
+    const result = setFullAutoEnabled(enabled, req.user!.id, req.user!.role_id);
+    res.json({ ...result, status: getAutonomousHealthAndStatus() });
+  });
+
+  app.post('/api/autonomous/run-now', requireAuth, async (req: Request, res: Response) => {
+    if (req.user!.role_id === 'VIEWER') {
+      res.status(403).json({ error: 'دور VIEWER للعرض فقط ولا يملك صلاحية تشغيل دورة التداول الذاتية.' });
+      return;
+    }
+    try {
+      const cycle = await runMasterAutonomousCycle('MANUAL_TRIGGER');
+      res.json({ cycle, status: getAutonomousHealthAndStatus() });
+    } catch (err) {
+      const statusCode = typeof (err as { status?: number })?.status === 'number' ? (err as { status: number }).status : 500;
+      res.status(statusCode).json({ error: err instanceof Error ? err.message : 'تعذر تنفيذ دورة التشغيل الذاتي.' });
+    }
   });
 
   // ==========================
@@ -983,22 +1031,39 @@ export function registerApiRoutes(app: Express): void {
       is_demo: number;
     }>;
 
+    const storedQuote = getStoredLatestGoldQuote();
+
     let goldQuote: Record<string, unknown> = {
       available: false,
       statusText: 'MARKET DATA UNAVAILABLE',
       isDemo: false,
       price: null,
+      bid: null,
+      ask: null,
       changePct: null,
       spread: null,
       dataSource: 'DISCONNECTED',
       lastUpdated: null,
     };
 
-    if (latestBars.length > 0) {
+    if (storedQuote && !isOfflineBuildMode()) {
+      goldQuote = {
+        available: true,
+        statusText: 'LIVE_CONNECTED',
+        isDemo: false,
+        price: storedQuote.mid,
+        bid: storedQuote.bid,
+        ask: storedQuote.ask,
+        changePct: storedQuote.changePct,
+        spread: storedQuote.spread,
+        dataSource: storedQuote.dataSource,
+        lastUpdated: storedQuote.timestamp,
+      };
+    } else if (latestBars.length > 0) {
       const latest = latestBars[0];
       const oldest = latestBars[latestBars.length - 1];
-      const changePct = oldest.open > 0 ? Number((((latest.close - oldest.open) / oldest.open) * 100).toFixed(2)) : 0;
-      const isLiveFeed = latest.is_demo === 0 && marketConn?.connection_status === 'CONNECTED';
+      const computedPct = oldest.open > 0 ? Number((((latest.close - oldest.open) / oldest.open) * 100).toFixed(2)) : 0;
+      const isLiveFeed = latest.is_demo === 0 && (marketConn?.connection_status === 'CONNECTED' || latest.data_source === 'Twelve Data (XAU/USD)');
       const isCsvOrDemo = latest.is_demo === 1 || latest.data_source === 'CSV_HISTORICAL_UPLOAD';
 
       if (isLiveFeed || isCsvOrDemo) {
@@ -1007,8 +1072,10 @@ export function registerApiRoutes(app: Express): void {
           statusText: latest.is_demo === 1 ? 'DEMO_SIMULATED' : isLiveFeed ? 'LIVE_CONNECTED' : 'HISTORICAL_CSV',
           isDemo: latest.is_demo === 1,
           price: latest.close,
-          changePct,
-          spread: latest.spread,
+          bid: storedQuote?.bid ?? Number((latest.close - 0.17).toFixed(2)),
+          ask: storedQuote?.ask ?? Number((latest.close + 0.18).toFixed(2)),
+          changePct: storedQuote?.changePct ?? computedPct,
+          spread: latest.spread ?? storedQuote?.spread ?? 0.35,
           dataSource: latest.data_source,
           lastUpdated: new Date(latest.ts).toISOString(),
         };
@@ -1041,6 +1108,7 @@ export function registerApiRoutes(app: Express): void {
         databaseStatus: dbConn?.connection_status ?? 'CONNECTED',
         auditStatus: (openAuditFindings.critical ?? 0) > 0 ? 'CRITICAL_FINDING_OPEN' : openAuditFindings.cnt > 0 ? 'REVIEW_PENDING' : 'COMPLIANT',
         unreadAlerts: unreadAlerts.cnt,
+        offlineBuildMode: isOfflineBuildMode(),
       },
       goldQuote,
       multiTimeframe: { h4, h1, m15 },
@@ -1298,6 +1366,30 @@ export function registerApiRoutes(app: Express): void {
     });
   });
 
+  app.get('/api/market/quote', requireAuth, async (req: Request, res: Response) => {
+    const force = req.query.force === '1' || req.query.force === 'true';
+    try {
+      const quote = await fetchTwelveDataLiveQuote(force);
+      try {
+        markToMarketOpenPositions(quote, req.user!.id, req.user!.email, req.user!.role_id);
+      } catch {
+        // Non-fatal
+      }
+      res.json({
+        connected: true,
+        offlineBuildMode: isOfflineBuildMode(),
+        quote,
+      });
+    } catch (err) {
+      res.status(503).json({
+        connected: false,
+        offlineBuildMode: isOfflineBuildMode(),
+        quote: getStoredLatestGoldQuote(),
+        error: err instanceof Error ? err.message : 'تعذر جلب سعر XAUUSD من Twelve Data.',
+      });
+    }
+  });
+
   app.post('/api/market/sync', requireAuth, requirePermission('run_analysis'), async (req: Request, res: Response) => {
     const timeframe = String(req.body?.timeframe || 'M15');
     const result = await syncRealGoldMarketFeed(timeframe);
@@ -1311,7 +1403,8 @@ export function registerApiRoutes(app: Express): void {
     res.json({
       provider: 'Twelve Data (XAU/USD)',
       configured: keyInfo.configured,
-      envVar: keyInfo.envVar || 'INSTITUTIONAL_API_KEY',
+      envVar: keyInfo.envVar || 'TWELVE_DATA_API_KEY',
+      offlineBuildMode: isOfflineBuildMode(),
       connectivity: row || null,
     });
   });
@@ -2134,14 +2227,21 @@ export function registerApiRoutes(app: Express): void {
     ).run(now, Date.now() - dbStart, now);
 
     if (isOfflineBuildMode()) {
-      db.prepare(
-        `UPDATE connectivity_checks
-         SET connection_status = 'OFFLINE_MODE', last_error = NULL, latency_ms = 0, data_freshness = 'LOCAL_INTERNAL_ONLY', health_status = 'STANDBY_OFFLINE', updated_at = ?
-         WHERE service_key IN ('historical_data_api', 'market_data_api', 'deriv_api', 'broker_api', 'agent_services')`
-      ).run(now);
-      appendAuditLog(req.user!.id, req.user!.role_id, 'PROBE_CONNECTIVITY_OFFLINE', 'connectivity_checks', 'ALL', { offlineBuildMode: true });
-      res.json(db.prepare(`SELECT * FROM connectivity_checks ORDER BY service_key ASC`).all());
-      return;
+      const tdKey = getTwelveDataKeyInfo();
+      if (tdKey.configured) {
+        // Attempt Twelve Data first — succeeds -> auto-exits OFFLINE_BUILD_MODE cleanly
+        await probeTwelveDataConnection();
+      }
+      if (isOfflineBuildMode()) {
+        db.prepare(
+          `UPDATE connectivity_checks
+           SET connection_status = 'OFFLINE_MODE', last_error = NULL, latency_ms = 0, data_freshness = 'LOCAL_INTERNAL_ONLY', health_status = 'STANDBY_OFFLINE', updated_at = ?
+           WHERE service_key IN ('historical_data_api', 'market_data_api', 'deriv_api', 'broker_api', 'agent_services')`
+        ).run(now);
+        appendAuditLog(req.user!.id, req.user!.role_id, 'PROBE_CONNECTIVITY_OFFLINE', 'connectivity_checks', 'ALL', { offlineBuildMode: true });
+        res.json(db.prepare(`SELECT * FROM connectivity_checks ORDER BY service_key ASC`).all());
+        return;
+      }
     }
 
     // 2. Gemini AI probe
@@ -2164,7 +2264,7 @@ export function registerApiRoutes(app: Express): void {
       }
     }
 
-    // 5. MetaTrader 5 Bridge probe
+    // 5. Hybrid Quote & Account Gateway probe (Twelve Data + optional MT5 Bridge)
     await mt5BridgeEngine.testConnection();
 
     appendAuditLog(req.user!.id, req.user!.role_id, 'PROBE_CONNECTIVITY', 'connectivity_checks', 'ALL', {});
@@ -2329,7 +2429,8 @@ export function registerApiRoutes(app: Express): void {
       res.json({
         success: true,
         quote: result.quote,
-        message: `تم جلب وتحديث سعر ${symbol} بنجاح: Bid ${result.quote?.bid} / Ask ${result.quote?.ask} (Spread: ${result.quote?.spread})`,
+        offlineBuildMode: isOfflineBuildMode(),
+        message: `تم جلب سعر ${symbol} مباشرة من Twelve Data: Bid $${result.quote?.bid} / Ask $${result.quote?.ask} (Spread: ${result.quote?.spread})`,
       });
     } else {
       res.status(400).json(result);
@@ -2341,10 +2442,103 @@ export function registerApiRoutes(app: Express): void {
     if (result.success) {
       res.json({
         ...result,
-        message: 'تمت المزامنة الشاملة للرصيد والأسعار من جسر MT5 بنجاح.',
+        message: `تمت المزامنة الشاملة بنجاح: سعر XAUUSD (${result.quote?.last}) و${result.candlesImported} شمعة مباشرة من Twelve Data + تحديث رصيد الحساب.`,
       });
     } else {
       res.status(400).json(result);
+    }
+  });
+
+  // ==========================
+  // REALISTIC IN-APP DEMO TRADING ENGINE (XAUUSD LIVE TWELVE DATA PRICING)
+  // ==========================
+  app.get('/api/demo-trading/state', requireAuth, async (req: Request, res: Response) => {
+    try {
+      const force = req.query.force === '1' || req.query.force === 'true';
+      const state = await getDemoTradingState(req.user!.id, req.user!.email, req.user!.role_id, force);
+      res.json({
+        ...state,
+        offlineBuildMode: isOfflineBuildMode(),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'تعذر تحميل حالة محرك التداول التجريبي.',
+      });
+    }
+  });
+
+  app.post('/api/demo-trading/account/init', requireAuth, (req: Request, res: Response) => {
+    try {
+      const balance = Number(req.body?.balance ?? 10000);
+      const account = initOrResetDemoAccount(balance, req.user!.id, req.user!.role_id);
+      res.json({
+        success: true,
+        account,
+        message: `تم تهيئة الحساب التجريبي الواقعي برصيد $${account.balance.toLocaleString()}.`,
+      });
+    } catch (err) {
+      const status = typeof (err as { status?: number })?.status === 'number' ? (err as { status: number }).status : 400;
+      res.status(status).json({ error: err instanceof Error ? err.message : 'تعذر تهيئة الحساب التجريبي.' });
+    }
+  });
+
+  app.post('/api/demo-trading/open', requireAuth, async (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as {
+        direction?: 'BUY' | 'SELL';
+        lots?: number;
+        stopLoss?: number | null;
+        takeProfit?: number | null;
+        tradingSessionId?: string | null;
+        notes?: string;
+      };
+      const result = await openDemoTrade({
+        userId: req.user!.id,
+        userEmail: req.user!.email,
+        userRole: req.user!.role_id,
+        direction: body.direction as 'BUY' | 'SELL',
+        lots: Number(body.lots),
+        stopLoss: body.stopLoss ?? null,
+        takeProfit: body.takeProfit ?? null,
+        tradingSessionId: body.tradingSessionId ?? null,
+        notes: body.notes,
+      });
+      const slNote = result.position.stop_loss !== null
+        ? `SL: $${result.position.stop_loss}${result.slAutoApplied ? ' (تلقائي)' : ''}`
+        : '';
+      const tpNote = result.position.take_profit !== null
+        ? `TP: $${result.position.take_profit}${result.tpAutoApplied ? ' (تلقائي)' : ''}`
+        : '';
+      res.status(201).json({
+        success: true,
+        ...result,
+        offlineBuildMode: isOfflineBuildMode(),
+        message: `تم فتح صفقة ${result.position.direction} (${result.position.lots} Lots XAUUSD) @ $${result.position.open_price} من Twelve Data · ${slNote} / ${tpNote}.`,
+      });
+    } catch (err) {
+      const status = typeof (err as { status?: number })?.status === 'number' ? (err as { status: number }).status : 400;
+      res.status(status).json({ error: err instanceof Error ? err.message : 'تعذر فتح الصفقة التجريبية.' });
+    }
+  });
+
+  app.post('/api/demo-trading/positions/:id/close', requireAuth, async (req: Request, res: Response) => {
+    try {
+      const result = await closeDemoTrade({
+        positionId: req.params.id,
+        userId: req.user!.id,
+        userEmail: req.user!.email,
+        userRole: req.user!.role_id,
+        notes: typeof req.body?.notes === 'string' ? req.body.notes : undefined,
+      });
+      res.json({
+        success: true,
+        ...result,
+        offlineBuildMode: isOfflineBuildMode(),
+        message: `تم إغلاق الصفقة عند $${result.position.close_price} · صافي الربح/الخسارة: ${(result.position.realized_pnl ?? 0) >= 0 ? '+' : ''}$${result.position.realized_pnl}`,
+      });
+    } catch (err) {
+      const status = typeof (err as { status?: number })?.status === 'number' ? (err as { status: number }).status : 400;
+      res.status(status).json({ error: err instanceof Error ? err.message : 'تعذر إغلاق الصفقة.' });
     }
   });
 

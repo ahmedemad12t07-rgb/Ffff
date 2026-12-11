@@ -228,3 +228,115 @@ export interface TimeframeAnalysis {
   lastPrice?: number;
   lastTs?: number;
 }
+
+export interface TwelveDataLiveQuote {
+  symbol: string;
+  bid: number;
+  ask: number;
+  mid: number;
+  spread: number;
+  last: number;
+  open: number | null;
+  high: number | null;
+  low: number | null;
+  previousClose: number | null;
+  change: number | null;
+  changePct: number | null;
+  timestamp: string;
+  latencyMs: number;
+  dataSource: string;
+  keySource: string;
+  cached?: boolean;
+}
+
+export interface DemoAccountRecord {
+  id: string;
+  label: string;
+  account_type: string;
+  broker_name: string | null;
+  currency: string;
+  balance: number;
+  equity: number;
+  used_margin: number;
+  available_margin: number;
+  margin_level: number | null;
+  daily_pnl: number;
+  current_drawdown: number;
+  max_drawdown: number;
+  connection_status: string;
+  is_demo: number;
+  updated_at: string;
+}
+
+export interface DemoPositionRecord {
+  id: string;
+  account_id: string;
+  user_id: string | null;
+  symbol: string;
+  direction: 'BUY' | 'SELL';
+  lots: number;
+  open_price: number;
+  close_price: number | null;
+  stop_loss: number | null;
+  take_profit: number | null;
+  unrealized_pnl: number | null;
+  realized_pnl: number | null;
+  commission: number | null;
+  spread: number | null;
+  margin_used: number | null;
+  price_source: string | null;
+  trading_session_id: string | null;
+  notes: string | null;
+  status: string;
+  opened_at: string;
+  closed_at: string | null;
+}
+
+export interface DemoOrderRecord {
+  id: string;
+  account_id: string;
+  symbol: string;
+  order_type: string;
+  direction: string;
+  lots: number;
+  requested_price: number | null;
+  filled_price: number | null;
+  stop_loss: number | null;
+  take_profit: number | null;
+  price_source: string | null;
+  status: string;
+  created_by: string;
+  created_at: string;
+}
+
+export interface DemoTradingStateResponse {
+  quote: TwelveDataLiveQuote | null;
+  quoteError: string | null;
+  offlineBuildMode: boolean;
+  account: DemoAccountRecord;
+  riskProfile: {
+    halted: number;
+    halt_reason: string | null;
+    max_open_lots: number;
+    max_risk_per_trade_pct: number;
+    broker_contract_size: number | null;
+    broker_leverage: number | null;
+    broker_min_lot: number | null;
+    broker_max_lot: number | null;
+  };
+  openPositions: DemoPositionRecord[];
+  closedPositions: DemoPositionRecord[];
+  recentOrders: DemoOrderRecord[];
+  autoClosedIds: string[];
+  autoClosedTrades?: Array<{
+    id: string;
+    direction: 'BUY' | 'SELL';
+    lots: number;
+    openPrice: number;
+    closePrice: number;
+    closeStatus: 'CLOSED_SL' | 'CLOSED_TP';
+    realizedPnl: number;
+    stopLoss: number | null;
+    takeProfit: number | null;
+  }>;
+}

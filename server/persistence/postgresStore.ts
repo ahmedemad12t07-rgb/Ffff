@@ -641,6 +641,31 @@ export async function hydrateFromPostgresOnDemand(sqliteDb: Database.Database): 
       restoredCounts.tradingReports += info.changes;
     }
 
+    const snapRes = await pool.query(`SELECT payload_json FROM pg_institution_snapshots WHERE snapshot_key = 'CORE_STATE'`);
+    if (snapRes.rows.length > 0 && snapRes.rows[0]?.payload_json) {
+      try {
+        const parsed = JSON.parse(snapRes.rows[0].payload_json as string) as {
+          institution_settings?: Array<{ key: string; value_json: string; updated_by: string; updated_at: string }>;
+        };
+        if (Array.isArray(parsed.institution_settings)) {
+          const getLocalSetting = sqliteDb.prepare(`SELECT updated_at FROM institution_settings WHERE key = ?`);
+          const upsertSetting = sqliteDb.prepare(
+            `INSERT INTO institution_settings (key, value_json, updated_by, updated_at) VALUES (?, ?, ?, ?)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`
+          );
+          for (const st of parsed.institution_settings) {
+            if (!st?.key) continue;
+            const local = getLocalSetting.get(st.key) as { updated_at?: string } | undefined;
+            if (!local || (st.updated_at && (!local.updated_at || st.updated_at > local.updated_at))) {
+              upsertSetting.run(st.key, st.value_json, st.updated_by || 'PG_RESTORE', st.updated_at || new Date().toISOString());
+            }
+          }
+        }
+      } catch {
+        // ignore snapshot parse mismatch
+      }
+    }
+
     return { hydrated: true, restoredCounts };
   } catch (err) {
     pgLastError = err instanceof Error ? err.message : String(err);

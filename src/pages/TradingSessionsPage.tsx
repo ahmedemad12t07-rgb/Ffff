@@ -15,6 +15,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { DemoTradingTerminal } from '../components/DemoTradingTerminal';
 import {
   syncInstitutionTransactionToFirestore,
   syncTradingOperationToFirestore,
@@ -294,14 +295,14 @@ export const TradingSessionsPage: React.FC<TradingSessionsPageProps> = ({ curren
               PERMANENT INSTITUTIONAL SESSIONS
             </span>
             <span className="font-en rounded border border-[#20B486]/40 bg-[#20B486]/10 px-2 py-0.5 text-[10px] font-bold text-[#20B486]">
-              SIMULATION / PAPER ANALYSIS ONLY · ZERO LIVE EXECUTION
+              REALISTIC DEMO EXECUTION (TWELVE DATA XAU/USD) · NO LIVE REAL MONEY
             </span>
           </div>
           <h1 className="mt-2 text-xl font-bold text-[#F5F5F5]">
-            إدارة جلسات التداول الدائمة والأرشيف الختامي
+            محرك الصفقات التجريبي الواقعي وإدارة جلسات التداول
           </h1>
           <p className="mt-1 text-xs text-[#9298A5]">
-            تُفتح الجلسة يدوياً وتبقى نشطة بشكل مستمر ولا تُغلق تلقائياً بمرور الوقت أو عند تسجيل الخروج، ولا تُنهى إلا بتأكيد صريح من المستخدم مع إصدار تقرير ختامي دائم.
+            تنفيذ صفقات XAUUSD تجريبية بالأسعار الحية من Twelve Data مع حساب الأرباح والخسائر والحفظ الدائم، ضمن جلسات تداول مفتوحة لا تنتهي تلقائياً.
           </p>
         </div>
 
@@ -371,6 +372,15 @@ export const TradingSessionsPage: React.FC<TradingSessionsPageProps> = ({ curren
           {feedback}
         </div>
       )}
+
+      {/* Realistic In-App Demo Trading Engine (Twelve Data XAU/USD) */}
+      <DemoTradingTerminal
+        currentUser={currentUser}
+        activeSessionId={activeSession?.id ?? null}
+        onTradeChanged={() => {
+          void loadAll();
+        }}
+      />
 
       {/* Active Open Session OR Open New Session */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">

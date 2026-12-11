@@ -1,0 +1,806 @@
+import crypto from 'node:crypto';
+import { addSystemEvent, appendAuditLog, db } from '../db.ts';
+import { isOfflineBuildMode } from '../offlineMode.ts';
+import { schedulePostgresSnapshotSync } from '../persistence/postgresStore.ts';
+import { runDailyLeadershipCycle } from './ceoExecutiveEngine.ts';
+import {
+  ensureDemoAccountReady,
+  getDemoPriceMonitorStats,
+  markToMarketOpenPositions,
+  openDemoTrade,
+  startDemoPriceMonitor,
+  stopDemoPriceMonitor,
+} from './demoTradingEngine.ts';
+import { analyzeTimeframeStructure } from './marketEngine.ts';
+import { generateMgr1IntelligenceReport } from './marketIntelligenceEngine.ts';
+import { getRiskProfile } from './riskEngine.ts';
+import {
+  fetchTwelveDataLiveQuote,
+  getStoredLatestGoldQuote,
+  getTwelveDataKeyInfo,
+  syncTwelveDataHistoricalToMarketDb,
+  type TwelveDataLiveQuote,
+} from './twelveDataEngine.ts';
+
+export const MASTER_LOOP_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+export const PRICE_MONITOR_INTERVAL_MS = 15 * 1000; // 15 seconds
+export const AUTO_DEFAULT_LOTS = 0.05;
+export const AUTO_MAX_OPEN_POSITIONS = 2;
+
+export interface AutonomousCycleStep {
+  stepKey: 'A_MARKET_FEED' | 'B_INTELLIGENCE_SIGNAL' | 'C_LEADERSHIP_AUDIT' | 'D_TRADE_EXECUTION' | 'E_SL_TP_PROTECTION';
+  titleAr: string;
+  status: 'COMPLETED' | 'SKIPPED' | 'FAILED';
+  detail: string;
+  completedAt: string;
+}
+
+export interface AutonomousCycleRecord {
+  id: string;
+  trigger_source: string;
+  status: string;
+  signal: string;
+  confidence: number;
+  market_price: number | null;
+  market_regime: string | null;
+  decision_id: string | null;
+  opportunity_id: string | null;
+  leadership_cycle_id: string | null;
+  audit_approval_status: string;
+  trade_executed: number;
+  trade_position_id: string | null;
+  trade_skip_reason: string | null;
+  steps_json: string;
+  error_message: string | null;
+  duration_ms: number;
+  started_at: string;
+  completed_at: string;
+}
+
+let masterLoopTimer: NodeJS.Timeout | null = null;
+let masterLoopStartupTimeout: NodeJS.Timeout | null = null;
+let cycleInFlight = false;
+let nextCycleAt: string | null = null;
+
+function round2(v: number): number {
+  return Number(v.toFixed(2));
+}
+
+export function isFullAutoEnabled(): boolean {
+  const row = db
+    .prepare(`SELECT value_json FROM institution_settings WHERE key = 'FULL_AUTO_ENABLED'`)
+    .get() as { value_json?: string } | undefined;
+  if (!row || typeof row.value_json !== 'string') {
+    return true;
+  }
+  try {
+    return Boolean(JSON.parse(row.value_json));
+  } catch {
+    return String(row.value_json).trim().toLowerCase() !== 'false';
+  }
+}
+
+export function setFullAutoEnabled(
+  enabled: boolean,
+  actorId: string,
+  actorRole: string
+): { fullAutoEnabled: boolean; updatedAt: string } {
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO institution_settings (key, value_json, updated_by, updated_at)
+     VALUES ('FULL_AUTO_ENABLED', ?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET
+       value_json = excluded.value_json,
+       updated_by = excluded.updated_by,
+       updated_at = excluded.updated_at`
+  ).run(JSON.stringify(Boolean(enabled)), actorId, now);
+
+  appendAuditLog(actorId, actorRole, 'FULL_AUTO_TOGGLED', 'institution_settings', 'FULL_AUTO_ENABLED', {
+    fullAutoEnabled: Boolean(enabled),
+  });
+
+  addSystemEvent(
+    'AUTONOMOUS_ENGINE',
+    'INFO',
+    enabled ? 'تفعيل التشغيل الذاتي الشامل (FULL AUTO)' : 'إيقاف التشغيل الذاتي الشامل مؤقتاً',
+    enabled
+      ? 'تم تشغيل حلقة الخادم الموحدة (5 دقائق) ومراقب الإغلاق اللحظي (15 ثانية) تلقائياً.'
+      : 'تم إيقاف فتح الصفقات التلقائي مع استمرار مراقبة حماية SL/TP للصفقات المفتوحة.',
+    actorId
+  );
+
+  if (enabled) {
+    startMasterLoopTimer();
+  } else {
+    stopMasterLoopTimer();
+  }
+
+  schedulePostgresSnapshotSync(db);
+  return { fullAutoEnabled: Boolean(enabled), updatedAt: now };
+}
+
+function getSystemActor(): { id: string; email: string; role: string } {
+  const owner = db
+    .prepare(
+      `SELECT id, email, role_id FROM users
+       WHERE status = 'ACTIVE' AND role_id IN ('SUPER ADMIN', 'CEO', 'TRADER')
+       ORDER BY CASE role_id WHEN 'SUPER ADMIN' THEN 0 WHEN 'CEO' THEN 1 ELSE 2 END, created_at ASC
+       LIMIT 1`
+    )
+    .get() as { id: string; email: string; role_id: string } | undefined;
+
+  if (owner) {
+    return { id: owner.id, email: owner.email, role: owner.role_id };
+  }
+  return { id: 'CEO-001', email: 'ceo@supremegold.local', role: 'CEO' };
+}
+
+interface Mgr1ReportRow {
+  id: string;
+  primary_regime: string;
+  confidence_score: number;
+  intelligence_recommendation: string;
+}
+
+interface CeoDailyCycleRow {
+  id: string;
+  phase_2_priorities_json: string;
+}
+
+function deriveAutonomousSignal(
+  m15: ReturnType<typeof analyzeTimeframeStructure>,
+  h1: ReturnType<typeof analyzeTimeframeStructure>,
+  h4: ReturnType<typeof analyzeTimeframeStructure>,
+  mgr1Report: Mgr1ReportRow
+): {
+  signal: 'BUY' | 'SELL' | 'WAIT';
+  confidence: number;
+  rationale: string;
+} {
+  if (!m15.available || typeof m15.lastPrice !== 'number') {
+    return {
+      signal: 'WAIT',
+      confidence: 0,
+      rationale: 'شموع XAUUSD M15 غير مكتملة بعد لإصدار إشارة تداول موثوقة.',
+    };
+  }
+
+  const lastClose = m15.lastPrice;
+  const rsi = m15.rsi14 ?? 50;
+  const sma20 = m15.sma20 ?? lastClose;
+  const sma50 = m15.sma50 ?? lastClose;
+  const h1Bias = h1.available ? h1.bias : 'NEUTRAL_RANGE';
+  const h4Bias = h4.available ? h4.bias : 'NEUTRAL_RANGE';
+  const regime = mgr1Report.primary_regime || 'UNKNOWN';
+  const baseConf = Number(mgr1Report.confidence_score ?? 60);
+
+  let score = 0;
+  const reasons: string[] = [];
+
+  if (m15.bias === 'BULLISH') {
+    score += 2;
+    reasons.push('اتجاه M15 صاعد (SMA20 > SMA50)');
+  } else if (m15.bias === 'BEARISH') {
+    score -= 2;
+    reasons.push('اتجاه M15 هابط (SMA20 < SMA50)');
+  }
+
+  if (lastClose > sma20 && rsi >= 51 && rsi <= 74) {
+    score += 1;
+    reasons.push(`السعر أعلى SMA20 مع RSI14=${rsi}`);
+  } else if (lastClose < sma20 && rsi <= 49 && rsi >= 26) {
+    score -= 1;
+    reasons.push(`السعر أدنى SMA20 مع RSI14=${rsi}`);
+  }
+
+  if (h1Bias === 'BULLISH') {
+    score += 1;
+    reasons.push('دعم H1 الصاعد');
+  } else if (h1Bias === 'BEARISH') {
+    score -= 1;
+    reasons.push('دعم H1 الهابط');
+  }
+
+  if (h4Bias === 'BULLISH') {
+    score += 1;
+    reasons.push('توافق H4 الصاعد');
+  } else if (h4Bias === 'BEARISH') {
+    score -= 1;
+    reasons.push('توافق H4 الهابط');
+  }
+
+  // Respect extreme RSI exhaustion and major regime conflicts
+  if (rsi >= 78 && score > 0) {
+    return {
+      signal: 'WAIT',
+      confidence: Math.max(35, baseConf - 15),
+      rationale: `تشبع شرائي حاد على M15 (RSI14=${rsi}) — تأجيل الشراء لحماية رأس المال.`,
+    };
+  }
+  if (rsi <= 22 && score < 0) {
+    return {
+      signal: 'WAIT',
+      confidence: Math.max(35, baseConf - 15),
+      rationale: `تشبع بيعي حاد على M15 (RSI14=${rsi}) — تأجيل البيع لحماية رأس المال.`,
+    };
+  }
+
+  if (score >= 2 && h4Bias !== 'BEARISH') {
+    const conf = Math.min(95, Math.max(58, baseConf + score * 5));
+    return {
+      signal: 'BUY',
+      confidence: conf,
+      rationale: `إشارة شراء ذاتية BUY (${regime}): ${reasons.join(' · ')} | متوسط20=${sma20}, متوسط50=${sma50}.`,
+    };
+  }
+
+  if (score <= -2 && h4Bias !== 'BULLISH') {
+    const conf = Math.min(95, Math.max(58, baseConf + Math.abs(score) * 5));
+    return {
+      signal: 'SELL',
+      confidence: conf,
+      rationale: `إشارة بيع ذاتية SELL (${regime}): ${reasons.join(' · ')} | متوسط20=${sma20}, متوسط50=${sma50}.`,
+    };
+  }
+
+  return {
+    signal: 'WAIT',
+    confidence: Math.max(40, baseConf),
+    rationale: `حياد استراتيجي WAIT (${regime}) · الدرجة المركبة=${score} · ${reasons.join(' · ') || 'توازن نطاق سعري'}`,
+  };
+}
+
+export async function runMasterAutonomousCycle(
+  triggerSource: 'AUTO_5M_LOOP' | 'STARTUP_SYNC' | 'MANUAL_TRIGGER' = 'AUTO_5M_LOOP'
+): Promise<AutonomousCycleRecord & { steps: AutonomousCycleStep[] }> {
+  if (cycleInFlight) {
+    throw Object.assign(new Error('توجد دورة تشغيل ذاتي قيد التنفيذ حالياً، يرجى الانتظار لحظات.'), { status: 409 });
+  }
+
+  cycleInFlight = true;
+  const startedMs = Date.now();
+  const startedAt = new Date().toISOString();
+  const cycleId = `AUTO-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  const actor = getSystemActor();
+  const steps: AutonomousCycleStep[] = [];
+
+  let status = 'COMPLETED';
+  let signal: 'BUY' | 'SELL' | 'WAIT' = 'WAIT';
+  let confidence = 0;
+  let marketPrice: number | null = null;
+  let marketRegime: string | null = null;
+  let decisionId: string | null = null;
+  let opportunityId: string | null = null;
+  let leadershipCycleId: string | null = null;
+  let auditApprovalStatus = 'PENDING';
+  let tradeExecuted = false;
+  let tradePositionId: string | null = null;
+  let tradeSkipReason: string | null = null;
+  let errorMessage: string | null = null;
+
+  try {
+    // ---------------------------------------------------------
+    // Step أ: جلب أحدث أسعار XAUUSD من Twelve Data وتحديث بيانات السوق
+    // ---------------------------------------------------------
+    const tdKey = getTwelveDataKeyInfo();
+    if (!tdKey.configured) {
+      throw new Error('مفتاح TWELVE_DATA_API_KEY غير مضبوط على الخادم.');
+    }
+
+    let liveQuote: TwelveDataLiveQuote;
+    try {
+      liveQuote = await fetchTwelveDataLiveQuote(true);
+    } catch (err) {
+      const stored = getStoredLatestGoldQuote();
+      if (!stored) throw err;
+      liveQuote = stored;
+    }
+    marketPrice = liveQuote.mid;
+
+    const m15Sync = await syncTwelveDataHistoricalToMarketDb('M15', 180);
+    // Ensure H1 and H4 context exist without burning excessive credits every 5 min
+    const h1Count = (
+      db.prepare(`SELECT COUNT(*) as cnt FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = 'H1' AND is_demo = 0`).get() as {
+        cnt: number;
+      }
+    ).cnt;
+    const h4Count = (
+      db.prepare(`SELECT COUNT(*) as cnt FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = 'H4' AND is_demo = 0`).get() as {
+        cnt: number;
+      }
+    ).cnt;
+
+    if (h1Count < 25) {
+      await syncTwelveDataHistoricalToMarketDb('H1', 80).catch(() => null);
+    }
+    if (h4Count < 25) {
+      await syncTwelveDataHistoricalToMarketDb('H4', 80).catch(() => null);
+    }
+
+    // Immediate mark-to-market & SL/TP check on existing open positions
+    markToMarketOpenPositions(liveQuote, actor.id, actor.email, actor.role);
+
+    steps.push({
+      stepKey: 'A_MARKET_FEED',
+      titleAr: 'جلب أسعار XAUUSD اللحظية وتحديث السوق',
+      status: 'COMPLETED',
+      detail: `Bid $${liveQuote.bid} / Ask $${liveQuote.ask} (Mid $${liveQuote.mid}) · استيراد/تحديث ${m15Sync.candlesImported} شمعة M15 من Twelve Data`,
+      completedAt: new Date().toISOString(),
+    });
+
+    // ---------------------------------------------------------
+    // Step ب: تشغيل العقول النشطة وتحليل السوق وإصدار قرار التداول
+    // ---------------------------------------------------------
+    const m15Struct = analyzeTimeframeStructure('M15');
+    const h1Struct = analyzeTimeframeStructure('H1');
+    const h4Struct = analyzeTimeframeStructure('H4');
+    const mgr1Report = generateMgr1IntelligenceReport('MGR-001', 'DIRECTOR') as Mgr1ReportRow;
+    marketRegime = mgr1Report.primary_regime;
+
+    const derived = deriveAutonomousSignal(m15Struct, h1Struct, h4Struct, mgr1Report);
+    signal = derived.signal;
+    confidence = round2(derived.confidence);
+
+    const nowB = new Date().toISOString();
+    db.prepare(
+      `UPDATE agents
+       SET status = 'ACTIVE', last_report = ?, last_updated = ?
+       WHERE id IN ('CEO-001', 'MGR-001', 'MGR-002', 'MGR-003', 'MGR-004', 'EMP-001', 'EMP-002', 'EMP-003', 'EMP-004', 'EMP-006', 'EMP-011', 'EMP-013', 'EMP-014', 'EMP-015')`
+    ).run(`دورة ذاتية ${cycleId}: ${signal} @ $${liveQuote.mid}`, nowB);
+
+    steps.push({
+      stepKey: 'B_INTELLIGENCE_SIGNAL',
+      titleAr: 'تشغيل العقول النشطة وتحليل السوق وإصدار القرار',
+      status: 'COMPLETED',
+      detail: `تقرير ${mgr1Report.id} (${mgr1Report.primary_regime}) -> القرار الأولي: ${signal} (ثقة ${confidence}%) · ${derived.rationale}`,
+      completedAt: nowB,
+    });
+
+    // ---------------------------------------------------------
+    // Step ج: تشغيل دورة القيادة اليومية واعتماد AUDITOR / MGR-004 تلقائياً دون PENDING
+    // ---------------------------------------------------------
+    const leadershipResult = runDailyLeadershipCycle('CEO-001', 'CEO') as CeoDailyCycleRow;
+    leadershipCycleId = leadershipResult.id;
+    let topPriorityText = 'إدارة المخاطر والتنفيذ';
+    try {
+      const parsedPriorities = JSON.parse(leadershipResult.phase_2_priorities_json) as Array<{
+        category?: string;
+        action?: string;
+      }>;
+      if (Array.isArray(parsedPriorities) && parsedPriorities[0]) {
+        topPriorityText = parsedPriorities[0].category || parsedPriorities[0].action || topPriorityText;
+      }
+    } catch {
+      // keep default
+    }
+
+    const riskProfile = getRiskProfile();
+    const openCriticalFindings = (
+      db
+        .prepare(`SELECT COUNT(*) as cnt FROM audit_findings WHERE status = 'OPEN' AND severity IN ('CRITICAL', 'HIGH')`)
+        .get() as { cnt: number }
+    ).cnt;
+
+    const isHalted = riskProfile.halted === 1;
+    const complianceBlocked = isHalted || openCriticalFindings > 0 || isOfflineBuildMode();
+    auditApprovalStatus = complianceBlocked ? 'BLOCKED_BY_MGR004_RISK_GATE' : 'APPROVED_BY_MGR004_AUTO';
+
+    const nowC = new Date().toISOString();
+    decisionId = `DEC-AUTO-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+
+    const strategyRow = db
+      .prepare(`SELECT id FROM strategies ORDER BY CASE WHEN id = 'STRAT-001' THEN 0 ELSE 1 END, created_at ASC LIMIT 1`)
+      .get() as { id: string } | undefined;
+
+    if (strategyRow) {
+      opportunityId = `OPP-AUTO-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+      const oppStatus = complianceBlocked ? 'BLOCKED' : 'APPROVED';
+      db.prepare(
+        `INSERT INTO opportunities (
+           id, strategy_id, symbol, timeframe, direction, strategy_conditions, data_quality,
+           timeframe_alignment, execution_cost_estimate, risk_assessment, status, is_demo,
+           reviewed_by, created_at, updated_at
+         ) VALUES (?, ?, 'XAUUSD', 'M15', ?, ?, ?, ?, ?, ?, ?, 0, 'MGR-004', ?, ?)`
+      ).run(
+        opportunityId,
+        strategyRow.id,
+        signal,
+        derived.rationale,
+        `Twelve Data Live (${m15Struct.dataSource})`,
+        `H4:${h4Struct.bias} | H1:${h1Struct.bias} | M15:${m15Struct.bias}`,
+        liveQuote.spread,
+        complianceBlocked
+          ? `محظور حوكمة: halted=${riskProfile.halted}, criticalAudit=${openCriticalFindings}`
+          : `معتمد آلياً من AUDITOR / MGR-004 (${AUTO_DEFAULT_LOTS} Lots, SL/TP آلي)`,
+        oppStatus,
+        nowC,
+        nowC
+      );
+    }
+
+    const decisionType = complianceBlocked ? 'NO_TRADE' : signal === 'WAIT' ? 'WAIT' : 'ACCEPT';
+    const riskClearance = complianceBlocked ? 'BLOCKED_RISK_GATE' : 'CLEARED_BY_MGR003_AUTO';
+
+    db.prepare(
+      `INSERT INTO decisions (
+         id, decision_type, title, rationale, target_type, target_id,
+         risk_clearance, audit_clearance, issued_by, created_at
+       ) VALUES (?, ?, ?, ?, 'opportunities', ?, ?, ?, 'CEO-001', ?)`
+    ).run(
+      decisionId,
+      decisionType,
+      `قرار ذاتي (${signal}) لـ XAUUSD @ $${liveQuote.mid}`,
+      `${derived.rationale} | دورة القيادة: ${leadershipCycleId} (${topPriorityText})`,
+      opportunityId,
+      riskClearance,
+      auditApprovalStatus,
+      nowC
+    );
+
+    db.prepare(`UPDATE mgr1_intelligence_reports SET sent_to_ceo = 1 WHERE id = ?`).run(mgr1Report.id);
+
+    if (!complianceBlocked) {
+      db.prepare(`UPDATE agents SET approval_status = 'APPROVED', last_updated = ? WHERE id = 'CEO-001'`).run(nowC);
+    }
+
+    db.prepare(
+      `INSERT INTO memory_records (
+         id, category, title, content, source, verification_score, version, parent_id, created_by, created_at
+       ) VALUES (?, 'AUTONOMOUS_EXECUTION', ?, ?, 'MGR-004', ?, 1, NULL, 'MGR-004', ?)`
+    ).run(
+      `MEM-AUTO-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+      `اعتماد ذاتي ${auditApprovalStatus} · ${signal} XAUUSD`,
+      `الدورة ${cycleId} | القيادة ${leadershipCycleId} | القرار ${decisionId} | السعر $${liveQuote.mid} | ${derived.rationale}`,
+      Math.round(confidence),
+      nowC
+    );
+
+    appendAuditLog('MGR-004', 'AUDITOR', 'AUTO_AUDIT_APPROVAL_MGR004', 'decisions', decisionId, {
+      cycleId,
+      leadershipCycleId,
+      opportunityId,
+      signal,
+      auditApprovalStatus,
+      riskClearance,
+      openCriticalFindings,
+      halted: isHalted,
+    });
+
+    steps.push({
+      stepKey: 'C_LEADERSHIP_AUDIT',
+      titleAr: 'دورة القيادة اليومية واعتماد AUDITOR / MGR-004',
+      status: 'COMPLETED',
+      detail: `دورة القيادة ${leadershipCycleId} (الأولوية: ${topPriorityText}) · القرار ${decisionId} · حالة التدقيق: ${auditApprovalStatus} (بدون تعليق PENDING)`,
+      completedAt: nowC,
+    });
+
+    // ---------------------------------------------------------
+    // Step د & هـ: تنفيذ الصفقة التلقائية 0.05 Lots (بحد أقصى صفقتين مفتوحتين) + SL/TP آلي
+    // ---------------------------------------------------------
+    const openPositionsRow = db
+      .prepare(`SELECT COUNT(*) as cnt FROM positions WHERE account_id = 'ACC-PRIMARY' AND status = 'OPEN'`)
+      .get() as { cnt: number };
+    const openCount = openPositionsRow?.cnt ?? 0;
+
+    if (complianceBlocked) {
+      tradeSkipReason = isHalted
+        ? `SYSTEM_HALTED_KILL_SWITCH (${riskProfile.halt_reason || 'Kill Switch'})`
+        : 'BLOCKED_OPEN_CRITICAL_AUDIT_FINDING';
+      steps.push({
+        stepKey: 'D_TRADE_EXECUTION',
+        titleAr: 'تنفيذ الصفقة التلقائي (0.05 Lots)',
+        status: 'SKIPPED',
+        detail: `تم حظر التنفيذ وفق بوابة الحوكمة: ${tradeSkipReason}`,
+        completedAt: new Date().toISOString(),
+      });
+      steps.push({
+        stepKey: 'E_SL_TP_PROTECTION',
+        titleAr: 'تطبيق وقف الخسارة SL وجني الأرباح TP تلقائياً',
+        status: 'SKIPPED',
+        detail: 'لم تُفتح صفقة جديدة بسبب حظر بوابة المخاطر/التدقيق.',
+        completedAt: new Date().toISOString(),
+      });
+    } else if (signal === 'WAIT') {
+      tradeSkipReason = 'SIGNAL_IS_WAIT_NO_CLEAR_SETUP';
+      steps.push({
+        stepKey: 'D_TRADE_EXECUTION',
+        titleAr: 'تنفيذ الصفقة التلقائي (0.05 Lots)',
+        status: 'SKIPPED',
+        detail: `إشارة السوق الحالية WAIT (${derived.rationale}) — لا توجد صفقة مطلوبة الآن.`,
+        completedAt: new Date().toISOString(),
+      });
+      steps.push({
+        stepKey: 'E_SL_TP_PROTECTION',
+        titleAr: 'تطبيق وقف الخسارة SL وجني الأرباح TP تلقائياً',
+        status: 'SKIPPED',
+        detail: `تستمر مراقبة الصفقات المفتوحة حالياً (${openCount}/${AUTO_MAX_OPEN_POSITIONS}) كل 15 ثانية.`,
+        completedAt: new Date().toISOString(),
+      });
+    } else if (openCount >= AUTO_MAX_OPEN_POSITIONS) {
+      tradeSkipReason = `MAX_CONCURRENT_OPEN_POSITIONS_REACHED (${openCount}/${AUTO_MAX_OPEN_POSITIONS})`;
+      steps.push({
+        stepKey: 'D_TRADE_EXECUTION',
+        titleAr: 'تنفيذ الصفقة التلقائي (0.05 Lots)',
+        status: 'SKIPPED',
+        detail: `تم الوصول للحد الأقصى المسموح من الصفقات المفتوحة (${openCount}/${AUTO_MAX_OPEN_POSITIONS}) — لم يتم فتح صفقة ${signal} جديدة.`,
+        completedAt: new Date().toISOString(),
+      });
+      steps.push({
+        stepKey: 'E_SL_TP_PROTECTION',
+        titleAr: 'تطبيق وقف الخسارة SL وجني الأرباح TP تلقائياً',
+        status: 'COMPLETED',
+        detail: `حماية SL/TP نشطة كل 15 ثانية على الصفقات الـ ${openCount} المفتوحة حالياً.`,
+        completedAt: new Date().toISOString(),
+      });
+    } else {
+      const opened = await openDemoTrade({
+        userId: actor.id,
+        userEmail: actor.email,
+        userRole: actor.role,
+        direction: signal,
+        lots: AUTO_DEFAULT_LOTS,
+        stopLoss: null,
+        takeProfit: null,
+        notes: `تنفيذ ذاتي 100% (${cycleId}) · اعتماد MGR-004 (${decisionId})`,
+      });
+      tradeExecuted = true;
+      tradePositionId = opened.position.id;
+
+      const slDist = round2(Math.abs(opened.position.open_price - (opened.position.stop_loss ?? opened.position.open_price)));
+      const tpDist = round2(Math.abs((opened.position.take_profit ?? opened.position.open_price) - opened.position.open_price));
+
+      steps.push({
+        stepKey: 'D_TRADE_EXECUTION',
+        titleAr: 'تنفيذ الصفقة التلقائي (0.05 Lots)',
+        status: 'COMPLETED',
+        detail: `تم فتح صفقة ${signal} بحجم ${AUTO_DEFAULT_LOTS} Lots بسعر دخول $${opened.position.open_price} (${opened.position.id})`,
+        completedAt: new Date().toISOString(),
+      });
+      steps.push({
+        stepKey: 'E_SL_TP_PROTECTION',
+        titleAr: 'تطبيق وقف الخسارة SL وجني الأرباح TP تلقائياً',
+        status: 'COMPLETED',
+        detail: `SL: $${opened.position.stop_loss} (فارق $${slDist}) · TP: $${opened.position.take_profit} (فارق $${tpDist}) · المراقبة النشطة كل 15 ثانية.`,
+        completedAt: new Date().toISOString(),
+      });
+    }
+  } catch (err) {
+    status = 'FAILED';
+    errorMessage = err instanceof Error ? err.message : String(err);
+    auditApprovalStatus = auditApprovalStatus === 'PENDING' ? 'FAILED_BEFORE_AUDIT' : auditApprovalStatus;
+    steps.push({
+      stepKey: steps.length === 0 ? 'A_MARKET_FEED' : 'D_TRADE_EXECUTION',
+      titleAr: 'استثناء أثناء الدورة التلقائية',
+      status: 'FAILED',
+      detail: errorMessage,
+      completedAt: new Date().toISOString(),
+    });
+    addSystemEvent('AUTONOMOUS_ENGINE', 'WARNING', 'تعثر دورة التشغيل الذاتي', errorMessage, actor.id);
+  } finally {
+    cycleInFlight = false;
+  }
+
+  const completedAt = new Date().toISOString();
+  const durationMs = Math.max(1, Date.now() - startedMs);
+  const stepsJson = JSON.stringify(steps);
+
+  db.prepare(
+    `INSERT INTO autonomous_cycles (
+       id, trigger_source, status, signal, confidence, market_price, market_regime,
+       decision_id, opportunity_id, leadership_cycle_id, audit_approval_status,
+       trade_executed, trade_position_id, trade_skip_reason, steps_json,
+       error_message, duration_ms, started_at, completed_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    cycleId,
+    triggerSource,
+    status,
+    signal,
+    confidence,
+    marketPrice,
+    marketRegime,
+    decisionId,
+    opportunityId,
+    leadershipCycleId,
+    auditApprovalStatus,
+    tradeExecuted ? 1 : 0,
+    tradePositionId,
+    tradeSkipReason,
+    stepsJson,
+    errorMessage,
+    durationMs,
+    startedAt,
+    completedAt
+  );
+
+  if (masterLoopTimer) {
+    nextCycleAt = new Date(Date.now() + MASTER_LOOP_INTERVAL_MS).toISOString();
+  }
+
+  schedulePostgresSnapshotSync(db);
+
+  const saved = db.prepare(`SELECT * FROM autonomous_cycles WHERE id = ?`).get(cycleId) as AutonomousCycleRecord;
+  return { ...saved, steps };
+}
+
+function startMasterLoopTimer(): void {
+  if (masterLoopTimer) return;
+  nextCycleAt = new Date(Date.now() + MASTER_LOOP_INTERVAL_MS).toISOString();
+  masterLoopTimer = setInterval(() => {
+    if (!isFullAutoEnabled()) return;
+    void runMasterAutonomousCycle('AUTO_5M_LOOP').catch((err) => {
+      console.warn('[AutonomousLoop] 5-min cycle error:', err instanceof Error ? err.message : err);
+    });
+  }, MASTER_LOOP_INTERVAL_MS);
+  if (typeof masterLoopTimer.unref === 'function') {
+    masterLoopTimer.unref();
+  }
+}
+
+function stopMasterLoopTimer(): void {
+  if (masterLoopStartupTimeout) {
+    clearTimeout(masterLoopStartupTimeout);
+    masterLoopStartupTimeout = null;
+  }
+  if (masterLoopTimer) {
+    clearInterval(masterLoopTimer);
+    masterLoopTimer = null;
+  }
+  nextCycleAt = null;
+}
+
+export function initAutonomousSystem(): void {
+  // Always keep the 15-second SL/TP monitor running so any open demo position is protected 24/7
+  startDemoPriceMonitor(PRICE_MONITOR_INTERVAL_MS);
+
+  const enabled = isFullAutoEnabled();
+  if (!enabled) {
+    console.log('[AutonomousLoop] Initialized in PAUSED state (FULL_AUTO_ENABLED=false); 15s SL/TP monitor active.');
+    return;
+  }
+
+  startMasterLoopTimer();
+
+  const lastRow = db
+    .prepare(`SELECT started_at FROM autonomous_cycles ORDER BY started_at DESC LIMIT 1`)
+    .get() as { started_at?: string } | undefined;
+  const elapsedSinceLastMs = lastRow?.started_at ? Date.now() - Date.parse(lastRow.started_at) : Number.POSITIVE_INFINITY;
+
+  // Automatically trigger an initial cycle shortly after startup if no recent cycle ran within 5 minutes
+  if (!Number.isFinite(elapsedSinceLastMs) || elapsedSinceLastMs >= MASTER_LOOP_INTERVAL_MS) {
+    masterLoopStartupTimeout = setTimeout(() => {
+      if (!isFullAutoEnabled() || cycleInFlight) return;
+      void runMasterAutonomousCycle('STARTUP_SYNC').catch((err) => {
+        console.warn('[AutonomousLoop] Startup cycle skipped:', err instanceof Error ? err.message : err);
+      });
+    }, 6000);
+    if (typeof masterLoopStartupTimeout.unref === 'function') {
+      masterLoopStartupTimeout.unref();
+    }
+  }
+
+  console.log('[AutonomousLoop] FULL AUTO active: 5-min Master Cycle + 15-sec SL/TP Protection Monitor.');
+}
+
+export function stopAutonomousSystem(): void {
+  stopMasterLoopTimer();
+  stopDemoPriceMonitor();
+}
+
+export function getAutonomousHealthAndStatus() {
+  const fullAutoEnabled = isFullAutoEnabled();
+  const riskProfile = getRiskProfile();
+  const account = ensureDemoAccountReady();
+  const liveQuote = getStoredLatestGoldQuote();
+  const monitorStats = getDemoPriceMonitorStats();
+
+  const openPositions = db
+    .prepare(`SELECT * FROM positions WHERE account_id = 'ACC-PRIMARY' AND status = 'OPEN' ORDER BY opened_at DESC`)
+    .all() as Array<Record<string, unknown>>;
+
+  const lastCycleRow = db
+    .prepare(`SELECT * FROM autonomous_cycles ORDER BY started_at DESC LIMIT 1`)
+    .get() as AutonomousCycleRecord | undefined;
+
+  const recentCycleRows = db
+    .prepare(`SELECT * FROM autonomous_cycles ORDER BY started_at DESC LIMIT 12`)
+    .all() as AutonomousCycleRecord[];
+
+  const lastTradeRow = db
+    .prepare(
+      `SELECT id, account_id, symbol, direction, lots, open_price, close_price, stop_loss, take_profit,
+              unrealized_pnl, realized_pnl, status, price_source, notes, opened_at, closed_at
+       FROM positions
+       WHERE account_id = 'ACC-PRIMARY'
+       ORDER BY COALESCE(closed_at, opened_at) DESC
+       LIMIT 1`
+    )
+    .get() as Record<string, unknown> | undefined;
+
+  const parseCycle = (row: AutonomousCycleRecord) => {
+    let steps: AutonomousCycleStep[] = [];
+    try {
+      steps = JSON.parse(row.steps_json) as AutonomousCycleStep[];
+    } catch {
+      steps = [];
+    }
+    return {
+      id: row.id,
+      triggerSource: row.trigger_source,
+      status: row.status,
+      signal: row.signal,
+      confidence: row.confidence,
+      marketPrice: row.market_price,
+      marketRegime: row.market_regime,
+      decisionId: row.decision_id,
+      opportunityId: row.opportunity_id,
+      leadershipCycleId: row.leadership_cycle_id,
+      auditApprovalStatus: row.audit_approval_status,
+      tradeExecuted: row.trade_executed === 1,
+      tradePositionId: row.trade_position_id,
+      tradeSkipReason: row.trade_skip_reason,
+      steps,
+      errorMessage: row.error_message,
+      durationMs: row.duration_ms,
+      startedAt: row.started_at,
+      completedAt: row.completed_at,
+    };
+  };
+
+  const engineStatus =
+    riskProfile.halted === 1 ? 'HALTED' : fullAutoEnabled ? 'RUNNING' : 'PAUSED';
+
+  return {
+    fullAutoEnabled,
+    engine: {
+      status: engineStatus,
+      halted: riskProfile.halted === 1,
+      haltReason: riskProfile.halt_reason,
+      runningCycle: cycleInFlight,
+      masterLoopActive: masterLoopTimer !== null,
+      masterLoopIntervalMs: MASTER_LOOP_INTERVAL_MS,
+      nextCycleAt,
+      priceMonitorActive: monitorStats.active,
+      priceMonitorIntervalMs: monitorStats.intervalMs,
+      priceMonitorLastRunAt: monitorStats.lastRunAt,
+      priceMonitorError: monitorStats.lastError,
+      lastAutoClosedTrades: monitorStats.lastAutoClosedTrades,
+      openPositionsCount: openPositions.length,
+      maxConcurrentPositions: AUTO_MAX_OPEN_POSITIONS,
+      defaultLotSize: AUTO_DEFAULT_LOTS,
+      twelveDataConfigured: getTwelveDataKeyInfo().configured,
+      offlineMode: isOfflineBuildMode(),
+    },
+    lastCycle: lastCycleRow ? parseCycle(lastCycleRow) : null,
+    lastTrade: lastTradeRow
+      ? {
+          id: lastTradeRow.id,
+          symbol: lastTradeRow.symbol,
+          direction: lastTradeRow.direction,
+          lots: lastTradeRow.lots,
+          openPrice: lastTradeRow.open_price,
+          closePrice: lastTradeRow.close_price,
+          stopLoss: lastTradeRow.stop_loss,
+          takeProfit: lastTradeRow.take_profit,
+          unrealizedPnl: lastTradeRow.unrealized_pnl,
+          realizedPnl: lastTradeRow.realized_pnl,
+          status: lastTradeRow.status,
+          priceSource: lastTradeRow.price_source,
+          notes: lastTradeRow.notes,
+          openedAt: lastTradeRow.opened_at,
+          closedAt: lastTradeRow.closed_at,
+        }
+      : null,
+    recentCycles: recentCycleRows.map(parseCycle),
+    openPositions,
+    account: {
+      id: account.id,
+      balance: account.balance,
+      equity: account.equity,
+      usedMargin: account.used_margin,
+      availableMargin: account.available_margin,
+      dailyPnl: account.daily_pnl,
+    },
+    liveQuote,
+  };
+}

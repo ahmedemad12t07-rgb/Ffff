@@ -54,6 +54,8 @@ export interface Mt5BridgeStatusResponse {
   lastSuccessfulCheck: string | null;
   lastError: string | null;
   latencyMs: number | null;
+  twelveDataConfigured?: boolean;
+  quoteSource?: string;
   cachedAccount: Mt5AccountData | null;
   cachedQuote: Mt5QuoteData | null;
 }
@@ -77,7 +79,7 @@ export const Mt5BridgePanel: React.FC<Props> = ({ compact = false, onSyncComplet
       const res = await apiRequest<Mt5BridgeStatusResponse>('/api/mt5/status');
       setStatus(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر تحميل حالة جسر MT5');
+      setError(err instanceof Error ? err.message : 'تعذر تحميل حالة بوابة البيانات والأرصدة');
     } finally {
       setLoading(false);
     }
@@ -92,17 +94,17 @@ export const Mt5BridgePanel: React.FC<Props> = ({ compact = false, onSyncComplet
     setError(null);
     setMsg(null);
     try {
-      const res = await apiRequest<{ success: boolean; latencyMs: number; error?: string }>('/api/mt5/test-connection', {
+      const res = await apiRequest<{ success: boolean; latencyMs: number; error?: string; provider?: string }>('/api/mt5/test-connection', {
         method: 'POST',
       });
       if (res.success) {
-        setMsg(`تم فحص الاتصال بنجاح: استجاب خادم MT5 Bridge بزمن ${res.latencyMs} ms.`);
+        setMsg(`تم التحقق بنجاح عبر ${res.provider || 'Twelve Data (XAU/USD)'} بزمن استجابة ${res.latencyMs} ms.`);
       } else {
-        setError(res.error || 'فشل الاتصال بخادم جسر MT5.');
+        setError(res.error || 'فشل فحص الاتصال.');
       }
       await loadStatus();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'فشل فحص الاتصال بجسر MT5');
+      setError(err instanceof Error ? err.message : 'فشل فحص الاتصال');
     } finally {
       setBusyAction(null);
     }
@@ -122,7 +124,7 @@ export const Mt5BridgePanel: React.FC<Props> = ({ compact = false, onSyncComplet
       await loadStatus();
       if (onSyncComplete) onSyncComplete();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'فشل جلب وتحديث رصيد الحساب من MT5 Bridge');
+      setError(err instanceof Error ? err.message : 'فشل جلب وتحديث رصيد الحساب');
     } finally {
       setBusyAction(null);
     }
@@ -145,7 +147,7 @@ export const Mt5BridgePanel: React.FC<Props> = ({ compact = false, onSyncComplet
       await loadStatus();
       if (onSyncComplete) onSyncComplete();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'فشل جلب أسعار الذهب من MT5 Bridge');
+      setError(err instanceof Error ? err.message : 'فشل جلب أسعار الذهب من Twelve Data');
     } finally {
       setBusyAction(null);
     }
@@ -172,7 +174,7 @@ export const Mt5BridgePanel: React.FC<Props> = ({ compact = false, onSyncComplet
       await loadStatus();
       if (onSyncComplete) onSyncComplete();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'فشلت المزامنة الشاملة مع جسر MT5');
+      setError(err instanceof Error ? err.message : 'فشلت المزامنة الشاملة');
     } finally {
       setBusyAction(null);
     }
@@ -204,7 +206,7 @@ export const Mt5BridgePanel: React.FC<Props> = ({ compact = false, onSyncComplet
     return (
       <div className="luxury-surface rounded-2xl p-6 text-center text-xs text-[#9298A5]">
         <RefreshCw className="mx-auto mb-2 h-5 w-5 animate-spin text-[#D4AF37]" />
-        جارٍ فحص إعدادات وحالة جسر MetaTrader 5 (MT5_BRIDGE_URL)...
+        جارٍ فحص بوابة الأسعار الحية (Twelve Data) وحالة الرصيد...
       </div>
     );
   }
@@ -224,7 +226,7 @@ export const Mt5BridgePanel: React.FC<Props> = ({ compact = false, onSyncComplet
           </span>
           <div>
             <div className="flex items-center gap-2">
-              <h2 className="font-en text-sm font-bold text-[#F5F5F5]">MetaTrader 5 Bridge Gateway</h2>
+              <h2 className="font-en text-sm font-bold text-[#F5F5F5]">Twelve Data Quotes & Account Gateway</h2>
               <span
                 className={`font-en rounded px-2 py-0.5 text-[10px] font-bold ${
                   isConnected
@@ -238,7 +240,7 @@ export const Mt5BridgePanel: React.FC<Props> = ({ compact = false, onSyncComplet
               </span>
             </div>
             <p className="mt-0.5 text-[11px] text-[#9298A5]">
-              جسر قراءة الرصيد الفعلي والأسعار اللحظية للذهب (XAUUSD) عبر المتغير المؤسسي <span className="font-mono text-[#F4D675]">MT5_BRIDGE_URL</span>.
+              مزامنة الأسعار اللحظية والشموع التاريخية لزوج XAUUSD مباشرة عبر <span className="font-mono text-[#F4D675]">TWELVE_DATA_API_KEY</span>، مع تحديث رصيد الحساب التجريبي أو جسر MT5.
             </p>
           </div>
         </div>
@@ -247,7 +249,7 @@ export const Mt5BridgePanel: React.FC<Props> = ({ compact = false, onSyncComplet
         <div className="flex flex-wrap items-center gap-2">
           {status?.source && status.source !== 'NONE' && (
             <span className="font-en rounded-lg border border-[#292E38] bg-[#08090D] px-2.5 py-1 text-[10px] text-[#9298A5]">
-              SOURCE: <span className="font-bold text-[#F4D675]">{status.source === 'SECRETS_ENV' ? 'AI STUDIO SECRETS' : 'DATABASE'}</span>
+              SOURCE: <span className="font-bold text-[#F4D675]">{status.source === 'SECRETS_ENV' ? 'TWELVE DATA SECRETS' : 'DATABASE'}</span>
             </span>
           )}
 

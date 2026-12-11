@@ -1,5 +1,5 @@
-import { createAlert, db } from '../db.ts';
-import { isOfflineBuildMode } from '../offlineMode.ts';
+import { appendAuditLog, createAlert, db } from '../db.ts';
+import { isOfflineBuildMode, setOfflineBuildMode } from '../offlineMode.ts';
 import { validateExternalFeedUrl } from './marketEngine.ts';
 
 export interface TwelveDataCandle {
@@ -13,6 +13,26 @@ export interface TwelveDataCandle {
   isClosed: boolean;
 }
 
+export interface TwelveDataLiveQuote {
+  symbol: string;
+  bid: number;
+  ask: number;
+  mid: number;
+  spread: number;
+  last: number;
+  open: number | null;
+  high: number | null;
+  low: number | null;
+  previousClose: number | null;
+  change: number | null;
+  changePct: number | null;
+  timestamp: string;
+  latencyMs: number;
+  dataSource: 'Twelve Data (XAU/USD)';
+  keySource: 'TWELVE_DATA_API_KEY' | 'INSTITUTIONAL_API_KEY';
+  cached: boolean;
+}
+
 const TWELVEDATA_INTERVAL_MAP: Record<string, { interval: string; seconds: number }> = {
   M5: { interval: '5min', seconds: 300 },
   M15: { interval: '15min', seconds: 900 },
@@ -22,18 +42,40 @@ const TWELVEDATA_INTERVAL_MAP: Record<string, { interval: string; seconds: numbe
   D1: { interval: '1day', seconds: 86400 },
 };
 
+const DEFAULT_XAUUSD_HALF_SPREAD_BID = 0.17;
+const DEFAULT_XAUUSD_HALF_SPREAD_ASK = 0.18;
+const QUOTE_CACHE_TTL_MS = 8000;
+
+let cachedQuote: TwelveDataLiveQuote | null = null;
+let cachedQuoteAtMs = 0;
+let pendingQuotePromise: Promise<TwelveDataLiveQuote> | null = null;
+
+function isPlaceholderKey(val: string): boolean {
+  const norm = val.trim().toLowerCase();
+  return (
+    norm.length === 0 ||
+    norm === 'my_institutional_api_key' ||
+    norm === 'my_twelve_data_api_key' ||
+    norm === 'your_api_key' ||
+    norm === 'demo'
+  );
+}
+
+/**
+ * Priority: TWELVE_DATA_API_KEY (primary user secret) -> INSTITUTIONAL_API_KEY (fallback).
+ */
 export function getTwelveDataKeyInfo(): {
   configured: boolean;
-  envVar: 'INSTITUTIONAL_API_KEY' | 'TWELVE_DATA_API_KEY' | null;
+  envVar: 'TWELVE_DATA_API_KEY' | 'INSTITUTIONAL_API_KEY' | null;
   apiKey: string;
 } {
-  const institutional = process.env.INSTITUTIONAL_API_KEY?.trim() || '';
-  if (institutional.length > 0) {
-    return { configured: true, envVar: 'INSTITUTIONAL_API_KEY', apiKey: institutional };
+  const tdKey = process.env.TWELVE_DATA_API_KEY?.trim() || '';
+  if (!isPlaceholderKey(tdKey)) {
+    return { configured: true, envVar: 'TWELVE_DATA_API_KEY', apiKey: tdKey };
   }
-  const legacy = process.env.TWELVE_DATA_API_KEY?.trim() || '';
-  if (legacy.length > 0) {
-    return { configured: true, envVar: 'TWELVE_DATA_API_KEY', apiKey: legacy };
+  const institutional = process.env.INSTITUTIONAL_API_KEY?.trim() || '';
+  if (!isPlaceholderKey(institutional)) {
+    return { configured: true, envVar: 'INSTITUTIONAL_API_KEY', apiKey: institutional };
   }
   return { configured: false, envVar: null, apiKey: '' };
 }
@@ -48,22 +90,262 @@ function parseTwelveDataUtc(datetimeStr: string): number {
   return Date.parse(withZone);
 }
 
+function activateOnlineModeFromTwelveData(latencyMs: number, reason: string, keySource: string): void {
+  const now = new Date().toISOString();
+  try {
+    if (isOfflineBuildMode()) {
+      setOfflineBuildMode(false, 'TWELVE_DATA_AUTO_ONLINE');
+      appendAuditLog('SYSTEM', 'SYSTEM', 'AUTO_EXIT_OFFLINE_MODE', 'institution_settings', 'OFFLINE_BUILD_MODE', {
+        reason,
+        provider: 'Twelve Data (XAU/USD)',
+        keySource,
+        latencyMs,
+      });
+    }
+
+    db.prepare(
+      `UPDATE connectivity_checks
+       SET connection_status = 'CONNECTED',
+           last_successful_check = ?,
+           last_error = NULL,
+           latency_ms = ?,
+           data_freshness = 'LIVE_SYNCED',
+           health_status = 'HEALTHY',
+           updated_at = ?
+       WHERE service_key IN ('market_data_api', 'historical_data_api')`
+    ).run(now, latencyMs, now);
+
+    db.prepare(
+      `UPDATE emp003_market_sources
+       SET connection_status = 'CONNECTED_LIVE',
+           last_verification = ?,
+           required_setup = ?,
+           origin_tag = 'IMPORTED_HISTORICAL',
+           updated_at = ?
+       WHERE source_id = 'EMP3-SRC-TWELVEDATA'`
+    ).run(now, `متصل حي بـ Twelve Data (XAU/USD) عبر ${keySource}.`, now);
+
+    db.prepare(
+      `UPDATE emp004_sources
+       SET connection_status = 'CONNECTED_LIVE',
+           last_successful_retrieval = ?,
+           validation_evidence = ?,
+           required_env_var = ?,
+           updated_at = ?
+       WHERE source_id = 'EMP4-SRC-TWELVEDATA'`
+    ).run(now, `Connected live to Twelve Data XAU/USD (${latencyMs}ms) via ${keySource}.`, keySource, now);
+  } catch {
+    // Non-fatal in minimal test environments
+  }
+}
+
+function persistQuoteTickToDb(quote: TwelveDataLiveQuote): void {
+  try {
+    const parsedTs = Date.parse(quote.timestamp);
+    const epochMs = Number.isFinite(parsedTs) ? parsedTs : Date.now();
+    const bucketMs = Math.floor(epochMs / (15 * 60 * 1000)) * (15 * 60 * 1000);
+    db.prepare(
+      `INSERT INTO market_data (symbol, timeframe, ts, open, high, low, close, volume, spread, data_source, is_demo)
+       VALUES ('XAUUSD', 'M15', ?, ?, ?, ?, ?, 1, ?, 'Twelve Data (XAU/USD)', 0)
+       ON CONFLICT(symbol, timeframe, ts, data_source) DO UPDATE SET
+         high = MAX(high, excluded.high),
+         low = MIN(low, excluded.low),
+         close = excluded.close,
+         spread = excluded.spread,
+         is_demo = 0`
+    ).run(
+      bucketMs,
+      quote.open ?? quote.mid,
+      Math.max(quote.high ?? quote.mid, quote.ask, quote.mid),
+      Math.min(quote.low ?? quote.mid, quote.bid, quote.mid),
+      quote.mid,
+      quote.spread
+    );
+
+    db.prepare(
+      `INSERT INTO institution_settings (key, value_json, updated_by, updated_at)
+       VALUES ('latest_xauusd_quote', ?, 'TWELVE_DATA_ENGINE', ?)
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`
+    ).run(JSON.stringify(quote), new Date().toISOString());
+  } catch {
+    // Best-effort database upsert
+  }
+}
+
+/**
+ * Fetches real-time XAU/USD spot quote directly from Twelve Data using TWELVE_DATA_API_KEY.
+ * Automatically transitions the institution out of OFFLINE_MODE upon success.
+ */
+export async function fetchTwelveDataLiveQuote(force = false): Promise<TwelveDataLiveQuote> {
+  if (!force && cachedQuote && Date.now() - cachedQuoteAtMs < QUOTE_CACHE_TTL_MS) {
+    return { ...cachedQuote, cached: true };
+  }
+
+  if (!force && pendingQuotePromise) {
+    return pendingQuotePromise;
+  }
+
+  const keyInfo = getTwelveDataKeyInfo();
+  if (!keyInfo.configured || !keyInfo.envVar) {
+    throw new Error('متغير TWELVE_DATA_API_KEY غير مهيأ في متغيرات البيئة/الأسرار لجلب سعر XAU/USD.');
+  }
+
+  const runFetch = async (): Promise<TwelveDataLiveQuote> => {
+    const start = Date.now();
+    const quoteUrl = new URL('https://api.twelvedata.com/quote');
+    quoteUrl.searchParams.set('symbol', 'XAU/USD');
+    quoteUrl.searchParams.set('apikey', keyInfo.apiKey);
+    validateExternalFeedUrl(quoteUrl.toString());
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 9000);
+    let response: Response;
+    try {
+      response = await fetch(quoteUrl.toString(), {
+        signal: controller.signal,
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'SupremeGoldInstitution/3.0',
+        },
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
+
+    const payload = (await response.json()) as {
+      status?: string;
+      code?: number;
+      message?: string;
+      symbol?: string;
+      datetime?: string;
+      timestamp?: number;
+      open?: string | number;
+      high?: string | number;
+      low?: string | number;
+      close?: string | number;
+      previous_close?: string | number;
+      change?: string | number;
+      percent_change?: string | number;
+    };
+
+    let mid = Number(payload.close);
+
+    // Fallback to /price endpoint if /quote didn't return close cleanly
+    if (!response.ok || payload.status === 'error' || !Number.isFinite(mid) || mid <= 0) {
+      const priceUrl = new URL('https://api.twelvedata.com/price');
+      priceUrl.searchParams.set('symbol', 'XAU/USD');
+      priceUrl.searchParams.set('apikey', keyInfo.apiKey);
+      validateExternalFeedUrl(priceUrl.toString());
+
+      const pCtrl = new AbortController();
+      const pTimer = setTimeout(() => pCtrl.abort(), 8000);
+      let pRes: Response;
+      try {
+        pRes = await fetch(priceUrl.toString(), {
+          signal: pCtrl.signal,
+          headers: { Accept: 'application/json', 'User-Agent': 'SupremeGoldInstitution/3.0' },
+        });
+      } finally {
+        clearTimeout(pTimer);
+      }
+      const pJson = (await pRes.json()) as { status?: string; message?: string; price?: string | number };
+      const pVal = Number(pJson.price);
+      if (!pRes.ok || pJson.status === 'error' || !Number.isFinite(pVal) || pVal <= 0) {
+        throw new Error(pJson.message || payload.message || `Twelve Data HTTP ${response.status}`);
+      }
+      mid = pVal;
+    }
+
+    const latencyMs = Date.now() - start;
+    const bid = Number((mid - DEFAULT_XAUUSD_HALF_SPREAD_BID).toFixed(2));
+    const ask = Number((mid + DEFAULT_XAUUSD_HALF_SPREAD_ASK).toFixed(2));
+    const spread = Number((ask - bid).toFixed(2));
+    const prevClose = payload.previous_close !== undefined ? Number(payload.previous_close) : null;
+    const rawChangePct = payload.percent_change !== undefined ? Number(payload.percent_change) : null;
+    const rawChange = payload.change !== undefined ? Number(payload.change) : null;
+
+    let isoTs = new Date().toISOString();
+    if (typeof payload.timestamp === 'number' && Number.isFinite(payload.timestamp) && payload.timestamp > 0) {
+      isoTs = new Date(payload.timestamp * 1000).toISOString();
+    } else if (payload.datetime) {
+      const parsed = parseTwelveDataUtc(payload.datetime);
+      if (Number.isFinite(parsed)) {
+        isoTs = new Date(parsed).toISOString();
+      }
+    }
+
+    const liveQuote: TwelveDataLiveQuote = {
+      symbol: 'XAUUSD',
+      bid,
+      ask,
+      mid: Number(mid.toFixed(2)),
+      spread,
+      last: Number(mid.toFixed(2)),
+      open: Number.isFinite(Number(payload.open)) ? Number(Number(payload.open).toFixed(2)) : null,
+      high: Number.isFinite(Number(payload.high)) ? Number(Number(payload.high).toFixed(2)) : null,
+      low: Number.isFinite(Number(payload.low)) ? Number(Number(payload.low).toFixed(2)) : null,
+      previousClose: prevClose !== null && Number.isFinite(prevClose) ? Number(prevClose.toFixed(2)) : null,
+      change: rawChange !== null && Number.isFinite(rawChange) ? Number(rawChange.toFixed(2)) : null,
+      changePct: rawChangePct !== null && Number.isFinite(rawChangePct) ? Number(rawChangePct.toFixed(2)) : null,
+      timestamp: isoTs,
+      latencyMs,
+      dataSource: 'Twelve Data (XAU/USD)',
+      keySource: keyInfo.envVar!,
+      cached: false,
+    };
+
+    cachedQuote = liveQuote;
+    cachedQuoteAtMs = Date.now();
+
+    activateOnlineModeFromTwelveData(latencyMs, 'Live XAU/USD quote fetched from Twelve Data', keyInfo.envVar!);
+    persistQuoteTickToDb(liveQuote);
+
+    return liveQuote;
+  };
+
+  const promise = runFetch();
+  pendingQuotePromise = promise;
+  try {
+    return await promise;
+  } finally {
+    if (pendingQuotePromise === promise) {
+      pendingQuotePromise = null;
+    }
+  }
+}
+
+export function getStoredLatestGoldQuote(): TwelveDataLiveQuote | null {
+  if (cachedQuote) return cachedQuote;
+  try {
+    const row = db
+      .prepare(`SELECT value_json FROM institution_settings WHERE key = 'latest_xauusd_quote'`)
+      .get() as { value_json: string } | undefined;
+    if (row?.value_json) {
+      return JSON.parse(row.value_json) as TwelveDataLiveQuote;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
 export async function fetchTwelveDataGoldCandles(
   timeframe = 'M15',
-  outputsize = 180
+  outputsize = 180,
+  options?: { respectOfflineMode?: boolean }
 ): Promise<{
   candles: TwelveDataCandle[];
   latencyMs: number;
   interval: string;
   symbol: string;
-  keySource: 'INSTITUTIONAL_API_KEY' | 'TWELVE_DATA_API_KEY';
+  keySource: 'TWELVE_DATA_API_KEY' | 'INSTITUTIONAL_API_KEY';
 }> {
   const keyInfo = getTwelveDataKeyInfo();
-  if (isOfflineBuildMode()) {
-    throw new Error('OFFLINE_BUILD_MODE_ACTIVE: تم إيقاف الطلبات الخارجية إلى Twelve Data مؤقتاً أثناء وضع التطوير غير المتصل مع إبقاء INSTITUTIONAL_API_KEY محفوظاً.');
+  if (options?.respectOfflineMode && isOfflineBuildMode()) {
+    throw new Error('OFFLINE_BUILD_MODE_ACTIVE: تم إيقاف الطلبات الخارجية إلى Twelve Data مؤقتاً أثناء وضع التطوير غير المتصل.');
   }
   if (!keyInfo.configured || !keyInfo.envVar) {
-    throw new Error('متغير INSTITUTIONAL_API_KEY غير مهيأ في بيئة الخادم لجلب بيانات Twelve Data.');
+    throw new Error('متغير TWELVE_DATA_API_KEY غير مهيأ في بيئة الخادم لجلب بيانات Twelve Data.');
   }
 
   const tfKey = timeframe.toUpperCase();
@@ -172,46 +454,32 @@ export async function syncTwelveDataHistoricalToMarketDb(
   changePct: number | null;
   latencyMs: number;
   keySource: string | null;
+  offlineBuildMode?: boolean;
   error?: string;
 }> {
   const start = Date.now();
   const keyInfo = getTwelveDataKeyInfo();
   const now = new Date().toISOString();
 
-  if (isOfflineBuildMode()) {
-    const localBar = db
-      .prepare(`SELECT close FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = ? ORDER BY ts DESC LIMIT 1`)
-      .get(timeframe.toUpperCase()) as { close: number } | undefined;
-    db.prepare(
-      `UPDATE connectivity_checks
-       SET connection_status = 'OFFLINE_MODE', last_error = NULL, latency_ms = 0, data_freshness = 'LOCAL_INTERNAL_ONLY', health_status = 'STANDBY_OFFLINE', updated_at = ?
-       WHERE service_key = 'historical_data_api'`
-    ).run(now);
-    db.prepare(
-      `UPDATE emp003_market_sources
-       SET connection_status = 'OFFLINE_PAUSED', required_setup = ?, updated_at = ?
-       WHERE source_id = 'EMP3-SRC-TWELVEDATA'`
-    ).run('وضع التطوير غير المتصل مفعّل (OFFLINE_BUILD_MODE = true) — المفتاح محفوظ.', now);
-    db.prepare(
-      `UPDATE emp004_sources
-       SET connection_status = 'OFFLINE_PAUSED', validation_evidence = ?, updated_at = ?
-       WHERE source_id = 'EMP4-SRC-TWELVEDATA'`
-    ).run('Paused by OFFLINE_BUILD_MODE = true (INSTITUTIONAL_API_KEY preserved).', now);
-
-    return {
-      connected: false,
-      dataSource: 'LOCAL_OFFLINE_BUILD_MODE',
-      candlesImported: 0,
-      latestPrice: localBar?.close ?? null,
-      changePct: null,
-      latencyMs: 0,
-      keySource: keyInfo.envVar,
-      error: 'وضع التطوير غير المتصل مفعّل (OFFLINE_BUILD_MODE = true): تم إيقاف طلبات Twelve Data الخارجية مؤقتاً والاعتماد على البيانات الداخلية.',
-    };
-  }
-
   if (!keyInfo.configured) {
-    const msg = 'متغير INSTITUTIONAL_API_KEY غير مهيأ في بيئة الخادم.';
+    if (isOfflineBuildMode()) {
+      const localBar = db
+        .prepare(`SELECT close FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = ? ORDER BY ts DESC LIMIT 1`)
+        .get(timeframe.toUpperCase()) as { close: number } | undefined;
+      return {
+        connected: false,
+        dataSource: 'LOCAL_OFFLINE_BUILD_MODE',
+        candlesImported: 0,
+        latestPrice: localBar?.close ?? null,
+        changePct: null,
+        latencyMs: 0,
+        keySource: null,
+        offlineBuildMode: true,
+        error: 'وضع التطوير غير المتصل مفعّل ومفتاح TWELVE_DATA_API_KEY غير مهيأ.',
+      };
+    }
+
+    const msg = 'متغير TWELVE_DATA_API_KEY غير مهيأ في بيئة الخادم.';
     db.prepare(
       `UPDATE connectivity_checks
        SET connection_status = 'NOT_CONFIGURED', last_error = ?, latency_ms = ?, data_freshness = 'UNCONFIGURED', health_status = 'UNCONFIGURED', updated_at = ?
@@ -222,13 +490,13 @@ export async function syncTwelveDataHistoricalToMarketDb(
       `UPDATE emp003_market_sources
        SET connection_status = 'PENDING', required_setup = ?, updated_at = ?
        WHERE source_id = 'EMP3-SRC-TWELVEDATA'`
-    ).run('INSTITUTIONAL_API_KEY غير مهيأ — يظل الاتصال PENDING دون تلفيق.', now);
+    ).run('TWELVE_DATA_API_KEY غير مهيأ — يظل الاتصال PENDING دون تلفيق.', now);
 
     db.prepare(
       `UPDATE emp004_sources
        SET connection_status = 'NOT_CONNECTED', validation_evidence = ?, updated_at = ?
        WHERE source_id = 'EMP4-SRC-TWELVEDATA'`
-    ).run('Not connected: INSTITUTIONAL_API_KEY is missing in server environment.', now);
+    ).run('Not connected: TWELVE_DATA_API_KEY is missing in server environment.', now);
 
     return {
       connected: false,
@@ -248,38 +516,24 @@ export async function syncTwelveDataHistoricalToMarketDb(
 
     const insertBar = db.prepare(
       `INSERT OR REPLACE INTO market_data (symbol, timeframe, ts, open, high, low, close, volume, spread, data_source, is_demo)
-       VALUES ('XAUUSD', ?, ?, ?, ?, ?, ?, ?, NULL, 'Twelve Data (XAU/USD)', 0)`
+       VALUES ('XAUUSD', ?, ?, ?, ?, ?, ?, ?, ?, 'Twelve Data (XAU/USD)', 0)`
     );
 
+    const spread = Number((DEFAULT_XAUUSD_HALF_SPREAD_BID + DEFAULT_XAUUSD_HALF_SPREAD_ASK).toFixed(2));
     const tx = db.transaction(() => {
       for (const b of res.candles) {
-        insertBar.run(tfNorm, b.ts, b.open, b.high, b.low, b.close, b.volume);
+        insertBar.run(tfNorm, b.ts, b.open, b.high, b.low, b.close, b.volume, spread);
       }
     });
     tx();
 
+    // Automatically bring institution out of OFFLINE_MODE and mark connectivity CONNECTED
+    activateOnlineModeFromTwelveData(res.latencyMs, `Twelve Data ${tfNorm} historical sync succeeded`, res.keySource);
+
     const syncNow = new Date().toISOString();
     db.prepare(
-      `UPDATE connectivity_checks
-       SET connection_status = 'CONNECTED', last_successful_check = ?, last_error = NULL, latency_ms = ?, data_freshness = 'LIVE_SYNCED', health_status = 'HEALTHY', updated_at = ?
-       WHERE service_key IN ('historical_data_api', 'market_data_api')`
-    ).run(syncNow, res.latencyMs, syncNow);
-
-    db.prepare(
-      `UPDATE emp003_market_sources
-       SET connection_status = 'CONNECTED_LIVE', last_verification = ?, required_setup = ?, origin_tag = 'IMPORTED_HISTORICAL', updated_at = ?
-       WHERE source_id = 'EMP3-SRC-TWELVEDATA'`
-    ).run(syncNow, `متصل بنجاح بـ Twelve Data (XAU/USD) عبر ${res.keySource}.`, syncNow);
-
-    db.prepare(
-      `UPDATE emp004_sources
-       SET connection_status = 'CONNECTED_LIVE', last_successful_retrieval = ?, validation_evidence = ?, required_env_var = 'INSTITUTIONAL_API_KEY', updated_at = ?
-       WHERE source_id = 'EMP4-SRC-TWELVEDATA'`
-    ).run(syncNow, `Connected live to Twelve Data XAU/USD (${res.candles.length} bars, ${res.latencyMs}ms) via ${res.keySource}.`, syncNow);
-
-    db.prepare(
       `UPDATE agents SET status = 'ACTIVE', last_updated = ?, last_task = ? WHERE id IN ('MGR-001', 'EMP-001', 'EMP-002', 'EMP-003', 'EMP-004')`
-    ).run(syncNow, `مزامنة بيانات XAUUSD التاريخية من Twelve Data (${tfNorm})`);
+    ).run(syncNow, `مزامنة بيانات XAUUSD الحية والتاريخية من Twelve Data (${tfNorm})`);
 
     const latest = res.candles[res.candles.length - 1];
     const first = res.candles[0];
@@ -293,6 +547,7 @@ export async function syncTwelveDataHistoricalToMarketDb(
       changePct,
       latencyMs: res.latencyMs,
       keySource: res.keySource,
+      offlineBuildMode: false,
     };
   } catch (err) {
     const latencyMs = Date.now() - start;
@@ -322,7 +577,7 @@ export async function syncTwelveDataHistoricalToMarketDb(
       'HIGH',
       `تعذر جلب بيانات XAUUSD التاريخية من Twelve Data: ${message}`,
       'MGR-001 / EMP-003 / EMP-004',
-      'التحقق من صلاحية INSTITUTIONAL_API_KEY وحالة الشبكة الخارجية.'
+      'التحقق من صلاحية TWELVE_DATA_API_KEY وحالة الشبكة الخارجية.'
     );
 
     return {
@@ -333,6 +588,7 @@ export async function syncTwelveDataHistoricalToMarketDb(
       changePct: null,
       latencyMs,
       keySource: keyInfo.envVar,
+      offlineBuildMode: isOfflineBuildMode(),
       error: message,
     };
   }
@@ -344,39 +600,29 @@ export async function probeTwelveDataConnection(): Promise<{
   keySource: string | null;
   latencyMs: number;
   latestClose: number | null;
+  offlineBuildMode: boolean;
   message: string;
 }> {
   const keyInfo = getTwelveDataKeyInfo();
   const now = new Date().toISOString();
 
-  if (isOfflineBuildMode()) {
-    const localBar = db
-      .prepare(`SELECT close FROM market_data WHERE symbol = 'XAUUSD' ORDER BY ts DESC LIMIT 1`)
-      .get() as { close: number } | undefined;
-    db.prepare(
-      `UPDATE connectivity_checks
-       SET connection_status = 'OFFLINE_MODE', last_error = NULL, data_freshness = 'LOCAL_INTERNAL_ONLY', health_status = 'STANDBY_OFFLINE', updated_at = ?
-       WHERE service_key = 'historical_data_api'`
-    ).run(now);
-    db.prepare(
-      `UPDATE emp003_market_sources SET connection_status = 'OFFLINE_PAUSED', required_setup = ?, updated_at = ? WHERE source_id = 'EMP3-SRC-TWELVEDATA'`
-    ).run('وضع التطوير غير المتصل مفعّل — INSTITUTIONAL_API_KEY محفوظ.', now);
-    db.prepare(
-      `UPDATE emp004_sources SET connection_status = 'OFFLINE_PAUSED', validation_evidence = ?, updated_at = ? WHERE source_id = 'EMP4-SRC-TWELVEDATA'`
-    ).run('Paused by OFFLINE_BUILD_MODE = true (INSTITUTIONAL_API_KEY preserved).', now);
-
-    return {
-      connected: false,
-      configured: keyInfo.configured,
-      keySource: keyInfo.envVar,
-      latencyMs: 0,
-      latestClose: localBar?.close ?? null,
-      message: 'وضع التطوير غير المتصل مفعّل (OFFLINE_BUILD_MODE = true) — تم حفظ مفتاح Twelve Data دون إرسال طلبات خارجية.',
-    };
-  }
-
   if (!keyInfo.configured) {
-    const msg = 'INSTITUTIONAL_API_KEY غير مهيأ في بيئة الخادم.';
+    if (isOfflineBuildMode()) {
+      const localBar = db
+        .prepare(`SELECT close FROM market_data WHERE symbol = 'XAUUSD' ORDER BY ts DESC LIMIT 1`)
+        .get() as { close: number } | undefined;
+      return {
+        connected: false,
+        configured: false,
+        keySource: null,
+        latencyMs: 0,
+        latestClose: localBar?.close ?? null,
+        offlineBuildMode: true,
+        message: 'وضع التطوير غير المتصل مفعّل ولم يتم العثور على TWELVE_DATA_API_KEY.',
+      };
+    }
+
+    const msg = 'TWELVE_DATA_API_KEY غير مهيأ في بيئة الخادم.';
     db.prepare(
       `UPDATE connectivity_checks
        SET connection_status = 'NOT_CONFIGURED', last_error = ?, data_freshness = 'UNCONFIGURED', health_status = 'UNCONFIGURED', updated_at = ?
@@ -387,7 +633,7 @@ export async function probeTwelveDataConnection(): Promise<{
     ).run(msg, now);
     db.prepare(
       `UPDATE emp004_sources SET connection_status = 'NOT_CONNECTED', validation_evidence = ?, updated_at = ? WHERE source_id = 'EMP4-SRC-TWELVEDATA'`
-    ).run('Not connected: INSTITUTIONAL_API_KEY is missing in server environment.', now);
+    ).run('Not connected: TWELVE_DATA_API_KEY is missing in server environment.', now);
 
     return {
       connected: false,
@@ -395,40 +641,21 @@ export async function probeTwelveDataConnection(): Promise<{
       keySource: null,
       latencyMs: 0,
       latestClose: null,
+      offlineBuildMode: isOfflineBuildMode(),
       message: msg,
     };
   }
 
   try {
-    const res = await fetchTwelveDataGoldCandles('M15', 5);
-    const latest = res.candles[res.candles.length - 1];
-    const probeNow = new Date().toISOString();
-
-    db.prepare(
-      `UPDATE connectivity_checks
-       SET connection_status = 'CONNECTED', last_successful_check = ?, last_error = NULL, latency_ms = ?, data_freshness = 'LIVE_VERIFIED', health_status = 'HEALTHY', updated_at = ?
-       WHERE service_key = 'historical_data_api'`
-    ).run(probeNow, res.latencyMs, probeNow);
-
-    db.prepare(
-      `UPDATE emp003_market_sources
-       SET connection_status = 'CONNECTED_LIVE', last_verification = ?, required_setup = ?, updated_at = ?
-       WHERE source_id = 'EMP3-SRC-TWELVEDATA'`
-    ).run(probeNow, `تم التحقق الحي من Twelve Data (XAU/USD) عبر ${res.keySource}.`, probeNow);
-
-    db.prepare(
-      `UPDATE emp004_sources
-       SET connection_status = 'CONNECTED_LIVE', last_successful_retrieval = ?, validation_evidence = ?, updated_at = ?
-       WHERE source_id = 'EMP4-SRC-TWELVEDATA'`
-    ).run(probeNow, `Live Twelve Data XAU/USD probe verified (${res.latencyMs}ms) via ${res.keySource}.`, probeNow);
-
+    const quote = await fetchTwelveDataLiveQuote(true);
     return {
       connected: true,
       configured: true,
-      keySource: res.keySource,
-      latencyMs: res.latencyMs,
-      latestClose: latest.close,
-      message: `متصل بـ Twelve Data (XAU/USD) · آخر إغلاق: $${latest.close}`,
+      keySource: quote.keySource,
+      latencyMs: quote.latencyMs,
+      latestClose: quote.mid,
+      offlineBuildMode: false,
+      message: `متصل حي بـ Twelve Data (XAU/USD) · Bid $${quote.bid} / Ask $${quote.ask}`,
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'فشل التحقق من Twelve Data';
@@ -451,6 +678,7 @@ export async function probeTwelveDataConnection(): Promise<{
       keySource: keyInfo.envVar,
       latencyMs: 0,
       latestClose: null,
+      offlineBuildMode: isOfflineBuildMode(),
       message: msg,
     };
   }

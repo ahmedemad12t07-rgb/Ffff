@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Database, RefreshCw, Upload } from 'lucide-react';
 import { apiRequest } from '../lib/api';
-import type { CandleBar, TimeframeAnalysis } from '../types';
+import type { CandleBar, TimeframeAnalysis, TwelveDataLiveQuote } from '../types';
 
 const TIMEFRAMES = ['M5', 'M15', 'M30', 'H1', 'H4', 'D1'] as const;
 
@@ -31,6 +31,7 @@ interface MarketPayload {
 export const MarketPage: React.FC = () => {
   const [timeframe, setTimeframe] = useState<(typeof TIMEFRAMES)[number]>('M15');
   const [data, setData] = useState<MarketPayload | null>(null);
+  const [liveQuote, setLiveQuote] = useState<TwelveDataLiveQuote | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -54,8 +55,14 @@ export const MarketPage: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await apiRequest<MarketPayload>(`/api/market/candles?timeframe=${tf}`);
-      setData(res);
+      const [candlesRes, quoteRes] = await Promise.all([
+        apiRequest<MarketPayload>(`/api/market/candles?timeframe=${tf}`),
+        apiRequest<{ connected: boolean; quote: TwelveDataLiveQuote | null }>('/api/market/quote').catch(() => null),
+      ]);
+      setData(candlesRes);
+      if (quoteRes?.quote) {
+        setLiveQuote(quoteRes.quote);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر تحميل بيانات السوق');
     } finally {
@@ -94,7 +101,7 @@ export const MarketPage: React.FC = () => {
         method: 'POST',
         body: JSON.stringify({ timeframe, count: 180 }),
       });
-      setMsg(`تم جلب ${res.candlesImported} شمعة تاريخية مباشرة من ${res.dataSource} (${res.keySource || 'INSTITUTIONAL_API_KEY'}) · آخر سعر: $${res.latestPrice}`);
+      setMsg(`تم جلب ${res.candlesImported} شمعة تاريخية مباشرة من ${res.dataSource} (${res.keySource || 'TWELVE_DATA_API_KEY'}) · آخر سعر: $${res.latestPrice}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر جلب البيانات التاريخية من Twelve Data');
     } finally {
@@ -103,7 +110,7 @@ export const MarketPage: React.FC = () => {
     }
   };
 
-  const handleSyncMt5Price = async () => {
+  const handleSyncSpotQuote = async () => {
     setBusy(true);
     setError(null);
     setMsg(null);
@@ -114,7 +121,7 @@ export const MarketPage: React.FC = () => {
       });
       setMsg(res.message);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر جلب السعر من جسر MT5');
+      setError(err instanceof Error ? err.message : 'تعذر جلب السعر اللحظي من Twelve Data');
     } finally {
       await loadMarket(timeframe);
       setBusy(false);
@@ -191,7 +198,7 @@ export const MarketPage: React.FC = () => {
         <div>
           <h1 className="text-xl font-bold text-[#F5F5F5]">غرفة استخبارات السوق · XAUUSD</h1>
           <p className="mt-1 text-xs text-[#9298A5]">
-            مخطط شموع يابانية، تحليل الأطر الزمنية منفصلة (H4 / H1 / M15)، ومناطق السيولة والبنية السعرية.
+            مخطط شموع يابانية وأسعار حية مباشرة من Twelve Data، تحليل الأطر الزمنية منفصلة (H4 / H1 / M15)، ومناطق السيولة والبنية السعرية.
           </p>
         </div>
 
@@ -203,16 +210,16 @@ export const MarketPage: React.FC = () => {
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3.5 py-2 text-xs font-bold text-[#08090D] hover:bg-[#F4D675]"
           >
             <RefreshCw className="h-3.5 w-3.5" />
-            <span>جلب تاريخي (Twelve Data)</span>
+            <span>جلب شموع XAUUSD (Twelve Data)</span>
           </button>
           <button
             type="button"
-            onClick={handleSyncMt5Price}
+            onClick={handleSyncSpotQuote}
             disabled={busy}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[#20B486]/40 bg-[#20B486]/15 px-3.5 py-2 text-xs font-bold text-[#20B486] hover:bg-[#20B486]/25"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
-            <span>جلب سعر MT5 Bridge</span>
+            <span>تحديث السعر اللحظي (Twelve Data)</span>
           </button>
           <button
             type="button"
@@ -221,7 +228,7 @@ export const MarketPage: React.FC = () => {
             className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-3.5 py-2 text-xs font-bold text-[#F4D675] hover:bg-[#D4AF37]/20"
           >
             <RefreshCw className="h-3.5 w-3.5" />
-            <span>مزامنة XAUUSD</span>
+            <span>مزامنة كاملة</span>
           </button>
           <button
             type="button"
@@ -242,6 +249,35 @@ export const MarketPage: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {liveQuote && (
+        <div className="grid grid-cols-2 gap-3 rounded-xl border border-[#20B486]/35 bg-[#11141B] p-3.5 text-xs sm:grid-cols-5">
+          <div>
+            <div className="text-[10px] text-[#9298A5]">المصدر المباشر</div>
+            <div className="font-en mt-0.5 font-bold text-[#20B486]">{liveQuote.dataSource}</div>
+          </div>
+          <div>
+            <div className="text-[10px] text-[#9298A5]">السعر الوسطي (Spot)</div>
+            <div className="font-mono-num mt-0.5 text-sm font-bold text-[#F4D675]" dir="ltr">${liveQuote.mid.toFixed(2)}</div>
+          </div>
+          <div>
+            <div className="text-[10px] text-[#9298A5]">Bid / Ask</div>
+            <div className="font-mono-num mt-0.5 font-bold text-[#F5F5F5]" dir="ltr">
+              ${liveQuote.bid.toFixed(2)} / ${liveQuote.ask.toFixed(2)}
+            </div>
+          </div>
+          <div>
+            <div className="text-[10px] text-[#9298A5]">السبريد (Spread)</div>
+            <div className="font-mono-num mt-0.5 font-bold text-[#F5F5F5]" dir="ltr">{liveQuote.spread.toFixed(2)}</div>
+          </div>
+          <div>
+            <div className="text-[10px] text-[#9298A5]">وقت الاقتباس</div>
+            <div className="font-mono-num mt-0.5 text-[#9298A5]" dir="ltr">
+              {new Date(liveQuote.timestamp).toLocaleTimeString('en-GB')} ({liveQuote.latencyMs}ms)
+            </div>
+          </div>
+        </div>
+      )}
 
       {error && <div className="rounded-xl border border-[#E34D59]/40 bg-[#E34D59]/10 px-4 py-3 text-xs text-[#E34D59]">{error}</div>}
       {msg && <div className="rounded-xl border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-4 py-3 text-xs text-[#F4D675]">{msg}</div>}

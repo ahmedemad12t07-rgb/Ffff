@@ -1,0 +1,1208 @@
+import crypto from 'crypto';
+import { addSystemEvent, appendAuditLog, db } from '../db.ts';
+import { isOfflineBuildMode } from '../offlineMode.ts';
+import {
+  schedulePostgresSnapshotSync,
+  syncTradingOperationToPostgres,
+  syncTradingSessionToPostgres,
+  syncTransactionToPostgres,
+} from '../persistence/postgresStore.ts';
+import { getRiskProfile } from './riskEngine.ts';
+import {
+  fetchTwelveDataLiveQuote,
+  getStoredLatestGoldQuote,
+  getTwelveDataKeyInfo,
+  type TwelveDataLiveQuote,
+} from './twelveDataEngine.ts';
+
+export interface DemoAccountRow {
+  id: string;
+  label: string;
+  account_type: string;
+  broker_name: string | null;
+  currency: string;
+  balance: number;
+  equity: number;
+  used_margin: number;
+  available_margin: number;
+  margin_level: number | null;
+  daily_pnl: number;
+  current_drawdown: number;
+  max_drawdown: number;
+  connection_status: string;
+  is_demo: number;
+  updated_at: string;
+}
+
+export interface DemoPositionRow {
+  id: string;
+  account_id: string;
+  user_id: string | null;
+  symbol: string;
+  direction: 'BUY' | 'SELL';
+  lots: number;
+  open_price: number;
+  close_price: number | null;
+  stop_loss: number | null;
+  take_profit: number | null;
+  unrealized_pnl: number | null;
+  realized_pnl: number | null;
+  commission: number | null;
+  spread: number | null;
+  margin_used: number | null;
+  price_source: string | null;
+  trading_session_id: string | null;
+  notes: string | null;
+  status: string;
+  opened_at: string;
+  closed_at: string | null;
+}
+
+export interface DemoOrderRow {
+  id: string;
+  account_id: string;
+  opportunity_id: string | null;
+  symbol: string;
+  order_type: string;
+  direction: string;
+  lots: number;
+  requested_price: number | null;
+  filled_price: number | null;
+  stop_loss: number | null;
+  take_profit: number | null;
+  price_source: string | null;
+  status: string;
+  created_by: string;
+  created_at: string;
+}
+
+function round2(n: number): number {
+  return Number(n.toFixed(2));
+}
+
+export interface AutoClosedDemoTrade {
+  id: string;
+  direction: 'BUY' | 'SELL';
+  lots: number;
+  openPrice: number;
+  closePrice: number;
+  closeStatus: 'CLOSED_SL' | 'CLOSED_TP';
+  realizedPnl: number;
+  stopLoss: number | null;
+  takeProfit: number | null;
+}
+
+export function computeDefaultDemoSlTp(params: {
+  direction: 'BUY' | 'SELL';
+  entryPrice: number;
+  lots: number;
+  contractSize: number;
+  equity: number;
+  maxRiskPerTradePct: number;
+  spread?: number;
+}): {
+  defaultStopLoss: number;
+  defaultTakeProfit: number;
+  slDistance: number;
+  tpDistance: number;
+} {
+  const nominalSlDistance = 5.0;
+  const dollarPerPoint = Math.max(0.01, params.lots * params.contractSize);
+  const maxRiskUsd = Math.max(25, params.equity * (Math.max(0.1, params.maxRiskPerTradePct) / 100));
+  const minSafeDistance = Math.max(2.5, round2((params.spread ?? 0.35) * 5));
+
+  let slDistance = nominalSlDistance;
+  if (dollarPerPoint * nominalSlDistance > maxRiskUsd) {
+    slDistance = Math.min(nominalSlDistance, Math.max(minSafeDistance, round2(maxRiskUsd / dollarPerPoint)));
+  }
+  const tpDistance = round2(slDistance * 2);
+
+  if (params.direction === 'BUY') {
+    return {
+      defaultStopLoss: round2(Math.max(0.01, params.entryPrice - slDistance)),
+      defaultTakeProfit: round2(params.entryPrice + tpDistance),
+      slDistance,
+      tpDistance,
+    };
+  }
+  return {
+    defaultStopLoss: round2(params.entryPrice + slDistance),
+    defaultTakeProfit: round2(Math.max(0.01, params.entryPrice - tpDistance)),
+    slDistance,
+    tpDistance,
+  };
+}
+
+function getBrokerParameters() {
+  const profile = getRiskProfile();
+  return {
+    profile,
+    contractSize: Number(profile.broker_contract_size || 100),
+    leverage: Number(profile.broker_leverage || 100),
+    minLot: Number(profile.broker_min_lot || 0.01),
+    lotStep: Number(profile.broker_lot_step || 0.01),
+    maxLot: Number(profile.broker_max_lot || 50),
+    maxOpenLots: Number(profile.max_open_lots || 5),
+    maxRiskPerTradePct: Number(profile.max_risk_per_trade_pct || 2),
+    minMarginLevelPct: Number(profile.min_margin_level_pct || 100),
+  };
+}
+
+export function ensureDemoAccountReady(initialBalance = 10000): DemoAccountRow {
+  const now = new Date().toISOString();
+  const row = db.prepare(`SELECT * FROM accounts WHERE id = 'ACC-PRIMARY'`).get() as DemoAccountRow | undefined;
+
+  if (!row || row.connection_status === 'NOT_CONNECTED' || row.balance === null || row.balance === undefined) {
+    const startBal = round2(Math.max(100, initialBalance));
+    db.prepare(
+      `INSERT INTO accounts (
+         id, label, account_type, broker_name, currency, balance, equity,
+         used_margin, available_margin, margin_level, daily_pnl, current_drawdown, max_drawdown,
+         connection_status, is_demo, updated_at
+       ) VALUES (
+         'ACC-PRIMARY',
+         'حساب تداول تجريبي واقعي (XAUUSD · Twelve Data)',
+         'DEMO_TWELVEDATA',
+         'SUPREME GOLD DEMO DESK (Twelve Data Spot)',
+         'USD',
+         ?, ?, 0, ?, NULL, 0, 0, 0,
+         'DEMO_ACTIVE', 1, ?
+       )
+       ON CONFLICT(id) DO UPDATE SET
+         label = excluded.label,
+         account_type = excluded.account_type,
+         broker_name = excluded.broker_name,
+         currency = excluded.currency,
+         balance = excluded.balance,
+         equity = excluded.equity,
+         used_margin = 0,
+         available_margin = excluded.available_margin,
+         margin_level = NULL,
+         daily_pnl = 0,
+         current_drawdown = 0,
+         connection_status = 'DEMO_ACTIVE',
+         is_demo = 1,
+         updated_at = excluded.updated_at`
+    ).run(startBal, startBal, startBal, now);
+  }
+
+  return db.prepare(`SELECT * FROM accounts WHERE id = 'ACC-PRIMARY'`).get() as DemoAccountRow;
+}
+
+export function initOrResetDemoAccount(
+  balance: number,
+  actorId: string,
+  actorRole: string
+): DemoAccountRow {
+  if (actorRole === 'VIEWER') {
+    throw Object.assign(new Error('دور VIEWER للعرض فقط ولا يملك صلاحية تعديل الحساب التجريبي.'), { status: 403 });
+  }
+  const cleanBalance = Number(balance);
+  if (!Number.isFinite(cleanBalance) || cleanBalance < 100 || cleanBalance > 10_000_000) {
+    throw Object.assign(new Error('رصيد الحساب التجريبي يجب أن يكون بين 100 و 10,000,000 دولار.'), { status: 400 });
+  }
+
+  const openCount = db.prepare(`SELECT COUNT(*) as cnt FROM positions WHERE status = 'OPEN'`).get() as { cnt: number };
+  if (openCount.cnt > 0) {
+    throw Object.assign(
+      new Error(`لا يمكن إعادة ضبط الرصيد مع وجود ${openCount.cnt} صفقات مفتوحة. أغلق الصفقات المفتوحة أولاً.`),
+      { status: 409 }
+    );
+  }
+
+  const now = new Date().toISOString();
+  const rounded = round2(cleanBalance);
+  db.prepare(
+    `INSERT INTO accounts (
+       id, label, account_type, broker_name, currency, balance, equity,
+       used_margin, available_margin, margin_level, daily_pnl, current_drawdown, max_drawdown,
+       connection_status, is_demo, updated_at
+     ) VALUES (
+       'ACC-PRIMARY',
+       'حساب تداول تجريبي واقعي (XAUUSD · Twelve Data)',
+       'DEMO_TWELVEDATA',
+       'SUPREME GOLD DEMO DESK (Twelve Data Spot)',
+       'USD',
+       ?, ?, 0, ?, NULL, 0, 0, 0,
+       'DEMO_ACTIVE', 1, ?
+     )
+     ON CONFLICT(id) DO UPDATE SET
+       label = excluded.label,
+       account_type = excluded.account_type,
+       broker_name = excluded.broker_name,
+       currency = excluded.currency,
+       balance = excluded.balance,
+       equity = excluded.equity,
+       used_margin = 0,
+       available_margin = excluded.available_margin,
+       margin_level = NULL,
+       daily_pnl = 0,
+       current_drawdown = 0,
+       max_drawdown = 0,
+       connection_status = 'DEMO_ACTIVE',
+       is_demo = 1,
+       updated_at = excluded.updated_at`
+  ).run(rounded, rounded, rounded, now);
+
+  appendAuditLog(actorId, actorRole, 'DEMO_ACCOUNT_INITIALIZED', 'accounts', 'ACC-PRIMARY', {
+    balance: rounded,
+    mode: 'DEMO_TWELVEDATA',
+  });
+
+  schedulePostgresSnapshotSync(db);
+  return db.prepare(`SELECT * FROM accounts WHERE id = 'ACC-PRIMARY'`).get() as DemoAccountRow;
+}
+
+function calcFloatingPnl(direction: 'BUY' | 'SELL', openPrice: number, quote: TwelveDataLiveQuote, lots: number, contractSize: number): {
+  markPrice: number;
+  pnl: number;
+} {
+  const markPrice = direction === 'BUY' ? quote.bid : quote.ask;
+  const diff = direction === 'BUY' ? markPrice - openPrice : openPrice - markPrice;
+  return {
+    markPrice,
+    pnl: round2(diff * lots * contractSize),
+  };
+}
+
+function recordCloseIntoOpenTradingSession(params: {
+  position: DemoPositionRow;
+  exitPrice: number;
+  realizedPnl: number;
+  closeStatus: string;
+  actorId: string;
+  actorEmail: string;
+  actorRole: string;
+  now: string;
+}): void {
+  const targetUserId = params.position.user_id || params.actorId;
+  const session = params.position.trading_session_id
+    ? (db
+        .prepare(`SELECT * FROM trading_sessions WHERE id = ? AND status = 'OPEN'`)
+        .get(params.position.trading_session_id) as
+        | {
+            id: string;
+            user_id: string;
+            user_email: string;
+            account_ref: string;
+            symbol: string;
+            mode: string;
+            opening_balance: number;
+            current_balance: number;
+            closing_balance: number | null;
+            realized_pnl: number;
+            operations_count: number;
+            status: 'OPEN' | 'CLOSED';
+            opened_at: string;
+            closed_at: string | null;
+            notes: string | null;
+            closing_report_id: string | null;
+            updated_at: string;
+          }
+        | undefined)
+    : (db
+        .prepare(`SELECT * FROM trading_sessions WHERE user_id = ? AND status = 'OPEN' ORDER BY opened_at DESC LIMIT 1`)
+        .get(targetUserId) as
+        | {
+            id: string;
+            user_id: string;
+            user_email: string;
+            account_ref: string;
+            symbol: string;
+            mode: string;
+            opening_balance: number;
+            current_balance: number;
+            closing_balance: number | null;
+            realized_pnl: number;
+            operations_count: number;
+            status: 'OPEN' | 'CLOSED';
+            opened_at: string;
+            closed_at: string | null;
+            notes: string | null;
+            closing_report_id: string | null;
+            updated_at: string;
+          }
+        | undefined);
+
+  if (!session) return;
+
+  const opId = `TOP-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  const nextRealizedPnl = round2(session.realized_pnl + params.realizedPnl);
+  const nextBalance = round2(session.opening_balance + nextRealizedPnl);
+  const nextCount = session.operations_count + 1;
+  const note = `إغلاق صفقة تجريبية (${params.position.id} · ${params.closeStatus}) بسعر Twelve Data الفعلي`;
+
+  db.prepare(
+    `INSERT INTO trading_session_operations (
+       id, session_id, user_id, side, symbol, volume, entry_price, exit_price, pnl, balance_after, notes, status, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'RECORDED', ?)`
+  ).run(
+    opId,
+    session.id,
+    targetUserId,
+    params.position.direction,
+    params.position.symbol,
+    params.position.lots,
+    params.position.open_price,
+    params.exitPrice,
+    params.realizedPnl,
+    nextBalance,
+    note,
+    params.now
+  );
+
+  db.prepare(
+    `UPDATE trading_sessions SET current_balance = ?, realized_pnl = ?, operations_count = ?, updated_at = ? WHERE id = ?`
+  ).run(nextBalance, nextRealizedPnl, nextCount, params.now, session.id);
+
+  const txId = `TX-DEMO-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  const txPayload = JSON.stringify({
+    sessionId: session.id,
+    positionId: params.position.id,
+    operationId: opId,
+    direction: params.position.direction,
+    lots: params.position.lots,
+    openPrice: params.position.open_price,
+    closePrice: params.exitPrice,
+    realizedPnl: params.realizedPnl,
+    balanceAfter: nextBalance,
+    priceSource: 'Twelve Data (XAU/USD)',
+  });
+
+  db.prepare(
+    `INSERT INTO institution_transactions (
+       id, user_id, user_email, user_role, tx_type, symbol, title, summary, payload_json, status, page_context, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, 'DEMO_TRADE_CLOSED', 'XAUUSD', ?, ?, ?, 'RECORDED', 'trading-sessions', ?, ?)`
+  ).run(
+    txId,
+    params.actorId,
+    params.actorEmail,
+    params.actorRole,
+    `إغلاق صفقة تجريبية ${params.position.direction} (${params.position.lots} Lots)`,
+    `الدخول: $${params.position.open_price} -> الإغلاق: $${params.exitPrice} · PnL: ${params.realizedPnl >= 0 ? '+' : ''}$${params.realizedPnl}`,
+    txPayload,
+    params.now,
+    params.now
+  );
+
+  void syncTradingOperationToPostgres({
+    id: opId,
+    session_id: session.id,
+    user_id: targetUserId,
+    side: params.position.direction,
+    symbol: params.position.symbol,
+    volume: params.position.lots,
+    entry_price: params.position.open_price,
+    exit_price: params.exitPrice,
+    pnl: params.realizedPnl,
+    balance_after: nextBalance,
+    notes: note,
+    status: 'RECORDED',
+    created_at: params.now,
+  });
+
+  void syncTradingSessionToPostgres({
+    ...session,
+    current_balance: nextBalance,
+    realized_pnl: nextRealizedPnl,
+    operations_count: nextCount,
+    updated_at: params.now,
+  });
+
+  void syncTransactionToPostgres({
+    id: txId,
+    user_id: params.actorId,
+    user_email: params.actorEmail,
+    user_role: params.actorRole,
+    tx_type: 'DEMO_TRADE_CLOSED',
+    symbol: 'XAUUSD',
+    title: `إغلاق صفقة تجريبية ${params.position.direction} (${params.position.lots} Lots)`,
+    summary: `الدخول: $${params.position.open_price} -> الإغلاق: $${params.exitPrice} · PnL: ${params.realizedPnl >= 0 ? '+' : ''}$${params.realizedPnl}`,
+    payload_json: txPayload,
+    status: 'RECORDED',
+    page_context: 'trading-sessions',
+    created_at: params.now,
+    updated_at: params.now,
+  });
+}
+
+function finalizePositionCloseInTx(params: {
+  position: DemoPositionRow;
+  closePrice: number;
+  closeStatus: 'CLOSED' | 'CLOSED_SL' | 'CLOSED_TP';
+  actorId: string;
+  actorEmail: string;
+  actorRole: string;
+  notes?: string;
+}): {
+  position: DemoPositionRow;
+  closingOrder: DemoOrderRow;
+  account: DemoAccountRow;
+} {
+  const { contractSize } = getBrokerParameters();
+  const now = new Date().toISOString();
+  const diff =
+    params.position.direction === 'BUY'
+      ? params.closePrice - params.position.open_price
+      : params.position.open_price - params.closePrice;
+  const realizedPnl = round2(diff * params.position.lots * contractSize);
+
+  const account = ensureDemoAccountReady();
+  const nextBalance = round2(Math.max(0, account.balance + realizedPnl));
+
+  db.prepare(
+    `UPDATE positions
+     SET status = ?,
+         close_price = ?,
+         realized_pnl = ?,
+         unrealized_pnl = 0,
+         closed_at = ?,
+         notes = COALESCE(?, notes)
+     WHERE id = ?`
+  ).run(params.closeStatus, params.closePrice, realizedPnl, now, params.notes ?? null, params.position.id);
+
+  const closingDirection = params.position.direction === 'BUY' ? 'SELL' : 'BUY';
+  const orderId = `ORD-CLOSE-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  db.prepare(
+    `INSERT INTO orders (
+       id, account_id, opportunity_id, symbol, order_type, direction, lots,
+       requested_price, filled_price, stop_loss, take_profit, price_source, status, created_by, created_at
+     ) VALUES (?, ?, NULL, 'XAUUSD', 'MARKET_CLOSE', ?, ?, ?, ?, NULL, NULL, 'Twelve Data (XAU/USD)', 'FILLED', ?, ?)`
+  ).run(
+    orderId,
+    params.position.account_id,
+    closingDirection,
+    params.position.lots,
+    params.closePrice,
+    params.closePrice,
+    params.actorId,
+    now
+  );
+
+  const execId = `EXE-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  db.prepare(
+    `INSERT INTO execution_reports (id, order_id, executed_price, slippage, commission, status, notes, created_at)
+     VALUES (?, ?, ?, 0, 0, 'FILLED_DEMO_TWELVEDATA', ?, ?)`
+  ).run(
+    execId,
+    orderId,
+    params.closePrice,
+    `إغلاق ${params.position.id} (${params.closeStatus}) | PnL: ${realizedPnl >= 0 ? '+' : ''}$${realizedPnl}`,
+    now
+  );
+
+  db.prepare(`UPDATE accounts SET balance = ?, updated_at = ? WHERE id = 'ACC-PRIMARY'`).run(nextBalance, now);
+
+  recordCloseIntoOpenTradingSession({
+    position: params.position,
+    exitPrice: params.closePrice,
+    realizedPnl,
+    closeStatus: params.closeStatus,
+    actorId: params.actorId,
+    actorEmail: params.actorEmail,
+    actorRole: params.actorRole,
+    now,
+  });
+
+  const closedPosition = db.prepare(`SELECT * FROM positions WHERE id = ?`).get(params.position.id) as DemoPositionRow;
+  const closingOrder = db.prepare(`SELECT * FROM orders WHERE id = ?`).get(orderId) as DemoOrderRow;
+  const updatedAccount = db.prepare(`SELECT * FROM accounts WHERE id = 'ACC-PRIMARY'`).get() as DemoAccountRow;
+
+  return {
+    position: closedPosition,
+    closingOrder,
+    account: updatedAccount,
+  };
+}
+
+function resolvePositionActor(
+  positionUserId: string | null,
+  fallbackActorId: string,
+  fallbackEmail: string,
+  fallbackRole: string
+): { actorId: string; actorEmail: string; actorRole: string } {
+  if (positionUserId && fallbackActorId === 'SYSTEM') {
+    const userRow = db
+      .prepare(`SELECT id, email, role_id FROM users WHERE id = ?`)
+      .get(positionUserId) as { id: string; email: string; role_id: string } | undefined;
+    if (userRow) {
+      return {
+        actorId: userRow.id,
+        actorEmail: userRow.email,
+        actorRole: userRow.role_id,
+      };
+    }
+  }
+  return {
+    actorId: positionUserId || fallbackActorId,
+    actorEmail: fallbackEmail,
+    actorRole: fallbackRole,
+  };
+}
+
+/**
+ * Recomputes floating Unrealized PnL, Equity, Margin, Drawdown, and auto-triggers SL/TP
+ * against the real-time XAU/USD Bid/Ask price from Twelve Data.
+ */
+export function markToMarketOpenPositions(
+  quote: TwelveDataLiveQuote,
+  actorId = 'SYSTEM',
+  actorEmail = 'system@supremegold.local',
+  actorRole = 'SYSTEM'
+): {
+  account: DemoAccountRow;
+  autoClosedIds: string[];
+  autoClosedTrades: AutoClosedDemoTrade[];
+} {
+  const { contractSize } = getBrokerParameters();
+  ensureDemoAccountReady();
+  const autoClosedIds: string[] = [];
+  const autoClosedTrades: AutoClosedDemoTrade[] = [];
+  const autoClosedEvents: Array<{
+    actorId: string;
+    actorRole: string;
+    trade: AutoClosedDemoTrade;
+  }> = [];
+
+  const tx = db.transaction(() => {
+    const openPositions = db
+      .prepare(`SELECT * FROM positions WHERE account_id = 'ACC-PRIMARY' AND status = 'OPEN' ORDER BY opened_at ASC`)
+      .all() as DemoPositionRow[];
+
+    for (const pos of openPositions) {
+      let triggerClose: { closePrice: number; closeStatus: 'CLOSED_SL' | 'CLOSED_TP'; note: string } | null = null;
+
+      if (pos.direction === 'BUY') {
+        if (pos.stop_loss !== null && quote.bid <= pos.stop_loss) {
+          triggerClose = {
+            closePrice: quote.bid,
+            closeStatus: 'CLOSED_SL',
+            note: `تفعيل وقف الخسارة تلقائياً عند Bid $${quote.bid}`,
+          };
+        } else if (pos.take_profit !== null && quote.bid >= pos.take_profit) {
+          triggerClose = {
+            closePrice: quote.bid,
+            closeStatus: 'CLOSED_TP',
+            note: `تفعيل جني الأرباح تلقائياً عند Bid $${quote.bid}`,
+          };
+        }
+      } else {
+        if (pos.stop_loss !== null && quote.ask >= pos.stop_loss) {
+          triggerClose = {
+            closePrice: quote.ask,
+            closeStatus: 'CLOSED_SL',
+            note: `تفعيل وقف الخسارة تلقائياً عند Ask $${quote.ask}`,
+          };
+        } else if (pos.take_profit !== null && quote.ask <= pos.take_profit) {
+          triggerClose = {
+            closePrice: quote.ask,
+            closeStatus: 'CLOSED_TP',
+            note: `تفعيل جني الأرباح تلقائياً عند Ask $${quote.ask}`,
+          };
+        }
+      }
+
+      if (triggerClose) {
+        const resolvedActor = resolvePositionActor(pos.user_id, actorId, actorEmail, actorRole);
+        const closed = finalizePositionCloseInTx({
+          position: pos,
+          closePrice: triggerClose.closePrice,
+          closeStatus: triggerClose.closeStatus,
+          actorId: resolvedActor.actorId,
+          actorEmail: resolvedActor.actorEmail,
+          actorRole: resolvedActor.actorRole,
+          notes: triggerClose.note,
+        });
+        const tradeSummary: AutoClosedDemoTrade = {
+          id: pos.id,
+          direction: pos.direction,
+          lots: pos.lots,
+          openPrice: pos.open_price,
+          closePrice: triggerClose.closePrice,
+          closeStatus: triggerClose.closeStatus,
+          realizedPnl: Number(closed.position.realized_pnl ?? 0),
+          stopLoss: pos.stop_loss,
+          takeProfit: pos.take_profit,
+        };
+        autoClosedIds.push(pos.id);
+        autoClosedTrades.push(tradeSummary);
+        autoClosedEvents.push({
+          actorId: resolvedActor.actorId,
+          actorRole: resolvedActor.actorRole,
+          trade: tradeSummary,
+        });
+        continue;
+      }
+
+      const { pnl } = calcFloatingPnl(pos.direction, pos.open_price, quote, pos.lots, contractSize);
+      db.prepare(`UPDATE positions SET unrealized_pnl = ? WHERE id = ?`).run(pnl, pos.id);
+    }
+
+    const remainingOpen = db
+      .prepare(`SELECT * FROM positions WHERE account_id = 'ACC-PRIMARY' AND status = 'OPEN'`)
+      .all() as DemoPositionRow[];
+
+    const account = db.prepare(`SELECT * FROM accounts WHERE id = 'ACC-PRIMARY'`).get() as DemoAccountRow;
+    const balance = Number(account.balance ?? 10000);
+    const totalFloating = round2(remainingOpen.reduce((sum, p) => sum + Number(p.unrealized_pnl || 0), 0));
+    const totalUsedMargin = round2(remainingOpen.reduce((sum, p) => sum + Number(p.margin_used || 0), 0));
+    const equity = round2(balance + totalFloating);
+    const availableMargin = round2(Math.max(0, equity - totalUsedMargin));
+    const marginLevel = totalUsedMargin > 0 ? round2((equity / totalUsedMargin) * 100) : null;
+
+    const todayPrefix = new Date().toISOString().slice(0, 10);
+    const closedTodayRow = db
+      .prepare(
+        `SELECT COALESCE(SUM(realized_pnl), 0) as total
+         FROM positions
+         WHERE account_id = 'ACC-PRIMARY' AND status != 'OPEN' AND closed_at LIKE ?`
+      )
+      .get(`${todayPrefix}%`) as { total: number };
+    const dailyPnl = round2((closedTodayRow?.total || 0) + totalFloating);
+    const currentDrawdown = balance > 0 && equity < balance ? round2(((balance - equity) / balance) * 100) : 0;
+    const maxDrawdown = round2(Math.max(Number(account.max_drawdown || 0), currentDrawdown));
+    const now = new Date().toISOString();
+
+    db.prepare(
+      `UPDATE accounts
+       SET equity = ?,
+           used_margin = ?,
+           available_margin = ?,
+           margin_level = ?,
+           daily_pnl = ?,
+           current_drawdown = ?,
+           max_drawdown = ?,
+           updated_at = ?
+       WHERE id = 'ACC-PRIMARY'`
+    ).run(equity, totalUsedMargin, availableMargin, marginLevel, dailyPnl, currentDrawdown, maxDrawdown, now);
+  });
+
+  tx();
+
+  const updatedAccount = db.prepare(`SELECT * FROM accounts WHERE id = 'ACC-PRIMARY'`).get() as DemoAccountRow;
+
+  if (autoClosedEvents.length > 0) {
+    for (const evt of autoClosedEvents) {
+      const t = evt.trade;
+      const isTp = t.closeStatus === 'CLOSED_TP';
+      appendAuditLog(
+        evt.actorId,
+        evt.actorRole,
+        isTp ? 'DEMO_TRADE_AUTO_CLOSED_TP' : 'DEMO_TRADE_AUTO_CLOSED_SL',
+        'positions',
+        t.id,
+        {
+          direction: t.direction,
+          lots: t.lots,
+          openPrice: t.openPrice,
+          closePrice: t.closePrice,
+          stopLoss: t.stopLoss,
+          takeProfit: t.takeProfit,
+          realizedPnl: t.realizedPnl,
+          newBalance: updatedAccount.balance,
+          priceSource: 'Twelve Data (XAU/USD)',
+        }
+      );
+
+      addSystemEvent(
+        'DEMO_TRADING',
+        isTp ? 'INFO' : 'WARNING',
+        isTp
+          ? `إغلاق تلقائي بجني الأرباح (TP) لصفقة ${t.direction}`
+          : `إغلاق تلقائي بوقف الخسارة (SL) لصفقة ${t.direction}`,
+        `${t.lots} Lots | دخول: $${t.openPrice} -> إغلاق: $${t.closePrice} | PnL: ${t.realizedPnl >= 0 ? '+' : ''}$${t.realizedPnl} | الرصيد: $${updatedAccount.balance}`,
+        evt.actorId
+      );
+    }
+    schedulePostgresSnapshotSync(db);
+  }
+
+  return {
+    account: updatedAccount,
+    autoClosedIds,
+    autoClosedTrades,
+  };
+}
+
+export async function getDemoTradingState(
+  actorId: string,
+  actorEmail: string,
+  actorRole: string,
+  forceRefreshQuote = false
+): Promise<{
+  quote: TwelveDataLiveQuote | null;
+  quoteError: string | null;
+  account: DemoAccountRow;
+  riskProfile: ReturnType<typeof getRiskProfile>;
+  openPositions: DemoPositionRow[];
+  closedPositions: DemoPositionRow[];
+  recentOrders: DemoOrderRow[];
+  autoClosedIds: string[];
+  autoClosedTrades: AutoClosedDemoTrade[];
+}> {
+  let quote: TwelveDataLiveQuote | null = null;
+  let quoteError: string | null = null;
+  let autoClosedIds: string[] = [];
+  let autoClosedTrades: AutoClosedDemoTrade[] = [];
+
+  try {
+    quote = await fetchTwelveDataLiveQuote(forceRefreshQuote);
+    const marked = markToMarketOpenPositions(quote, actorId, actorEmail, actorRole);
+    autoClosedIds = marked.autoClosedIds;
+    autoClosedTrades = marked.autoClosedTrades;
+  } catch (err) {
+    quoteError = err instanceof Error ? err.message : 'تعذر تحديث السعر اللحظي من Twelve Data';
+    quote = getStoredLatestGoldQuote();
+    ensureDemoAccountReady();
+  }
+
+  const account = ensureDemoAccountReady();
+  const riskProfile = getRiskProfile();
+  const openPositions = db
+    .prepare(`SELECT * FROM positions WHERE account_id = 'ACC-PRIMARY' AND status = 'OPEN' ORDER BY opened_at DESC`)
+    .all() as DemoPositionRow[];
+  const closedPositions = db
+    .prepare(`SELECT * FROM positions WHERE account_id = 'ACC-PRIMARY' AND status != 'OPEN' ORDER BY closed_at DESC, opened_at DESC LIMIT 50`)
+    .all() as DemoPositionRow[];
+  const recentOrders = db
+    .prepare(`SELECT * FROM orders WHERE account_id = 'ACC-PRIMARY' ORDER BY created_at DESC LIMIT 50`)
+    .all() as DemoOrderRow[];
+
+  return {
+    quote,
+    quoteError,
+    account,
+    riskProfile,
+    openPositions,
+    closedPositions,
+    recentOrders,
+    autoClosedIds,
+    autoClosedTrades,
+  };
+}
+
+export async function openDemoTrade(params: {
+  userId: string;
+  userEmail: string;
+  userRole: string;
+  direction: 'BUY' | 'SELL';
+  lots: number;
+  stopLoss?: number | null;
+  takeProfit?: number | null;
+  tradingSessionId?: string | null;
+  notes?: string;
+}): Promise<{
+  position: DemoPositionRow;
+  order: DemoOrderRow;
+  account: DemoAccountRow;
+  quote: TwelveDataLiveQuote;
+  slAutoApplied: boolean;
+  tpAutoApplied: boolean;
+}> {
+  if (params.userRole === 'VIEWER') {
+    throw Object.assign(new Error('دور VIEWER للعرض فقط ولا يملك صلاحية فتح صفقات تجريبية.'), { status: 403 });
+  }
+
+  const { profile, contractSize, leverage, minLot, lotStep, maxLot, maxOpenLots, maxRiskPerTradePct } = getBrokerParameters();
+  if (profile.halted === 1) {
+    throw Object.assign(
+      new Error(`النظام متوقف حالياً بواسطة Kill Switch (${profile.halt_reason || 'Emergency Halt'}). لا يمكن فتح صفقات جديدة.`),
+      { status: 403 }
+    );
+  }
+
+  if (params.direction !== 'BUY' && params.direction !== 'SELL') {
+    throw Object.assign(new Error('اتجاه الصفقة يجب أن يكون BUY أو SELL.'), { status: 400 });
+  }
+
+  const lots = Number(params.lots);
+  if (!Number.isFinite(lots) || lots < minLot || lots > maxLot) {
+    throw Object.assign(new Error(`حجم اللوت يجب أن يكون بين ${minLot} و ${maxLot}.`), { status: 400 });
+  }
+  const roundedLots = Number((Math.round(lots / lotStep) * lotStep).toFixed(2));
+  if (Math.abs(roundedLots - lots) > 0.0001) {
+    throw Object.assign(new Error(`حجم اللوت يجب أن يكون من مضاعفات ${lotStep}.`), { status: 400 });
+  }
+
+  // Always fetch fresh real-time XAU/USD quote from Twelve Data before opening
+  const quote = await fetchTwelveDataLiveQuote(true);
+  const marked = markToMarketOpenPositions(quote, params.userId, params.userEmail, params.userRole);
+  const account = marked.account;
+
+  const entryPrice = params.direction === 'BUY' ? quote.ask : quote.bid;
+  const userSl =
+    params.stopLoss !== undefined &&
+    params.stopLoss !== null &&
+    Number.isFinite(Number(params.stopLoss)) &&
+    Number(params.stopLoss) > 0
+      ? round2(Number(params.stopLoss))
+      : null;
+  const userTp =
+    params.takeProfit !== undefined &&
+    params.takeProfit !== null &&
+    Number.isFinite(Number(params.takeProfit)) &&
+    Number(params.takeProfit) > 0
+      ? round2(Number(params.takeProfit))
+      : null;
+
+  const defaults = computeDefaultDemoSlTp({
+    direction: params.direction,
+    entryPrice,
+    lots: roundedLots,
+    contractSize,
+    equity: Number(account.equity || account.balance || 10000),
+    maxRiskPerTradePct,
+    spread: quote.spread,
+  });
+
+  const sl = userSl ?? defaults.defaultStopLoss;
+  const tp = userTp ?? defaults.defaultTakeProfit;
+  const slAutoApplied = userSl === null;
+  const tpAutoApplied = userTp === null;
+
+  if (params.direction === 'BUY' && sl >= entryPrice) {
+    throw Object.assign(new Error(`لصفقة BUY يجب أن يكون وقف الخسارة (SL) أقل من سعر الدخول ($${entryPrice}).`), { status: 400 });
+  }
+  if (params.direction === 'SELL' && sl <= entryPrice) {
+    throw Object.assign(new Error(`لصفقة SELL يجب أن يكون وقف الخسارة (SL) أعلى من سعر الدخول ($${entryPrice}).`), { status: 400 });
+  }
+  if (params.direction === 'BUY' && tp <= entryPrice) {
+    throw Object.assign(new Error(`لصفقة BUY يجب أن يكون جني الأرباح (TP) أعلى من سعر الدخول ($${entryPrice}).`), { status: 400 });
+  }
+  if (params.direction === 'SELL' && tp >= entryPrice) {
+    throw Object.assign(new Error(`لصفقة SELL يجب أن يكون جني الأرباح (TP) أقل من سعر الدخول ($${entryPrice}).`), { status: 400 });
+  }
+
+  const openLotsRow = db
+    .prepare(`SELECT COALESCE(SUM(lots), 0) as totalLots FROM positions WHERE account_id = 'ACC-PRIMARY' AND status = 'OPEN'`)
+    .get() as { totalLots: number };
+  if (openLotsRow.totalLots + roundedLots > maxOpenLots) {
+    throw Object.assign(
+      new Error(`تجاوز حد اللوتات المفتوحة الأقصى (${maxOpenLots} Lots). المفتوح حالياً: ${round2(openLotsRow.totalLots)} Lots.`),
+      { status: 400 }
+    );
+  }
+
+  const requiredMargin = round2((roundedLots * contractSize * entryPrice) / leverage);
+  if (requiredMargin > account.available_margin) {
+    throw Object.assign(
+      new Error(`الهامش المتاح غير كافٍ. الهامش المطلوب: $${requiredMargin} بينما المتاح: $${account.available_margin}.`),
+      { status: 400 }
+    );
+  }
+
+  // Initial mark-to-market unrealized PnL (Bid vs Ask immediate spread)
+  const { pnl: initialUnrealizedPnl } = calcFloatingPnl(params.direction, entryPrice, quote, roundedLots, contractSize);
+
+  const activeSession = params.tradingSessionId
+    ? (db.prepare(`SELECT id FROM trading_sessions WHERE id = ? AND status = 'OPEN'`).get(params.tradingSessionId) as { id: string } | undefined)
+    : (db
+        .prepare(`SELECT id FROM trading_sessions WHERE user_id = ? AND status = 'OPEN' ORDER BY opened_at DESC LIMIT 1`)
+        .get(params.userId) as { id: string } | undefined);
+
+  const now = new Date().toISOString();
+  const orderId = `ORD-DEMO-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  const positionId = `POS-DEMO-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  const execId = `EXE-DEMO-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  const cleanNotes = typeof params.notes === 'string' && params.notes.trim() ? params.notes.trim().slice(0, 300) : null;
+
+  const tx = db.transaction(() => {
+    db.prepare(
+      `INSERT INTO orders (
+         id, account_id, opportunity_id, symbol, order_type, direction, lots,
+         requested_price, filled_price, stop_loss, take_profit, price_source, status, created_by, created_at
+       ) VALUES (?, 'ACC-PRIMARY', NULL, 'XAUUSD', 'MARKET_DEMO', ?, ?, ?, ?, ?, ?, 'Twelve Data (XAU/USD)', 'FILLED', ?, ?)`
+    ).run(orderId, params.direction, roundedLots, entryPrice, entryPrice, sl, tp, params.userId, now);
+
+    db.prepare(
+      `INSERT INTO positions (
+         id, account_id, user_id, symbol, direction, lots, open_price, close_price,
+         stop_loss, take_profit, unrealized_pnl, realized_pnl, commission, spread, margin_used,
+         price_source, trading_session_id, notes, status, opened_at, closed_at
+       ) VALUES (?, 'ACC-PRIMARY', ?, 'XAUUSD', ?, ?, ?, NULL, ?, ?, ?, NULL, 0, ?, ?, 'Twelve Data (XAU/USD)', ?, ?, 'OPEN', ?, NULL)`
+    ).run(
+      positionId,
+      params.userId,
+      params.direction,
+      roundedLots,
+      entryPrice,
+      sl,
+      tp,
+      initialUnrealizedPnl,
+      quote.spread,
+      requiredMargin,
+      activeSession?.id ?? null,
+      cleanNotes,
+      now
+    );
+
+    db.prepare(
+      `INSERT INTO execution_reports (id, order_id, executed_price, slippage, commission, status, notes, created_at)
+       VALUES (?, ?, ?, 0, 0, 'FILLED_DEMO_TWELVEDATA', ?, ?)`
+    ).run(
+      execId,
+      orderId,
+      entryPrice,
+      `تنفيذ تجريبي واقعي ${params.direction} ${roundedLots} XAUUSD @ $${entryPrice} (Twelve Data Bid $${quote.bid} / Ask $${quote.ask})`,
+      now
+    );
+
+    const txId = `TX-DOPEN-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const txPayload = JSON.stringify({
+      positionId,
+      orderId,
+      direction: params.direction,
+      lots: roundedLots,
+      entryPrice,
+      stopLoss: sl,
+      takeProfit: tp,
+      requiredMargin,
+      priceSource: 'Twelve Data (XAU/USD)',
+    });
+
+    db.prepare(
+      `INSERT INTO institution_transactions (
+         id, user_id, user_email, user_role, tx_type, symbol, title, summary, payload_json, status, page_context, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, 'DEMO_TRADE_OPENED', 'XAUUSD', ?, ?, ?, 'OPEN', 'trading-sessions', ?, ?)`
+    ).run(
+      txId,
+      params.userId,
+      params.userEmail,
+      params.userRole,
+      `فتح صفقة تجريبية ${params.direction} (${roundedLots} Lots)`,
+      `سعر التنفيذ: $${entryPrice} (Twelve Data) · الهامش المحجوز: $${requiredMargin}`,
+      txPayload,
+      now,
+      now
+    );
+
+    void syncTransactionToPostgres({
+      id: txId,
+      user_id: params.userId,
+      user_email: params.userEmail,
+      user_role: params.userRole,
+      tx_type: 'DEMO_TRADE_OPENED',
+      symbol: 'XAUUSD',
+      title: `فتح صفقة تجريبية ${params.direction} (${roundedLots} Lots)`,
+      summary: `سعر التنفيذ: $${entryPrice} (Twelve Data) · الهامش المحجوز: $${requiredMargin}`,
+      payload_json: txPayload,
+      status: 'OPEN',
+      page_context: 'trading-sessions',
+      created_at: now,
+      updated_at: now,
+    });
+  });
+
+  tx();
+
+  const finalState = markToMarketOpenPositions(quote, params.userId, params.userEmail, params.userRole);
+  appendAuditLog(params.userId, params.userRole, 'DEMO_TRADE_OPENED', 'positions', positionId, {
+    orderId,
+    direction: params.direction,
+    lots: roundedLots,
+    entryPrice,
+    sl,
+    tp,
+    requiredMargin,
+    priceSource: 'Twelve Data (XAU/USD)',
+  });
+
+  addSystemEvent(
+    'DEMO_TRADING',
+    'INFO',
+    `فتح صفقة تجريبية واقعية ${params.direction} XAUUSD`,
+    `${roundedLots} Lots @ $${entryPrice} · Twelve Data Live Quote`,
+    params.userId
+  );
+
+  schedulePostgresSnapshotSync(db);
+
+  return {
+    position: db.prepare(`SELECT * FROM positions WHERE id = ?`).get(positionId) as DemoPositionRow,
+    order: db.prepare(`SELECT * FROM orders WHERE id = ?`).get(orderId) as DemoOrderRow,
+    account: finalState.account,
+    quote,
+    slAutoApplied,
+    tpAutoApplied,
+  };
+}
+
+export async function closeDemoTrade(params: {
+  positionId: string;
+  userId: string;
+  userEmail: string;
+  userRole: string;
+  notes?: string;
+}): Promise<{
+  position: DemoPositionRow;
+  closingOrder: DemoOrderRow;
+  account: DemoAccountRow;
+  quote: TwelveDataLiveQuote;
+}> {
+  if (params.userRole === 'VIEWER') {
+    throw Object.assign(new Error('دور VIEWER للعرض فقط ولا يملك صلاحية إغلاق الصفقات.'), { status: 403 });
+  }
+
+  const pos = db.prepare(`SELECT * FROM positions WHERE id = ?`).get(params.positionId) as DemoPositionRow | undefined;
+  if (!pos) {
+    throw Object.assign(new Error('الصفقة غير موجودة.'), { status: 404 });
+  }
+  if (pos.status !== 'OPEN') {
+    throw Object.assign(new Error('هذه الصفقة مغلقة بالفعل.'), { status: 409 });
+  }
+  if (
+    pos.user_id &&
+    pos.user_id !== params.userId &&
+    !['SUPER ADMIN', 'RISK OFFICER', 'CEO'].includes(params.userRole)
+  ) {
+    throw Object.assign(new Error('غير مصرح بإغلاق صفقة تابعة لمستخدم آخر.'), { status: 403 });
+  }
+
+  // Always close at the real live Twelve Data quote (Bid for BUY, Ask for SELL)
+  const quote = await fetchTwelveDataLiveQuote(true);
+  const closePrice = pos.direction === 'BUY' ? quote.bid : quote.ask;
+
+  let closedResult!: ReturnType<typeof finalizePositionCloseInTx>;
+  const tx = db.transaction(() => {
+    const freshPos = db.prepare(`SELECT * FROM positions WHERE id = ?`).get(params.positionId) as DemoPositionRow;
+    if (freshPos.status !== 'OPEN') {
+      throw Object.assign(new Error('تم إغلاق الصفقة مسبقاً.'), { status: 409 });
+    }
+    closedResult = finalizePositionCloseInTx({
+      position: freshPos,
+      closePrice,
+      closeStatus: 'CLOSED',
+      actorId: params.userId,
+      actorEmail: params.userEmail,
+      actorRole: params.userRole,
+      notes: params.notes,
+    });
+  });
+  tx();
+
+  const updatedState = markToMarketOpenPositions(quote, params.userId, params.userEmail, params.userRole);
+
+  appendAuditLog(params.userId, params.userRole, 'DEMO_TRADE_CLOSED', 'positions', pos.id, {
+    direction: pos.direction,
+    lots: pos.lots,
+    openPrice: pos.open_price,
+    closePrice,
+    realizedPnl: closedResult.position.realized_pnl,
+    newBalance: updatedState.account.balance,
+    priceSource: 'Twelve Data (XAU/USD)',
+  });
+
+  addSystemEvent(
+    'DEMO_TRADING',
+    (closedResult.position.realized_pnl ?? 0) >= 0 ? 'INFO' : 'WARNING',
+    `إغلاق صفقة تجريبية ${pos.direction} XAUUSD`,
+    `${pos.lots} Lots | دخول: $${pos.open_price} -> إغلاق: $${closePrice} | PnL: $${closedResult.position.realized_pnl}`,
+    params.userId
+  );
+
+  schedulePostgresSnapshotSync(db);
+
+  return {
+    position: closedResult.position,
+    closingOrder: closedResult.closingOrder,
+    account: updatedState.account,
+    quote,
+  };
+}
+
+let demoPriceMonitorTimer: NodeJS.Timeout | null = null;
+let demoPriceMonitorInFlight = false;
+let demoPriceMonitorIntervalMs = 15_000;
+let lastPriceMonitorAt: string | null = null;
+let lastPriceMonitorError: string | null = null;
+let lastPriceMonitorCheckedOpen = false;
+let lastAutoClosedTrades: AutoClosedDemoTrade[] = [];
+
+export function getDemoPriceMonitorStats() {
+  return {
+    active: demoPriceMonitorTimer !== null,
+    inFlight: demoPriceMonitorInFlight,
+    intervalMs: demoPriceMonitorIntervalMs,
+    lastRunAt: lastPriceMonitorAt,
+    lastCheckedOpenPositions: lastPriceMonitorCheckedOpen,
+    lastError: lastPriceMonitorError,
+    lastAutoClosedTrades,
+  };
+}
+
+export async function runDemoPriceMonitorTick(): Promise<{
+  checked: boolean;
+  openCount: number;
+  autoClosedIds: string[];
+  autoClosedTrades: AutoClosedDemoTrade[];
+}> {
+  if (demoPriceMonitorInFlight) {
+    return { checked: false, openCount: 0, autoClosedIds: [], autoClosedTrades: [] };
+  }
+  const openRow = db
+    .prepare(`SELECT COUNT(*) as cnt FROM positions WHERE account_id = 'ACC-PRIMARY' AND status = 'OPEN'`)
+    .get() as { cnt: number };
+
+  if (!openRow || openRow.cnt === 0) {
+    lastPriceMonitorAt = new Date().toISOString();
+    lastPriceMonitorCheckedOpen = false;
+    lastPriceMonitorError = null;
+    return { checked: false, openCount: 0, autoClosedIds: [], autoClosedTrades: [] };
+  }
+
+  if (!getTwelveDataKeyInfo().configured || isOfflineBuildMode()) {
+    lastPriceMonitorAt = new Date().toISOString();
+    lastPriceMonitorCheckedOpen = false;
+    lastPriceMonitorError = 'TWELVE_DATA_NOT_READY_OR_OFFLINE';
+    return { checked: false, openCount: openRow.cnt, autoClosedIds: [], autoClosedTrades: [] };
+  }
+
+  demoPriceMonitorInFlight = true;
+  try {
+    const quote = await fetchTwelveDataLiveQuote(true);
+    const marked = markToMarketOpenPositions(quote, 'SYSTEM', 'system@supremegold.local', 'SYSTEM');
+    lastPriceMonitorAt = new Date().toISOString();
+    lastPriceMonitorCheckedOpen = true;
+    lastPriceMonitorError = null;
+    if (marked.autoClosedTrades.length > 0) {
+      lastAutoClosedTrades = marked.autoClosedTrades;
+      console.log(
+        `[DemoMonitor] Auto-closed ${marked.autoClosedTrades.length} XAUUSD demo position(s) on Twelve Data SL/TP touch:`,
+        marked.autoClosedTrades.map((t) => `${t.id}:${t.closeStatus}@$${t.closePrice}`).join(', ')
+      );
+    }
+    return {
+      checked: true,
+      openCount: openRow.cnt,
+      autoClosedIds: marked.autoClosedIds,
+      autoClosedTrades: marked.autoClosedTrades,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    lastPriceMonitorAt = new Date().toISOString();
+    lastPriceMonitorCheckedOpen = true;
+    lastPriceMonitorError = msg;
+    console.warn('[DemoMonitor] Live Twelve Data check skipped:', msg);
+    return { checked: false, openCount: openRow.cnt, autoClosedIds: [], autoClosedTrades: [] };
+  } finally {
+    demoPriceMonitorInFlight = false;
+  }
+}
+
+export function startDemoPriceMonitor(intervalMs = 15_000): void {
+  demoPriceMonitorIntervalMs = Math.max(5000, intervalMs);
+  if (demoPriceMonitorTimer) return;
+  demoPriceMonitorTimer = setInterval(() => {
+    void runDemoPriceMonitorTick();
+  }, demoPriceMonitorIntervalMs);
+  if (typeof demoPriceMonitorTimer.unref === 'function') {
+    demoPriceMonitorTimer.unref();
+  }
+}
+
+export function stopDemoPriceMonitor(): void {
+  if (demoPriceMonitorTimer) {
+    clearInterval(demoPriceMonitorTimer);
+    demoPriceMonitorTimer = null;
+  }
+}

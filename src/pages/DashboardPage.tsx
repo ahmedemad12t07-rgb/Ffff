@@ -24,6 +24,8 @@ interface DashboardData {
     statusText: string;
     isDemo: boolean;
     price: number | null;
+    bid?: number | null;
+    ask?: number | null;
     changePct: number | null;
     spread: number | null;
     dataSource: string;
@@ -256,12 +258,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
 
               <div className="grid grid-cols-2 gap-3 border-t border-[#292E38] pt-4 sm:grid-cols-4">
                 <div>
-                  <div className="text-[11px] text-[#9298A5]">اتجاه السوق (M15)</div>
-                  <div className="font-en mt-1 text-xs font-bold text-[#F5F5F5]">{multiTimeframe.m15.bias}</div>
+                  <div className="text-[11px] text-[#9298A5]">Bid / Ask (Twelve Data)</div>
+                  <div className="font-mono-num mt-1 text-xs font-bold text-[#20B486]" dir="ltr">
+                    {goldQuote.bid && goldQuote.ask ? `$${goldQuote.bid.toFixed(2)} / $${goldQuote.ask.toFixed(2)}` : multiTimeframe.m15.bias}
+                  </div>
                 </div>
                 <div>
-                  <div className="text-[11px] text-[#9298A5]">حالة التقلب</div>
-                  <div className="font-en mt-1 text-xs font-bold text-[#F5F5F5]">{multiTimeframe.m15.volatility}</div>
+                  <div className="text-[11px] text-[#9298A5]">حالة التقلب / الاتجاه</div>
+                  <div className="font-en mt-1 text-xs font-bold text-[#F5F5F5]">{multiTimeframe.m15.bias}</div>
                 </div>
                 <div>
                   <div className="text-[11px] text-[#9298A5]">السبريد</div>

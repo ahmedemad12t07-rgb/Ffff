@@ -815,6 +815,29 @@ export function initDatabase(): void {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS autonomous_cycles (
+      id TEXT PRIMARY KEY,
+      trigger_source TEXT NOT NULL,
+      status TEXT NOT NULL,
+      signal TEXT NOT NULL,
+      confidence REAL NOT NULL DEFAULT 0,
+      market_price REAL,
+      market_regime TEXT,
+      decision_id TEXT,
+      opportunity_id TEXT,
+      leadership_cycle_id TEXT,
+      audit_approval_status TEXT NOT NULL,
+      trade_executed INTEGER NOT NULL DEFAULT 0,
+      trade_position_id TEXT,
+      trade_skip_reason TEXT,
+      steps_json TEXT NOT NULL,
+      error_message TEXT,
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      started_at TEXT NOT NULL,
+      completed_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_autonomous_cycles_started ON autonomous_cycles(started_at DESC);
+
     CREATE TABLE IF NOT EXISTS mgr1_lifecycle_stages (
       stage_key TEXT PRIMARY KEY,
       title_ar TEXT NOT NULL,
@@ -2957,6 +2980,27 @@ export function initDatabase(): void {
   } catch {
     // column already exists
   }
+  const safeAlterColumns = [
+    `ALTER TABLE positions ADD COLUMN user_id TEXT;`,
+    `ALTER TABLE positions ADD COLUMN close_price REAL;`,
+    `ALTER TABLE positions ADD COLUMN realized_pnl REAL;`,
+    `ALTER TABLE positions ADD COLUMN commission REAL DEFAULT 0;`,
+    `ALTER TABLE positions ADD COLUMN spread REAL DEFAULT 0;`,
+    `ALTER TABLE positions ADD COLUMN margin_used REAL DEFAULT 0;`,
+    `ALTER TABLE positions ADD COLUMN price_source TEXT;`,
+    `ALTER TABLE positions ADD COLUMN trading_session_id TEXT;`,
+    `ALTER TABLE positions ADD COLUMN notes TEXT;`,
+    `ALTER TABLE positions ADD COLUMN closed_at TEXT;`,
+    `ALTER TABLE orders ADD COLUMN filled_price REAL;`,
+    `ALTER TABLE orders ADD COLUMN price_source TEXT;`,
+  ];
+  for (const sql of safeAlterColumns) {
+    try {
+      db.exec(sql);
+    } catch {
+      // column already exists
+    }
+  }
 
   seedInitialReferenceData();
   seedV3FoundationData();
@@ -3471,6 +3515,7 @@ function seedInitialReferenceData(): void {
     appearance: 'BLACK_GOLD_LUXURY',
     backup_schedule: 'MANUAL_AND_ON_DEMAND',
     notifications_enabled: true,
+    FULL_AUTO_ENABLED: true,
   };
 
   const insertSetting = db.prepare(

@@ -39,6 +39,7 @@ import { syncInstitutionWorkspaceToFirestore } from './firebase';
 import type { AuthSessionResponse, AuthUser, NavPageId } from './types';
 import { AuthScreen } from './components/AuthScreen';
 import { BrandLogo } from './components/BrandLogo';
+import { FullAutoHeaderControl } from './components/FullAutoHeaderControl';
 import { SplashScreen } from './components/SplashScreen';
 import { DashboardPage } from './pages/DashboardPage';
 import { TradingSessionsPage } from './pages/TradingSessionsPage';
@@ -318,7 +319,11 @@ export default function App() {
             </span>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3">
+            <FullAutoHeaderControl
+              userRole={user.role_id}
+              onOpenTradingSessions={() => navigate('trading-sessions')}
+            />
             <button
               type="button"
               onClick={() => navigate('trading-sessions')}

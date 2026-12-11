@@ -100,7 +100,10 @@ export function setOfflineBuildMode(enabled: boolean, actorId = 'SYSTEM'): { off
 }
 
 export function getPreservedIntegrationsStatus(): PreservedIntegrationItem[] {
-  const tdKey = process.env.INSTITUTIONAL_API_KEY?.trim() || process.env.TWELVE_DATA_API_KEY?.trim() || '';
+  const tdEnvKey = process.env.TWELVE_DATA_API_KEY?.trim() || '';
+  const instEnvKey = process.env.INSTITUTIONAL_API_KEY?.trim() || '';
+  const tdKey = tdEnvKey || instEnvKey;
+  const tdKeyName = tdEnvKey ? 'TWELVE_DATA_API_KEY' : 'INSTITUTIONAL_API_KEY';
   const derivTokenEnv = process.env.DERIV_API_TOKEN?.trim() || '';
   const derivTokenDb = readStringSetting('deriv_api_token') || '';
   const derivToken = derivTokenEnv || derivTokenDb;
@@ -121,16 +124,16 @@ export function getPreservedIntegrationsStatus(): PreservedIntegrationItem[] {
   return [
     {
       key: 'MT5_BRIDGE_URL',
-      label: 'MetaTrader 5 Bridge REST API (Live Balance & Price)',
+      label: 'MetaTrader 5 Bridge REST API (Balance Only)',
       target: mt5Bridge || '—',
       configured: mt5Bridge.length > 0,
       source: mt5BridgeDb ? 'DB_SETTINGS' : mt5BridgeEnv ? 'ENV' : 'NONE',
       preview: mt5Bridge.length > 0 ? (mt5Bridge.length > 18 ? `${mt5Bridge.slice(0, 12)}...${mt5Bridge.slice(-6)}` : mt5Bridge) : null,
     },
     {
-      key: 'INSTITUTIONAL_API_KEY',
-      label: 'Twelve Data Historical API (XAU/USD)',
-      target: 'https://api.twelvedata.com/time_series',
+      key: tdKeyName,
+      label: 'Twelve Data Live & Historical API (XAU/USD)',
+      target: 'https://api.twelvedata.com/quote',
       configured: tdKey.length > 0,
       source: tdKey.length > 0 ? 'ENV' : 'NONE',
       preview: tdKey.length > 0 ? maskSecret(tdKey) : null,

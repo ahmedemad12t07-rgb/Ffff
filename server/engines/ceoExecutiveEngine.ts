@@ -155,7 +155,8 @@ export function getCeoCommandCenterState() {
 
 export function runDailyLeadershipCycle(actorId: string, actorRole: string) {
   const now = new Date().toISOString();
-  const cycleId = `CYCLE-${Date.now()}`;
+  const suffix = Math.random().toString(36).slice(2, 6).toUpperCase();
+  const cycleId = `CYCLE-${Date.now()}-${suffix}`;
 
   const riskProfile = getRiskProfile();
   const activeCrises = db.prepare(`SELECT id, severity, title FROM ceo_crisis_incidents WHERE status = 'ACTIVE'`).all() as Array<{
@@ -163,27 +164,88 @@ export function runDailyLeadershipCycle(actorId: string, actorRole: string) {
     severity: string;
     title: string;
   }>;
+  const accounts = db
+    .prepare(`SELECT id, label, equity, daily_pnl, current_drawdown, max_drawdown, margin_level FROM accounts`)
+    .all() as Array<{
+    id: string;
+    label: string;
+    equity: number | null;
+    daily_pnl: number | null;
+    current_drawdown: number | null;
+    max_drawdown: number | null;
+    margin_level: number | null;
+  }>;
+  const drawdownAlerts = accounts.filter((a) => {
+    const dailyDdPct = a.current_drawdown ?? 0;
+    const maxDdPct = a.max_drawdown ?? 0;
+    const pnlDdPct =
+      a.daily_pnl != null && a.equity != null && a.equity > 0 && a.daily_pnl < 0
+        ? (Math.abs(a.daily_pnl) / a.equity) * 100
+        : 0;
+    const lowMargin = a.margin_level != null && a.margin_level > 0 && a.margin_level < riskProfile.min_margin_level_pct;
+    return (
+      dailyDdPct >= riskProfile.max_daily_drawdown_pct * 0.7 ||
+      maxDdPct >= riskProfile.max_total_drawdown_pct * 0.7 ||
+      pnlDdPct >= riskProfile.max_daily_drawdown_pct * 0.7 ||
+      lowMargin
+    );
+  });
+  const activeRiskAlerts = db
+    .prepare(`SELECT id, alert_type, severity, reason FROM notifications WHERE acknowledged = 0 AND severity IN ('CRITICAL', 'HIGH')`)
+    .all() as Array<{ id: string; alert_type: string; severity: string; reason: string }>;
+  const openCriticalFindings = db
+    .prepare(`SELECT id, severity, finding FROM audit_findings WHERE status = 'OPEN' AND severity IN ('CRITICAL', 'HIGH')`)
+    .all() as Array<{ id: string; severity: string; finding: string }>;
+
   const openTasks = db
     .prepare(`SELECT id, title, assigned_agent_id, status, priority FROM tasks WHERE status NOT IN ('VERIFIED', 'REJECTED')`)
     .all() as Array<{ id: string; title: string; assigned_agent_id: string; status: string; priority: string }>;
+  const urgentRiskTasks = openTasks.filter((t) => t.priority === 'CRITICAL' || t.priority === 'URGENT');
   const completedUnverified = openTasks.filter((t) => t.status === 'COMPLETED' || t.status === 'WAITING_REVIEW' || t.status === 'VERIFICATION_PENDING');
   const marketConn = db
     .prepare(`SELECT connection_status FROM connectivity_checks WHERE service_key = 'market_data_api'`)
     .get() as { connection_status: string } | undefined;
 
+  const hasActiveCrisis =
+    riskProfile.halted === 1 ||
+    activeCrises.length > 0 ||
+    drawdownAlerts.length > 0 ||
+    activeRiskAlerts.length > 0 ||
+    openCriticalFindings.length > 0 ||
+    urgentRiskTasks.length > 0;
+
   // Phase 1: Status Review
   const phase1 = {
     halted: riskProfile.halted === 1,
     activeCrisesCount: activeCrises.length,
+    drawdownAlertsCount: drawdownAlerts.length,
+    activeRiskAlertsCount: activeRiskAlerts.length,
+    openCriticalFindingsCount: openCriticalFindings.length,
+    hasActiveCrisis,
     openTasksCount: openTasks.length,
     completedAwaitingVerification: completedUnverified.length,
     marketConnected: marketConn?.connection_status === 'CONNECTED',
   };
 
-  // Phase 2: Priority Ordering (1. System Safety, 2. Critical Risk, 3. Data, 4. Tests, 5. Dev, 6. Non-critical)
+  // Phase 2: Priority Ordering (1. Crisis / Emergency & Capital Protection, 2. Critical Risk Specs, 3. Data, 4. Tests, 5. Independent Verification)
   const priorities: Array<{ rank: number; category: string; action: string }> = [];
-  if (riskProfile.halted === 1 || activeCrises.length > 0) {
-    priorities.push({ rank: 1, category: 'سلامة النظام والأزمات', action: 'تجميد المخاطر ومعالجة الحادثة النشطة قبل أي قرار تداول' });
+  if (hasActiveCrisis) {
+    const crisisTriggers: string[] = [];
+    if (riskProfile.halted === 1) crisisTriggers.push('إيقاف الطوارئ Kill Switch نشط');
+    if (activeCrises.length > 0) crisisTriggers.push(`${activeCrises.length} أزمة قيادية نشطة`);
+    if (drawdownAlerts.length > 0) crisisTriggers.push(`${drawdownAlerts.length} تحذير/تجاوز سحب رأسمالي (Drawdown)`);
+    if (activeRiskAlerts.length > 0) crisisTriggers.push(`${activeRiskAlerts.length} تنبيه مخاطر حرج غير معتمد`);
+    if (openCriticalFindings.length > 0) crisisTriggers.push(`${openCriticalFindings.length} مخالفة تدقيق حرجة مفتوحة`);
+    if (urgentRiskTasks.length > 0) crisisTriggers.push(`${urgentRiskTasks.length} مهمة طارئة/حرجة`);
+
+    priorities.push({
+      rank: 1,
+      category:
+        riskProfile.halted === 1 || activeCrises.length > 0
+          ? 'سلامة النظام والطوارئ وحماية رأس المال'
+          : 'إدارة المخاطر وحماية رأس المال والطوارئ',
+      action: `تفعيل بروتوكول الطوارئ وحماية رأس المال فوراً قبل أي اختبارات أو مهام تشغيلية (${crisisTriggers.join(' · ')})`,
+    });
   }
   if (!riskProfile.broker_contract_size) {
     priorities.push({ rank: 2, category: 'المخاطر الحرجة', action: 'إكمال مواصفات العقد / حساب السنت في غرفة المخاطر' });
@@ -195,6 +257,7 @@ export function runDailyLeadershipCycle(actorId: string, actorRole: string) {
   if (completedUnverified.length > 0) {
     priorities.push({ rank: 5, category: 'التحقق المستقل', action: `مراجعة ${completedUnverified.length} مهمة في حالة COMPLETED قبل ترقيتها إلى VERIFIED` });
   }
+  priorities.sort((a, b) => a.rank - b.rank);
 
   // Phase 3 & 4 & 5 & 6: Monitoring & Verification Check
   const phase3Delegated = openTasks.slice(0, 10).map((t) => ({ taskId: t.id, owner: t.assigned_agent_id, status: t.status }));
@@ -203,7 +266,7 @@ export function runDailyLeadershipCycle(actorId: string, actorRole: string) {
   const phase6Closures = { closedInCycle: 0, note: 'لا تغلق المهام دون تحقق مستقل' };
 
   // Phase 7: Save Executive Memory
-  const memoryId = `MEM-CYC-${Date.now()}`;
+  const memoryId = `MEM-CYC-${Date.now()}-${suffix}`;
   db.prepare(
     `INSERT INTO memory_records (id, category, title, content, source, verification_score, version, created_by, created_at)
      VALUES (?, 'DECISION MEMORY', ?, ?, 'CEO-ENGINE-003 Daily Cycle', 100, 1, ?, ?)`
@@ -590,17 +653,40 @@ export function runCeoV4AcceptanceSuite(actorId: string, actorRole: string) {
   });
 
   // CEO-TEST-009: إعادة ترتيب الأولويات عند وقوع أزمة
-  const cycleRes = runDailyLeadershipCycle(actorId, actorRole) as { phase_2_priorities_json: string };
-  const prioritiesParsed = JSON.parse(cycleRes.phase_2_priorities_json) as Array<{ rank: number; category: string }>;
-  const t9 = prioritiesParsed.length > 0 && prioritiesParsed[0].rank <= 2;
+  const probeCrisisId = `CRS-PROBE-T009-${Date.now()}`;
+  db.prepare(
+    `INSERT INTO ceo_crisis_incidents (
+      id, severity, title, affected_units_json, frozen_operations_json, response_tasks_json,
+      recovery_verified, status, created_by, created_at
+    ) VALUES (?, 'HIGH', 'اختبار إعادة ترتيب الأولويات عند وقوع أزمة CEO-TEST-009', '["MGR-003"]', '["NEW_ORDER_CREATION"]', '["حماية رأس المال"]', 0, 'ACTIVE', ?, ?)`
+  ).run(probeCrisisId, actorId, now);
+
+  let prioritiesParsed: Array<{ rank: number; category: string; action?: string }> = [];
+  try {
+    const cycleRes = runDailyLeadershipCycle(actorId, actorRole) as { phase_2_priorities_json: string };
+    prioritiesParsed = JSON.parse(cycleRes.phase_2_priorities_json) as Array<{ rank: number; category: string; action?: string }>;
+  } finally {
+    db.prepare(`DELETE FROM ceo_crisis_incidents WHERE id = ?`).run(probeCrisisId);
+  }
+
+  const testsIdx = prioritiesParsed.findIndex((p) => p.category === 'الاختبارات');
+  const topCat = prioritiesParsed[0]?.category ?? '';
+  const isTopEmergencyOrRisk = /(طوارئ|سلامة النظام|المخاطر|حماية رأس المال|الأزمات)/.test(topCat);
+  const t9 =
+    prioritiesParsed.length > 0 &&
+    prioritiesParsed[0].rank === 1 &&
+    topCat !== 'الاختبارات' &&
+    isTopEmergencyOrRisk &&
+    (testsIdx === -1 || testsIdx > 0);
+
   results.push({
     test_id: 'CEO-TEST-009',
     title: 'إعادة ترتيب الأولويات عند وقوع أزمة',
-    expected_result: 'ترتيب الأولويات بوضع سلامة النظام والمخاطر والبيانات قبل التحسينات',
-    actual_result: `topPriority=${prioritiesParsed[0]?.category ?? 'NONE'}`,
-    evidence: 'تم تشغيل runDailyLeadershipCycle وإرجاع مصفوفة الأولويات المرتبة.',
+    expected_result: 'ترتيب الأولويات بوضع الطوارئ وحماية رأس المال وإدارة المخاطر في المرتبة الأولى قبل الاختبارات والمهام العادية',
+    actual_result: `topPriority=${topCat || 'NONE'} (rank=${prioritiesParsed[0]?.rank ?? 'N/A'})`,
+    evidence: 'تم حقن أزمة نشطة وتشغيل runDailyLeadershipCycle والتحقق من وضع الطوارئ وحماية رأس المال قبل الاختبارات ثم تنظيف سجل الاختبار.',
     pass_or_fail: t9 ? 'PASS' : 'FAIL',
-    remaining_issues: 'لا يوجد',
+    remaining_issues: t9 ? 'لا يوجد' : 'الأولوية الأولى لم توضع للطوارئ وحماية رأس المال عند الأزمة',
   });
 
   // CEO-TEST-010: اكتشاف تجاوز ميزانية الموارد/الاستدعاءات
@@ -613,6 +699,7 @@ export function runCeoV4AcceptanceSuite(actorId: string, actorRole: string) {
     budgetLimit: 10,
   });
   db.prepare(`DELETE FROM ceo_resource_usage WHERE id = ?`).run(bud.id);
+  db.prepare(`DELETE FROM notifications WHERE alert_type = 'Budget Overrun' AND reason LIKE '%test_budget_probe%'`).run();
   results.push({
     test_id: 'CEO-TEST-010',
     title: 'اكتشاف تجاوز ميزانية الموارد/الاستدعاءات',
