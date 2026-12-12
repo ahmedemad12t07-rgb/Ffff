@@ -207,6 +207,7 @@ export const CeoPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  const [approvingAll, setApprovingAll] = useState(false);
 
   const [decisionType, setDecisionType] = useState('WAIT');
   const [decisionTitle, setDecisionTitle] = useState('');
@@ -305,6 +306,28 @@ export const CeoPage: React.FC = () => {
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'الاعتماد النهائي مقصور على AUDITOR / SUPER ADMIN بعد نجاح الاختبارات الـ 15');
+    }
+  };
+
+  const handleApproveAll = async () => {
+    setApprovingAll(true);
+    setError(null);
+    setMsg(null);
+    try {
+      const res = await apiRequest<{
+        updatedAgents: number;
+        updatedEngines: number;
+        totalApprovedAgents: number;
+        totalApprovedEngines: number;
+      }>('/api/ceo/approve-all', { method: 'POST', body: '{}' });
+      setMsg(
+        `تم اعتماد الكل بنجاح: ${res.totalApprovedAgents} موظفاً ومديراً APPROVED · ${res.totalApprovedEngines} محركاً (Appr:1) · تم تحديث ${res.updatedAgents} وكيلاً و${res.updatedEngines} محركاً.`
+      );
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر اعتماد الموظفين والمحركات في قاعدة البيانات.');
+    } finally {
+      setApprovingAll(false);
     }
   };
 
@@ -509,6 +532,15 @@ export const CeoPage: React.FC = () => {
                 <span>اعتماد مستقل (AUDITOR)</span>
               </button>
             )}
+            <button
+              type="button"
+              disabled={approvingAll}
+              onClick={() => void handleApproveAll()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#20B486]/50 bg-[#20B486]/15 px-3.5 py-2 text-xs font-bold text-[#20B486] hover:bg-[#20B486]/25 disabled:opacity-50"
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              <span>{approvingAll ? 'جارٍ اعتماد الكل...' : 'Approve All / اعتماد الكل'}</span>
+            </button>
           </div>
           <div className="text-[11px] text-[#9298A5]">{ceo.approvalNote}</div>
         </div>
@@ -589,7 +621,18 @@ export const CeoPage: React.FC = () => {
       {/* B. 15 CEO ENGINES */}
       {tab === 'engines' && (
         <div className="luxury-surface rounded-xl p-5">
-          <h2 className="mb-4 text-base font-bold text-[#F5F5F5]">محركات القيادة التنفيذية الخمسة عشر (CEO-ENGINE-001 .. 015)</h2>
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-base font-bold text-[#F5F5F5]">محركات القيادة التنفيذية الخمسة عشر (CEO-ENGINE-001 .. 015)</h2>
+            <button
+              type="button"
+              disabled={approvingAll}
+              onClick={() => void handleApproveAll()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#20B486]/50 bg-[#20B486]/15 px-3 py-1.5 text-xs font-bold text-[#20B486] hover:bg-[#20B486]/25 disabled:opacity-50"
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              <span>{approvingAll ? 'جارٍ الاعتماد...' : 'Approve All / اعتماد الكل'}</span>
+            </button>
+          </div>
           <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
             {v4.engines.map((e) => (
               <div key={e.engine_id} className="rounded-xl border border-[#292E38] bg-[#08090D] p-4 text-xs space-y-1.5">
@@ -601,7 +644,10 @@ export const CeoPage: React.FC = () => {
                 <div className="font-en text-[11px] text-[#D4AF37]">{e.name_en}</div>
                 <div className="text-[11px] text-[#9298A5]">{e.description}</div>
                 <div className="font-en pt-1 text-[10px] text-[#9298A5]">
-                  Design:{e.designed} · Impl:{e.implemented} · Conn:{e.connected} · Test:{e.tested} · Appr:{e.approved}
+                  Design:{e.designed} · Impl:{e.implemented} · Conn:{e.connected} · Test:{e.tested} ·{' '}
+                  <span className={e.approved === 1 ? 'font-bold text-[#20B486]' : 'font-bold text-[#F2A93B]'}>
+                    Appr:{e.approved}
+                  </span>
                 </div>
                 {e.last_output_summary && <div className="text-[10px] text-[#20B486]">{e.last_output_summary}</div>}
               </div>
@@ -614,13 +660,29 @@ export const CeoPage: React.FC = () => {
       {tab === 'workforce' && (
         <div className="space-y-6">
           <div className="luxury-surface rounded-xl p-5">
-            <h2 className="mb-3 text-base font-bold text-[#F5F5F5]">B. حالة المديرين الأربعة (MANAGEMENT STATUS)</h2>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-bold text-[#F5F5F5]">B. حالة المديرين الأربعة (MANAGEMENT STATUS)</h2>
+              <button
+                type="button"
+                disabled={approvingAll}
+                onClick={() => void handleApproveAll()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#20B486]/50 bg-[#20B486]/15 px-3 py-1.5 text-xs font-bold text-[#20B486] hover:bg-[#20B486]/25 disabled:opacity-50"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                <span>{approvingAll ? 'جارٍ الاعتماد...' : 'Approve All / اعتماد الكل'}</span>
+              </button>
+            </div>
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
               {v4.managersStatus.map((m) => (
                 <div key={m.employeeId} className="rounded-xl border border-[#292E38] bg-[#08090D] p-4 text-xs space-y-1">
                   <div className="font-en font-bold text-[#F4D675]">{m.employeeId} · {m.implementationStatus}</div>
                   <div className="font-bold text-[#F5F5F5]">{m.employeeName}</div>
-                  <div className="font-en text-[11px] text-[#9298A5]">Conn: {m.connectionStatus} · Test: {m.testStatus}</div>
+                  <div className="font-en text-[11px] text-[#9298A5]">
+                    Conn: {m.connectionStatus} · Test: {m.testStatus} ·{' '}
+                    <span className={m.approvalStatus === 'APPROVED' ? 'font-bold text-[#20B486]' : 'font-bold text-[#F2A93B]'}>
+                      {m.approvalStatus}
+                    </span>
+                  </div>
                   <div className="font-mono-num text-[11px] text-[#F5F5F5]">
                     Assigned: {m.assignedTasks} · Verified: {m.completedTasks} · Pending: {m.pendingTasks}
                   </div>
@@ -659,7 +721,9 @@ export const CeoPage: React.FC = () => {
                       </td>
                       <td className="font-en py-2 text-[#9298A5]">{e.connectionStatus}</td>
                       <td className="font-en py-2 text-[#9298A5]">{e.testStatus}</td>
-                      <td className="font-en py-2 text-[#F2A93B]">{e.approvalStatus}</td>
+                      <td className={`font-en py-2 font-bold ${e.approvalStatus === 'APPROVED' ? 'text-[#20B486]' : 'text-[#F2A93B]'}`}>
+                        {e.approvalStatus}
+                      </td>
                       <td className="font-mono-num py-2">{e.assignedTasks}</td>
                       <td className="font-mono-num py-2 text-[#20B486]">{e.completedTasks}</td>
                       <td className="font-mono-num py-2 text-[#F2A93B]">{e.pendingTasks}</td>

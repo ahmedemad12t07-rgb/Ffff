@@ -18,6 +18,7 @@ function openSafeDatabase(targetPath: string): Database.Database {
   const instance = new Database(targetPath);
   try {
     instance.pragma('journal_mode = DELETE');
+    instance.pragma('busy_timeout = 5000');
     instance.pragma('synchronous = FULL');
     instance.pragma('foreign_keys = ON');
     return instance;
@@ -34,6 +35,7 @@ function openSafeDatabase(targetPath: string): Database.Database {
     }
     const fresh = new Database(targetPath);
     fresh.pragma('journal_mode = DELETE');
+    fresh.pragma('busy_timeout = 5000');
     fresh.pragma('synchronous = FULL');
     fresh.pragma('foreign_keys = ON');
     return fresh;

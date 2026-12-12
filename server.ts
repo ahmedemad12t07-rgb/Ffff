@@ -52,7 +52,7 @@ async function startServer() {
   }
 
   const PORT = 3000;
-  let retriesLeft = 5;
+  let retriesLeft = 20;
 
   const listenWithRetry = () => {
     httpServer.listen(PORT, '0.0.0.0', () => {
@@ -104,6 +104,19 @@ async function startServer() {
 
   listenWithRetry();
 }
+
+process.on('unhandledRejection', (reason) => {
+  console.warn('[Server] Unhandled promise rejection prevented crash:', reason instanceof Error ? reason.message : reason);
+});
+
+process.on('uncaughtException', (err) => {
+  const code = (err as NodeJS.ErrnoException)?.code;
+  if (code === 'EADDRINUSE' || code === 'ECONNRESET' || code === 'EPIPE') {
+    console.warn('[Server] Transient socket exception handled:', err.message);
+    return;
+  }
+  console.error('[Server] Uncaught exception:', err);
+});
 
 startServer().catch((err) => {
   console.error('Failed to start server:', err);

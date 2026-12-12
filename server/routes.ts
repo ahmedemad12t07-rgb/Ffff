@@ -81,6 +81,7 @@ import {
   runSupremeAcceptanceSuite,
 } from './engines/supremeEngine.ts';
 import {
+  approveAllCeoWorkforceAndEngines,
   declareCrisisAndContain,
   evaluateLeadershipPerformance,
   getCeoCommandCenterState,
@@ -302,6 +303,14 @@ function getSettingValue<T>(key: string, fallback: T): T {
 }
 
 export function registerApiRoutes(app: Express): void {
+  // Normalize unprefixed /emp002/* requests to /api/emp002/* before route dispatch and SPA fallback
+  app.use((req, _res, next) => {
+    if (req.url === '/emp002' || req.url.startsWith('/emp002/') || req.url.startsWith('/emp002?')) {
+      req.url = `/api${req.url}`;
+    }
+    next();
+  });
+
   // Healthcheck (includes unified autonomous engine, lastCycle & lastTrade telemetry)
   app.get('/api/health', (_req: Request, res: Response) => {
     const autoState = getAutonomousHealthAndStatus();
@@ -3295,6 +3304,31 @@ export function registerApiRoutes(app: Express): void {
     res.json({ ok: true, approvedBy: req.user!.id, approvedAt: now });
   });
 
+  const handleCeoApproveAll = (req: Request, res: Response) => {
+    try {
+      const result = approveAllCeoWorkforceAndEngines(req.user!.id, req.user!.role_id);
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        error_code: 'CEO_APPROVE_ALL_ERROR',
+        error: err instanceof Error ? err.message : 'تعذر اعتماد الموظفين والمحركات في قاعدة البيانات.',
+      });
+    }
+  };
+
+  app.post(
+    '/api/ceo/approve-all',
+    requireAuth,
+    requireRole(['SUPER ADMIN', 'AUDITOR', 'CEO', 'CEO-001', 'MGR-004']),
+    handleCeoApproveAll
+  );
+  app.post(
+    '/api/v4/ceo/approve-all',
+    requireAuth,
+    requireRole(['SUPER ADMIN', 'AUDITOR', 'CEO', 'CEO-001', 'MGR-004']),
+    handleCeoApproveAll
+  );
+
   // ==========================
   // 17. MGR-001 DIRECTOR OF MARKET INTELLIGENCE ENDPOINTS
   // ==========================
@@ -4745,9 +4779,20 @@ export function registerApiRoutes(app: Express): void {
   // ═══════════════════════════════════════════════════════════════════════════
   // 20. EMP-002 TITAN SUPREME – CANDLESTICK & PRICE ACTION INTELLIGENCE API
   // ═══════════════════════════════════════════════════════════════════════════
-  app.get('/api/emp002/state', requireAuth, (_req: Request, res: Response) => {
-    res.json(getEmp002DashboardState());
-  });
+  const handleEmp002State = (_req: Request, res: Response) => {
+    try {
+      const state = getEmp002DashboardState();
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.status(200).json(state);
+    } catch (err) {
+      res.status(500).json({
+        error_code: 'EMP002_STATE_ERROR',
+        error: err instanceof Error ? err.message : 'تعذر تحميل حالة EMP-002 من قاعدة البيانات.',
+      });
+    }
+  };
+  app.get('/api/emp002/state', requireAuth, handleEmp002State);
+  app.get('/emp002/state', requireAuth, handleEmp002State);
 
   app.post('/api/emp002/import-csv', requireAuth, requirePermission('run_analysis'), (req: Request, res: Response) => {
     try {
@@ -6956,6 +7001,14 @@ export function registerApiRoutes(app: Express): void {
     });
 
     res.json(closeResult!);
+  });
+
+  // Catch-all for unmatched /api/* routes so they return 404 JSON instead of falling through to index.html
+  app.use('/api', (req: Request, res: Response) => {
+    res.status(404).json({
+      error_code: 'API_ENDPOINT_NOT_FOUND',
+      error: `API endpoint not found: ${req.method} ${req.originalUrl}`,
+    });
   });
 }
 

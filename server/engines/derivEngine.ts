@@ -336,7 +336,12 @@ class DerivEngineManager {
         });
 
         ws.on('open', () => {
-          ws.send(JSON.stringify({ authorize: token }));
+          try {
+            ws.send(JSON.stringify({ authorize: token }));
+          } catch (err) {
+            clearTimeout(timer);
+            finish({ success: false, error: err instanceof Error ? err.message : 'فشل إرسال التفويض لـ Deriv' });
+          }
         });
 
         ws.on('message', (data: WebSocket.Data) => {
@@ -344,7 +349,11 @@ class DerivEngineManager {
           try {
             const parsed = JSON.parse(data.toString());
             if (parsed.error) {
-              ws.close();
+              try {
+                ws.close();
+              } catch {
+                // ignore
+              }
               finish({ success: false, error: `${parsed.error.code}: ${parsed.error.message}` });
               return;
             }
@@ -397,14 +406,22 @@ class DerivEngineManager {
         },
       });
 
-      const timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
+      const safeCloseWs = () => {
         try {
-          ws.close();
+          if (ws.readyState === WebSocket.CONNECTING) {
+            ws.terminate();
+          } else if (ws.readyState === WebSocket.OPEN) {
+            ws.close();
+          }
         } catch {
           // ignore
         }
+      };
+
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        safeCloseWs();
         reject(new Error('Deriv WebSocket request timed out'));
       }, timeoutMs);
 
@@ -412,11 +429,7 @@ class DerivEngineManager {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        try {
-          ws.close();
-        } catch {
-          // ignore
-        }
+        safeCloseWs();
         if (err) reject(err);
         else resolve(data || {});
       };

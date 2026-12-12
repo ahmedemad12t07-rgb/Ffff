@@ -65,8 +65,9 @@ export const Emp002Page: React.FC = () => {
 
   const loadState = useCallback(async () => {
     try {
-      const data = await apiRequest<Emp002DashboardState>('/emp002/state');
+      const data = await apiRequest<Emp002DashboardState>('/api/emp002/state');
       setState(data);
+      setFeedback((prev) => (prev?.type === 'err' ? null : prev));
       if (data.series.length > 0 && !selectedSeriesId) {
         const m15 = data.series.find((s) => s.timeframe === 'M15' && s.quality_status !== 'BLOCKED');
         const h1 = data.series.find((s) => s.timeframe === 'H1' && s.quality_status !== 'BLOCKED');
@@ -112,8 +113,20 @@ export const Emp002Page: React.FC = () => {
 
   if (!state) {
     return (
-      <div className="rounded-xl border border-[#E34D59]/40 bg-[#11141B] p-6 text-sm text-[#E34D59]">
-        {feedback?.text || 'تعذر الاتصال بخدمة EMP-002.'}
+      <div className="space-y-3 rounded-xl border border-[#E34D59]/40 bg-[#11141B] p-6 text-sm text-[#E34D59]">
+        <div>{feedback?.text || 'تعذر الاتصال بخدمة EMP-002.'}</div>
+        <button
+          type="button"
+          onClick={() => {
+            setLoading(true);
+            setFeedback(null);
+            void loadState();
+          }}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-3 py-1.5 text-xs font-bold text-[#F4D675] hover:bg-[#D4AF37]/20"
+        >
+          <RefreshCw className="h-3.5 w-3.5" />
+          <span>إعادة المحاولة</span>
+        </button>
       </div>
     );
   }
@@ -150,7 +163,7 @@ export const Emp002Page: React.FC = () => {
               disabled={busy !== null}
               onClick={() =>
                 void runAction('load-m15-fixture', async () => {
-                  const res = await apiRequest<{ series: { series_id: string; valid_count: number; origin_tag: string } }>('/emp002/load-fixture', {
+                  const res = await apiRequest<{ series: { series_id: string; valid_count: number; origin_tag: string } }>('/api/emp002/load-fixture', {
                     method: 'POST',
                     body: JSON.stringify({ timeframe: 'M15', count: 140, datasetSplit: 'DEVELOPMENT' }),
                   });
@@ -172,7 +185,7 @@ export const Emp002Page: React.FC = () => {
               disabled={busy !== null || !selectedSeriesId}
               onClick={() =>
                 void runAction('run-full-analysis', async () => {
-                  const rpt = await apiRequest<Emp002FullReportItem>('/emp002/analyze', {
+                  const rpt = await apiRequest<Emp002FullReportItem>('/api/emp002/analyze', {
                     method: 'POST',
                     body: JSON.stringify({
                       seriesId: selectedSeriesId,
@@ -198,7 +211,7 @@ export const Emp002Page: React.FC = () => {
               disabled={busy !== null}
               onClick={() =>
                 void runAction('run-tests-top', async () => {
-                  const res = await apiRequest<{ passed: number; failed: number; total: number }>('/emp002/tests/run', {
+                  const res = await apiRequest<{ passed: number; failed: number; total: number }>('/api/emp002/tests/run', {
                     method: 'POST',
                     body: '{}',
                   });
@@ -386,7 +399,7 @@ export const Emp002Page: React.FC = () => {
                     disabled={busy !== null}
                     onClick={() =>
                       void runAction(`load-${tf}`, async () => {
-                        const res = await apiRequest<{ series: { series_id: string } }>('/emp002/load-fixture', {
+                        const res = await apiRequest<{ series: { series_id: string } }>('/api/emp002/load-fixture', {
                           method: 'POST',
                           body: JSON.stringify({ timeframe: tf, count: 90, datasetSplit: 'DEVELOPMENT' }),
                         });
@@ -438,7 +451,7 @@ export const Emp002Page: React.FC = () => {
                             disabled={busy !== null}
                             onClick={() =>
                               void runAction(`probe-${src.source_id}`, async () => {
-                                const res = await apiRequest<{ status: string; evidence: string }>(`/emp002/sources/probe/${src.source_id}`, {
+                                const res = await apiRequest<{ status: string; evidence: string }>(`/api/emp002/sources/probe/${src.source_id}`, {
                                   method: 'POST',
                                   body: '{}',
                                 });
@@ -487,7 +500,7 @@ export const Emp002Page: React.FC = () => {
                     disabled={busy !== null}
                     onClick={() =>
                       void runAction('import-csv', async () => {
-                        const res = await apiRequest<{ series: { series_id: string; valid_count: number; quality_status: string } }>('/emp002/import-csv', {
+                        const res = await apiRequest<{ series: { series_id: string; valid_count: number; quality_status: string } }>('/api/emp002/import-csv', {
                           method: 'POST',
                           body: JSON.stringify({ csvText, timeframe: csvTf, provider: csvProvider }),
                         });
