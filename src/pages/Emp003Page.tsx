@@ -203,12 +203,12 @@ export const Emp003Page: React.FC = () => {
                 });
                 setSelectedDatasetId(res.dataset.dataset_id);
                 await refresh();
-                setFeedback({ type: 'ok', text: `تم جلب بيانات XAU/USD من Twelve Data: ${res.dataset.dataset_id}` });
+                setFeedback({ type: 'ok', text: `تم جلب بيانات XAU/USD عبر Deriv / Yahoo: ${res.dataset.dataset_id}` });
               })
             }
             className="inline-flex items-center gap-1.5 rounded-lg border border-[#27B376]/40 bg-[#27B376]/15 px-3 py-2 text-xs font-bold text-[#27B376]"
           >
-            <RefreshCw className="h-3.5 w-3.5" /> جلب Twelve Data M15
+            <RefreshCw className="h-3.5 w-3.5" /> جلب XAUUSD (Deriv / Yahoo M15)
           </button>
           <button
             type="button"

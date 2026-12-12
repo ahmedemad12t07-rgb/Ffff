@@ -2,20 +2,20 @@
  * SUPREME GOLD AI INSTITUTION
  * Hybrid Account & Market Sync Gateway
  *
- * - XAUUSD live quotes and historical candles are sourced directly from Twelve Data
- *   (via TWELVE_DATA_API_KEY). Legacy MT5_BRIDGE_URL /price requests are disabled
- *   to eliminate HTTP 404 errors when running without a Windows VPS.
+ * - XAUUSD live quotes and historical candles use the free multi-tier feed:
+ *   1. Primary: Deriv WebSocket (frxXAUUSD via wss://ws.derivws.com/websockets/v3?app_id=1089)
+ *   2. Secondary Fallback: Yahoo Finance (GC=F) + biquote.io
+ *   Twelve Data calls are disabled completely to prevent daily quota errors.
  * - Optional MT5_BRIDGE_URL is used solely for read-only account balance sync when configured,
  *   with seamless fallback to the in-app Realistic Demo Account (ACC-PRIMARY).
  */
 import { appendAuditLog, db } from '../db.ts';
 import { markToMarketOpenPositions } from './demoTradingEngine.ts';
 import {
-  fetchTwelveDataLiveQuote,
+  fetchFreeLiveGoldQuote,
   getStoredLatestGoldQuote,
-  getTwelveDataKeyInfo,
-  syncTwelveDataHistoricalToMarketDb,
-} from './twelveDataEngine.ts';
+  syncFreeGoldCandlesToDb,
+} from './freeGoldFeedEngine.ts';
 
 export interface Mt5AccountData {
   login: string | number | null;
@@ -46,7 +46,7 @@ export interface Mt5QuoteData {
 
 export interface Mt5BridgeStatus {
   configured: boolean;
-  source: 'SECRETS_ENV' | 'DB_SETTINGS' | 'NONE';
+  source: 'SECRETS_ENV' | 'DB_SETTINGS' | 'FREE_FEED' | 'NONE';
   bridgeUrlMasked: string | null;
   connected: boolean;
   lastSuccessfulCheck: string | null;
@@ -151,9 +151,9 @@ export class Mt5BridgeEngine {
            connection_status, is_demo, updated_at
          ) VALUES (
            'ACC-PRIMARY',
-           'حساب تداول تجريبي واقعي (XAUUSD · Twelve Data)',
-           'DEMO_TWELVEDATA',
-           'SUPREME GOLD DEMO DESK (Twelve Data Spot)',
+           'حساب تداول تجريبي واقعي (XAUUSD · Live Spot)',
+           'DEMO_FREE_FEED',
+           'SUPREME GOLD DEMO DESK (Deriv / Yahoo+Biquote)',
            'USD',
            10000,
            10000,
@@ -192,7 +192,7 @@ export class Mt5BridgeEngine {
 
     const demoData: Mt5AccountData = {
       login: 'DEMO-LOCAL-01',
-      broker: row?.broker_name || 'SUPREME GOLD DEMO DESK (Twelve Data Spot)',
+      broker: row?.broker_name || 'SUPREME GOLD DEMO DESK (Deriv / Yahoo+Biquote)',
       currency: row?.currency || 'USD',
       balance: Number(balance.toFixed(2)),
       equity: Number(equity.toFixed(2)),
@@ -201,7 +201,7 @@ export class Mt5BridgeEngine {
       marginLevel: row?.margin_level ?? (margin > 0 ? Number(((equity / margin) * 100).toFixed(2)) : null),
       leverage: 100,
       floatingPnl: Number((equity - balance).toFixed(2)),
-      server: 'TwelveData-InApp-Demo',
+      server: 'Deriv-Yahoo-InApp-Demo',
       isDemo: true,
       asOf: row?.updated_at || now,
     };
@@ -211,20 +211,21 @@ export class Mt5BridgeEngine {
 
   public getStatus(): Mt5BridgeStatus {
     const { url, source } = this.getEffectiveUrl();
-    const tdKey = getTwelveDataKeyInfo();
-    const storedQuote = this.cachedQuote || getStoredLatestGoldQuote();
-    const cachedQuote: Mt5QuoteData | null = storedQuote
-      ? {
-          symbol: storedQuote.symbol,
-          bid: storedQuote.bid,
-          ask: storedQuote.ask,
-          spread: storedQuote.spread,
-          last: storedQuote.last,
-          timestamp: storedQuote.timestamp,
-          latencyMs: storedQuote.latencyMs,
-          source: 'Twelve Data (XAU/USD)',
-        }
-      : null;
+    const rawStored = getStoredLatestGoldQuote();
+    const cachedQuote: Mt5QuoteData | null = this.cachedQuote
+      ? this.cachedQuote
+      : rawStored
+        ? {
+            symbol: rawStored.symbol,
+            bid: rawStored.bid,
+            ask: rawStored.ask,
+            spread: rawStored.spread,
+            last: rawStored.last,
+            timestamp: rawStored.timestamp,
+            latencyMs: rawStored.latencyMs,
+            source: rawStored.dataSource,
+          }
+        : null;
 
     let acct = this.cachedAccount;
     if (!acct) {
@@ -258,7 +259,7 @@ export class Mt5BridgeEngine {
             marginLevel: dbAcct.margin_level ?? null,
             leverage: 100,
             floatingPnl: Number((eq - bal).toFixed(2)),
-            server: dbAcct.is_demo ? 'TwelveData-InApp-Demo' : 'MT5-Bridge',
+            server: dbAcct.is_demo ? 'Deriv-Yahoo-InApp-Demo' : 'MT5-Bridge',
             isDemo: Boolean(dbAcct.is_demo),
             asOf: dbAcct.updated_at,
           };
@@ -268,101 +269,50 @@ export class Mt5BridgeEngine {
       }
     }
 
+    const activeQuoteSource = cachedQuote?.source || 'Deriv WS (frxXAUUSD) -> Yahoo (GC=F) + biquote.io';
     return {
-      configured: tdKey.configured || url.length > 0,
-      source: tdKey.configured ? 'SECRETS_ENV' : source,
-      bridgeUrlMasked: tdKey.configured ? 'https://api.twelvedata.com (XAU/USD Live)' : url ? this.maskUrl(url) : null,
+      configured: true,
+      source: url ? source : 'FREE_FEED',
+      bridgeUrlMasked: url ? this.maskUrl(url) : 'Deriv WS (frxXAUUSD) -> Yahoo (GC=F) + biquote.io',
       connected: (this.lastError === null && this.lastCheckIso !== null) || Boolean(cachedQuote),
       lastSuccessfulCheck: this.lastCheckIso || cachedQuote?.timestamp || null,
       lastError: this.lastError,
       latencyMs: this.lastLatencyMs ?? cachedQuote?.latencyMs ?? null,
-      twelveDataConfigured: tdKey.configured,
-      quoteSource: 'Twelve Data (XAU/USD)',
+      twelveDataConfigured: false,
+      quoteSource: activeQuoteSource,
       cachedAccount: acct,
       cachedQuote,
     };
   }
 
   /**
-   * Tests live connectivity: prioritizes Twelve Data (TWELVE_DATA_API_KEY) and optionally probes MT5 Bridge health.
+   * Tests live connectivity via free multi-tier XAU/USD feed:
+   * 1) Deriv WebSocket (frxXAUUSD public or DERIV_API_TOKEN)
+   * 2) Yahoo Finance (GC=F) + biquote.io fallback
    */
   public async testConnection(): Promise<{ success: boolean; latencyMs: number; error?: string; provider?: string }> {
-    const tdKey = getTwelveDataKeyInfo();
-    if (tdKey.configured) {
-      try {
-        const quote = await fetchTwelveDataLiveQuote(true);
-        this.lastLatencyMs = quote.latencyMs;
-        this.lastCheckIso = new Date().toISOString();
-        this.lastError = null;
-        this.cachedQuote = {
-          symbol: 'XAUUSD',
-          bid: quote.bid,
-          ask: quote.ask,
-          spread: quote.spread,
-          last: quote.last,
-          timestamp: quote.timestamp,
-          latencyMs: quote.latencyMs,
-          source: 'Twelve Data (XAU/USD)',
-        };
-        this.updateConnectivityRecord('CONNECTED', 'HEALTHY', quote.latencyMs, null);
-        return { success: true, latencyMs: quote.latencyMs, provider: 'Twelve Data (XAU/USD)' };
-      } catch (err) {
-        const errMsg = err instanceof Error ? err.message : 'تعذر الاتصال بـ Twelve Data';
-        this.lastError = errMsg;
-        return { success: false, latencyMs: 0, error: errMsg, provider: 'Twelve Data (XAU/USD)' };
-      }
-    }
-
-    const { url } = this.getEffectiveUrl();
-    if (!url) {
-      this.lastError = 'متغير TWELVE_DATA_API_KEY غير مهيأ في الأسرار';
-      this.updateConnectivityRecord('NOT_CONFIGURED', 'UNCONFIGURED', 0, this.lastError);
-      return { success: false, latencyMs: 0, error: this.lastError };
-    }
-
-    const start = Date.now();
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 6000);
-      const probeUrls = [`${url}/health`, `${url}/status`, `${url}/`];
-      let reached = false;
-      let lastStatus = 0;
-
-      for (const pUrl of probeUrls) {
-        try {
-          const res = await fetch(pUrl, {
-            method: 'GET',
-            headers: { Accept: 'application/json, text/plain, */*' },
-            signal: controller.signal,
-          });
-          lastStatus = res.status;
-          if (res.ok || res.status === 401 || res.status === 403) {
-            reached = true;
-            break;
-          }
-        } catch {
-          // try next
-        }
-      }
-      clearTimeout(timer);
-      const latencyMs = Date.now() - start;
-
-      if (!reached) {
-        throw new Error(`خادم جسر MT5 لا يستجيب (${this.maskUrl(url)}) - رمز الحالة: ${lastStatus || 'Unreachable'}`);
-      }
-
-      this.lastLatencyMs = latencyMs;
+      const quote = await fetchFreeLiveGoldQuote(true);
+      this.lastLatencyMs = quote.latencyMs;
       this.lastCheckIso = new Date().toISOString();
       this.lastError = null;
-      this.updateConnectivityRecord('CONNECTED', 'HEALTHY', latencyMs, null);
-      return { success: true, latencyMs, provider: 'MT5 Bridge' };
+      this.cachedQuote = {
+        symbol: 'XAUUSD',
+        bid: quote.bid,
+        ask: quote.ask,
+        spread: quote.spread,
+        last: quote.last,
+        timestamp: quote.timestamp,
+        latencyMs: quote.latencyMs,
+        source: quote.dataSource,
+      };
+      this.updateConnectivityRecord('CONNECTED', 'HEALTHY', quote.latencyMs, null);
+      return { success: true, latencyMs: quote.latencyMs, provider: quote.dataSource };
     } catch (err) {
-      const latencyMs = Date.now() - start;
-      const errMsg = err instanceof Error ? err.message : 'فشل الاتصال بجسر MT5';
+      const errMsg = err instanceof Error ? err.message : 'تعذر الاتصال بمصادر أسعار الذهب الحية';
       this.lastError = errMsg;
-      this.lastLatencyMs = latencyMs;
-      this.updateConnectivityRecord('DISCONNECTED', 'DEGRADED', latencyMs, errMsg);
-      return { success: false, latencyMs, error: errMsg };
+      this.updateConnectivityRecord('DISCONNECTED', 'DEGRADED', 0, errMsg);
+      return { success: false, latencyMs: 0, error: errMsg, provider: 'Deriv WS / Yahoo+Biquote' };
     }
   }
 
@@ -512,8 +462,8 @@ export class Mt5BridgeEngine {
   }
 
   /**
-   * Fetches real-time XAUUSD quote directly from Twelve Data (TWELVE_DATA_API_KEY).
-   * NEVER sends /price requests to MT5_BRIDGE_URL (prevents HTTP 404).
+   * Fetches real-time XAUUSD quote from Deriv WS (frxXAUUSD) or Yahoo (GC=F) + biquote.io fallback.
+   * NEVER sends /price requests to MT5_BRIDGE_URL and NEVER calls Twelve Data.
    */
   public async fetchGoldQuote(symbol = 'XAUUSD', actorId = 'SYSTEM', actorRole = 'OPERATOR'): Promise<{
     success: boolean;
@@ -521,43 +471,43 @@ export class Mt5BridgeEngine {
     error?: string;
   }> {
     try {
-      const tdQuote = await fetchTwelveDataLiveQuote(true);
+      const liveQuote = await fetchFreeLiveGoldQuote(true);
       const quoteData: Mt5QuoteData = {
         symbol: symbol.toUpperCase(),
-        bid: tdQuote.bid,
-        ask: tdQuote.ask,
-        spread: tdQuote.spread,
-        last: tdQuote.last,
-        timestamp: tdQuote.timestamp,
-        latencyMs: tdQuote.latencyMs,
-        source: tdQuote.dataSource,
+        bid: liveQuote.bid,
+        ask: liveQuote.ask,
+        spread: liveQuote.spread,
+        last: liveQuote.last,
+        timestamp: liveQuote.timestamp,
+        latencyMs: liveQuote.latencyMs,
+        source: liveQuote.dataSource,
       };
 
       this.cachedQuote = quoteData;
       this.lastCheckIso = new Date().toISOString();
-      this.lastLatencyMs = tdQuote.latencyMs;
+      this.lastLatencyMs = liveQuote.latencyMs;
       this.lastError = null;
 
-      this.updateConnectivityRecord('CONNECTED', 'HEALTHY', tdQuote.latencyMs, null);
+      this.updateConnectivityRecord('CONNECTED', 'HEALTHY', liveQuote.latencyMs, null);
 
       try {
-        markToMarketOpenPositions(tdQuote, actorId, actorId, actorRole);
+        markToMarketOpenPositions(liveQuote, actorId, actorId, actorRole);
       } catch {
         // Non-fatal if demo ledger is not initialized
       }
 
-      appendAuditLog(actorId, actorRole, 'TWELVEDATA_SYNC_PRICE', 'market_data', symbol, {
-        provider: tdQuote.dataSource,
-        keySource: tdQuote.keySource,
+      appendAuditLog(actorId, actorRole, 'FREE_FEED_SYNC_PRICE', 'market_data', symbol, {
+        provider: liveQuote.dataSource,
+        keySource: liveQuote.keySource,
         bid: quoteData.bid,
         ask: quoteData.ask,
         spread: quoteData.spread,
-        latencyMs: tdQuote.latencyMs,
+        latencyMs: liveQuote.latencyMs,
       });
 
       return { success: true, quote: quoteData };
     } catch (err) {
-      const errMsg = err instanceof Error ? err.message : 'تعذر جلب سعر XAUUSD من Twelve Data';
+      const errMsg = err instanceof Error ? err.message : 'تعذر جلب سعر XAUUSD من المصادر الحية';
       this.lastError = errMsg;
       return { success: false, error: errMsg };
     }
@@ -565,8 +515,8 @@ export class Mt5BridgeEngine {
 
   /**
    * Full Sync ("مزامنة شاملة (الرصيد والأسعار)"):
-   * 1. Fetches live XAU/USD quote from Twelve Data (auto-exits OFFLINE_MODE).
-   * 2. Syncs historical M15 candles from Twelve Data into SQLite.
+   * 1. Fetches live XAU/USD quote from Deriv WS -> Yahoo+Biquote fallback (auto-exits OFFLINE_MODE).
+   * 2. Syncs historical M15 candles into SQLite.
    * 3. Reads MT5 account balance if available or refreshes local Demo Account ledger cleanly.
    */
   public async syncAll(actorId = 'SYSTEM', actorRole = 'OPERATOR'): Promise<{
@@ -584,13 +534,14 @@ export class Mt5BridgeEngine {
     const [acctRes, quoteRes, histRes] = await Promise.allSettled([
       this.fetchAccountInfo(actorId, actorRole),
       this.fetchGoldQuote('XAUUSD', actorId, actorRole),
-      syncTwelveDataHistoricalToMarketDb('M15', 180),
+      syncFreeGoldCandlesToDb('M15', 180),
     ]);
 
     let account: Mt5AccountData | undefined;
     let accountSource: 'MT5_BRIDGE' | 'LOCAL_DEMO_LEDGER' | undefined;
     let quote: Mt5QuoteData | undefined;
     let candlesImported = 0;
+    let histSource = '';
 
     if (acctRes.status === 'fulfilled') {
       account = acctRes.value.account;
@@ -610,12 +561,13 @@ export class Mt5BridgeEngine {
         errors.push(quoteRes.value.error);
       }
     } else {
-      errors.push(`Twelve Data Quote Exception: ${quoteRes.reason}`);
+      errors.push(`Live Quote Exception: ${quoteRes.reason}`);
     }
 
     if (histRes.status === 'fulfilled') {
       if (histRes.value.connected) {
         candlesImported = histRes.value.candlesImported;
+        histSource = histRes.value.dataSource;
       } else if (histRes.value.error && !quote) {
         errors.push(histRes.value.error);
       }
@@ -631,7 +583,7 @@ export class Mt5BridgeEngine {
       accountSource,
       quote,
       candlesImported,
-      quoteSource: 'Twelve Data (XAU/USD)',
+      quoteSource: quote?.source || histSource || 'Deriv WS (frxXAUUSD) / Yahoo+Biquote',
       offlineBuildMode: false,
       errors,
       asOf: new Date().toISOString(),
@@ -643,8 +595,9 @@ export class Mt5BridgeEngine {
       const now = new Date().toISOString();
       db.prepare(
         `INSERT INTO connectivity_checks (service_key, service_name, connection_status, last_successful_check, last_error, latency_ms, data_freshness, health_status, updated_at)
-         VALUES ('mt5_bridge', 'Twelve Data Quote & Demo Ledger Gateway', ?, ?, ?, ?, 'TWELVE_DATA_LIVE', ?, ?)
+         VALUES ('mt5_bridge', 'Deriv / Yahoo+Biquote Quote & Demo Ledger Gateway', ?, ?, ?, ?, 'DERIV_YAHOO_LIVE', ?, ?)
          ON CONFLICT(service_key) DO UPDATE SET
+           service_name = excluded.service_name,
            connection_status = excluded.connection_status,
            last_successful_check = CASE WHEN excluded.connection_status = 'CONNECTED' THEN excluded.updated_at ELSE last_successful_check END,
            last_error = excluded.last_error,

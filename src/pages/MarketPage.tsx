@@ -92,7 +92,7 @@ export const MarketPage: React.FC = () => {
     }
   };
 
-  const handleSyncTwelveData = async () => {
+  const handleSyncFreeCandles = async () => {
     setBusy(true);
     setError(null);
     setMsg(null);
@@ -101,9 +101,9 @@ export const MarketPage: React.FC = () => {
         method: 'POST',
         body: JSON.stringify({ timeframe, count: 180 }),
       });
-      setMsg(`تم جلب ${res.candlesImported} شمعة تاريخية مباشرة من ${res.dataSource} (${res.keySource || 'TWELVE_DATA_API_KEY'}) · آخر سعر: $${res.latestPrice}`);
+      setMsg(`تم جلب ${res.candlesImported} شمعة تاريخية مباشرة من ${res.dataSource} · آخر سعر: $${res.latestPrice}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر جلب البيانات التاريخية من Twelve Data');
+      setError(err instanceof Error ? err.message : 'تعذر جلب البيانات التاريخية لزوج XAUUSD');
     } finally {
       await loadMarket(timeframe);
       setBusy(false);
@@ -121,7 +121,7 @@ export const MarketPage: React.FC = () => {
       });
       setMsg(res.message);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر جلب السعر اللحظي من Twelve Data');
+      setError(err instanceof Error ? err.message : 'تعذر جلب السعر اللحظي لزوج XAUUSD');
     } finally {
       await loadMarket(timeframe);
       setBusy(false);
@@ -198,19 +198,19 @@ export const MarketPage: React.FC = () => {
         <div>
           <h1 className="text-xl font-bold text-[#F5F5F5]">غرفة استخبارات السوق · XAUUSD</h1>
           <p className="mt-1 text-xs text-[#9298A5]">
-            مخطط شموع يابانية وأسعار حية مباشرة من Twelve Data، تحليل الأطر الزمنية منفصلة (H4 / H1 / M15)، ومناطق السيولة والبنية السعرية.
+            مخطط شموع يابانية وأسعار حية مباشرة عبر Deriv WebSocket (frxXAUUSD) وبديل Yahoo Finance (GC=F) + biquote.io لجميع الفريمات.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={handleSyncTwelveData}
+            onClick={handleSyncFreeCandles}
             disabled={busy}
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3.5 py-2 text-xs font-bold text-[#08090D] hover:bg-[#F4D675]"
           >
             <RefreshCw className="h-3.5 w-3.5" />
-            <span>جلب شموع XAUUSD (Twelve Data)</span>
+            <span>جلب شموع XAUUSD (Deriv / Yahoo)</span>
           </button>
           <button
             type="button"
@@ -219,7 +219,7 @@ export const MarketPage: React.FC = () => {
             className="inline-flex items-center gap-1.5 rounded-lg border border-[#20B486]/40 bg-[#20B486]/15 px-3.5 py-2 text-xs font-bold text-[#20B486] hover:bg-[#20B486]/25"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
-            <span>تحديث السعر اللحظي (Twelve Data)</span>
+            <span>تحديث السعر اللحظي (Deriv / Biquote)</span>
           </button>
           <button
             type="button"

@@ -5,10 +5,9 @@ import path from 'path';
 import { createServer as createViteServer, type ViteDevServer } from 'vite';
 import { db, initDatabase } from './server/db.ts';
 import {
-  fetchTwelveDataLiveQuote,
-  getTwelveDataKeyInfo,
-  syncTwelveDataHistoricalToMarketDb,
-} from './server/engines/twelveDataEngine.ts';
+  fetchFreeLiveGoldQuote,
+  syncFreeGoldCandlesToDb,
+} from './server/engines/freeGoldFeedEngine.ts';
 import {
   initAutonomousSystem,
   stopAutonomousSystem,
@@ -57,17 +56,17 @@ async function startServer() {
   const listenWithRetry = () => {
     httpServer.listen(PORT, '0.0.0.0', () => {
       console.log(`SUPREME GOLD AI INSTITUTION server running on http://0.0.0.0:${PORT}`);
-      if (getTwelveDataKeyInfo().configured) {
-        void (async () => {
-          try {
-            await fetchTwelveDataLiveQuote(true);
-            await syncTwelveDataHistoricalToMarketDb('M15', 180);
-            console.log('[TwelveData] Startup live XAU/USD quote & M15 candles synced; OFFLINE_MODE deactivated.');
-          } catch (err) {
-            console.warn('[TwelveData] Startup auto-sync skipped:', err instanceof Error ? err.message : err);
-          }
-        })();
-      }
+      void (async () => {
+        try {
+          const quote = await fetchFreeLiveGoldQuote(true);
+          const m15 = await syncFreeGoldCandlesToDb('M15', 180);
+          console.log(
+            `[MarketFeed] Startup live XAU/USD quote ($${quote.mid} via ${quote.dataSource}) & ${m15.candlesImported} M15 candles synced.`
+          );
+        } catch (err) {
+          console.warn('[MarketFeed] Startup auto-sync skipped:', err instanceof Error ? err.message : err);
+        }
+      })();
       initAutonomousSystem();
     });
   };

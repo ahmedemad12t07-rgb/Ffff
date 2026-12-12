@@ -2,10 +2,9 @@ import net from 'net';
 import { createAlert, db } from '../db.ts';
 import { isOfflineBuildMode } from '../offlineMode.ts';
 import {
-  fetchTwelveDataLiveQuote,
-  getTwelveDataKeyInfo,
-  syncTwelveDataHistoricalToMarketDb,
-} from './twelveDataEngine.ts';
+  fetchFreeLiveGoldQuote,
+  syncFreeGoldCandlesToDb,
+} from './freeGoldFeedEngine.ts';
 
 export interface CandleBar {
   ts: number;
@@ -183,29 +182,6 @@ export async function syncRealGoldMarketFeed(timeframe = 'M15'): Promise<{
   latencyMs: number;
   error?: string;
 }> {
-  const tdKey = getTwelveDataKeyInfo();
-  if (tdKey.configured) {
-    const [histRes, quoteRes] = await Promise.allSettled([
-      syncTwelveDataHistoricalToMarketDb(timeframe, 180),
-      fetchTwelveDataLiveQuote(true),
-    ]);
-
-    const hist = histRes.status === 'fulfilled' ? histRes.value : null;
-    const quote = quoteRes.status === 'fulfilled' ? quoteRes.value : null;
-
-    if (hist?.connected || quote) {
-      return {
-        connected: true,
-        offlineMode: false,
-        dataSource: 'Twelve Data (XAU/USD)',
-        candlesImported: hist?.candlesImported ?? 0,
-        latestPrice: quote?.mid ?? hist?.latestPrice ?? null,
-        changePct: quote?.changePct ?? hist?.changePct ?? null,
-        latencyMs: quote?.latencyMs ?? hist?.latencyMs ?? 0,
-      };
-    }
-  }
-
   if (isOfflineBuildMode()) {
     const now = new Date().toISOString();
     const localBars = db
@@ -236,7 +212,28 @@ export async function syncRealGoldMarketFeed(timeframe = 'M15'): Promise<{
     };
   }
 
-  // Secondary Fallback: biquote.io Live XAUUSD Feed
+  // Primary: Deriv WebSocket (frxXAUUSD) -> Secondary Fallback: Yahoo Finance (GC=F) + biquote.io
+  const [histRes, quoteRes] = await Promise.allSettled([
+    syncFreeGoldCandlesToDb(timeframe, 180),
+    fetchFreeLiveGoldQuote(true),
+  ]);
+
+  const hist = histRes.status === 'fulfilled' ? histRes.value : null;
+  const quote = quoteRes.status === 'fulfilled' ? quoteRes.value : null;
+
+  if (hist?.connected || quote) {
+    return {
+      connected: true,
+      offlineMode: false,
+      dataSource: hist?.dataSource || quote?.dataSource || 'Deriv WS / Yahoo+Biquote',
+      candlesImported: hist?.candlesImported ?? 0,
+      latestPrice: quote?.mid ?? hist?.latestPrice ?? null,
+      changePct: quote?.changePct ?? hist?.changePct ?? null,
+      latencyMs: quote?.latencyMs ?? hist?.latencyMs ?? 0,
+    };
+  }
+
+  // Extra direct fallback: biquote.io Live XAUUSD Feed
   const biqResult = await syncBiquoteMarketFeed(timeframe);
   if (biqResult.connected) {
     return biqResult;

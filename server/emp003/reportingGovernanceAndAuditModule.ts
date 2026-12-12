@@ -722,8 +722,8 @@ export async function probeEmp003SourceConnection(sourceId: string): Promise<Rec
   if (sourceId === 'EMP3-SRC-CSV' || sourceId === 'EMP3-SRC-SQLITE') {
     status = 'CONNECTED_LOCAL';
   } else if (sourceId === 'EMP3-SRC-TWELVEDATA') {
-    const { probeTwelveDataConnection } = await import('../engines/twelveDataEngine.ts');
-    await probeTwelveDataConnection();
+    const { probeFreeMarketConnectivity } = await import('../engines/freeGoldFeedEngine.ts');
+    await probeFreeMarketConnectivity();
     return db.prepare(`SELECT * FROM emp003_market_sources WHERE source_id = ?`).get(sourceId) as Record<string, unknown>;
   } else if (sourceId === 'EMP3-SRC-MT5') {
     status = 'PENDING';

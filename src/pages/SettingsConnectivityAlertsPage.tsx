@@ -105,12 +105,12 @@ export const ConnectivityPage: React.FC = () => {
         <div className="rounded-xl border border-[#F2A93B]/40 bg-[#F2A93B]/10 p-4 text-xs text-[#F5F5F5]">
           <div className="font-bold text-[#F2A93B]">وضع التطوير غير المتصل مفعّل مؤقتاً (OFFLINE_BUILD_MODE = true)</div>
           <p className="mt-1 text-[#D1D5DB]">
-            تم إيقاف جميع الطلبات الخارجية إلى Twelve Data وDeriv WebSocket وخوادم Python الخارجية، ويعتمد النظام حالياً على البيانات الداخلية فقط مع الاحتفاظ بجميع الروابط والمفاتيح جاهزة لإعادة التفعيل بضغطة زر.
+            تم إيقاف جميع الطلبات الخارجية إلى Deriv WebSocket وYahoo Finance وbiquote.io، ويعتمد النظام حالياً على البيانات الداخلية فقط مع الاحتفاظ بجميع الروابط والمفاتيح جاهزة لإعادة التفعيل بضغطة زر.
           </p>
         </div>
       )}
 
-      {/* Deriv API & Twelve Data Primary Gateways Banner */}
+      {/* Deriv API & Free Market Fallback Gateways Banner */}
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
         <div className="rounded-xl border border-[#20B486]/30 bg-[#20B486]/5 p-4 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -118,11 +118,11 @@ export const ConnectivityPage: React.FC = () => {
               <span className="flex h-5 w-5 items-center justify-center rounded bg-[#20B486]/20 text-[#20B486]">
                 <Zap className="h-3.5 w-3.5" />
               </span>
-              <span className="font-en font-bold text-[#F5F5F5]">Deriv WebSocket Gateway (frxXAUUSD & Virtual Demo)</span>
-              <span className="rounded bg-[#20B486]/20 px-2 py-0.5 text-[10px] font-bold text-[#20B486]">ACTIVE BROKER</span>
+              <span className="font-en font-bold text-[#F5F5F5]">Deriv WebSocket (frxXAUUSD · Primary Free Feed)</span>
+              <span className="rounded bg-[#20B486]/20 px-2 py-0.5 text-[10px] font-bold text-[#20B486]">PRIMARY WS</span>
             </div>
             <div className="text-[11px] text-[#9298A5]">
-              بديل MetaTrader 5: يربط مباشرة بحسابك التجريبي عبر WebSocket ومفتاح <span className="font-en text-[#F4D675]">DERIV_API_TOKEN</span>.
+              مصدر الأسعار والشموع الأول عبر الاتصال العام المجاني (<span className="font-en text-[#F4D675]">app_id=1089</span>) ويدعم <span className="font-en text-[#F4D675]">DERIV_API_TOKEN</span> تلقائياً.
             </div>
           </div>
         </div>
@@ -133,11 +133,11 @@ export const ConnectivityPage: React.FC = () => {
               <span className="flex h-5 w-5 items-center justify-center rounded bg-[#D4AF37]/20 text-[#D4AF37]">
                 <Zap className="h-3.5 w-3.5" />
               </span>
-              <span className="font-en font-bold text-[#F5F5F5]">Twelve Data Historical Feed (XAU/USD)</span>
-              <span className="rounded bg-[#D4AF37]/20 px-2 py-0.5 text-[10px] font-bold text-[#F4D675]">HISTORICAL REST</span>
+              <span className="font-en font-bold text-[#F5F5F5]">Yahoo Finance (GC=F) + biquote.io (Auto Fallback)</span>
+              <span className="rounded bg-[#D4AF37]/20 px-2 py-0.5 text-[10px] font-bold text-[#F4D675]">FREE FALLBACK</span>
             </div>
             <div className="text-[11px] text-[#9298A5]">
-              جلب بيانات الذهب التاريخية (XAU/USD) مباشرة عبر REST باستخدام <span className="font-en text-[#F4D675]">INSTITUTIONAL_API_KEY</span>.
+              مفعّل تلقائياً كبديل ثانٍ مجاني للأسعار الفورية والشموع التاريخية (M5, M15, H1, H4, D1) دون حدود أو مفاتيح مدفوعة.
             </div>
           </div>
         </div>

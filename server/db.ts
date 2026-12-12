@@ -3481,7 +3481,7 @@ function seedInitialReferenceData(): void {
     ['deriv_api', 'Deriv API (WebSocket frxXAUUSD & Demo Broker)', 'NOT_CONFIGURED', 'UNCONFIGURED'],
     ['mt5_bridge', 'MetaTrader 5 Bridge (Balance & Price)', 'NOT_CONFIGURED', 'UNCONFIGURED'],
     ['market_data_api', 'Market Data API (XAUUSD)', 'NOT_TESTED', 'UNKNOWN'],
-    ['historical_data_api', 'Historical Data API (Twelve Data XAU/USD)', 'NOT_TESTED', 'UNKNOWN'],
+    ['historical_data_api', 'Historical Data API (Deriv frxXAUUSD / Yahoo GC=F)', 'NOT_TESTED', 'UNKNOWN'],
     ['economic_calendar_api', 'Economic Calendar API', 'NOT_TESTED', 'UNKNOWN'],
     ['news_api', 'News API', 'NOT_TESTED', 'UNKNOWN'],
     ['broker_api', 'Broker API (Deriv Gateway)', 'NOT_CONFIGURED', 'UNCONFIGURED'],
@@ -3498,18 +3498,31 @@ function seedInitialReferenceData(): void {
   for (const [key, name, status, health] of services) {
     insertConn.run(key, name, status, status === 'CONNECTED' ? now : null, health, now);
   }
-  db.prepare(`UPDATE connectivity_checks SET service_name = 'Historical Data API (Twelve Data XAU/USD)' WHERE service_key = 'historical_data_api'`).run();
+  db.prepare(
+    `UPDATE connectivity_checks
+     SET service_name = 'Historical Data API (Deriv frxXAUUSD / Yahoo GC=F)'
+     WHERE service_key = 'historical_data_api'`
+  ).run();
+  db.prepare(
+    `UPDATE connectivity_checks
+     SET last_error = NULL,
+         connection_status = 'NOT_TESTED',
+         health_status = 'UNKNOWN',
+         updated_at = ?
+     WHERE service_key IN ('historical_data_api', 'market_data_api')
+       AND (last_error LIKE '%Twelve Data%' OR last_error LIKE '%API credits%')`
+  ).run(now);
 
   // Default Institution Settings
   const defaultSettings: Record<string, unknown> = {
     institution_name: 'SUPREME GOLD AI INSTITUTION',
     system_name: 'SUPREME CEO V3.0',
     primary_symbol: 'XAUUSD',
-    OFFLINE_BUILD_MODE: true,
+    OFFLINE_BUILD_MODE: false,
     allow_registration: false,
     default_timeframe: 'M15',
-    market_data_provider: 'TWELVE_DATA_XAUUSD',
-    market_data_auto_sync: false,
+    market_data_provider: 'DERIV_YAHOO_BIQUOTE_FREE',
+    market_data_auto_sync: true,
     broker_mode: 'DISABLED_NO_LIVE_TRADING',
     language: 'ar',
     appearance: 'BLACK_GOLD_LUXURY',

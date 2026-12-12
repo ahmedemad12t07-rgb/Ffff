@@ -15,12 +15,11 @@ import { analyzeTimeframeStructure } from './marketEngine.ts';
 import { generateMgr1IntelligenceReport } from './marketIntelligenceEngine.ts';
 import { getRiskProfile } from './riskEngine.ts';
 import {
-  fetchTwelveDataLiveQuote,
+  fetchFreeLiveGoldQuote,
   getStoredLatestGoldQuote,
-  getTwelveDataKeyInfo,
-  syncTwelveDataHistoricalToMarketDb,
-  type TwelveDataLiveQuote,
-} from './twelveDataEngine.ts';
+  syncFreeGoldCandlesToDb,
+  type LiveGoldQuote,
+} from './freeGoldFeedEngine.ts';
 
 export const MASTER_LOOP_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 export const PRICE_MONITOR_INTERVAL_MS = 15 * 1000; // 15 seconds
@@ -280,16 +279,11 @@ export async function runMasterAutonomousCycle(
 
   try {
     // ---------------------------------------------------------
-    // Step أ: جلب أحدث أسعار XAUUSD من Twelve Data وتحديث بيانات السوق
+    // Step أ: جلب أحدث أسعار XAUUSD من Deriv WS (أو Yahoo + biquote.io احتياطياً) وتحديث السوق
     // ---------------------------------------------------------
-    const tdKey = getTwelveDataKeyInfo();
-    if (!tdKey.configured) {
-      throw new Error('مفتاح TWELVE_DATA_API_KEY غير مضبوط على الخادم.');
-    }
-
-    let liveQuote: TwelveDataLiveQuote;
+    let liveQuote: LiveGoldQuote;
     try {
-      liveQuote = await fetchTwelveDataLiveQuote(true);
+      liveQuote = await fetchFreeLiveGoldQuote(true);
     } catch (err) {
       const stored = getStoredLatestGoldQuote();
       if (!stored) throw err;
@@ -297,8 +291,8 @@ export async function runMasterAutonomousCycle(
     }
     marketPrice = liveQuote.mid;
 
-    const m15Sync = await syncTwelveDataHistoricalToMarketDb('M15', 180);
-    // Ensure H1 and H4 context exist without burning excessive credits every 5 min
+    const m15Sync = await syncFreeGoldCandlesToDb('M15', 180);
+    // Ensure M5, H1, H4, and D1 context exist cleanly via free feed
     const h1Count = (
       db.prepare(`SELECT COUNT(*) as cnt FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = 'H1' AND is_demo = 0`).get() as {
         cnt: number;
@@ -309,12 +303,20 @@ export async function runMasterAutonomousCycle(
         cnt: number;
       }
     ).cnt;
+    const m5Count = (
+      db.prepare(`SELECT COUNT(*) as cnt FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = 'M5' AND is_demo = 0`).get() as {
+        cnt: number;
+      }
+    ).cnt;
 
+    if (m5Count < 25) {
+      await syncFreeGoldCandlesToDb('M5', 120).catch(() => null);
+    }
     if (h1Count < 25) {
-      await syncTwelveDataHistoricalToMarketDb('H1', 80).catch(() => null);
+      await syncFreeGoldCandlesToDb('H1', 120).catch(() => null);
     }
     if (h4Count < 25) {
-      await syncTwelveDataHistoricalToMarketDb('H4', 80).catch(() => null);
+      await syncFreeGoldCandlesToDb('H4', 80).catch(() => null);
     }
 
     // Immediate mark-to-market & SL/TP check on existing open positions
@@ -324,7 +326,7 @@ export async function runMasterAutonomousCycle(
       stepKey: 'A_MARKET_FEED',
       titleAr: 'جلب أسعار XAUUSD اللحظية وتحديث السوق',
       status: 'COMPLETED',
-      detail: `Bid $${liveQuote.bid} / Ask $${liveQuote.ask} (Mid $${liveQuote.mid}) · استيراد/تحديث ${m15Sync.candlesImported} شمعة M15 من Twelve Data`,
+      detail: `Bid $${liveQuote.bid} / Ask $${liveQuote.ask} (Mid $${liveQuote.mid}) · استيراد/تحديث ${m15Sync.candlesImported} شمعة M15 عبر ${m15Sync.dataSource || liveQuote.dataSource}`,
       completedAt: new Date().toISOString(),
     });
 
@@ -406,7 +408,7 @@ export async function runMasterAutonomousCycle(
         strategyRow.id,
         signal,
         derived.rationale,
-        `Twelve Data Live (${m15Struct.dataSource})`,
+        `Live Free Feed (${m15Struct.dataSource})`,
         `H4:${h4Struct.bias} | H1:${h1Struct.bias} | M15:${m15Struct.bias}`,
         liveQuote.spread,
         complianceBlocked
@@ -768,7 +770,9 @@ export function getAutonomousHealthAndStatus() {
       openPositionsCount: openPositions.length,
       maxConcurrentPositions: AUTO_MAX_OPEN_POSITIONS,
       defaultLotSize: AUTO_DEFAULT_LOTS,
-      twelveDataConfigured: getTwelveDataKeyInfo().configured,
+      twelveDataConfigured: false,
+      freeMarketFeedConfigured: true,
+      primaryFeedProvider: 'Deriv WS (frxXAUUSD) -> Yahoo (GC=F) + biquote.io',
       offlineMode: isOfflineBuildMode(),
     },
     lastCycle: lastCycleRow ? parseCycle(lastCycleRow) : null,

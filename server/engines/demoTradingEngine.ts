@@ -9,11 +9,10 @@ import {
 } from '../persistence/postgresStore.ts';
 import { getRiskProfile } from './riskEngine.ts';
 import {
-  fetchTwelveDataLiveQuote,
+  fetchFreeLiveGoldQuote,
   getStoredLatestGoldQuote,
-  getTwelveDataKeyInfo,
-  type TwelveDataLiveQuote,
-} from './twelveDataEngine.ts';
+  type LiveGoldQuote,
+} from './freeGoldFeedEngine.ts';
 
 export interface DemoAccountRow {
   id: string;
@@ -253,7 +252,7 @@ export function initOrResetDemoAccount(
   return db.prepare(`SELECT * FROM accounts WHERE id = 'ACC-PRIMARY'`).get() as DemoAccountRow;
 }
 
-function calcFloatingPnl(direction: 'BUY' | 'SELL', openPrice: number, quote: TwelveDataLiveQuote, lots: number, contractSize: number): {
+function calcFloatingPnl(direction: 'BUY' | 'SELL', openPrice: number, quote: LiveGoldQuote, lots: number, contractSize: number): {
   markPrice: number;
   pnl: number;
 } {
@@ -545,7 +544,7 @@ function resolvePositionActor(
  * against the real-time XAU/USD Bid/Ask price from Twelve Data.
  */
 export function markToMarketOpenPositions(
-  quote: TwelveDataLiveQuote,
+  quote: LiveGoldQuote,
   actorId = 'SYSTEM',
   actorEmail = 'system@supremegold.local',
   actorRole = 'SYSTEM'
@@ -730,7 +729,7 @@ export async function getDemoTradingState(
   actorRole: string,
   forceRefreshQuote = false
 ): Promise<{
-  quote: TwelveDataLiveQuote | null;
+  quote: LiveGoldQuote | null;
   quoteError: string | null;
   account: DemoAccountRow;
   riskProfile: ReturnType<typeof getRiskProfile>;
@@ -740,18 +739,18 @@ export async function getDemoTradingState(
   autoClosedIds: string[];
   autoClosedTrades: AutoClosedDemoTrade[];
 }> {
-  let quote: TwelveDataLiveQuote | null = null;
+  let quote: LiveGoldQuote | null = null;
   let quoteError: string | null = null;
   let autoClosedIds: string[] = [];
   let autoClosedTrades: AutoClosedDemoTrade[] = [];
 
   try {
-    quote = await fetchTwelveDataLiveQuote(forceRefreshQuote);
+    quote = await fetchFreeLiveGoldQuote(forceRefreshQuote);
     const marked = markToMarketOpenPositions(quote, actorId, actorEmail, actorRole);
     autoClosedIds = marked.autoClosedIds;
     autoClosedTrades = marked.autoClosedTrades;
   } catch (err) {
-    quoteError = err instanceof Error ? err.message : 'تعذر تحديث السعر اللحظي من Twelve Data';
+    quoteError = err instanceof Error ? err.message : 'تعذر تحديث السعر اللحظي لزوج XAUUSD';
     quote = getStoredLatestGoldQuote();
     ensureDemoAccountReady();
   }
@@ -795,7 +794,7 @@ export async function openDemoTrade(params: {
   position: DemoPositionRow;
   order: DemoOrderRow;
   account: DemoAccountRow;
-  quote: TwelveDataLiveQuote;
+  quote: LiveGoldQuote;
   slAutoApplied: boolean;
   tpAutoApplied: boolean;
 }> {
@@ -824,8 +823,8 @@ export async function openDemoTrade(params: {
     throw Object.assign(new Error(`حجم اللوت يجب أن يكون من مضاعفات ${lotStep}.`), { status: 400 });
   }
 
-  // Always fetch fresh real-time XAU/USD quote from Twelve Data before opening
-  const quote = await fetchTwelveDataLiveQuote(true);
+  // Always fetch fresh real-time XAU/USD quote from Deriv WS (or Yahoo+biquote fallback)
+  const quote = await fetchFreeLiveGoldQuote(true);
   const marked = markToMarketOpenPositions(quote, params.userId, params.userEmail, params.userRole);
   const account = marked.account;
 
@@ -911,15 +910,15 @@ export async function openDemoTrade(params: {
       `INSERT INTO orders (
          id, account_id, opportunity_id, symbol, order_type, direction, lots,
          requested_price, filled_price, stop_loss, take_profit, price_source, status, created_by, created_at
-       ) VALUES (?, 'ACC-PRIMARY', NULL, 'XAUUSD', 'MARKET_DEMO', ?, ?, ?, ?, ?, ?, 'Twelve Data (XAU/USD)', 'FILLED', ?, ?)`
-    ).run(orderId, params.direction, roundedLots, entryPrice, entryPrice, sl, tp, params.userId, now);
+       ) VALUES (?, 'ACC-PRIMARY', NULL, 'XAUUSD', 'MARKET_DEMO', ?, ?, ?, ?, ?, ?, ?, 'FILLED', ?, ?)`
+    ).run(orderId, params.direction, roundedLots, entryPrice, entryPrice, sl, tp, quote.dataSource, params.userId, now);
 
     db.prepare(
       `INSERT INTO positions (
          id, account_id, user_id, symbol, direction, lots, open_price, close_price,
          stop_loss, take_profit, unrealized_pnl, realized_pnl, commission, spread, margin_used,
          price_source, trading_session_id, notes, status, opened_at, closed_at
-       ) VALUES (?, 'ACC-PRIMARY', ?, 'XAUUSD', ?, ?, ?, NULL, ?, ?, ?, NULL, 0, ?, ?, 'Twelve Data (XAU/USD)', ?, ?, 'OPEN', ?, NULL)`
+       ) VALUES (?, 'ACC-PRIMARY', ?, 'XAUUSD', ?, ?, ?, NULL, ?, ?, ?, NULL, 0, ?, ?, ?, ?, ?, 'OPEN', ?, NULL)`
     ).run(
       positionId,
       params.userId,
@@ -931,6 +930,7 @@ export async function openDemoTrade(params: {
       initialUnrealizedPnl,
       quote.spread,
       requiredMargin,
+      quote.dataSource,
       activeSession?.id ?? null,
       cleanNotes,
       now
@@ -938,12 +938,12 @@ export async function openDemoTrade(params: {
 
     db.prepare(
       `INSERT INTO execution_reports (id, order_id, executed_price, slippage, commission, status, notes, created_at)
-       VALUES (?, ?, ?, 0, 0, 'FILLED_DEMO_TWELVEDATA', ?, ?)`
+       VALUES (?, ?, ?, 0, 0, 'FILLED_DEMO_LIVE', ?, ?)`
     ).run(
       execId,
       orderId,
       entryPrice,
-      `تنفيذ تجريبي واقعي ${params.direction} ${roundedLots} XAUUSD @ $${entryPrice} (Twelve Data Bid $${quote.bid} / Ask $${quote.ask})`,
+      `تنفيذ تجريبي واقعي ${params.direction} ${roundedLots} XAUUSD @ $${entryPrice} (${quote.dataSource} Bid $${quote.bid} / Ask $${quote.ask})`,
       now
     );
 
@@ -957,7 +957,7 @@ export async function openDemoTrade(params: {
       stopLoss: sl,
       takeProfit: tp,
       requiredMargin,
-      priceSource: 'Twelve Data (XAU/USD)',
+      priceSource: quote.dataSource,
     });
 
     db.prepare(
@@ -970,7 +970,7 @@ export async function openDemoTrade(params: {
       params.userEmail,
       params.userRole,
       `فتح صفقة تجريبية ${params.direction} (${roundedLots} Lots)`,
-      `سعر التنفيذ: $${entryPrice} (Twelve Data) · الهامش المحجوز: $${requiredMargin}`,
+      `سعر التنفيذ: $${entryPrice} (${quote.dataSource}) · الهامش المحجوز: $${requiredMargin}`,
       txPayload,
       now,
       now
@@ -984,7 +984,7 @@ export async function openDemoTrade(params: {
       tx_type: 'DEMO_TRADE_OPENED',
       symbol: 'XAUUSD',
       title: `فتح صفقة تجريبية ${params.direction} (${roundedLots} Lots)`,
-      summary: `سعر التنفيذ: $${entryPrice} (Twelve Data) · الهامش المحجوز: $${requiredMargin}`,
+      summary: `سعر التنفيذ: $${entryPrice} (${quote.dataSource}) · الهامش المحجوز: $${requiredMargin}`,
       payload_json: txPayload,
       status: 'OPEN',
       page_context: 'trading-sessions',
@@ -1004,14 +1004,14 @@ export async function openDemoTrade(params: {
     sl,
     tp,
     requiredMargin,
-    priceSource: 'Twelve Data (XAU/USD)',
+    priceSource: quote.dataSource,
   });
 
   addSystemEvent(
     'DEMO_TRADING',
     'INFO',
     `فتح صفقة تجريبية واقعية ${params.direction} XAUUSD`,
-    `${roundedLots} Lots @ $${entryPrice} · Twelve Data Live Quote`,
+    `${roundedLots} Lots @ $${entryPrice} · ${quote.dataSource}`,
     params.userId
   );
 
@@ -1037,7 +1037,7 @@ export async function closeDemoTrade(params: {
   position: DemoPositionRow;
   closingOrder: DemoOrderRow;
   account: DemoAccountRow;
-  quote: TwelveDataLiveQuote;
+  quote: LiveGoldQuote;
 }> {
   if (params.userRole === 'VIEWER') {
     throw Object.assign(new Error('دور VIEWER للعرض فقط ولا يملك صلاحية إغلاق الصفقات.'), { status: 403 });
@@ -1058,8 +1058,8 @@ export async function closeDemoTrade(params: {
     throw Object.assign(new Error('غير مصرح بإغلاق صفقة تابعة لمستخدم آخر.'), { status: 403 });
   }
 
-  // Always close at the real live Twelve Data quote (Bid for BUY, Ask for SELL)
-  const quote = await fetchTwelveDataLiveQuote(true);
+  // Always close at the real live quote (Deriv WS or Yahoo+biquote fallback)
+  const quote = await fetchFreeLiveGoldQuote(true);
   const closePrice = pos.direction === 'BUY' ? quote.bid : quote.ask;
 
   let closedResult!: ReturnType<typeof finalizePositionCloseInTx>;
@@ -1089,7 +1089,7 @@ export async function closeDemoTrade(params: {
     closePrice,
     realizedPnl: closedResult.position.realized_pnl,
     newBalance: updatedState.account.balance,
-    priceSource: 'Twelve Data (XAU/USD)',
+    priceSource: quote.dataSource,
   });
 
   addSystemEvent(
@@ -1150,16 +1150,16 @@ export async function runDemoPriceMonitorTick(): Promise<{
     return { checked: false, openCount: 0, autoClosedIds: [], autoClosedTrades: [] };
   }
 
-  if (!getTwelveDataKeyInfo().configured || isOfflineBuildMode()) {
+  if (isOfflineBuildMode()) {
     lastPriceMonitorAt = new Date().toISOString();
     lastPriceMonitorCheckedOpen = false;
-    lastPriceMonitorError = 'TWELVE_DATA_NOT_READY_OR_OFFLINE';
+    lastPriceMonitorError = 'OFFLINE_BUILD_MODE';
     return { checked: false, openCount: openRow.cnt, autoClosedIds: [], autoClosedTrades: [] };
   }
 
   demoPriceMonitorInFlight = true;
   try {
-    const quote = await fetchTwelveDataLiveQuote(true);
+    const quote = await fetchFreeLiveGoldQuote(true);
     const marked = markToMarketOpenPositions(quote, 'SYSTEM', 'system@supremegold.local', 'SYSTEM');
     lastPriceMonitorAt = new Date().toISOString();
     lastPriceMonitorCheckedOpen = true;
@@ -1167,7 +1167,7 @@ export async function runDemoPriceMonitorTick(): Promise<{
     if (marked.autoClosedTrades.length > 0) {
       lastAutoClosedTrades = marked.autoClosedTrades;
       console.log(
-        `[DemoMonitor] Auto-closed ${marked.autoClosedTrades.length} XAUUSD demo position(s) on Twelve Data SL/TP touch:`,
+        `[DemoMonitor] Auto-closed ${marked.autoClosedTrades.length} XAUUSD demo position(s) on ${quote.dataSource} SL/TP touch:`,
         marked.autoClosedTrades.map((t) => `${t.id}:${t.closeStatus}@$${t.closePrice}`).join(', ')
       );
     }
@@ -1182,7 +1182,7 @@ export async function runDemoPriceMonitorTick(): Promise<{
     lastPriceMonitorAt = new Date().toISOString();
     lastPriceMonitorCheckedOpen = true;
     lastPriceMonitorError = msg;
-    console.warn('[DemoMonitor] Live Twelve Data check skipped:', msg);
+    console.warn('[DemoMonitor] Live free feed check skipped:', msg);
     return { checked: false, openCount: openRow.cnt, autoClosedIds: [], autoClosedTrades: [] };
   } finally {
     demoPriceMonitorInFlight = false;

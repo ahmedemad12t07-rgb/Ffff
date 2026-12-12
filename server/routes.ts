@@ -47,13 +47,12 @@ import {
   syncRealGoldMarketFeed,
 } from './engines/marketEngine.ts';
 import {
-  fetchTwelveDataGoldCandles,
-  fetchTwelveDataLiveQuote,
+  fetchFreeGoldCandlesOnly,
+  fetchFreeLiveGoldQuote,
   getStoredLatestGoldQuote,
-  getTwelveDataKeyInfo,
-  probeTwelveDataConnection,
-  syncTwelveDataHistoricalToMarketDb,
-} from './engines/twelveDataEngine.ts';
+  probeFreeMarketConnectivity,
+  syncFreeGoldCandlesToDb,
+} from './engines/freeGoldFeedEngine.ts';
 import {
   closeDemoTrade,
   getDemoTradingState,
@@ -1369,7 +1368,7 @@ export function registerApiRoutes(app: Express): void {
   app.get('/api/market/quote', requireAuth, async (req: Request, res: Response) => {
     const force = req.query.force === '1' || req.query.force === 'true';
     try {
-      const quote = await fetchTwelveDataLiveQuote(force);
+      const quote = await fetchFreeLiveGoldQuote(force);
       try {
         markToMarketOpenPositions(quote, req.user!.id, req.user!.email, req.user!.role_id);
       } catch {
@@ -1385,7 +1384,7 @@ export function registerApiRoutes(app: Express): void {
         connected: false,
         offlineBuildMode: isOfflineBuildMode(),
         quote: getStoredLatestGoldQuote(),
-        error: err instanceof Error ? err.message : 'تعذر جلب سعر XAUUSD من Twelve Data.',
+        error: err instanceof Error ? err.message : 'تعذر جلب سعر XAUUSD من المصادر الحية.',
       });
     }
   });
@@ -1398,12 +1397,11 @@ export function registerApiRoutes(app: Express): void {
   });
 
   app.get('/api/market/historical/status', requireAuth, (_req: Request, res: Response) => {
-    const keyInfo = getTwelveDataKeyInfo();
     const row = db.prepare(`SELECT * FROM connectivity_checks WHERE service_key = 'historical_data_api'`).get();
     res.json({
-      provider: 'Twelve Data (XAU/USD)',
-      configured: keyInfo.configured,
-      envVar: keyInfo.envVar || 'TWELVE_DATA_API_KEY',
+      provider: 'Deriv WebSocket (frxXAUUSD) -> Yahoo Finance (GC=F) + biquote.io',
+      configured: true,
+      envVar: 'DERIV_API_TOKEN (اختياري - يعمل مجاناً تلقائياً)',
       offlineBuildMode: isOfflineBuildMode(),
       connectivity: row || null,
     });
@@ -1412,8 +1410,8 @@ export function registerApiRoutes(app: Express): void {
   app.post('/api/market/historical/sync', requireAuth, requirePermission('run_analysis'), async (req: Request, res: Response) => {
     const timeframe = String(req.body?.timeframe || 'M15');
     const count = Math.min(500, Math.max(20, Number(req.body?.count ?? 180)));
-    const result = await syncTwelveDataHistoricalToMarketDb(timeframe, count);
-    appendAuditLog(req.user!.id, req.user!.role_id, 'SYNC_TWELVEDATA_HISTORICAL', 'market_data', timeframe, result);
+    const result = await syncFreeGoldCandlesToDb(timeframe, count);
+    appendAuditLog(req.user!.id, req.user!.role_id, 'SYNC_FREE_HISTORICAL', 'market_data', timeframe, result);
     res.status(result.connected ? 200 : 503).json(result);
   });
 
@@ -2227,12 +2225,11 @@ export function registerApiRoutes(app: Express): void {
     ).run(now, Date.now() - dbStart, now);
 
     if (isOfflineBuildMode()) {
-      const tdKey = getTwelveDataKeyInfo();
-      if (tdKey.configured) {
-        // Attempt Twelve Data first — succeeds -> auto-exits OFFLINE_BUILD_MODE cleanly
-        await probeTwelveDataConnection();
-      }
-      if (isOfflineBuildMode()) {
+      const offlineMeta = db
+        .prepare(`SELECT updated_by FROM institution_settings WHERE key = 'OFFLINE_BUILD_MODE'`)
+        .get() as { updated_by?: string } | undefined;
+      // Only stay offline if explicitly toggled offline by an admin/operator; otherwise auto-probe free feed
+      if (offlineMeta && offlineMeta.updated_by && offlineMeta.updated_by !== 'SYSTEM') {
         db.prepare(
           `UPDATE connectivity_checks
            SET connection_status = 'OFFLINE_MODE', last_error = NULL, latency_ms = 0, data_freshness = 'LOCAL_INTERNAL_ONLY', health_status = 'STANDBY_OFFLINE', updated_at = ?
@@ -2247,24 +2244,36 @@ export function registerApiRoutes(app: Express): void {
     // 2. Gemini AI probe
     await probeGeminiConnectivity();
 
-    // 3. Market Data & Twelve Data Historical Feed probe
-    await syncRealGoldMarketFeed('M15');
-    await probeTwelveDataConnection();
+    // 3. Free Market Data & Historical Feed probe (Deriv WS primary -> Yahoo GC=F + biquote.io fallback)
+    await probeFreeMarketConnectivity();
 
     // 4. Deriv API WebSocket & Broker Gateway probe
     const derivToken = derivEngine.getEffectiveToken();
     if (derivToken) {
       await derivEngine.authorize();
     } else {
+      try {
+        await derivEngine.fetchLivePublicQuote(true);
+      } catch {
+        db.prepare(
+          `UPDATE connectivity_checks
+           SET connection_status = 'STANDBY',
+               last_error = NULL,
+               data_freshness = 'PUBLIC_WS_STANDBY_YAHOO_ACTIVE',
+               health_status = 'STANDBY',
+               updated_at = ?
+           WHERE service_key = 'deriv_api'`
+        ).run(now);
+      }
       const brokerUrl = process.env.BROKER_API_URL?.trim();
       if (!brokerUrl) {
         db.prepare(
-          `UPDATE connectivity_checks SET connection_status = 'NOT_CONFIGURED', last_error = 'متغير DERIV_API_TOKEN غير مهيأ في الإعدادات', health_status = 'UNCONFIGURED', updated_at = ? WHERE service_key IN ('broker_api', 'deriv_api')`
+          `UPDATE connectivity_checks SET connection_status = 'NOT_CONFIGURED', last_error = 'متغير DERIV_API_TOKEN غير مهيأ في الإعدادات', health_status = 'UNCONFIGURED', updated_at = ? WHERE service_key = 'broker_api'`
         ).run(now);
       }
     }
 
-    // 5. Hybrid Quote & Account Gateway probe (Twelve Data + optional MT5 Bridge)
+    // 5. Hybrid Quote & Account Gateway probe (Deriv/Yahoo+Biquote + optional MT5 Bridge)
     await mt5BridgeEngine.testConnection();
 
     appendAuditLog(req.user!.id, req.user!.role_id, 'PROBE_CONNECTIVITY', 'connectivity_checks', 'ALL', {});
@@ -2430,7 +2439,7 @@ export function registerApiRoutes(app: Express): void {
         success: true,
         quote: result.quote,
         offlineBuildMode: isOfflineBuildMode(),
-        message: `تم جلب سعر ${symbol} مباشرة من Twelve Data: Bid $${result.quote?.bid} / Ask $${result.quote?.ask} (Spread: ${result.quote?.spread})`,
+        message: `تم جلب سعر ${symbol} مباشرة عبر ${result.quote?.source || 'Deriv / Yahoo+Biquote'}: Bid $${result.quote?.bid} / Ask $${result.quote?.ask} (Spread: ${result.quote?.spread})`,
       });
     } else {
       res.status(400).json(result);
@@ -2442,7 +2451,7 @@ export function registerApiRoutes(app: Express): void {
     if (result.success) {
       res.json({
         ...result,
-        message: `تمت المزامنة الشاملة بنجاح: سعر XAUUSD (${result.quote?.last}) و${result.candlesImported} شمعة مباشرة من Twelve Data + تحديث رصيد الحساب.`,
+        message: `تمت المزامنة الشاملة بنجاح: سعر XAUUSD (${result.quote?.last}) و${result.candlesImported} شمعة عبر ${result.quoteSource} + تحديث رصيد الحساب.`,
       });
     } else {
       res.status(400).json(result);
@@ -2450,7 +2459,7 @@ export function registerApiRoutes(app: Express): void {
   });
 
   // ==========================
-  // REALISTIC IN-APP DEMO TRADING ENGINE (XAUUSD LIVE TWELVE DATA PRICING)
+  // REALISTIC IN-APP DEMO TRADING ENGINE (XAUUSD LIVE DERIV/YAHOO+BIQUOTE PRICING)
   // ==========================
   app.get('/api/demo-trading/state', requireAuth, async (req: Request, res: Response) => {
     try {
@@ -4784,8 +4793,8 @@ export function registerApiRoutes(app: Express): void {
         return;
       }
       const count = Math.min(350, Math.max(30, Number(b.count ?? 180)));
-      const td = await fetchTwelveDataGoldCandles(tf, count);
-      const rawCandles: Emp003RawCandleInput[] = td.candles.map((c) => ({
+      const feed = await fetchFreeGoldCandlesOnly(tf, count);
+      const rawCandles: Emp003RawCandleInput[] = feed.candles.map((c) => ({
         timestamp_utc: c.timestamp_utc,
         open: c.open,
         high: c.high,
@@ -4801,7 +4810,7 @@ export function registerApiRoutes(app: Express): void {
           sourceId: 'EMP3-SRC-TWELVEDATA',
           originTag: 'IMPORTED_HISTORICAL',
           rawCandles,
-          changelog: `Synced ${rawCandles.length} XAU/USD bars from Twelve Data via ${td.keySource}`,
+          changelog: `Synced ${rawCandles.length} XAU/USD bars from ${feed.dataSource} (${feed.keySource})`,
         },
         req.user!.id,
         req.user!.role_id
@@ -4809,8 +4818,8 @@ export function registerApiRoutes(app: Express): void {
       res.status(out.qualityReport.status === 'BLOCKED' ? 422 : 201).json(out);
     } catch (err) {
       res.status(503).json({
-        error_code: 'ERR_TWELVEDATA_SYNC',
-        error: err instanceof Error ? err.message : 'فشل مزامنة بيانات Twelve Data لـ EMP-003.',
+        error_code: 'ERR_FEED_SYNC',
+        error: err instanceof Error ? err.message : 'فشل مزامنة بيانات XAUUSD لـ EMP-003.',
       });
     }
   });
@@ -5304,8 +5313,8 @@ export function registerApiRoutes(app: Express): void {
         return;
       }
       const count = Math.min(360, Math.max(40, Number(b.count ?? 180)));
-      const td = await fetchTwelveDataGoldCandles(tf, count);
-      const rawCandles: RawEmp004CandleInput[] = td.candles.map((c) => ({
+      const feed = await fetchFreeGoldCandlesOnly(tf, count);
+      const rawCandles: RawEmp004CandleInput[] = feed.candles.map((c) => ({
         instrument: 'XAUUSD',
         timeframe: tf,
         timestamp: c.timestamp_utc,
@@ -5322,21 +5331,22 @@ export function registerApiRoutes(app: Express): void {
           instrument: 'XAUUSD',
           timeframe: tf,
           sourceId: 'EMP4-SRC-TWELVEDATA',
-          datasetVersion: `TD-${tf}-v${Date.now().toString().slice(-4)}`,
+          datasetVersion: `FREE-${tf}-v${Date.now().toString().slice(-4)}`,
           rawCandles,
           storageMode: 'SQLITE_LOCAL',
         },
         req.user!.id
       );
       evaluateEmp004Monitoring(out.datasetId);
-      appendEmp004AuditLog(req.user!.id, req.user!.role_id, 'SYNC_TWELVEDATA_DATASET', 'emp004_datasets', out.datasetId, {
+      appendEmp004AuditLog(req.user!.id, req.user!.role_id, 'SYNC_FREE_DATASET', 'emp004_datasets', out.datasetId, {
         timeframe: tf,
         count: rawCandles.length,
-        keySource: td.keySource,
+        dataSource: feed.dataSource,
+        keySource: feed.keySource,
       });
       res.status(out.validationReport.blocked ? 422 : 201).json(out);
     } catch (err) {
-      res.status(503).json({ error_code: 'ERR_TWELVEDATA_SYNC', error: err instanceof Error ? err.message : 'فشل مزامنة Twelve Data لـ EMP-004.' });
+      res.status(503).json({ error_code: 'ERR_FEED_SYNC', error: err instanceof Error ? err.message : 'فشل مزامنة XAUUSD لـ EMP-004.' });
     }
   });
 

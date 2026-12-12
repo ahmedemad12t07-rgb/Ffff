@@ -212,12 +212,12 @@ export const Emp004ScreensExtended: React.FC<Props> = ({
                         body: JSON.stringify({ timeframe: 'M15', count: 180 }),
                       });
                       onSelectDataset(res.datasetId);
-                      onFeedback?.({ type: 'ok', text: `تم جلب بيانات XAU/USD التاريخية من Twelve Data: ${res.datasetId}` });
+                      onFeedback?.({ type: 'ok', text: `تم جلب بيانات XAU/USD التاريخية عبر Deriv / Yahoo: ${res.datasetId}` });
                     })
                   }
                   className="rounded-xl border border-[#22C55E]/40 bg-[#22C55E]/15 px-5 py-2.5 text-xs font-bold text-[#22C55E] hover:bg-[#22C55E]/25 disabled:opacity-50"
                 >
-                  جلب تاريخي XAUUSD من Twelve Data (M15)
+                  جلب تاريخي XAUUSD (Deriv / Yahoo M15)
                 </button>
               </div>
             </div>

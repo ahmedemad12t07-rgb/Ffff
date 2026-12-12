@@ -48,7 +48,7 @@ export interface Mt5QuoteData {
 
 export interface Mt5BridgeStatusResponse {
   configured: boolean;
-  source: 'SECRETS_ENV' | 'DB_SETTINGS' | 'NONE';
+  source: 'SECRETS_ENV' | 'DB_SETTINGS' | 'FREE_FEED' | 'NONE';
   bridgeUrlMasked: string | null;
   connected: boolean;
   lastSuccessfulCheck: string | null;
@@ -98,7 +98,7 @@ export const Mt5BridgePanel: React.FC<Props> = ({ compact = false, onSyncComplet
         method: 'POST',
       });
       if (res.success) {
-        setMsg(`تم التحقق بنجاح عبر ${res.provider || 'Twelve Data (XAU/USD)'} بزمن استجابة ${res.latencyMs} ms.`);
+        setMsg(`تم التحقق بنجاح عبر ${res.provider || 'Deriv WS / Yahoo+Biquote'} بزمن استجابة ${res.latencyMs} ms.`);
       } else {
         setError(res.error || 'فشل فحص الاتصال.');
       }
@@ -147,7 +147,7 @@ export const Mt5BridgePanel: React.FC<Props> = ({ compact = false, onSyncComplet
       await loadStatus();
       if (onSyncComplete) onSyncComplete();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'فشل جلب أسعار الذهب من Twelve Data');
+      setError(err instanceof Error ? err.message : 'فشل جلب أسعار الذهب من المصادر الحية');
     } finally {
       setBusyAction(null);
     }
@@ -206,7 +206,7 @@ export const Mt5BridgePanel: React.FC<Props> = ({ compact = false, onSyncComplet
     return (
       <div className="luxury-surface rounded-2xl p-6 text-center text-xs text-[#9298A5]">
         <RefreshCw className="mx-auto mb-2 h-5 w-5 animate-spin text-[#D4AF37]" />
-        جارٍ فحص بوابة الأسعار الحية (Twelve Data) وحالة الرصيد...
+        جارٍ فحص بوابة الأسعار الحية (Deriv / Yahoo+Biquote) وحالة الرصيد...
       </div>
     );
   }
@@ -226,7 +226,7 @@ export const Mt5BridgePanel: React.FC<Props> = ({ compact = false, onSyncComplet
           </span>
           <div>
             <div className="flex items-center gap-2">
-              <h2 className="font-en text-sm font-bold text-[#F5F5F5]">Twelve Data Quotes & Account Gateway</h2>
+              <h2 className="font-en text-sm font-bold text-[#F5F5F5]">Deriv WS & Yahoo/Biquote Quotes + Account Gateway</h2>
               <span
                 className={`font-en rounded px-2 py-0.5 text-[10px] font-bold ${
                   isConnected
@@ -240,7 +240,7 @@ export const Mt5BridgePanel: React.FC<Props> = ({ compact = false, onSyncComplet
               </span>
             </div>
             <p className="mt-0.5 text-[11px] text-[#9298A5]">
-              مزامنة الأسعار اللحظية والشموع التاريخية لزوج XAUUSD مباشرة عبر <span className="font-mono text-[#F4D675]">TWELVE_DATA_API_KEY</span>، مع تحديث رصيد الحساب التجريبي أو جسر MT5.
+              مزامنة الأسعار اللحظية والشموع التاريخية لزوج XAUUSD مجاناً عبر <span className="font-en text-[#F4D675]">Deriv WebSocket (frxXAUUSD)</span> وبديل <span className="font-en text-[#F4D675]">Yahoo (GC=F) + biquote.io</span>.
             </p>
           </div>
         </div>
@@ -249,7 +249,7 @@ export const Mt5BridgePanel: React.FC<Props> = ({ compact = false, onSyncComplet
         <div className="flex flex-wrap items-center gap-2">
           {status?.source && status.source !== 'NONE' && (
             <span className="font-en rounded-lg border border-[#292E38] bg-[#08090D] px-2.5 py-1 text-[10px] text-[#9298A5]">
-              SOURCE: <span className="font-bold text-[#F4D675]">{status.source === 'SECRETS_ENV' ? 'TWELVE DATA SECRETS' : 'DATABASE'}</span>
+              SOURCE: <span className="font-bold text-[#F4D675]">{status.source === 'FREE_FEED' ? 'DERIV / YAHOO FREE' : status.source === 'SECRETS_ENV' ? 'MT5 SECRETS' : 'DATABASE'}</span>
             </span>
           )}
 
