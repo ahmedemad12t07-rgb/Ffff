@@ -26,6 +26,16 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '5mb' }));
 
+  // Register GET /api/health directly on the Express app before any other routes, middleware, or SPA fallback
+  app.get('/api/health', (_req, res) => {
+    res.status(200).json({
+      ok: true,
+      status: 'healthy',
+      system: 'SUPREME CEO V3.0',
+      timestamp: new Date().toISOString(),
+    });
+  });
+
   registerApiRoutes(app);
 
   const httpServer = http.createServer(app);
