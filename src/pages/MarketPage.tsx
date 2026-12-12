@@ -457,7 +457,7 @@ export const MarketPage: React.FC = () => {
                   const candleW = Math.max(3, stepX * 0.62);
 
                   return (
-                    <g key={b.ts} onMouseEnter={() => setHoveredBar(b)} className="cursor-crosshair">
+                    <g key={`${b.ts}-${idx}`} onMouseEnter={() => setHoveredBar(b)} className="cursor-crosshair">
                       <line x1={x} y1={yOf(b.high)} x2={x} y2={yOf(b.low)} stroke={color} strokeWidth="1.2" />
                       <rect x={x - candleW / 2} y={topY} width={candleW} height={bodyH} fill={color} rx="0.8" />
                     </g>

@@ -183,7 +183,7 @@ export const Emp004IndicatorChart: React.FC<Props> = ({ series }) => {
           const yTop = layout.yP(Math.max(pt.open, pt.close));
           const yBot = layout.yP(Math.min(pt.open, pt.close));
           return (
-            <g key={pt.timestamp} onMouseEnter={() => setHoverIdx(idx)} className="cursor-crosshair">
+            <g key={`${pt.timestamp}-${idx}`} onMouseEnter={() => setHoverIdx(idx)} className="cursor-crosshair">
               <rect x={x - layout.barW / 2 - 2} y={8} width={layout.barW + 4} height={layout.totalH - 16} fill="transparent" />
               <line x1={x} x2={x} y1={layout.yP(pt.high)} y2={layout.yP(pt.low)} stroke={color} strokeWidth="1" />
               <rect
