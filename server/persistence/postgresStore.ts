@@ -9,9 +9,15 @@ let snapshotTimer: NodeJS.Timeout | null = null;
 
 function buildPostgresConfig(): PoolConfig | null {
   const databaseUrl = process.env.DATABASE_URL?.trim();
+  const sslForced = process.env.PGSSLMODE?.trim().toLowerCase() === 'require';
+
   if (databaseUrl) {
+    const needsSsl =
+      sslForced ||
+      /render\.com|sslmode=require|amazonaws\.com|neon\.tech|supabase\.co/i.test(databaseUrl);
     return {
       connectionString: databaseUrl,
+      ssl: needsSsl ? { rejectUnauthorized: false } : undefined,
       max: 8,
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 5_000,
@@ -28,12 +34,15 @@ function buildPostgresConfig(): PoolConfig | null {
     return null;
   }
 
+  const needsHostSsl = sslForced || /render\.com|amazonaws\.com|neon\.tech|supabase\.co/i.test(host);
+
   return {
     host,
     user,
     password: password || undefined,
     database,
     port: Number.isFinite(port) && port > 0 ? port : 5432,
+    ssl: needsHostSsl ? { rejectUnauthorized: false } : undefined,
     max: 8,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 5_000,

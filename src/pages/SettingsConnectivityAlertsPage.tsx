@@ -497,8 +497,8 @@ export const SettingsPage: React.FC = () => {
             </div>
             <p className="text-[#D1D5DB]">
               {offlineBuildMode
-                ? 'وضع التطوير غير المتصل مفعّل: تم إيقاف أي طلبات خارجية إلى Twelve Data وDeriv WebSocket وخادم Python الخارجي مع إبقاء كافة الروابط والمفاتيح محفوظة.'
-                : 'الاتصالات الخارجية مفعّلة: يرسل النظام الطلبات الحية إلى Twelve Data وDeriv WebSocket وخوادم Python وفق الإعدادات المحفوظة.'}
+                ? 'وضع التطوير غير المتصل مفعّل: تم إيقاف أي طلبات خارجية إلى Deriv WebSocket وYahoo Finance / biquote.io وخادم Python الخارجي مع إبقاء كافة الروابط والمفاتيح محفوظة.'
+                : 'الاتصالات الخارجية مفعّلة: يرسل النظام الطلبات الحية إلى Deriv WebSocket وYahoo Finance (GC=F) + biquote.io ومصادر الأخبار والماكرو الرسمية وفق الإعدادات المحفوظة.'}
             </p>
           </div>
           <button
@@ -888,7 +888,7 @@ export const SettingsPage: React.FC = () => {
                 <div className="rounded-lg border border-[#292E38] bg-[#08090D] p-4">
                   <div className="font-bold text-[#F5F5F5]">حماية المفاتيح والأسرار</div>
                   <p className="mt-1 text-[#9298A5]">
-                    تُدار مفاتيح الذكاء الاصطناعي وDERIV_API_TOKEN وINSTITUTIONAL_API_KEY (لـ Twelve Data) حصرياً على الخادم عبر متغيرات البيئة ولا تُكشف في المتصفح.
+                    تُدار مفاتيح الذكاء الاصطناعي (<span className="font-en text-[#F4D675]">GEMINI_API_KEY</span>) و<span className="font-en text-[#F4D675]">DERIV_API_TOKEN</span> وقاعدة البيانات حصرياً على الخادم عبر متغيرات البيئة ولا تُكشف في المتصفح.
                   </p>
                 </div>
               </div>

@@ -286,16 +286,24 @@ export function ensureEmp013Database(): void {
     );
   `);
 
-  // Initialize default SIMULATION mode & integration contracts if missing
+  // Initialize default PAPER mode & integration contracts if missing
   const modeRow = db.prepare(`SELECT value_json FROM emp013_runtime_state WHERE key = 'operating_mode'`).get() as
     | { value_json: string }
     | undefined;
   if (!modeRow) {
     db.prepare(`INSERT INTO emp013_runtime_state (key, value_json, updated_at) VALUES (?, ?, ?)`).run(
       'operating_mode',
-      JSON.stringify('SIMULATION'),
+      JSON.stringify('PAPER'),
       new Date().toISOString()
     );
+  } else if (modeRow.value_json === JSON.stringify('SIMULATION')) {
+    const orderCount = (db.prepare(`SELECT COUNT(*) as c FROM emp013_orders`).get() as { c: number }).c;
+    if (orderCount === 0) {
+      db.prepare(`UPDATE emp013_runtime_state SET value_json = ?, updated_at = ? WHERE key = 'operating_mode'`).run(
+        JSON.stringify('PAPER'),
+        new Date().toISOString()
+      );
+    }
   }
   const dupRow = db.prepare(`SELECT value_json FROM emp013_runtime_state WHERE key = 'blocked_duplicates_count'`).get() as
     | { value_json: string }

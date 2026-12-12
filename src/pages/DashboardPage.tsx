@@ -258,7 +258,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
 
               <div className="grid grid-cols-2 gap-3 border-t border-[#292E38] pt-4 sm:grid-cols-4">
                 <div>
-                  <div className="text-[11px] text-[#9298A5]">Bid / Ask (Twelve Data)</div>
+                  <div className="text-[11px] text-[#9298A5]">Bid / Ask (Live Feed)</div>
                   <div className="font-mono-num mt-1 text-xs font-bold text-[#20B486]" dir="ltr">
                     {goldQuote.bid && goldQuote.ask ? `$${goldQuote.bid.toFixed(2)} / $${goldQuote.ask.toFixed(2)}` : multiTimeframe.m15.bias}
                   </div>

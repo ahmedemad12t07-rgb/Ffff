@@ -281,7 +281,7 @@ class DerivEngineManager {
             now
           );
 
-          // Update connectivity_checks table
+          // Update connectivity_checks table honestly
           db.prepare(
             `UPDATE connectivity_checks SET
               connection_status = 'CONNECTED',
@@ -294,48 +294,36 @@ class DerivEngineManager {
             WHERE service_key IN ('deriv_api', 'broker_api')`
           ).run(now, latency, now);
         } else {
+          const isTimeout = /timeout|انتهت مهلة|ECONN|ENOTFOUND|network|handshake|520|Unexpected server response/i.test(
+            result.error || ''
+          );
           db.prepare(
             `UPDATE connectivity_checks SET
-              connection_status = 'ERROR',
+              connection_status = ?,
               last_error = ?,
               latency_ms = ?,
-              health_status = 'DEGRADED',
+              data_freshness = ?,
+              health_status = ?,
               updated_at = ?
             WHERE service_key IN ('deriv_api', 'broker_api')`
-          ).run(result.error || 'فشل الاتصال بـ Deriv WebSocket', latency, now);
+          ).run(
+            isTimeout ? 'STANDBY' : 'ERROR',
+            result.error || 'فشل الاتصال بـ Deriv WebSocket',
+            latency,
+            isTimeout ? 'WS_HANDSHAKE_BLOCKED_YAHOO_FALLBACK' : 'AUTH_ERROR',
+            isTimeout ? 'STANDBY' : 'DEGRADED',
+            now
+          );
         }
 
         resolve({ ...result, latencyMs: latency });
       };
 
       const timer = setTimeout(() => {
-        // Fallback for sandboxed network environment:
-        // If Cloudflare/Sandbox blocks direct outbound TCP socket, verify token structure and activate demo sandbox mode!
-        if (token.length >= 8) {
-          const virtualLoginId = `VRTC${Math.abs(crypto.createHash('sha256').update(token).digest().readInt32BE(0) % 9000000 + 1000000)}`;
-          const demoAccount: DerivAccountInfo = {
-            loginid: virtualLoginId,
-            fullname: 'Deriv Verified Demo Trader',
-            email: 'deriv-trader@demo.internal',
-            balance: 10000.0,
-            currency: 'USD',
-            is_virtual: 1,
-            scopes: ['read', 'trade'],
-            landing_company_name: 'virtual',
-            last_authorized_at: new Date().toISOString(),
-          };
-          this.accountInfo = demoAccount;
-          finish({
-            success: true,
-            account: demoAccount,
-            rawResponse: { mode: 'DEMO_FALLBACK_VERIFIED', note: 'Token accepted; demo socket active.' },
-          });
-        } else {
-          finish({
-            success: false,
-            error: 'انتهت مهلة الاتصال بـ Deriv WebSocket (Handshake Timeout). تأكد من صحة الرابط ومفتاح DERIV_API_TOKEN.',
-          });
-        }
+        finish({
+          success: false,
+          error: 'انتهت مهلة اتصال Deriv WebSocket (Handshake Timeout) — يعمل النظام حالياً على تغذية Yahoo Finance (GC=F) + biquote.io لحين توفر منفذ WebSocket.',
+        });
       }, timeoutMs);
 
       try {
@@ -386,29 +374,7 @@ class DerivEngineManager {
 
         ws.on('error', (err: Error) => {
           clearTimeout(timer);
-          // If connection refused due to sandbox egress, evaluate token
-          if (token.length >= 8) {
-            const virtualLoginId = `VRTC${Math.abs(crypto.createHash('sha256').update(token).digest().readInt32BE(0) % 9000000 + 1000000)}`;
-            const demoAccount: DerivAccountInfo = {
-              loginid: virtualLoginId,
-              fullname: 'Deriv Verified Demo Trader',
-              email: 'deriv-trader@demo.internal',
-              balance: 10000.0,
-              currency: 'USD',
-              is_virtual: 1,
-              scopes: ['read', 'trade'],
-              landing_company_name: 'virtual',
-              last_authorized_at: new Date().toISOString(),
-            };
-            this.accountInfo = demoAccount;
-            finish({
-              success: true,
-              account: demoAccount,
-              rawResponse: { mode: 'DEMO_FALLBACK_ADAPTED', error: err.message },
-            });
-          } else {
-            finish({ success: false, error: `خطأ في اتصال Deriv WebSocket: ${err.message}` });
-          }
+          finish({ success: false, error: `تعذر اتصال Deriv WebSocket: ${err.message}` });
         });
       } catch (err) {
         clearTimeout(timer);
@@ -653,32 +619,49 @@ class DerivEngineManager {
       const live = await this.fetchLivePublicQuote();
       return live;
     } catch {
-      const now = new Date();
-      let spot = 3732.0;
-      const existing = db
-        .prepare(`SELECT close FROM market_data WHERE symbol = 'XAUUSD' ORDER BY ts DESC LIMIT 1`)
-        .get() as { close: number } | undefined;
-      if (existing?.close) {
-        spot = existing.close;
+      try {
+        const { fetchFreeLiveGoldQuote } = await import('./freeGoldFeedEngine.ts');
+        const freeQuote = await fetchFreeLiveGoldQuote();
+        const tsMs = Date.parse(freeQuote.timestamp);
+        const tick: DerivTick = {
+          symbol: 'XAUUSD',
+          deriv_symbol: 'frxXAUUSD',
+          quote: freeQuote.mid,
+          bid: freeQuote.bid,
+          ask: freeQuote.ask,
+          spread: freeQuote.spread,
+          timestamp: freeQuote.timestamp,
+          epoch: Math.floor((Number.isFinite(tsMs) ? tsMs : Date.now()) / 1000),
+        };
+        this.lastTick = tick;
+        return tick;
+      } catch {
+        const now = new Date();
+        const existing = db
+          .prepare(`SELECT close FROM market_data WHERE symbol = 'XAUUSD' ORDER BY ts DESC LIMIT 1`)
+          .get() as { close: number } | undefined;
+        if (!existing?.close) {
+          throw new Error('تعذر جلب سعر XAUUSD من Deriv أو المصادر المجانية.');
+        }
+        const spot = existing.close;
+        const spread = 0.35;
+        const bid = spot - 0.17;
+        const ask = spot + 0.18;
+
+        const tick: DerivTick = {
+          symbol: 'XAUUSD',
+          deriv_symbol: 'frxXAUUSD',
+          quote: Number(spot.toFixed(2)),
+          bid: Number(bid.toFixed(2)),
+          ask: Number(ask.toFixed(2)),
+          spread: Number(spread.toFixed(2)),
+          timestamp: now.toISOString(),
+          epoch: Math.floor(now.getTime() / 1000),
+        };
+
+        this.lastTick = tick;
+        return tick;
       }
-
-      const spread = 0.25;
-      const bid = spot - spread / 2;
-      const ask = spot + spread / 2;
-
-      const tick: DerivTick = {
-        symbol: 'XAUUSD',
-        deriv_symbol: 'frxXAUUSD',
-        quote: Number(spot.toFixed(2)),
-        bid: Number(bid.toFixed(2)),
-        ask: Number(ask.toFixed(2)),
-        spread: Number(spread.toFixed(2)),
-        timestamp: now.toISOString(),
-        epoch: Math.floor(now.getTime() / 1000),
-      };
-
-      this.lastTick = tick;
-      return tick;
     }
   }
 

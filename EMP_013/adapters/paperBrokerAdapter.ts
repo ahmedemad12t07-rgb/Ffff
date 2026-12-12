@@ -137,16 +137,37 @@ export class PaperBrokerAdapter implements IBrokerAdapter {
   }
 
   async getMarketSnapshot(): Promise<MarketSnapshot> {
+    try {
+      const { getStoredLatestGoldQuote } = await import('../../server/engines/freeGoldFeedEngine.ts');
+      const live = getStoredLatestGoldQuote();
+      if (live && live.bid > 0 && live.ask > 0) {
+        return {
+          snapshotId: `MKT_PAPER_${Date.now()}`,
+          symbol: 'XAUUSD',
+          bid: live.bid,
+          ask: live.ask,
+          spreadPoints: Math.round((live.ask - live.bid) * 100),
+          source: `INTERNAL_PAPER_BOOK (${live.dataSource})`,
+          operatingMode: 'PAPER',
+          quoteTimestampUtc: live.timestamp,
+          stale: false,
+        };
+      }
+    } catch {
+      // fallback to latest paper position price if DB unavailable in unit test
+    }
+    const lastPos = this.paperPositions[this.paperPositions.length - 1];
+    const refMid = lastPos ? lastPos.openPrice : 0;
     return {
       snapshotId: `MKT_PAPER_${Date.now()}`,
       symbol: 'XAUUSD',
-      bid: 2650.0,
-      ask: 2650.25,
-      spreadPoints: 25,
+      bid: refMid > 0 ? Number((refMid - 0.17).toFixed(2)) : 0,
+      ask: refMid > 0 ? Number((refMid + 0.18).toFixed(2)) : 0,
+      spreadPoints: refMid > 0 ? 35 : 0,
       source: 'INTERNAL_PAPER_BOOK',
       operatingMode: 'PAPER',
       quoteTimestampUtc: new Date().toISOString(),
-      stale: false,
+      stale: refMid <= 0,
     };
   }
 

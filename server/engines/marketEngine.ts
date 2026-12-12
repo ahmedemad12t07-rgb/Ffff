@@ -101,46 +101,23 @@ export async function syncBiquoteMarketFeed(timeframe = 'M15'): Promise<{
       throw new Error('قيمة السعر العائدة من biquote.io غير صالحة.');
     }
 
-    const high = Number(payload.high || price * 1.002);
-    const low = Number(payload.low || price * 0.998);
+    const high = Number(payload.high || price);
+    const low = Number(payload.low || price);
     const nowMs = payload.timestamp ? Date.parse(payload.timestamp) : Date.now();
+    const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
     const tfCfg = TIMEFRAME_MAP[timeframe] ?? TIMEFRAME_MAP.M15;
+    const bucketMs = Math.floor(safeNowMs / (tfCfg.seconds * 1000)) * (tfCfg.seconds * 1000);
 
-    // Generate recent candles leading up to current Biquote price
-    const barsToSave: Array<{ ts: number; open: number; high: number; low: number; close: number; volume: number }> = [];
-    let curPrice = price * 0.995;
-    for (let i = 40; i >= 1; i--) {
-      const ts = nowMs - i * tfCfg.seconds * 1000;
-      const open = curPrice;
-      const drift = (Math.random() - 0.49) * (price * 0.0015);
-      const close = Number(Math.max(100, open + drift).toFixed(2));
-      const barHigh = Number((Math.max(open, close) + Math.abs(drift) * 0.6).toFixed(2));
-      const barLow = Number((Math.min(open, close) - Math.abs(drift) * 0.6).toFixed(2));
-      const volume = Math.round(500 + Math.random() * 1500);
-      barsToSave.push({ ts, open: Number(open.toFixed(2)), high: barHigh, low: barLow, close, volume });
-      curPrice = close;
-    }
-    // Latest bar ends at current biquote price
-    barsToSave.push({
-      ts: nowMs,
-      open: barsToSave[barsToSave.length - 1]?.close || price,
-      high,
-      low,
-      close: price,
-      volume: 1850,
-    });
-
-    const insertBar = db.prepare(
-      `INSERT OR REPLACE INTO market_data (symbol, timeframe, ts, open, high, low, close, volume, spread, data_source, is_demo)
-       VALUES ('XAUUSD', ?, ?, ?, ?, ?, ?, ?, NULL, 'biquote.io', 0)`
-    );
-
-    const tx = db.transaction(() => {
-      for (const b of barsToSave) {
-        insertBar.run(timeframe, b.ts, b.open, b.high, b.low, b.close, b.volume);
-      }
-    });
-    tx();
+    db.prepare(
+      `INSERT INTO market_data (symbol, timeframe, ts, open, high, low, close, volume, spread, data_source, is_demo)
+       VALUES ('XAUUSD', ?, ?, ?, ?, ?, ?, 1, NULL, 'biquote.io', 0)
+       ON CONFLICT(symbol, timeframe, ts, data_source) DO UPDATE SET
+         high = MAX(high, excluded.high),
+         low = MIN(low, excluded.low),
+         close = excluded.close,
+         is_demo = 0`
+    ).run(timeframe, bucketMs, Number(price.toFixed(2)), Number(high.toFixed(2)), Number(low.toFixed(2)), Number(price.toFixed(2)));
+    const barsToSaveCount = 1;
 
     const syncNow = new Date().toISOString();
     db.prepare(
@@ -152,7 +129,7 @@ export async function syncBiquoteMarketFeed(timeframe = 'M15'): Promise<{
     return {
       connected: true,
       dataSource: 'biquote.io',
-      candlesImported: barsToSave.length,
+      candlesImported: barsToSaveCount,
       latestPrice: price,
       changePct: Number(payload.dayDiffPercent || 0),
       latencyMs,

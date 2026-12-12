@@ -170,7 +170,7 @@ export const DemoTradingTerminal: React.FC<Props> = ({
     return (
       <div className="luxury-surface rounded-2xl p-6 text-center text-xs text-[#9298A5]">
         <RefreshCw className="mx-auto mb-2 h-5 w-5 animate-spin text-[#D4AF37]" />
-        جارٍ تشغيل محرك التداول التجريبي الواقعي وجلب سعر XAUUSD من Twelve Data...
+        جارٍ تشغيل محرك التداول التجريبي الواقعي وجلب سعر XAUUSD الحي...
       </div>
     );
   }
@@ -215,7 +215,7 @@ export const DemoTradingTerminal: React.FC<Props> = ({
 
   return (
     <section className="luxury-surface-gold space-y-5 rounded-2xl p-6 text-xs text-[#F5F5F5]">
-      {/* Header + Live Twelve Data Ticker */}
+      {/* Header + Live XAU/USD Ticker */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#292E38] pb-4">
         <div>
           <div className="flex flex-wrap items-center gap-2">
@@ -223,7 +223,7 @@ export const DemoTradingTerminal: React.FC<Props> = ({
               REALISTIC DEMO ENGINE · NO VPS REQUIRED
             </span>
             <span className="font-en rounded border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-2.5 py-0.5 text-[10px] font-bold text-[#F4D675]">
-              TWELVE DATA LIVE XAU/USD
+              {quote?.dataSource || 'DERIV WS / YAHOO+BIQUOTE LIVE'}
             </span>
             {!state.offlineBuildMode && (
               <span className="font-en rounded bg-[#20B486]/15 px-2 py-0.5 text-[10px] font-bold text-[#20B486]">
@@ -235,7 +235,7 @@ export const DemoTradingTerminal: React.FC<Props> = ({
             محرك الصفقات التجريبي الواقعي · XAUUSD
           </h2>
           <p className="mt-0.5 text-[11px] text-[#9298A5]">
-            فتح وإغلاق صفقات XAUUSD بالأسعار الفعلية من Twelve Data، مع تطبيق SL/TP افتراضياً تلقائياً وإغلاق فوري عند ملامستهما.
+            فتح وإغلاق صفقات XAUUSD بالأسعار الفعلية اللحظية (Deriv frxXAUUSD / Yahoo Finance GC=F + biquote.io)، مع تطبيق SL/TP افتراضياً تلقائياً وإغلاق فوري عند ملامستهما.
           </p>
         </div>
 
@@ -298,7 +298,7 @@ export const DemoTradingTerminal: React.FC<Props> = ({
           <div className="font-mono-num mt-1 text-base font-bold text-[#20B486]" dir="ltr">
             {quote ? `$${quote.bid.toFixed(2)}` : '—'}
           </div>
-          <div className="text-[9px] text-[#9298A5]">Twelve Data</div>
+          <div className="text-[9px] text-[#9298A5]">{quote?.dataSource || 'Live Feed'}</div>
         </div>
         <div className="rounded-xl border border-[#E34D59]/35 bg-[#08090D] p-3">
           <div className="text-[10px] text-[#9298A5]">سعر الشراء (Ask)</div>
@@ -543,7 +543,7 @@ export const DemoTradingTerminal: React.FC<Props> = ({
               <span className="font-bold text-[#F5F5F5]">
                 الصفقات المفتوحة حالياً ({openPositions.length})
               </span>
-              <span className="text-[11px] text-[#9298A5]">تقييم فوري وفق سعر Twelve Data</span>
+              <span className="text-[11px] text-[#9298A5]">تقييم فوري وفق السعر اللحظي ({quote?.dataSource || 'Live Feed'})</span>
             </div>
 
             {openPositions.length === 0 ? (

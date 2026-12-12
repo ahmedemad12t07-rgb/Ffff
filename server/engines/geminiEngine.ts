@@ -70,6 +70,10 @@ async function generateWithFlashFallback(
       const isQuotaOrModelErr =
         msg.includes('429') ||
         msg.includes('RESOURCE_EXHAUSTED') ||
+        msg.includes('503') ||
+        msg.includes('UNAVAILABLE') ||
+        msg.includes('high demand') ||
+        msg.includes('overloaded') ||
         msg.includes('404') ||
         msg.includes('NOT_FOUND');
       if (!isQuotaOrModelErr) {

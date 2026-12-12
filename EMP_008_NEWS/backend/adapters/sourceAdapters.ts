@@ -60,14 +60,18 @@ export const EMP008_SOURCE_ADAPTERS: Record<string, SourceAdapterDescriptor> = {
   FED: {
     providerId: 'FED',
     requestMethod: 'GET',
-    buildEndpointUrl: () => 'https://www.federalreserve.gov/json/ne-all.json',
-    buildHeaders: () => ({ Accept: 'application/json', 'User-Agent': 'SupremeGold-EMP008/3.0' }),
+    buildEndpointUrl: () => 'https://www.federalreserve.gov/feeds/press_all.xml',
+    buildHeaders: () => ({ Accept: 'application/rss+xml, application/xml, text/xml, application/json', 'User-Agent': 'SupremeGold-EMP008/3.0' }),
     hasRequiredCredentials: () => true,
-    paginationSpec: { style: 'SINGLE_JSON_FEED', maxRecordsPerPage: 200 },
+    paginationSpec: { style: 'SINGLE_RSS_FEED', maxRecordsPerPage: 200 },
     timeoutMs: 8000,
     maxRequestsPerMinute: 10,
     fallbackProviderId: 'FRED',
     validateResponseSchema: (p) => {
+      if (typeof p === 'string') {
+        const ok = /<rss|<feed|<item|<entry/i.test(p);
+        return { valid: ok, extractedTimestamp: new Date().toISOString(), reason: ok ? 'FED official RSS/XML feed validated' : 'Invalid FED XML payload' };
+      }
       const ok = Array.isArray(p) || (typeof p === 'object' && p !== null && ('items' in p || 'events' in p));
       return { valid: ok, extractedTimestamp: new Date().toISOString(), reason: ok ? 'FED JSON schema validated' : 'Expected array/items' };
     },
@@ -437,8 +441,14 @@ export async function probeEmp008SourceAdapter(
       clearTimeout(timer);
       lastHttp = resp.status;
       if (resp.ok) {
-        const json = (await resp.json().catch(() => null)) as unknown;
-        const schema = adapter.validateResponseSchema(json);
+        const rawText = await resp.text().catch(() => '');
+        let parsedPayload: unknown = rawText;
+        try {
+          parsedPayload = JSON.parse(rawText);
+        } catch {
+          parsedPayload = rawText;
+        }
+        const schema = adapter.validateResponseSchema(parsedPayload);
         const evalRes = E02SourceConnectivityEngine.process({
           providerId,
           targetUrl,

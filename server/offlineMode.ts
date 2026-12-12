@@ -46,9 +46,30 @@ function maskSecret(val: string): string {
   return `${val.slice(0, 4)}...${val.slice(-4)}`;
 }
 
+function sanitizeUrlForDisplay(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '—';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password) {
+      parsed.username = parsed.username ? '****' : '';
+      parsed.password = parsed.password ? '****' : '';
+    }
+    const sensitiveParam = /(api[-_]?key|token|secret|password|auth|sig|signature|key)/i;
+    for (const [k] of parsed.searchParams.entries()) {
+      if (sensitiveParam.test(k)) {
+        parsed.searchParams.set(k, '****');
+      }
+    }
+    return parsed.toString();
+  } catch {
+    return trimmed.replace(/([?&](?:api[-_]?key|token|secret|password|auth|key)=)[^&\s]+/gi, '$1****');
+  }
+}
+
 /**
  * Checks whether OFFLINE_BUILD_MODE is active.
- * Priority: institution_settings['OFFLINE_BUILD_MODE'] -> process.env.OFFLINE_BUILD_MODE -> true (default during build phase).
+ * Priority: institution_settings['OFFLINE_BUILD_MODE'] -> process.env.OFFLINE_BUILD_MODE -> false (live free feeds active by default).
  */
 export function isOfflineBuildMode(): boolean {
   const dbPrimary = readBooleanSetting('OFFLINE_BUILD_MODE');
@@ -61,7 +82,7 @@ export function isOfflineBuildMode(): boolean {
   if (envVal === 'true') return true;
   if (envVal === 'false') return false;
 
-  return true;
+  return false;
 }
 
 export function setOfflineBuildMode(enabled: boolean, actorId = 'SYSTEM'): { offlineBuildMode: boolean; updatedAt: string } {
@@ -121,18 +142,24 @@ export function getPreservedIntegrationsStatus(): PreservedIntegrationItem[] {
   const mt5BridgeDb = readStringSetting('MT5_BRIDGE_URL') || readStringSetting('mt5_bridge_url') || '';
   const mt5Bridge = mt5BridgeEnv || mt5BridgeDb;
 
+  const safeMt5 = mt5Bridge ? sanitizeUrlForDisplay(mt5Bridge) : '—';
+  const safeEmp003Py = emp003Py ? sanitizeUrlForDisplay(emp003Py) : '—';
+  const safeEmp005Py = emp005Py ? sanitizeUrlForDisplay(emp005Py) : '—';
+  const safeMarketUrl = marketUrl ? sanitizeUrlForDisplay(marketUrl) : '—';
+  const safeBrokerUrl = brokerUrl ? sanitizeUrlForDisplay(brokerUrl) : '—';
+
   return [
     {
       key: 'MT5_BRIDGE_URL',
       label: 'MetaTrader 5 Bridge REST API (Balance Only)',
-      target: mt5Bridge || '—',
+      target: safeMt5,
       configured: mt5Bridge.length > 0,
       source: mt5BridgeDb ? 'DB_SETTINGS' : mt5BridgeEnv ? 'ENV' : 'NONE',
-      preview: mt5Bridge.length > 0 ? (mt5Bridge.length > 18 ? `${mt5Bridge.slice(0, 12)}...${mt5Bridge.slice(-6)}` : mt5Bridge) : null,
+      preview: mt5Bridge.length > 0 ? (safeMt5.length > 26 ? `${safeMt5.slice(0, 18)}...${safeMt5.slice(-6)}` : safeMt5) : null,
     },
     {
       key: tdKeyName,
-      label: 'Twelve Data Live & Historical API (XAU/USD)',
+      label: 'Twelve Data API (Disabled / Optional Legacy Key)',
       target: 'https://api.twelvedata.com/quote',
       configured: tdKey.length > 0,
       source: tdKey.length > 0 ? 'ENV' : 'NONE',
@@ -141,7 +168,7 @@ export function getPreservedIntegrationsStatus(): PreservedIntegrationItem[] {
     {
       key: 'DERIV_API_TOKEN',
       label: 'Deriv WebSocket Demo Broker & Quotes',
-      target: derivWs,
+      target: sanitizeUrlForDisplay(derivWs),
       configured: derivToken.length > 0,
       source: derivTokenDb ? 'DB_SETTINGS' : derivTokenEnv ? 'ENV' : 'NONE',
       preview: derivToken.length > 0 ? maskSecret(derivToken) : null,
@@ -149,34 +176,34 @@ export function getPreservedIntegrationsStatus(): PreservedIntegrationItem[] {
     {
       key: 'EMP003_PYTHON_WORKER_URL',
       label: 'EMP-003 External Python Worker',
-      target: emp003Py || '—',
+      target: safeEmp003Py,
       configured: emp003Py.length > 0,
       source: emp003Py ? 'ENV' : 'NONE',
-      preview: emp003Py || null,
+      preview: emp003Py ? safeEmp003Py : null,
     },
     {
       key: 'EMP005_PYTHON_WORKER_URL',
       label: 'EMP-005 Python FastAPI Quant Engine',
-      target: emp005Py || '—',
+      target: safeEmp005Py,
       configured: emp005Py.length > 0 || emp005Token.length > 0,
       source: emp005Py || emp005Token ? 'ENV' : 'NONE',
-      preview: emp005Py || (emp005Token ? `Token ${maskSecret(emp005Token)}` : null),
+      preview: emp005Py ? safeEmp005Py : (emp005Token ? `Token ${maskSecret(emp005Token)}` : null),
     },
     {
       key: 'MARKET_DATA_API_URL',
       label: 'Optional Market Feed Endpoint',
-      target: marketUrl || '—',
+      target: safeMarketUrl,
       configured: marketUrl.length > 0,
       source: marketUrl ? 'ENV' : 'NONE',
-      preview: marketUrl || null,
+      preview: marketUrl ? safeMarketUrl : null,
     },
     {
       key: 'BROKER_API_URL',
       label: 'Optional Broker Gateway Endpoint',
-      target: brokerUrl || '—',
+      target: safeBrokerUrl,
       configured: brokerUrl.length > 0,
       source: brokerUrl ? 'ENV' : 'NONE',
-      preview: brokerUrl || null,
+      preview: brokerUrl ? safeBrokerUrl : null,
     },
   ];
 }

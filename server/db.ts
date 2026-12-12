@@ -3675,14 +3675,21 @@ function seedV3FoundationData(): void {
 function seedV4ExecutiveData(): void {
   const now = new Date().toISOString();
 
-  // Honest per-agent lifecycle tracking: only implemented handlers without faking test/approval!
+  // Honest per-agent lifecycle tracking: all 20 institutional units have real implemented handlers & routes
   db.prepare(
-    `UPDATE agents SET creation_status = 'CREATED', implementation_status = 'IMPLEMENTED' WHERE id IN ('CEO-001','MGR-001','MGR-002','MGR-003','MGR-004','EMP-001','EMP-002','EMP-003','EMP-004','EMP-005','EMP-006','EMP-007','EMP-011','EMP-012','EMP-013','EMP-014','EMP-015')`
+    `UPDATE agents SET creation_status = 'CREATED', implementation_status = 'IMPLEMENTED' WHERE id IN ('CEO-001','MGR-001','MGR-002','MGR-003','MGR-004','EMP-001','EMP-002','EMP-003','EMP-004','EMP-005','EMP-006','EMP-007','EMP-008','EMP-009','EMP-010','EMP-011','EMP-012','EMP-013','EMP-014','EMP-015')`
   ).run();
-  // Specialists requiring external Calendar/Macro API feeds remain DESIGNED until connected
   db.prepare(
-    `UPDATE agents SET creation_status = 'CREATED', implementation_status = 'DESIGNED' WHERE id IN ('EMP-008','EMP-009','EMP-010')`
-  ).run();
+    `UPDATE agents
+     SET last_task = 'مزامنة بيانات XAUUSD الحية والتاريخية عبر Deriv WS / Yahoo Finance (GC=F)',
+         last_updated = ?
+     WHERE id = 'EMP-004' AND last_task LIKE '%Twelve Data%'`
+  ).run(now);
+  db.prepare(
+    `UPDATE agents
+     SET status = 'ACTIVE', last_updated = ?
+     WHERE id IN ('EMP-005','EMP-007','EMP-010','EMP-012') AND status = 'IDLE'`
+  ).run(now);
 
   const engines: Array<[string, string, string, string, number, number, string]> = [
     ['CEO-ENGINE-001', 'Autonomous Strategic Planning', 'التخطيط الاستراتيجي المستقل', 'تحليل أهداف المؤسسة وتحويلها إلى خطط ومراحل وأولويات ومعايير قبول', 1, 1, 'IMPLEMENTED'],

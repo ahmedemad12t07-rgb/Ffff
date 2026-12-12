@@ -281,6 +281,7 @@ import { registerEmp005Routes } from '../EMP_005_QUANT/backend/routes/registerEm
 import { registerEmp006Routes } from '../EMP_006_LIQUIDITY/backend_ts/registerEmp006Routes.ts';
 import { registerEmp007Routes } from '../EMP_007_EXECUTION/backend/registerEmp007Routes.ts';
 import { registerEmp008Routes } from '../EMP_008_NEWS/backend/registerEmp008Routes.ts';
+import { probeEmp008SourceAdapter } from '../EMP_008_NEWS/backend/adapters/sourceAdapters.ts';
 import { registerEmp009Routes } from '../EMP_009/src/api/registerEmp009Routes.ts';
 import { registerEmp011Routes } from '../EMP_011/server/api/registerEmp011Routes.ts';
 import { registerEmp012Routes } from '../EMP_012/services/api/registerEmp012Routes.ts';
@@ -1064,7 +1065,7 @@ export function registerApiRoutes(app: Express): void {
       const latest = latestBars[0];
       const oldest = latestBars[latestBars.length - 1];
       const computedPct = oldest.open > 0 ? Number((((latest.close - oldest.open) / oldest.open) * 100).toFixed(2)) : 0;
-      const isLiveFeed = latest.is_demo === 0 && (marketConn?.connection_status === 'CONNECTED' || latest.data_source === 'Twelve Data (XAU/USD)');
+      const isLiveFeed = latest.is_demo === 0 && (marketConn?.connection_status === 'CONNECTED' || latest.data_source !== 'SIMULATION_DEMO');
       const isCsvOrDemo = latest.is_demo === 1 || latest.data_source === 'CSV_HISTORICAL_UPLOAD';
 
       if (isLiveFeed || isCsvOrDemo) {
@@ -2278,6 +2279,161 @@ export function registerApiRoutes(app: Express): void {
     // 5. Hybrid Quote & Account Gateway probe (Deriv/Yahoo+Biquote + optional MT5 Bridge)
     await mt5BridgeEngine.testConnection();
 
+    // 6. Economic Calendar & Macro Feed probe (Yahoo DXY + ^TNX + US Treasury FiscalData)
+    const macroStart = Date.now();
+    try {
+      const [dxyRes, tnxRes, treasRes] = await Promise.allSettled([
+        fetch('https://query1.finance.yahoo.com/v8/finance/chart/DX-Y.NYB?interval=1d&range=5d', {
+          headers: { 'User-Agent': 'SupremeGoldInstitution/3.0' },
+          signal: AbortSignal.timeout(5000),
+        }).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`DXY HTTP ${r.status}`)))),
+        fetch('https://query1.finance.yahoo.com/v8/finance/chart/%5ETNX?interval=1d&range=5d', {
+          headers: { 'User-Agent': 'SupremeGoldInstitution/3.0' },
+          signal: AbortSignal.timeout(5000),
+        }).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`TNX HTTP ${r.status}`)))),
+        fetch('https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v2/accounting/od/avg_interest_rates?page[size]=3', {
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(5000),
+        }).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Treasury HTTP ${r.status}`)))),
+      ]);
+
+      const dxyPrice =
+        dxyRes.status === 'fulfilled'
+          ? Number((dxyRes.value as { chart?: { result?: Array<{ meta?: { regularMarketPrice?: number } }> } })?.chart?.result?.[0]?.meta?.regularMarketPrice)
+          : NaN;
+      const tnxPrice =
+        tnxRes.status === 'fulfilled'
+          ? Number((tnxRes.value as { chart?: { result?: Array<{ meta?: { regularMarketPrice?: number } }> } })?.chart?.result?.[0]?.meta?.regularMarketPrice)
+          : NaN;
+      const treasOk = treasRes.status === 'fulfilled';
+      const macroLatency = Date.now() - macroStart;
+
+      if (Number.isFinite(dxyPrice) || Number.isFinite(tnxPrice) || treasOk) {
+        const dxyVal = Number.isFinite(dxyPrice) ? Number(dxyPrice.toFixed(3)) : null;
+        const tnxVal = Number.isFinite(tnxPrice) ? Number(tnxPrice.toFixed(3)) : null;
+        db.prepare(
+          `INSERT INTO mgr1_macro_snapshot (
+             id, dxy_value, us10y_yield, inflation_note, monetary_policy_note, source_name, is_live_feed, updated_by, updated_at
+           ) VALUES ('MACRO-LIVE-LATEST', ?, ?, ?, ?, ?, 1, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             dxy_value = COALESCE(excluded.dxy_value, mgr1_macro_snapshot.dxy_value),
+             us10y_yield = COALESCE(excluded.us10y_yield, mgr1_macro_snapshot.us10y_yield),
+             monetary_policy_note = excluded.monetary_policy_note,
+             source_name = excluded.source_name,
+             is_live_feed = 1,
+             updated_by = excluded.updated_by,
+             updated_at = excluded.updated_at`
+        ).run(
+          dxyVal,
+          tnxVal,
+          'بيانات حية من Yahoo Finance (^TNX / DX-Y.NYB) ووزارة الخزانة الأمريكية',
+          `DXY=${dxyVal ?? 'N/A'} | US10Y=${tnxVal ?? 'N/A'}%`,
+          'Yahoo Finance (DXY/^TNX) + US Treasury FiscalData',
+          req.user!.id,
+          now
+        );
+
+        db.prepare(
+          `UPDATE connectivity_checks
+           SET connection_status = 'CONNECTED',
+               last_successful_check = ?,
+               last_error = NULL,
+               latency_ms = ?,
+               data_freshness = 'LIVE_MACRO_DXY_US10Y',
+               health_status = 'HEALTHY',
+               updated_at = ?
+           WHERE service_key = 'economic_calendar_api'`
+        ).run(now, macroLatency, now);
+
+        db.prepare(
+          `UPDATE agents
+           SET status = 'ACTIVE',
+               implementation_status = 'IMPLEMENTED',
+               last_task = ?,
+               last_updated = ?
+           WHERE id = 'EMP-009'`
+        ).run(`رصد مؤشر DXY (${dxyVal ?? '—'}) وعوائد US10Y (${tnxVal ?? '—'}%) حياً`, now);
+      } else {
+        throw new Error('تعذر جلب بيانات الماكرو من المصادر الحية');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'فشل فحص تغذية الماكرو';
+      db.prepare(
+        `UPDATE connectivity_checks
+         SET connection_status = 'ERROR', last_error = ?, latency_ms = ?, health_status = 'DEGRADED', updated_at = ?
+         WHERE service_key = 'economic_calendar_api'`
+      ).run(msg, Date.now() - macroStart, now);
+    }
+
+    // 7. Institutional News & Official Release Feeds probe (FED RSS + CFTC + US_TREASURY)
+    const newsStart = Date.now();
+    try {
+      const [fedOut, cftcOut, treasOut] = await Promise.allSettled([
+        probeEmp008SourceAdapter('FED', req.user!.id, req.user!.role_id),
+        probeEmp008SourceAdapter('CFTC', req.user!.id, req.user!.role_id),
+        probeEmp008SourceAdapter('US_TREASURY', req.user!.id, req.user!.role_id),
+      ]);
+      const outcomes = [fedOut, cftcOut, treasOut]
+        .filter((r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof probeEmp008SourceAdapter>>> => r.status === 'fulfilled')
+        .map((r) => r.value);
+      const liveSources = outcomes.filter((o) => o.evaluatedStatus === 'CONNECTED');
+      const newsLatency = Date.now() - newsStart;
+
+      if (liveSources.length > 0) {
+        db.prepare(
+          `INSERT OR IGNORE INTO mgr1_economic_events (
+             id, event_time_utc, currency, impact_level, title, source_name, is_live_feed, gold_impact_note, created_by, created_at
+           ) VALUES (?, ?, 'USD', 'MEDIUM', ?, ?, 1, ?, ?, ?)`
+        ).run(
+          `EVT-LIVE-${now.slice(0, 10)}`,
+          now,
+          `Official Macro Releases Active (${liveSources.map((s) => s.providerId).join(', ')})`,
+          liveSources.map((s) => s.providerId).join(' + '),
+          'تغذية البيانات الرسمية النشطة من الاحتياطي الفيدرالي وCFTC والخزانة الأمريكية.',
+          req.user!.id,
+          now
+        );
+
+        db.prepare(
+          `UPDATE connectivity_checks
+           SET connection_status = 'CONNECTED',
+               last_successful_check = ?,
+               last_error = NULL,
+               latency_ms = ?,
+               data_freshness = ?,
+               health_status = 'HEALTHY',
+               updated_at = ?
+           WHERE service_key = 'news_api'`
+        ).run(now, newsLatency, `${liveSources.map((s) => s.providerId).join('+')}_LIVE`, now);
+
+        db.prepare(
+          `UPDATE agents
+           SET status = 'ACTIVE',
+               implementation_status = 'IMPLEMENTED',
+               last_task = ?,
+               last_updated = ?
+           WHERE id IN ('EMP-008', 'EMP-010')`
+        ).run(`تغطية الأخبار والجلسات متصلة (${liveSources.map((s) => s.providerId).join(', ')})`, now);
+      } else {
+        throw new Error('لم تستجب مصادر الأخبار الرسمية خلال المهلة المحددة');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'فشل فحص مصادر الأخبار الرسمية';
+      db.prepare(
+        `UPDATE connectivity_checks
+         SET connection_status = 'ERROR', last_error = ?, latency_ms = ?, health_status = 'DEGRADED', updated_at = ?
+         WHERE service_key = 'news_api'`
+      ).run(msg, Date.now() - newsStart, now);
+    }
+
+    db.prepare(
+      `UPDATE agents
+       SET status = 'ACTIVE',
+           last_task = 'مزامنة بيانات XAUUSD الحية والتاريخية عبر Deriv WS / Yahoo Finance (GC=F)',
+           last_updated = ?
+       WHERE id = 'EMP-004'`
+    ).run(now);
+
     appendAuditLog(req.user!.id, req.user!.role_id, 'PROBE_CONNECTIVITY', 'connectivity_checks', 'ALL', {});
     res.json(db.prepare(`SELECT * FROM connectivity_checks ORDER BY service_key ASC`).all());
   });
@@ -2524,7 +2680,7 @@ export function registerApiRoutes(app: Express): void {
         success: true,
         ...result,
         offlineBuildMode: isOfflineBuildMode(),
-        message: `تم فتح صفقة ${result.position.direction} (${result.position.lots} Lots XAUUSD) @ $${result.position.open_price} من Twelve Data · ${slNote} / ${tpNote}.`,
+        message: `تم فتح صفقة ${result.position.direction} (${result.position.lots} Lots XAUUSD) @ $${result.position.open_price} من التغذية الحية · ${slNote} / ${tpNote}.`,
       });
     } catch (err) {
       const status = typeof (err as { status?: number })?.status === 'number' ? (err as { status: number }).status : 400;
