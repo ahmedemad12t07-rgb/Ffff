@@ -30,8 +30,10 @@ import {
   verifySessionToken,
 } from './auth.ts';
 import {
+  deleteUserFromPostgres,
   getPersistenceStatus,
   hydrateFromPostgresOnDemand,
+  revokeUserSessionsInPostgres,
   schedulePostgresSnapshotSync,
   syncTradingOperationToPostgres,
   syncTradingReportToPostgres,
@@ -2631,7 +2633,7 @@ export function registerApiRoutes(app: Express): void {
     res.json(users);
   });
 
-  app.post('/api/users', requireAuth, requirePermission('manage_users'), (req: Request, res: Response) => {
+  app.post('/api/users', requireAuth, requirePermission('manage_users'), async (req: Request, res: Response) => {
     const { email, fullName, password, roleId } = req.body as {
       email?: string;
       fullName?: string;
@@ -2660,7 +2662,7 @@ export function registerApiRoutes(app: Express): void {
     db.prepare(
       `INSERT INTO users (id, email, full_name, password_hash, role_id, status, created_at) VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?)`
     ).run(id, cleanEmail, cleanFullName, passwordHash, roleId, now);
-    void syncUserToPostgres({
+    await syncUserToPostgres({
       id,
       email: cleanEmail,
       full_name: cleanFullName,
@@ -2672,16 +2674,16 @@ export function registerApiRoutes(app: Express): void {
       last_login_at: null,
     });
     appendAuditLog(req.user!.id, req.user!.role_id, 'CREATE_USER', 'users', id, { email: cleanEmail, roleId });
-    res.status(201).json(db.prepare(`SELECT id, email, full_name, role_id, status, created_at FROM users WHERE id = ?`).get(id));
+    res.status(201).json(db.prepare(`SELECT id, email, full_name, role_id, status, created_at, last_login_at FROM users WHERE id = ?`).get(id));
   });
 
-  app.patch('/api/users/:id', requireAuth, requirePermission('manage_users'), (req: Request, res: Response) => {
+  app.patch('/api/users/:id', requireAuth, requirePermission('manage_users'), async (req: Request, res: Response) => {
+    const targetId = String(req.params.id || '').trim();
     const { roleId, status } = req.body as { roleId?: string; status?: string };
-    if (roleId) db.prepare(`UPDATE users SET role_id = ? WHERE id = ?`).run(roleId, req.params.id);
-    if (status) db.prepare(`UPDATE users SET status = ? WHERE id = ?`).run(status, req.params.id);
-    const fullRow = db
+
+    const target = db
       .prepare(`SELECT id, email, full_name, password_hash, role_id, status, firebase_uid, created_at, last_login_at FROM users WHERE id = ?`)
-      .get(req.params.id) as
+      .get(targetId) as
       | {
           id: string;
           email: string;
@@ -2694,11 +2696,186 @@ export function registerApiRoutes(app: Express): void {
           last_login_at: string | null;
         }
       | undefined;
-    if (fullRow) {
-      void syncUserToPostgres(fullRow);
+
+    if (!target) {
+      res.status(404).json({ error: 'المستخدم غير موجود.' });
+      return;
     }
-    appendAuditLog(req.user!.id, req.user!.role_id, 'UPDATE_USER', 'users', req.params.id, { roleId, status });
-    res.json(db.prepare(`SELECT id, email, full_name, role_id, status, created_at, last_login_at FROM users WHERE id = ?`).get(req.params.id));
+
+    const cleanStatus = typeof status === 'string' ? status.trim().toUpperCase() : undefined;
+    if (cleanStatus && cleanStatus !== 'ACTIVE' && cleanStatus !== 'INACTIVE') {
+      res.status(400).json({ error: 'حالة المستخدم يجب أن تكون ACTIVE أو INACTIVE.' });
+      return;
+    }
+
+    if (roleId) {
+      const validRole = db.prepare(`SELECT id FROM roles WHERE id = ?`).get(roleId);
+      if (!validRole) {
+        res.status(400).json({ error: 'الدور الوظيفي غير صالح.' });
+        return;
+      }
+    }
+
+    const isOwnerAccount = target.email.toLowerCase() === OWNER_EMAIL.toLowerCase();
+    if (isOwnerAccount) {
+      if (cleanStatus === 'INACTIVE') {
+        res.status(403).json({ error: 'حساب المالك الأساسي (ahmedemad12t07@gmail.com) محمي ولا يمكن تعطيله.' });
+        return;
+      }
+      if (roleId && roleId !== 'SUPER ADMIN') {
+        res.status(403).json({ error: 'لا يمكن تغيير دور حساب المالك الأساسي عن SUPER ADMIN.' });
+        return;
+      }
+    }
+
+    if (cleanStatus === 'INACTIVE' && target.id === req.user!.id) {
+      res.status(403).json({ error: 'لا يمكنك تعطيل حسابك أثناء تسجيل الدخول.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const tx = db.transaction(() => {
+      if (roleId) {
+        db.prepare(`UPDATE users SET role_id = ? WHERE id = ?`).run(roleId, target.id);
+      }
+      if (cleanStatus) {
+        db.prepare(`UPDATE users SET status = ? WHERE id = ?`).run(cleanStatus, target.id);
+        if (cleanStatus === 'INACTIVE') {
+          db.prepare(`UPDATE user_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`).run(now, target.id);
+        }
+      }
+    });
+    tx();
+
+    if (cleanStatus === 'INACTIVE') {
+      await revokeUserSessionsInPostgres(target.id, now);
+    }
+
+    const fullRow = db
+      .prepare(`SELECT id, email, full_name, password_hash, role_id, status, firebase_uid, created_at, last_login_at FROM users WHERE id = ?`)
+      .get(target.id) as
+      | {
+          id: string;
+          email: string;
+          full_name: string;
+          password_hash: string;
+          role_id: string;
+          status: string;
+          firebase_uid: string | null;
+          created_at: string;
+          last_login_at: string | null;
+        }
+      | undefined;
+
+    let postgresSynced = false;
+    if (fullRow) {
+      postgresSynced = await syncUserToPostgres(fullRow);
+    }
+    schedulePostgresSnapshotSync(db);
+
+    const publicUser = db
+      .prepare(`SELECT id, email, full_name, role_id, status, created_at, last_login_at FROM users WHERE id = ?`)
+      .get(target.id) as Record<string, unknown>;
+    const users = db
+      .prepare(`SELECT id, email, full_name, role_id, status, created_at, last_login_at FROM users ORDER BY created_at DESC`)
+      .all();
+
+    appendAuditLog(req.user!.id, req.user!.role_id, 'UPDATE_USER', 'users', target.id, {
+      email: target.email,
+      roleId,
+      status: cleanStatus,
+      postgresSynced,
+    });
+
+    res.json({
+      ...publicUser,
+      user: publicUser,
+      users,
+      postgresSynced,
+    });
+  });
+
+  app.delete('/api/users/:id', requireAuth, requirePermission('manage_users'), async (req: Request, res: Response) => {
+    const targetId = String(req.params.id || '').trim();
+    const target = db
+      .prepare(`SELECT id, email, full_name, role_id, status FROM users WHERE id = ?`)
+      .get(targetId) as
+      | {
+          id: string;
+          email: string;
+          full_name: string;
+          role_id: string;
+          status: string;
+        }
+      | undefined;
+
+    if (!target) {
+      res.status(404).json({ error: 'المستخدم غير موجود.' });
+      return;
+    }
+
+    if (target.email.toLowerCase() === OWNER_EMAIL.toLowerCase()) {
+      res.status(403).json({ error: 'حساب المالك الأساسي (ahmedemad12t07@gmail.com) محمي ولا يمكن حذفه.' });
+      return;
+    }
+
+    if (target.id === req.user!.id) {
+      res.status(403).json({ error: 'لا يمكنك حذف حسابك أثناء تسجيل الدخول.' });
+      return;
+    }
+
+    const immutableReports = db
+      .prepare(
+        `SELECT COUNT(*) as cnt
+         FROM trading_session_reports
+         WHERE user_id = ?
+            OR session_id IN (SELECT id FROM trading_sessions WHERE user_id = ?)`
+      )
+      .get(target.id, target.id) as { cnt: number };
+
+    if (immutableReports.cnt > 0) {
+      res.status(409).json({
+        error: 'لا يمكن حذف هذا المستخدم نهائياً لوجود تقارير تداول مغلقة غير قابلة للحذف؛ يمكنك تعطيله (INACTIVE) بدلاً من ذلك.',
+      });
+      return;
+    }
+
+    const tx = db.transaction(() => {
+      db.prepare(
+        `DELETE FROM trading_session_operations
+         WHERE user_id = ?
+            OR session_id IN (SELECT id FROM trading_sessions WHERE user_id = ?)`
+      ).run(target.id, target.id);
+      db.prepare(`DELETE FROM trading_sessions WHERE user_id = ?`).run(target.id);
+      db.prepare(`DELETE FROM institution_transactions WHERE user_id = ?`).run(target.id);
+      db.prepare(`DELETE FROM password_resets WHERE user_id = ?`).run(target.id);
+      db.prepare(`DELETE FROM user_sessions WHERE user_id = ?`).run(target.id);
+      db.prepare(`DELETE FROM user_workspace_state WHERE user_id = ?`).run(target.id);
+      db.prepare(`DELETE FROM users WHERE id = ?`).run(target.id);
+    });
+    tx();
+
+    const pgResult = await deleteUserFromPostgres(target.id);
+    schedulePostgresSnapshotSync(db);
+
+    const users = db
+      .prepare(`SELECT id, email, full_name, role_id, status, created_at, last_login_at FROM users ORDER BY created_at DESC`)
+      .all();
+
+    appendAuditLog(req.user!.id, req.user!.role_id, 'DELETE_USER', 'users', target.id, {
+      email: target.email,
+      roleId: target.role_id,
+      postgresDeleted: pgResult.deleted,
+    });
+
+    res.json({
+      ok: true,
+      deletedUserId: target.id,
+      deletedEmail: target.email,
+      postgresConfigured: pgResult.configured,
+      postgresDeleted: pgResult.deleted,
+      users,
+    });
   });
 
   app.post('/api/users/:id/reset-token', requireAuth, requirePermission('manage_users'), (req: Request, res: Response) => {

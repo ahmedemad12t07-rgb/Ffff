@@ -1,6 +1,7 @@
 import crypto from 'crypto';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { db } from '../db.ts';
+import { GEMINI_FALLBACK_FLASH_MODEL, GEMINI_PRIMARY_FLASH_MODEL, getConfiguredGeminiApiKey } from '../engines/geminiEngine.ts';
 import type { Emp003MtfSyncResult, Emp003Timeframe, Emp003ZoneRecord } from './types.ts';
 import { getEmp003ActiveConfig, loadEmp003DatasetCandles } from './dataValidationAndAtrModule.ts';
 import { computeIntervalIoU, discoverAndClusterEmp003Zones } from './discoveryAndGeometryModule.ts';
@@ -308,8 +309,8 @@ export async function explainEmp003ReportWithGemini(params: {
   };
   error?: string;
 }> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+  const apiKey = getConfiguredGeminiApiKey();
+  if (!apiKey) {
     return {
       ok: false,
       configured: false,
@@ -346,33 +347,55 @@ export async function explainEmp003ReportWithGemini(params: {
 4. أشر فقط إلى المعرّفات الحقيقية الموجودة في السياق في cited_record_ids.
 5. أجب بصيغة JSON مطابقة للمخطط فقط.`;
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: `السؤال: ${cleanQuestion}\n\nالسجل الموثق:\n${JSON.stringify(reportObj)}`,
-    config: {
-      systemInstruction,
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          summary: { type: Type.STRING },
-          zone_evidence_explanation: { type: Type.STRING },
-          conflicting_evidence_notes: { type: Type.STRING },
-          calibration_and_limitations: { type: Type.STRING },
-          cited_record_ids: { type: Type.ARRAY, items: { type: Type.STRING } },
-          disclaimer_no_execution: { type: Type.STRING },
-        },
-        required: [
-          'summary',
-          'zone_evidence_explanation',
-          'conflicting_evidence_notes',
-          'calibration_and_limitations',
-          'cited_record_ids',
-          'disclaimer_no_execution',
-        ],
-      },
+  const responseSchema = {
+    type: Type.OBJECT,
+    properties: {
+      summary: { type: Type.STRING },
+      zone_evidence_explanation: { type: Type.STRING },
+      conflicting_evidence_notes: { type: Type.STRING },
+      calibration_and_limitations: { type: Type.STRING },
+      cited_record_ids: { type: Type.ARRAY, items: { type: Type.STRING } },
+      disclaimer_no_execution: { type: Type.STRING },
     },
-  });
+    required: [
+      'summary',
+      'zone_evidence_explanation',
+      'conflicting_evidence_notes',
+      'calibration_and_limitations',
+      'cited_record_ids',
+      'disclaimer_no_execution',
+    ],
+  };
+
+  let response;
+  try {
+    response = await ai.models.generateContent({
+      model: GEMINI_PRIMARY_FLASH_MODEL,
+      contents: `السؤال: ${cleanQuestion}\n\nالسجل الموثق:\n${JSON.stringify(reportObj)}`,
+      config: {
+        systemInstruction,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        responseMimeType: 'application/json',
+        responseSchema,
+      },
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('404') || msg.includes('NOT_FOUND')) {
+      response = await ai.models.generateContent({
+        model: GEMINI_FALLBACK_FLASH_MODEL,
+        contents: `السؤال: ${cleanQuestion}\n\nالسجل الموثق:\n${JSON.stringify(reportObj)}`,
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          responseMimeType: 'application/json',
+          responseSchema,
+        },
+      });
+    } else {
+      throw err;
+    }
+  }
 
   const parsed = JSON.parse((response.text || '{}').trim()) as {
     summary: string;

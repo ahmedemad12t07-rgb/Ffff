@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Bell, Check, DatabaseBackup, RefreshCw, ShieldCheck, UserPlus, Wifi, WifiOff, Zap } from 'lucide-react';
+import { Bell, Check, DatabaseBackup, Lock, Power, RefreshCw, ShieldCheck, Trash2, UserPlus, Wifi, WifiOff, Zap } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import type { PersistenceStatusResponse } from '../types';
 import { DerivBrokerPanel } from '../components/DerivBrokerPanel';
@@ -294,14 +294,20 @@ export const SettingsPage: React.FC = () => {
     }>
   >([]);
   const [togglingOffline, setTogglingOffline] = useState(false);
-  const [users, setUsers] = useState<Array<{ id: string; email: string; full_name: string; role_id: string; status: string }>>([]);
+  const [users, setUsers] = useState<
+    Array<{ id: string; email: string; full_name: string; role_id: string; status: string; created_at?: string; last_login_at?: string | null }>
+  >([]);
   const [roles, setRoles] = useState<Array<{ id: string; arabic_name: string; description: string }>>([]);
   const [backups, setBackups] = useState<Array<{ id: string; file_path: string; size_bytes: number; created_at: string }>>([]);
   const [versions, setVersions] = useState<Array<{ version_tag: string; engine_tag: string; notes: string; status: string }>>([]);
   const [persistenceStatus, setPersistenceStatus] = useState<PersistenceStatusResponse | null>(null);
   const [newUser, setNewUser] = useState({ email: '', fullName: '', password: '', roleId: 'ANALYST' });
+  const [busyUserId, setBusyUserId] = useState<string | null>(null);
+  const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const PROTECTED_OWNER_EMAIL = 'ahmedemad12t07@gmail.com';
 
   const loadSettings = useCallback(async () => {
     const [res, pStat] = await Promise.all([
@@ -387,10 +393,61 @@ export const SettingsPage: React.FC = () => {
 
   const handleIssueResetToken = async (uid: string) => {
     try {
-      const res = await apiRequest<{ resetToken: string }>(`/api/users/${uid}/reset-token`, { method: 'POST' });
+      const res = await apiRequest<{ resetToken: string }>(`/api/users/${encodeURIComponent(uid)}/reset-token`, { method: 'POST' });
       setMsg(`رمز استعادة كلمة المرور للمستخدم (${uid}): ${res.resetToken}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'فشل إصدار الرمز');
+    }
+  };
+
+  const handleToggleUserStatus = async (user: (typeof users)[number]) => {
+    const nextStatus = user.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE';
+    setError(null);
+    setMsg(null);
+    setConfirmDeleteUserId(null);
+    setBusyUserId(user.id);
+    try {
+      const res = await apiRequest<{ users?: typeof users; status?: string }>(`/api/users/${encodeURIComponent(user.id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      if (Array.isArray(res.users)) {
+        setUsers(res.users);
+      }
+      setMsg(
+        nextStatus === 'INACTIVE'
+          ? `تم تعطيل الحساب (${user.email}) وتحديث حالته إلى INACTIVE بشكل دائم.`
+          : `تم تفعيل الحساب (${user.email}) وتحديث حالته إلى ACTIVE بنجاح.`
+      );
+      await loadSettings();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر تحديث حالة الحساب');
+    } finally {
+      setBusyUserId(null);
+    }
+  };
+
+  const handleDeleteUser = async (user: (typeof users)[number]) => {
+    setError(null);
+    setMsg(null);
+    setBusyUserId(user.id);
+    try {
+      const res = await apiRequest<{ ok: boolean; deletedUserId: string; users?: typeof users }>(
+        `/api/users/${encodeURIComponent(user.id)}`,
+        { method: 'DELETE' }
+      );
+      if (Array.isArray(res.users)) {
+        setUsers(res.users);
+      } else {
+        setUsers((prev) => prev.filter((item) => item.id !== user.id));
+      }
+      setConfirmDeleteUserId(null);
+      setMsg(`تم حذف الحساب (${user.email}) نهائياً من النظام وقاعدة البيانات.`);
+      await loadSettings();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر حذف المستخدم');
+    } finally {
+      setBusyUserId(null);
     }
   };
 
@@ -553,22 +610,128 @@ export const SettingsPage: React.FC = () => {
                 </button>
               </form>
 
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#292E38] bg-[#08090D]/70 px-3 py-2 text-[11px] text-[#9298A5]">
+                <div>
+                  إجمالي الحسابات: <span className="font-mono-num font-bold text-[#F5F5F5]">{users.length}</span> ·
+                  نشط: <span className="font-mono-num font-bold text-[#20B486]">{users.filter((u) => u.status === 'ACTIVE').length}</span> ·
+                  معطّل: <span className="font-mono-num font-bold text-[#E34D59]">{users.filter((u) => u.status !== 'ACTIVE').length}</span>
+                </div>
+                <div className="text-[#F4D675]">حساب المالك الأساسي ({PROTECTED_OWNER_EMAIL}) محمي من الحذف والتعطيل</div>
+              </div>
+
               <div className="space-y-2">
-                {users.map((u) => (
-                  <div key={u.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#292E38] bg-[#08090D] p-3">
-                    <div>
-                      <div className="font-bold text-[#F5F5F5]">{u.full_name} (<span className="font-en">{u.email}</span>)</div>
-                      <div className="font-en text-[#9298A5]">{u.role_id} · {u.status}</div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleIssueResetToken(u.id)}
-                      className="rounded border border-[#D4AF37]/40 px-2.5 py-1 text-[11px] text-[#F4D675]"
+                {users.map((u) => {
+                  const isOwner = u.email.toLowerCase() === PROTECTED_OWNER_EMAIL;
+                  const isTestAccount = !isOwner && /(e2e|test)/i.test(`${u.email} ${u.full_name}`);
+                  const isBusy = busyUserId === u.id;
+                  const isConfirmingDelete = confirmDeleteUserId === u.id;
+
+                  return (
+                    <div
+                      key={u.id}
+                      className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 ${
+                        isOwner
+                          ? 'border-[#D4AF37]/40 bg-[#12100B]'
+                          : u.status !== 'ACTIVE'
+                            ? 'border-[#E34D59]/30 bg-[#0D090A]'
+                            : 'border-[#292E38] bg-[#08090D]'
+                      }`}
                     >
-                      إصدار رمز استعادة
-                    </button>
-                  </div>
-                ))}
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-[#F5F5F5]">
+                            {u.full_name} (<span className="font-en">{u.email}</span>)
+                          </span>
+                          {isOwner && (
+                            <span className="inline-flex items-center gap-1 rounded border border-[#D4AF37]/40 bg-[#D4AF37]/15 px-2 py-0.5 text-[10px] font-bold text-[#F4D675]">
+                              <Lock className="h-3 w-3" />
+                              <span>حساب المالك المحمي</span>
+                            </span>
+                          )}
+                          {isTestAccount && (
+                            <span className="font-en rounded border border-[#F2A93B]/40 bg-[#F2A93B]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#F2A93B]">
+                              TEST / E2E
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                          <span className="font-en text-[#9298A5]">{u.role_id}</span>
+                          <span className="text-[#292E38]">·</span>
+                          <span
+                            className={`font-en rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                              u.status === 'ACTIVE'
+                                ? 'bg-[#20B486]/15 text-[#20B486]'
+                                : 'bg-[#E34D59]/15 text-[#E34D59]'
+                            }`}
+                          >
+                            {u.status}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleIssueResetToken(u.id)}
+                          className="rounded border border-[#D4AF37]/40 px-2.5 py-1 text-[11px] text-[#F4D675] hover:bg-[#D4AF37]/10 disabled:opacity-50"
+                        >
+                          إصدار رمز استعادة
+                        </button>
+
+                        {!isOwner && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleToggleUserStatus(u)}
+                              className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-[11px] font-semibold disabled:opacity-50 ${
+                                u.status === 'ACTIVE'
+                                  ? 'border-[#F2A93B]/40 bg-[#F2A93B]/10 text-[#F2A93B] hover:bg-[#F2A93B]/20'
+                                  : 'border-[#20B486]/40 bg-[#20B486]/10 text-[#20B486] hover:bg-[#20B486]/20'
+                              }`}
+                            >
+                              <Power className="h-3 w-3" />
+                              <span>{isBusy ? 'جارٍ التنفيذ...' : u.status === 'ACTIVE' ? 'تعطيل' : 'تفعيل'}</span>
+                            </button>
+
+                            {isConfirmingDelete ? (
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleDeleteUser(u)}
+                                  className="inline-flex items-center gap-1 rounded bg-[#E34D59] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#f05c68] disabled:opacity-50"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                  <span>{isBusy ? 'جارٍ الحذف...' : 'تأكيد الحذف'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => setConfirmDeleteUserId(null)}
+                                  className="rounded border border-[#292E38] px-2 py-1 text-[11px] text-[#9298A5] hover:text-[#F5F5F5]"
+                                >
+                                  إلغاء
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => setConfirmDeleteUserId(u.id)}
+                                className="inline-flex items-center gap-1 rounded border border-[#E34D59]/45 bg-[#E34D59]/10 px-2.5 py-1 text-[11px] font-semibold text-[#E34D59] hover:bg-[#E34D59]/20 disabled:opacity-50"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                <span>حذف</span>
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}

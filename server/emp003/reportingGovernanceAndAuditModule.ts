@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { db } from '../db.ts';
+import { getConfiguredGeminiApiKey } from '../engines/geminiEngine.ts';
 import type {
   Emp003CapabilityState,
   Emp003IntelligenceReport,
@@ -783,7 +784,7 @@ export function getEmp003DashboardState(): Record<string, unknown> {
       primaryTimeframe: 'M15',
       supportingTimeframes: ['H1', 'H4'],
       executionAuthority: 'ZERO_EXECUTION_READ_ONLY',
-      geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim() && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'),
+      geminiConfigured: Boolean(getConfiguredGeminiApiKey()),
       pythonWorkerUrl: process.env.EMP003_PYTHON_WORKER_URL?.trim() || null,
     },
     settings,

@@ -231,6 +231,62 @@ export async function syncUserToPostgres(user: {
   }
 }
 
+export async function revokeUserSessionsInPostgres(userId: string, revokedAt: string): Promise<boolean> {
+  const pool = await getPostgresPool();
+  if (!pool) return false;
+  try {
+    await pool.query(
+      `UPDATE pg_user_sessions
+       SET revoked_at = $2
+       WHERE user_id = $1 AND revoked_at IS NULL`,
+      [userId, revokedAt]
+    );
+    return true;
+  } catch (err) {
+    pgLastError = err instanceof Error ? err.message : String(err);
+    return false;
+  }
+}
+
+export async function deleteUserFromPostgres(userId: string): Promise<{
+  configured: boolean;
+  deleted: boolean;
+  error?: string;
+}> {
+  if (!isPostgresConfigured()) {
+    return { configured: false, deleted: false };
+  }
+  const pool = await getPostgresPool();
+  if (!pool) {
+    return { configured: true, deleted: false, error: pgLastError || 'PostgreSQL pool unavailable' };
+  }
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      `DELETE FROM pg_trading_session_operations
+       WHERE user_id = $1
+          OR session_id IN (SELECT id FROM pg_trading_sessions WHERE user_id = $1)`,
+      [userId]
+    );
+    await client.query(`DELETE FROM pg_trading_session_reports WHERE user_id = $1`, [userId]);
+    await client.query(`DELETE FROM pg_trading_sessions WHERE user_id = $1`, [userId]);
+    await client.query(`DELETE FROM pg_institution_transactions WHERE user_id = $1`, [userId]);
+    await client.query(`DELETE FROM pg_user_sessions WHERE user_id = $1`, [userId]);
+    await client.query(`DELETE FROM pg_user_workspace_state WHERE user_id = $1`, [userId]);
+    await client.query(`DELETE FROM pg_institution_users WHERE id = $1`, [userId]);
+    await client.query('COMMIT');
+    return { configured: true, deleted: true };
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    const msg = err instanceof Error ? err.message : String(err);
+    pgLastError = msg;
+    return { configured: true, deleted: false, error: msg };
+  } finally {
+    client.release();
+  }
+}
+
 export async function syncSessionToPostgres(session: {
   id: string;
   user_id: string;

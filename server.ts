@@ -8,6 +8,7 @@ import {
   fetchFreeLiveGoldQuote,
   syncFreeGoldCandlesToDb,
 } from './server/engines/freeGoldFeedEngine.ts';
+import { probeGeminiConnectivity } from './server/engines/geminiEngine.ts';
 import {
   initAutonomousSystem,
   stopAutonomousSystem,
@@ -58,10 +59,13 @@ async function startServer() {
       console.log(`SUPREME GOLD AI INSTITUTION server running on http://0.0.0.0:${PORT}`);
       void (async () => {
         try {
-          const quote = await fetchFreeLiveGoldQuote(true);
-          const m15 = await syncFreeGoldCandlesToDb('M15', 180);
+          const [quote, m15, gemini] = await Promise.all([
+            fetchFreeLiveGoldQuote(true),
+            syncFreeGoldCandlesToDb('M15', 180),
+            probeGeminiConnectivity().catch(() => null),
+          ]);
           console.log(
-            `[MarketFeed] Startup live XAU/USD quote ($${quote.mid} via ${quote.dataSource}) & ${m15.candlesImported} M15 candles synced.`
+            `[MarketFeed] Startup live XAU/USD quote ($${quote.mid} via ${quote.dataSource}) & ${m15.candlesImported} M15 candles synced. Gemini=${gemini?.connected ? `CONNECTED(${gemini.model})` : 'STANDBY'}.`
           );
         } catch (err) {
           console.warn('[MarketFeed] Startup auto-sync skipped:', err instanceof Error ? err.message : err);
