@@ -311,14 +311,13 @@ export function registerApiRoutes(app: Express): void {
     next();
   });
 
-  // Healthcheck (includes unified autonomous engine, lastCycle & lastTrade telemetry)
+  // Lightweight public healthcheck (registered before Vite / SPA fallback)
   app.get('/api/health', (_req: Request, res: Response) => {
-    const autoState = getAutonomousHealthAndStatus();
-    res.json({
-      status: 'ok',
+    res.status(200).json({
+      ok: true,
+      status: 'healthy',
       system: 'SUPREME CEO V3.0',
       timestamp: new Date().toISOString(),
-      ...autoState,
     });
   });
 
