@@ -353,7 +353,7 @@ export function validateAndComputeEmp003Dataset(params: {
 
     const dataStatus: Emp003DataStatus = isProvisional ? 'PROVISIONAL' : 'FINAL';
     parsedCandles.push({
-      candle_id: `E3C-${params.timeframe}-${tsMs}`,
+      candle_id: `E3C-${params.datasetId}-${params.timeframe}-${tsMs}-${i}`,
       dataset_id: params.datasetId,
       dataset_version: params.datasetVersion,
       symbol: 'XAUUSD',

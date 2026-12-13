@@ -3768,13 +3768,24 @@ export function registerApiRoutes(app: Express): void {
   });
 
   app.post('/api/mgr2/tests/run', requireAuth, requireRole(['DIRECTOR', 'CEO', 'AUDITOR', 'SUPER ADMIN']), (req: Request, res: Response) => {
-    const results = runMgr2AcceptanceSuite(req.user!.id, req.user!.role_id);
-    res.json({
-      executedAt: new Date().toISOString(),
-      passedCount: results.filter((r) => r.pass_or_fail === 'PASS').length,
-      totalCount: results.length,
-      results,
-    });
+    try {
+      const results = runMgr2AcceptanceSuite(req.user!.id, req.user!.role_id);
+      res.json({
+        ok: true,
+        executedAt: new Date().toISOString(),
+        passedCount: results.filter((r) => r.pass_or_fail === 'PASS').length,
+        totalCount: results.length,
+        results,
+      });
+    } catch (err) {
+      console.error('[Mgr2Tests] Error running MGR-002 acceptance suite:', err);
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unknown error during MGR-002 test suite execution',
+        code: 'MGR2_TEST_EXECUTION_ERROR',
+        details: err instanceof Error ? err.stack : String(err),
+      });
+    }
   });
 
   app.post('/api/mgr2/approve', requireAuth, requireRole(['CEO', 'AUDITOR', 'SUPER ADMIN']), (req: Request, res: Response) => {

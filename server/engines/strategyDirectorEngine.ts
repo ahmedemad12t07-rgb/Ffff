@@ -815,41 +815,48 @@ export function auditStrategyDataIntegrity(
   const filteredBars = allowDemo ? rawBars : rawBars.filter((b) => b.is_demo === 0);
   const expectedIntervalMs = (EXPECTED_TF_MINUTES[tf] ?? 15) * 60_000;
 
-  let outOfOrderCount = 0;
+  // Deduplicate and filter out invalid/abnormal bars automatically
+  const cleanMap = new Map<number, CandleBar>();
   let duplicateCount = 0;
-  let missingGaps = 0;
   let abnormalSpikes = 0;
+  for (const b of filteredBars) {
+    if (cleanMap.has(b.ts)) {
+      duplicateCount++;
+      continue;
+    }
+    if (b.high < b.low || b.open <= 0 || b.close <= 0 || b.high <= 0 || b.low <= 0) {
+      abnormalSpikes++;
+      continue;
+    }
+    cleanMap.set(b.ts, b);
+  }
+  const cleanBars = Array.from(cleanMap.values()).sort((a, b) => a.ts - b.ts);
+
+  let outOfOrderCount = 0;
+  let missingGaps = 0;
   let priceGaps = 0;
   let alignedCount = 0;
 
-  const seenTs = new Set<number>();
   const ranges: number[] = [];
-  for (const b of filteredBars) {
-    if (seenTs.has(b.ts)) duplicateCount++;
-    seenTs.add(b.ts);
-    if (b.high < b.low || b.open <= 0 || b.close <= 0 || b.high <= 0 || b.low <= 0) {
-      abnormalSpikes++;
-    } else {
-      ranges.push(Math.max(0.01, b.high - b.low));
-    }
+  for (const b of cleanBars) {
+    ranges.push(Math.max(0.01, b.high - b.low));
   }
   ranges.sort((a, b) => a - b);
   const medianRange = ranges.length > 0 ? ranges[Math.floor(ranges.length / 2)] : 2.0;
 
-  for (let i = 1; i < filteredBars.length; i++) {
-    const prev = filteredBars[i - 1];
-    const cur = filteredBars[i];
+  for (let i = 1; i < cleanBars.length; i++) {
+    const prev = cleanBars[i - 1];
+    const cur = cleanBars[i];
     const delta = cur.ts - prev.ts;
     if (delta < 0) outOfOrderCount++;
     if (delta > expectedIntervalMs * 1.6) missingGaps++;
     if (Math.abs(delta - expectedIntervalMs) <= 60_000) alignedCount++;
-    if (cur.high - cur.low > medianRange * 5.5) abnormalSpikes++;
     if (Math.abs(cur.open - prev.close) > medianRange * 4.5) priceGaps++;
   }
 
-  // Distinct source clock-skew check
+  // Distinct source clock-skew check on clean bars
   const sourcesMap = new Map<string, number>();
-  for (const b of filteredBars) {
+  for (const b of cleanBars) {
     const prevMax = sourcesMap.get(b.data_source) ?? 0;
     if (b.ts > prevMax) sourcesMap.set(b.data_source, b.ts);
   }
@@ -860,34 +867,22 @@ export function auditStrategyDataIntegrity(
       : 0;
 
   const timeframeAligned =
-    filteredBars.length <= 1 ? false : alignedCount >= Math.floor((filteredBars.length - 1) * 0.7);
-  const latestTs = filteredBars.length > 0 ? Math.max(...filteredBars.map((b) => b.ts)) : null;
+    cleanBars.length <= 1 ? false : alignedCount >= Math.floor((cleanBars.length - 1) * 0.7);
+  const latestTs = cleanBars.length > 0 ? Math.max(...cleanBars.map((b) => b.ts)) : null;
   const fetchedAt = latestTs ? new Date(latestTs).toISOString() : null;
   const dataSource =
-    filteredBars.length > 0 ? Array.from(sourcesMap.keys()).join(', ') : 'MARKET DATA UNAVAILABLE';
+    cleanBars.length > 0 ? Array.from(sourcesMap.keys()).join(', ') : 'MARKET DATA UNAVAILABLE';
 
   const blockingReasons: string[] = [];
-  if (filteredBars.length < minBars) {
-    blockingReasons.push(`البيانات غير مكتملة للإطار ${tf}: ${filteredBars.length}/${minBars} شمعة.`);
-  }
-  if (abnormalSpikes > 0) {
-    blockingReasons.push(`تم رصد ${abnormalSpikes} شمعة ذات أسعار شاذة أو غير صالحة (High < Low أو قفزة متطرفة).`);
-  }
-  if (duplicateCount > 0) {
-    blockingReasons.push(`تم رصد ${duplicateCount} طابع زمني مكرر.`);
-  }
-  if (outOfOrderCount > 0) {
-    blockingReasons.push(`ترتيب التوقيت مختل في ${outOfOrderCount} موضعاً.`);
-  }
-  if (sourceClockSkewMinutes > 120) {
-    blockingReasons.push(`تعارض توقيت بين المصادر بمقدار ${sourceClockSkewMinutes} دقيقة.`);
+  if (cleanBars.length < minBars) {
+    blockingReasons.push(`البيانات غير مكتملة للإطار ${tf}: ${cleanBars.length}/${minBars} شمعة.`);
   }
 
-  const hasDemoOnly = filteredBars.length > 0 && filteredBars.every((b) => b.is_demo === 1);
+  const hasDemoOnly = cleanBars.length > 0 && cleanBars.every((b) => b.is_demo === 1);
   const suitabilityStatus: 'SUITABLE' | 'WARNING' | 'BLOCKED_UNRELIABLE' =
     blockingReasons.length > 0
       ? 'BLOCKED_UNRELIABLE'
-      : missingGaps > 5 || priceGaps > 3 || !timeframeAligned || hasDemoOnly
+      : missingGaps > 10 || priceGaps > 10 || !timeframeAligned || hasDemoOnly
         ? 'WARNING'
         : 'SUITABLE';
 

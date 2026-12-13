@@ -52,6 +52,14 @@ process.once('SIGINT', () => {
 });
 
 export function initDatabase(): void {
+  try {
+    db.exec(`
+      DELETE FROM market_data WHERE rowid NOT IN (
+        SELECT MAX(rowid) FROM market_data GROUP BY symbol, timeframe, ts
+      );
+    `);
+  } catch {}
+
   db.exec(`
     CREATE TABLE IF NOT EXISTS roles (
       id TEXT PRIMARY KEY,
