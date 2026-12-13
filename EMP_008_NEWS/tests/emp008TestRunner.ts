@@ -648,10 +648,11 @@ export async function runAll38Emp008Tests(actorId = 'OWNER', actorRole = 'SUPER 
 
   // T36: Alert Idempotency & Duplicate Write Prevention
   await exec('T36', () => {
+    const uniqueTag = `T36-IDEMP-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const first = emitEmp008Alert(
       {
         eventId: 'EVT8-CPI-202612',
-        versionTag: 'T36-IDEMPOTENCY-CHECK',
+        versionTag: uniqueTag,
         reason: 'Upcoming CPI high-volatility risk window',
         potentialRisk: 'Wide M15 spread expansion around 13:30 UTC',
       },
@@ -661,7 +662,7 @@ export async function runAll38Emp008Tests(actorId = 'OWNER', actorRole = 'SUPER 
     const second = emitEmp008Alert(
       {
         eventId: 'EVT8-CPI-202612',
-        versionTag: 'T36-IDEMPOTENCY-CHECK',
+        versionTag: uniqueTag,
         reason: 'Upcoming CPI high-volatility risk window',
         potentialRisk: 'Wide M15 spread expansion around 13:30 UTC',
       },

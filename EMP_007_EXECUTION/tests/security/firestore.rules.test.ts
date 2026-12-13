@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import { describe, expect, it } from 'vitest';
 
 export interface Emp007RulesStaticAudit {
   rulesFileExists: boolean;
@@ -57,6 +58,21 @@ export function verifyEmp007FirestoreRulesStatic(repoRoot = process.cwd()): Emp0
       src.includes('match /emp007_audit_logs/{auditId}') &&
       src.includes('allow update, delete: if false;'),
   };
+}
+
+if (process.env.VITEST) {
+  describe('EMP-007 Firestore Security Rules Verification', () => {
+    it('enforces default-deny, email_verified gate, collection coverage, separation of duties, and immutable audit logs', () => {
+      const audit = verifyEmp007FirestoreRulesStatic();
+      expect(audit.rulesFileExists).toBe(true);
+      expect(audit.hasDefaultDeny).toBe(true);
+      expect(audit.hasVerifiedUserGate).toBe(true);
+      expect(audit.allCollectionsProtected).toBe(true);
+      expect(audit.missingCollections).toEqual([]);
+      expect(audit.hasSelfApprovalSeparation).toBe(true);
+      expect(audit.hasImmutableAuditAndDatasets).toBe(true);
+    });
+  });
 }
 
 if (process.argv[1]?.endsWith('firestore.rules.test.ts')) {

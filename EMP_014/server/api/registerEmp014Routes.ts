@@ -321,7 +321,6 @@ export function registerEmp014Routes(app: Express): void {
       const response = await ai.models.generateContent({
         model: 'gemini-4-hydrogen',
         contents: prompt,
-        config: { temperature: 0.1 },
       });
       res.json({ configured: true, explanation: response.text });
     } catch (err) {

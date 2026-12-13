@@ -708,7 +708,7 @@ export async function generateOptionalGeminiExplanation(reportId: string): Promi
   try {
     const ai = new GoogleGenAI({ apiKey });
     const resp = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
+      model: 'gemini-4-hydrogen',
       contents: `Summarize this EMP-006 XAUUSD Liquidity Intelligence Report strictly using the provided metrics (no speculation, zero trading advice):\n${r.payload_json.slice(0, 6000)}`,
     });
     return {

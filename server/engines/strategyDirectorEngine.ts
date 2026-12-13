@@ -808,31 +808,43 @@ export function auditStrategyDataIntegrity(
       .prepare(
         `SELECT ts, open, high, low, close, volume, spread, data_source, is_demo
          FROM market_data
-         WHERE symbol = 'XAUUSD' AND timeframe = ?`
+         WHERE symbol = 'XAUUSD' AND timeframe = ?
+         ORDER BY ts ASC`
       )
       .all(tf) as CandleBar[]);
 
   const filteredBars = allowDemo ? rawBars : rawBars.filter((b) => b.is_demo === 0);
   const expectedIntervalMs = (EXPECTED_TF_MINUTES[tf] ?? 15) * 60_000;
 
-  // Deduplicate and filter out invalid/abnormal bars automatically
+  let outOfOrderCount = 0;
+  for (let i = 1; i < filteredBars.length; i++) {
+    if (filteredBars[i].ts < filteredBars[i - 1].ts) {
+      outOfOrderCount++;
+    }
+  }
+
+  // Deduplicate and filter out invalid/abnormal bars
+  const seenTs = new Set<number>();
   const cleanMap = new Map<number, CandleBar>();
   let duplicateCount = 0;
   let abnormalSpikes = 0;
   for (const b of filteredBars) {
-    if (cleanMap.has(b.ts)) {
+    const isInvalidBar = b.high < b.low || b.open <= 0 || b.close <= 0 || b.high <= 0 || b.low <= 0;
+    if (isInvalidBar) {
+      abnormalSpikes++;
+    }
+    if (seenTs.has(b.ts)) {
       duplicateCount++;
       continue;
     }
-    if (b.high < b.low || b.open <= 0 || b.close <= 0 || b.high <= 0 || b.low <= 0) {
-      abnormalSpikes++;
+    seenTs.add(b.ts);
+    if (isInvalidBar) {
       continue;
     }
     cleanMap.set(b.ts, b);
   }
   const cleanBars = Array.from(cleanMap.values()).sort((a, b) => a.ts - b.ts);
 
-  let outOfOrderCount = 0;
   let missingGaps = 0;
   let priceGaps = 0;
   let alignedCount = 0;
@@ -848,7 +860,6 @@ export function auditStrategyDataIntegrity(
     const prev = cleanBars[i - 1];
     const cur = cleanBars[i];
     const delta = cur.ts - prev.ts;
-    if (delta < 0) outOfOrderCount++;
     if (delta > expectedIntervalMs * 1.6) missingGaps++;
     if (Math.abs(delta - expectedIntervalMs) <= 60_000) alignedCount++;
     if (Math.abs(cur.open - prev.close) > medianRange * 4.5) priceGaps++;
@@ -876,6 +887,15 @@ export function auditStrategyDataIntegrity(
   const blockingReasons: string[] = [];
   if (cleanBars.length < minBars) {
     blockingReasons.push(`البيانات غير مكتملة للإطار ${tf}: ${cleanBars.length}/${minBars} شمعة.`);
+  }
+  if (abnormalSpikes > 0) {
+    blockingReasons.push(`تدهور جودة البيانات: تم رصد ${abnormalSpikes} شمعة ذات أسعار شاذة أو غير صالحة (High < Low أو قيم سالبة).`);
+  }
+  if (duplicateCount > 0) {
+    blockingReasons.push(`تدهور جودة البيانات: تم رصد ${duplicateCount} طابع زمني مكرر.`);
+  }
+  if (outOfOrderCount > 0) {
+    blockingReasons.push(`تدهور جودة البيانات: تم رصد ${outOfOrderCount} شمعة بترتيب زمني معكوس.`);
   }
 
   const hasDemoOnly = cleanBars.length > 0 && cleanBars.every((b) => b.is_demo === 1);

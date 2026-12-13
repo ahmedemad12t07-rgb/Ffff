@@ -25,10 +25,10 @@ export function inspectAndSyncMarketSources(): MarketSource[] {
   const hasMarketApi = Boolean(process.env.MARKET_DATA_API_URL?.trim());
   const hasBrokerApi = Boolean(process.env.BROKER_API_URL?.trim());
   const mt5Status = mt5BridgeEngine.getStatus();
-  const hasMt5Bridge = mt5Status.configured;
-  const mt5Live = mt5Status.connected;
+  const hasMt5Bridge = mt5Status.configured && mt5Status.source !== 'FREE_FEED' && mt5Status.source !== 'NONE';
+  const mt5Live = hasMt5Bridge && mt5Status.connected && mt5Status.cachedAccount?.server === 'MT5-Bridge';
 
-  // Update external source connection statuses honestly based on real env config (without claiming CONNECTED_LIVE until tested)
+  // Update external source connection statuses honestly based on real env config (without claiming CONNECTED_LIVE until MT5 Bridge itself is verified)
   db.prepare(
     `UPDATE emp002_sources SET connection_status = ?, connection_evidence = ?, updated_at = ? WHERE source_id = 'SRC-MT5-RO'`
   ).run(
@@ -36,7 +36,7 @@ export function inspectAndSyncMarketSources(): MarketSource[] {
     mt5Live
       ? `MT5_BRIDGE_URL متصل ونشط (${mt5Status.bridgeUrlMasked}) - تم التحقق من الرصيد والأسعار الحية`
       : hasMt5Bridge
-        ? `MT5_BRIDGE_URL مهيأ (${mt5Status.bridgeUrlMasked})؛ في انتظار فحص الاتصال وقراءة الرصيد/الأسعار.`
+        ? `MT5_BRIDGE_URL مهيأ (${mt5Status.bridgeUrlMasked})؛ في انتظار فحص الاتصال المباشر بجسر MT5 (المسار الاحتياطي المجاني نشط).`
         : 'Adapter interface implemented; MT5_BRIDGE_URL not configured in environment/settings.',
     now
   );

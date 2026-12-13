@@ -21,7 +21,7 @@ import {
   Target,
   TrendingUp,
 } from 'lucide-react';
-import { apiRequest } from '../../src/lib/api';
+import { apiRequest, getSessionToken } from '../../src/lib/api';
 
 type ScreenId =
   | 'A_EXECUTIVE_DASHBOARD'
@@ -267,7 +267,7 @@ export function Emp007Workbench() {
   };
 
   const triggerDownload = async (reportId: string, format: 'csv' | 'pdf') => {
-    const token = localStorage.getItem('supreme_gold_token');
+    const token = getSessionToken();
     const resp = await fetch(`/api/emp007/reports/${reportId}/${format}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });

@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { runUnifiedEmp009RepairTestsAndGates } from '../../src/core/acceptanceRunner.ts';
+import { db, ensureEmp009Database } from '../../src/database/db.ts';
 
 describe('EMP-009 Full Acceptance Gate & Unified Ledger Verification', () => {
   it('passes REPAIR-001..005 and GATE-01..15 while honestly leaving 40 legacy IDs BLOCKED and GATE-16..17 NOT_RUN', () => {
+    ensureEmp009Database();
+    db.prepare(
+      `UPDATE emp009_acceptance_gates SET status = 'NOT_RUN', approved_by = NULL WHERE gate_id IN ('GATE-16', 'GATE-17')`
+    ).run();
     const res = runUnifiedEmp009RepairTestsAndGates('VITEST-ACCEPTANCE', 'SYSTEM_ADMIN');
     expect(res.repairTests.length).toBe(5);
     for (const r of res.repairTests) {

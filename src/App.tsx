@@ -69,6 +69,7 @@ import { Emp009Page } from './pages/Emp009Page';
 import { Emp011Page } from './pages/Emp011Page';
 import { Emp012Page } from './pages/Emp012Page';
 import { Emp013Page } from './pages/Emp013Page';
+import { Emp014Page } from './pages/Emp014Page';
 import { Emp015Page } from './pages/Emp015Page';
 import { AlertsPage, ConnectivityPage, SettingsPage } from './pages/SettingsConnectivityAlertsPage';
 
@@ -89,6 +90,7 @@ const NAV_ITEMS: Array<{ id: NavPageId; label: string; icon: React.ComponentType
   { id: 'emp011', label: 'إدارة رأس المال EMP-011', icon: ShieldCheck },
   { id: 'emp012', label: 'المخاطر والاحتمالات EMP-012', icon: BarChart3 },
   { id: 'emp013', label: 'نزاهة التنفيذ EMP-013', icon: ShieldCheck },
+  { id: 'emp014', label: 'المدقق المستقل للقرارات EMP-014', icon: ShieldCheck },
   { id: 'emp015', label: 'الاختبارات والإحصاءات EMP-015', icon: BarChart3 },
   { id: 'mgr2', label: 'مدير الاستراتيجيات MGR-002', icon: GitCompare },
   { id: 'mgr3', label: 'مدير المخاطر MGR-003', icon: ShieldAlert },
@@ -382,6 +384,7 @@ export default function App() {
           {activePage === 'emp011' && <Emp011Page />}
           {activePage === 'emp012' && <Emp012Page />}
           {activePage === 'emp013' && <Emp013Page />}
+          {activePage === 'emp014' && <Emp014Page />}
           {activePage === 'emp015' && <Emp015Page />}
           {activePage === 'mgr2' && <Mgr2Page />}
           {activePage === 'mgr3' && <Mgr3Page />}

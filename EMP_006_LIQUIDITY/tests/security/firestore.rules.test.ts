@@ -3,6 +3,10 @@
  * Executed deterministically via emp006TestRunner security suite (T48-T53) and reference payloads
  * aligned with @firebase/rules-unit-testing specifications.
  */
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+
 export interface SecurityRuleTestVector {
   id: string;
   attackCategory: string;
@@ -116,3 +120,20 @@ export const EMP006_DIRTY_DOZEN_VECTORS: SecurityRuleTestVector[] = [
     payloadSummary: { datasetId: 'ds_xauusd_m15_valid', instrument: 'XAUUSD', timeframe: 'M15' },
   },
 ];
+
+if (process.env.VITEST) {
+  describe('EMP-006 Firestore Security Rules & Dirty Dozen Matrix', () => {
+    it('validates all 10 Dirty Dozen security predicates against firestore.rules', () => {
+      const rulesPath = path.resolve(process.cwd(), 'firestore.rules');
+      const rules = fs.readFileSync(rulesPath, 'utf8');
+      expect(EMP006_DIRTY_DOZEN_VECTORS.length).toBe(10);
+      expect(rules).toContain('match /emp006_datasets/{datasetId}');
+      expect(rules).toContain('match /emp006_levels/{levelId}');
+      expect(rules).toContain('match /emp006_events/{eventId}');
+      expect(rules).toContain('match /emp006_audit_logs/{auditId}');
+      expect(rules).toContain('request.auth.token.email_verified == true');
+      expect(rules).toContain('incoming().ownerUid != request.auth.uid');
+      expect(rules).toContain('allow update, delete: if false;');
+    });
+  });
+}

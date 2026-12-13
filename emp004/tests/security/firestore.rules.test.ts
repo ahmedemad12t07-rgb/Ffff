@@ -1,6 +1,7 @@
 import assert from 'assert';
 import fs from 'fs';
 import path from 'path';
+import { describe, expect, it } from 'vitest';
 
 /**
  * Phase 0 Payload-First Security Rule Verification (Static AST & Dirty Dozen Assertions)
@@ -29,6 +30,16 @@ export function runEmp004FirestoreRuleAudit(): { passed: boolean; checks: Array<
     assert.ok(c.ok, `Security rule invariant failed: ${c.name}`);
   }
   return { passed: checks.every((c) => c.ok), checks };
+}
+
+if (process.env.VITEST) {
+  describe('EMP-004 Firestore Security Rules Verification', () => {
+    it('verifies all 12 Eight Pillars & Dirty Dozen security rule invariants', () => {
+      const res = runEmp004FirestoreRuleAudit();
+      expect(res.passed).toBe(true);
+      expect(res.checks.every((c) => c.ok)).toBe(true);
+    });
+  });
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

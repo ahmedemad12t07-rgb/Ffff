@@ -920,7 +920,7 @@ export function registerEmp013Routes(app: Express): void {
       const response = await ai.models.generateContent({
         model: 'gemini-4-hydrogen',
         contents: prompt,
-        config: { systemInstruction, temperature: 0.1 },
+        config: { systemInstruction },
       });
 
       res.json({

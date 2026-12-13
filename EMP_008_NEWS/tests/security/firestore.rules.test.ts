@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
 
 export interface Emp008RulesAuditResult {
   passed: boolean;
@@ -128,6 +129,16 @@ export function verifyEmp008FirestoreRulesStatic(): Emp008RulesAuditResult {
     checkedPayloads: checks.length,
     checks,
   };
+}
+
+if (process.env.VITEST) {
+  describe('EMP-008 Firestore Security Rules & Dirty Dozen Matrix', () => {
+    it('passes all 12 EMP-008 Dirty Dozen Firestore rule invariants', () => {
+      const res = verifyEmp008FirestoreRulesStatic();
+      expect(res.checkedPayloads).toBe(12);
+      expect(res.passed).toBe(true);
+    });
+  });
 }
 
 const isDirectRun =

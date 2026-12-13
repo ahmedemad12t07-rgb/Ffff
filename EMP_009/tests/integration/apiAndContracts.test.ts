@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
+import * as offlineMode from '../../../server/offlineMode.ts';
 import { registerEmp009Routes } from '../../src/api/registerEmp009Routes.ts';
 import { dispatchEmp009PeerContracts } from '../../src/integrations/contracts.ts';
 import { listEmp009Adapters, probeEmp009Adapter, assertSafeAdapterUrl } from '../../src/adapters/macroAdapters.ts';
@@ -8,6 +9,14 @@ import { submitIndependentReviewDecision } from '../../src/core/acceptanceRunner
 import { runAndPersistResearchExperiment } from '../../src/research/quantitativeLab.ts';
 
 describe('EMP-009 Integration Suite: Adapters Offline Guard, Contracts, PDF Reporting, Governance & Express Mount', () => {
+  beforeEach(() => {
+    vi.spyOn(offlineMode, 'isOfflineBuildMode').mockReturnValue(true);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('keeps all 10 adapters honestly NOT_CONNECTED under OFFLINE_BUILD_MODE and blocks SSRF hosts', async () => {
     const adapters = listEmp009Adapters();
     expect(adapters.length).toBe(10);

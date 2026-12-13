@@ -1331,7 +1331,13 @@ export function runMgr4AcceptanceSuite(actorId = 'MGR-004', actorRole = 'AUDITOR
     });
 
     // MGR004-TEST-002: Detect uncreated / designed-only employee
-    const wfCheck = auditWorkforceClaim(['EMP-008', 'EMP-999-NONEXISTENT']);
+    db.prepare(
+      `INSERT INTO agents (
+         id, code, name_ar, name_en, role_title, tier, status, creation_status, implementation_status,
+         responsibilities_json, permissions_json, task_count, last_updated
+       ) VALUES ('EMP-099-DESIGNED', 'EMP-099', 'موظف مصمم فقط', 'Designed Probe Employee', 'Probe Unit', 'SPECIALIST', 'ACTIVE', 'NOT_CREATED', 'DESIGNED', '[]', '[]', 0, datetime('now'))`
+    ).run();
+    const wfCheck = auditWorkforceClaim(['EMP-099-DESIGNED', 'EMP-999-NONEXISTENT']);
     results.push({
       test_id: 'MGR004-TEST-002',
       title: 'اكتشاف موظف غير منشأ فعلياً',
