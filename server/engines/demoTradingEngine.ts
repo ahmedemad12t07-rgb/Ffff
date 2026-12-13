@@ -9,6 +9,8 @@ import {
 } from '../persistence/postgresStore.ts';
 import { getRiskProfile } from './riskEngine.ts';
 import {
+  DEFAULT_MAX_AUTONOMOUS_SPREAD_USD,
+  evaluateLiveQuoteForAutonomousTrade,
   fetchFreeLiveGoldQuote,
   getStoredLatestGoldQuote,
   type LiveGoldQuote,
@@ -790,6 +792,9 @@ export async function openDemoTrade(params: {
   takeProfit?: number | null;
   tradingSessionId?: string | null;
   notes?: string;
+  autonomousMode?: boolean;
+  maxSpreadUsd?: number;
+  nowMs?: number;
 }): Promise<{
   position: DemoPositionRow;
   order: DemoOrderRow;
@@ -825,6 +830,24 @@ export async function openDemoTrade(params: {
 
   // Always fetch fresh real-time XAU/USD quote from Deriv WS (or Yahoo+biquote fallback)
   const quote = await fetchFreeLiveGoldQuote(true);
+
+  if (params.autonomousMode) {
+    const quoteGuard = evaluateLiveQuoteForAutonomousTrade(quote, {
+      maxSpreadUsd: params.maxSpreadUsd ?? DEFAULT_MAX_AUTONOMOUS_SPREAD_USD,
+      nowMs: params.nowMs,
+    });
+    if (!quoteGuard.allowed) {
+      throw Object.assign(
+        new Error(`تم حظر فتح الصفقة التلقائية (${quoteGuard.reasonCode}): ${quoteGuard.detail}`),
+        {
+          status: 400,
+          code: quoteGuard.reasonCode,
+          quoteGuard,
+        }
+      );
+    }
+  }
+
   const marked = markToMarketOpenPositions(quote, params.userId, params.userEmail, params.userRole);
   const account = marked.account;
 

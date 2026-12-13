@@ -15,9 +15,13 @@ import { analyzeTimeframeStructure } from './marketEngine.ts';
 import { generateMgr1IntelligenceReport } from './marketIntelligenceEngine.ts';
 import { getRiskProfile } from './riskEngine.ts';
 import {
+  DEFAULT_MAX_AUTONOMOUS_SPREAD_USD,
+  evaluateLiveQuoteForAutonomousTrade,
   fetchFreeLiveGoldQuote,
   getStoredLatestGoldQuote,
+  MAX_LIVE_QUOTE_AGE_SECONDS,
   syncFreeGoldCandlesToDb,
+  type AutonomousQuoteEvaluation,
   type LiveGoldQuote,
 } from './freeGoldFeedEngine.ts';
 
@@ -25,6 +29,7 @@ export const MASTER_LOOP_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 export const PRICE_MONITOR_INTERVAL_MS = 15 * 1000; // 15 seconds
 export const AUTO_DEFAULT_LOTS = 0.05;
 export const AUTO_MAX_OPEN_POSITIONS = 2;
+export const AUTO_MAX_SPREAD_USD = DEFAULT_MAX_AUTONOMOUS_SPREAD_USD;
 
 export interface AutonomousCycleStep {
   stepKey: 'A_MARKET_FEED' | 'B_INTELLIGENCE_SIGNAL' | 'C_LEADERSHIP_AUDIT' | 'D_TRADE_EXECUTION' | 'E_SL_TP_PROTECTION';
@@ -63,6 +68,43 @@ let nextCycleAt: string | null = null;
 
 function round2(v: number): number {
   return Number(v.toFixed(2));
+}
+
+export function getMaxAllowedAutonomousSpreadUsd(): number {
+  try {
+    const settingRow = db
+      .prepare(`SELECT value_json FROM institution_settings WHERE key = 'AUTO_MAX_SPREAD_USD'`)
+      .get() as { value_json?: string } | undefined;
+    if (settingRow?.value_json !== undefined) {
+      const parsed = Number(JSON.parse(settingRow.value_json));
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return round2(parsed);
+      }
+    }
+  } catch {
+    // fallback to next source
+  }
+
+  try {
+    const approvedCfg = db
+      .prepare(
+        `SELECT max_spread_pips
+         FROM mgr3_risk_config_versions
+         WHERE is_active = 1 AND approval_status = 'APPROVED'
+         ORDER BY created_at DESC
+         LIMIT 1`
+      )
+      .get() as { max_spread_pips?: number } | undefined;
+    if (approvedCfg && Number.isFinite(Number(approvedCfg.max_spread_pips)) && Number(approvedCfg.max_spread_pips) > 0) {
+      const val = Number(approvedCfg.max_spread_pips);
+      // Gold pips (0.10 USD/pip) vs direct USD threshold
+      return round2(val >= 1.5 ? val * 0.1 : val);
+    }
+  } catch {
+    // fallback to default
+  }
+
+  return AUTO_MAX_SPREAD_USD;
 }
 
 export function isFullAutoEnabled(): boolean {
@@ -276,6 +318,7 @@ export async function runMasterAutonomousCycle(
   let tradePositionId: string | null = null;
   let tradeSkipReason: string | null = null;
   let errorMessage: string | null = null;
+  let marketGuardBlock: AutonomousQuoteEvaluation | null = null;
 
   try {
     // ---------------------------------------------------------
@@ -290,6 +333,12 @@ export async function runMasterAutonomousCycle(
       liveQuote = stored;
     }
     marketPrice = liveQuote.mid;
+
+    const maxSpreadUsd = getMaxAllowedAutonomousSpreadUsd();
+    const initialQuoteGuard = evaluateLiveQuoteForAutonomousTrade(liveQuote, {
+      maxAgeSeconds: MAX_LIVE_QUOTE_AGE_SECONDS,
+      maxSpreadUsd,
+    });
 
     const m15Sync = await syncFreeGoldCandlesToDb('M15', 180);
     // Ensure M5, H1, H4, and D1 context exist cleanly via free feed
@@ -322,16 +371,20 @@ export async function runMasterAutonomousCycle(
     // Immediate mark-to-market & SL/TP check on existing open positions
     markToMarketOpenPositions(liveQuote, actor.id, actor.email, actor.role);
 
+    const feedGuardLabel = initialQuoteGuard.allowed
+      ? `تغذية حية صالحة (spread $${(initialQuoteGuard.spreadUsd ?? liveQuote.spread).toFixed(2)} <= $${maxSpreadUsd.toFixed(2)})`
+      : `بوابة الحماية: ${initialQuoteGuard.reasonCode}`;
+
     steps.push({
       stepKey: 'A_MARKET_FEED',
       titleAr: 'جلب أسعار XAUUSD اللحظية وتحديث السوق',
       status: 'COMPLETED',
-      detail: `Bid $${liveQuote.bid} / Ask $${liveQuote.ask} (Mid $${liveQuote.mid}) · استيراد/تحديث ${m15Sync.candlesImported} شمعة M15 عبر ${m15Sync.dataSource || liveQuote.dataSource}`,
+      detail: `Bid $${liveQuote.bid} / Ask $${liveQuote.ask} (Mid $${liveQuote.mid} · Spread $${liveQuote.spread}) · ${feedGuardLabel} · استيراد/تحديث ${m15Sync.candlesImported} شمعة M15 عبر ${m15Sync.dataSource || liveQuote.dataSource}`,
       completedAt: new Date().toISOString(),
     });
 
     // ---------------------------------------------------------
-    // Step ب: تشغيل العقول النشطة وتحليل السوق وإصدار قرار التداول
+    // Step ب: تشغيل العقول النشطة وتحليل السوق وإصدار قرار التداول + فحص بوابات السوق/السبريد/الحداثة
     // ---------------------------------------------------------
     const m15Struct = analyzeTimeframeStructure('M15');
     const h1Struct = analyzeTimeframeStructure('H1');
@@ -340,21 +393,57 @@ export async function runMasterAutonomousCycle(
     marketRegime = mgr1Report.primary_regime;
 
     const derived = deriveAutonomousSignal(m15Struct, h1Struct, h4Struct, mgr1Report);
+    const rawSignal = derived.signal;
     signal = derived.signal;
     confidence = round2(derived.confidence);
+
+    if (!initialQuoteGuard.allowed) {
+      marketGuardBlock = initialQuoteGuard;
+      if (rawSignal !== 'WAIT') {
+        signal = 'WAIT';
+        appendAuditLog('MGR-003', 'RISK', initialQuoteGuard.reasonCode || 'MARKET_GUARD_BLOCKED', 'autonomous_cycles', cycleId, {
+          rawSignal,
+          convertedTo: 'WAIT',
+          reasonCode: initialQuoteGuard.reasonCode,
+          detail: initialQuoteGuard.detail,
+          spreadUsd: initialQuoteGuard.spreadUsd,
+          maxSpreadUsd: initialQuoteGuard.maxSpreadUsd,
+          ageSeconds: initialQuoteGuard.ageSeconds,
+          quoteTimestamp: liveQuote.timestamp,
+          dataSource: liveQuote.dataSource,
+          isStoredFallback: Boolean(liveQuote.isStoredFallback),
+          isLive: Boolean(liveQuote.isLive),
+        });
+        addSystemEvent(
+          'AUTONOMOUS_ENGINE',
+          'WARNING',
+          `منع فتح صفقة ${rawSignal} تلقائياً (${initialQuoteGuard.reasonCode})`,
+          initialQuoteGuard.detail,
+          actor.id
+        );
+      }
+    }
 
     const nowB = new Date().toISOString();
     db.prepare(
       `UPDATE agents
        SET status = 'ACTIVE', last_report = ?, last_updated = ?
        WHERE id IN ('CEO-001', 'MGR-001', 'MGR-002', 'MGR-003', 'MGR-004', 'EMP-001', 'EMP-002', 'EMP-003', 'EMP-004', 'EMP-006', 'EMP-011', 'EMP-013', 'EMP-014', 'EMP-015')`
-    ).run(`دورة ذاتية ${cycleId}: ${signal} @ $${liveQuote.mid}`, nowB);
+    ).run(
+      marketGuardBlock && rawSignal !== 'WAIT'
+        ? `دورة ذاتية ${cycleId}: ${rawSignal}->WAIT (${marketGuardBlock.reasonCode}) @ $${liveQuote.mid}`
+        : `دورة ذاتية ${cycleId}: ${signal} @ $${liveQuote.mid}`,
+      nowB
+    );
 
     steps.push({
       stepKey: 'B_INTELLIGENCE_SIGNAL',
       titleAr: 'تشغيل العقول النشطة وتحليل السوق وإصدار القرار',
       status: 'COMPLETED',
-      detail: `تقرير ${mgr1Report.id} (${mgr1Report.primary_regime}) -> القرار الأولي: ${signal} (ثقة ${confidence}%) · ${derived.rationale}`,
+      detail:
+        marketGuardBlock && rawSignal !== 'WAIT'
+          ? `تقرير ${mgr1Report.id} (${mgr1Report.primary_regime}) -> الإشارة الفنية ${rawSignal} حُوِّلت إلى WAIT بسبب ${marketGuardBlock.reasonCode}: ${marketGuardBlock.detail}`
+          : `تقرير ${mgr1Report.id} (${mgr1Report.primary_regime}) -> القرار الأولي: ${signal} (ثقة ${confidence}%) · ${derived.rationale}`,
       completedAt: nowB,
     });
 
@@ -503,12 +592,16 @@ export async function runMasterAutonomousCycle(
         completedAt: new Date().toISOString(),
       });
     } else if (signal === 'WAIT') {
-      tradeSkipReason = 'SIGNAL_IS_WAIT_NO_CLEAR_SETUP';
+      tradeSkipReason = marketGuardBlock
+        ? `${marketGuardBlock.reasonCode}: ${marketGuardBlock.detail}`
+        : 'SIGNAL_IS_WAIT_NO_CLEAR_SETUP';
       steps.push({
         stepKey: 'D_TRADE_EXECUTION',
         titleAr: 'تنفيذ الصفقة التلقائي (0.05 Lots)',
         status: 'SKIPPED',
-        detail: `إشارة السوق الحالية WAIT (${derived.rationale}) — لا توجد صفقة مطلوبة الآن.`,
+        detail: marketGuardBlock
+          ? `تم منع الفتح وتحويل القرار إلى WAIT (${marketGuardBlock.reasonCode}): ${marketGuardBlock.detail}`
+          : `إشارة السوق الحالية WAIT (${derived.rationale}) — لا توجد صفقة مطلوبة الآن.`,
         completedAt: new Date().toISOString(),
       });
       steps.push({
@@ -535,36 +628,124 @@ export async function runMasterAutonomousCycle(
         completedAt: new Date().toISOString(),
       });
     } else {
-      const opened = await openDemoTrade({
-        userId: actor.id,
-        userEmail: actor.email,
-        userRole: actor.role,
-        direction: signal,
-        lots: AUTO_DEFAULT_LOTS,
-        stopLoss: null,
-        takeProfit: null,
-        notes: `تنفيذ ذاتي 100% (${cycleId}) · اعتماد MGR-004 (${decisionId})`,
+      const preOpenGuard = evaluateLiveQuoteForAutonomousTrade(liveQuote, {
+        maxAgeSeconds: MAX_LIVE_QUOTE_AGE_SECONDS,
+        maxSpreadUsd,
       });
-      tradeExecuted = true;
-      tradePositionId = opened.position.id;
 
-      const slDist = round2(Math.abs(opened.position.open_price - (opened.position.stop_loss ?? opened.position.open_price)));
-      const tpDist = round2(Math.abs((opened.position.take_profit ?? opened.position.open_price) - opened.position.open_price));
+      if (!preOpenGuard.allowed) {
+        const preOpenSignal = signal;
+        signal = 'WAIT';
+        tradeSkipReason = `${preOpenGuard.reasonCode}: ${preOpenGuard.detail}`;
+        appendAuditLog('MGR-003', 'RISK', preOpenGuard.reasonCode || 'MARKET_GUARD_BLOCKED', 'autonomous_cycles', cycleId, {
+          rawSignal: preOpenSignal,
+          convertedTo: 'WAIT',
+          reasonCode: preOpenGuard.reasonCode,
+          detail: preOpenGuard.detail,
+          spreadUsd: preOpenGuard.spreadUsd,
+          maxSpreadUsd: preOpenGuard.maxSpreadUsd,
+        });
+        addSystemEvent(
+          'AUTONOMOUS_ENGINE',
+          'WARNING',
+          `منع فتح صفقة ${preOpenSignal} قبل التنفيذ (${preOpenGuard.reasonCode})`,
+          preOpenGuard.detail,
+          actor.id
+        );
+        steps.push({
+          stepKey: 'D_TRADE_EXECUTION',
+          titleAr: 'تنفيذ الصفقة التلقائي (0.05 Lots)',
+          status: 'SKIPPED',
+          detail: `تم منع التنفيذ وتحويل القرار إلى WAIT (${preOpenGuard.reasonCode}): ${preOpenGuard.detail}`,
+          completedAt: new Date().toISOString(),
+        });
+        steps.push({
+          stepKey: 'E_SL_TP_PROTECTION',
+          titleAr: 'تطبيق وقف الخسارة SL وجني الأرباح TP تلقائياً',
+          status: 'SKIPPED',
+          detail: `تستمر مراقبة الصفقات المفتوحة حالياً (${openCount}/${AUTO_MAX_OPEN_POSITIONS}) كل 15 ثانية.`,
+          completedAt: new Date().toISOString(),
+        });
+      } else {
+        try {
+          const opened = await openDemoTrade({
+            userId: actor.id,
+            userEmail: actor.email,
+            userRole: actor.role,
+            direction: signal,
+            lots: AUTO_DEFAULT_LOTS,
+            stopLoss: null,
+            takeProfit: null,
+            notes: `تنفيذ ذاتي 100% (${cycleId}) · اعتماد MGR-004 (${decisionId})`,
+            autonomousMode: true,
+            maxSpreadUsd,
+          });
+          tradeExecuted = true;
+          tradePositionId = opened.position.id;
 
-      steps.push({
-        stepKey: 'D_TRADE_EXECUTION',
-        titleAr: 'تنفيذ الصفقة التلقائي (0.05 Lots)',
-        status: 'COMPLETED',
-        detail: `تم فتح صفقة ${signal} بحجم ${AUTO_DEFAULT_LOTS} Lots بسعر دخول $${opened.position.open_price} (${opened.position.id})`,
-        completedAt: new Date().toISOString(),
-      });
-      steps.push({
-        stepKey: 'E_SL_TP_PROTECTION',
-        titleAr: 'تطبيق وقف الخسارة SL وجني الأرباح TP تلقائياً',
-        status: 'COMPLETED',
-        detail: `SL: $${opened.position.stop_loss} (فارق $${slDist}) · TP: $${opened.position.take_profit} (فارق $${tpDist}) · المراقبة النشطة كل 15 ثانية.`,
-        completedAt: new Date().toISOString(),
-      });
+          const slDist = round2(Math.abs(opened.position.open_price - (opened.position.stop_loss ?? opened.position.open_price)));
+          const tpDist = round2(Math.abs((opened.position.take_profit ?? opened.position.open_price) - opened.position.open_price));
+
+          steps.push({
+            stepKey: 'D_TRADE_EXECUTION',
+            titleAr: 'تنفيذ الصفقة التلقائي (0.05 Lots)',
+            status: 'COMPLETED',
+            detail: `تم فتح صفقة ${signal} بحجم ${AUTO_DEFAULT_LOTS} Lots بسعر دخول $${opened.position.open_price} (${opened.position.id})`,
+            completedAt: new Date().toISOString(),
+          });
+          steps.push({
+            stepKey: 'E_SL_TP_PROTECTION',
+            titleAr: 'تطبيق وقف الخسارة SL وجني الأرباح TP تلقائياً',
+            status: 'COMPLETED',
+            detail: `SL: $${opened.position.stop_loss} (فارق $${slDist}) · TP: $${opened.position.take_profit} (فارق $${tpDist}) · المراقبة النشطة كل 15 ثانية.`,
+            completedAt: new Date().toISOString(),
+          });
+        } catch (openErr) {
+          const guardCode = (openErr as { code?: string })?.code;
+          const guardCodes = new Set([
+            'MARKET_CLOSED_UTC',
+            'STALE_QUOTE',
+            'STORED_FALLBACK_BLOCKED',
+            'NO_LIVE_QUOTE',
+            'HIGH_SPREAD_BLOCKED',
+          ]);
+          if (guardCode && guardCodes.has(guardCode)) {
+            const preOpenSignal = signal;
+            const errMsg = openErr instanceof Error ? openErr.message : String(openErr);
+            signal = 'WAIT';
+            tradeSkipReason = `${guardCode}: ${errMsg}`;
+            appendAuditLog('MGR-003', 'RISK', guardCode, 'autonomous_cycles', cycleId, {
+              rawSignal: preOpenSignal,
+              convertedTo: 'WAIT',
+              reasonCode: guardCode,
+              detail: errMsg,
+            });
+            addSystemEvent(
+              'AUTONOMOUS_ENGINE',
+              'WARNING',
+              `منع فتح صفقة ${preOpenSignal} عند التنفيذ (${guardCode})`,
+              errMsg,
+              actor.id
+            );
+            steps.push({
+              stepKey: 'D_TRADE_EXECUTION',
+              titleAr: 'تنفيذ الصفقة التلقائي (0.05 Lots)',
+              status: 'SKIPPED',
+              detail: errMsg,
+              completedAt: new Date().toISOString(),
+            });
+            steps.push({
+              stepKey: 'E_SL_TP_PROTECTION',
+              titleAr: 'تطبيق وقف الخسارة SL وجني الأرباح TP تلقائياً',
+              status: 'SKIPPED',
+              detail: `تستمر مراقبة الصفقات المفتوحة حالياً (${openCount}/${AUTO_MAX_OPEN_POSITIONS}) كل 15 ثانية.`,
+              completedAt: new Date().toISOString(),
+            });
+          } else {
+            throw openErr;
+          }
+        }
+      }
     }
   } catch (err) {
     status = 'FAILED';

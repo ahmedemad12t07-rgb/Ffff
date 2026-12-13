@@ -34,6 +34,10 @@ export interface LiveGoldQuote {
   dataSource: string;
   keySource: string;
   cached: boolean;
+  isLive?: boolean;
+  isStoredFallback?: boolean;
+  ageSeconds?: number;
+  staleReason?: string | null;
 }
 
 const YAHOO_TF_MAP: Record<SupportedGoldTimeframe, { interval: string; range: string; seconds: number }> = {
@@ -48,10 +52,223 @@ const YAHOO_TF_MAP: Record<SupportedGoldTimeframe, { interval: string; range: st
 const DEFAULT_HALF_SPREAD_BID = 0.17;
 const DEFAULT_HALF_SPREAD_ASK = 0.18;
 const QUOTE_CACHE_TTL_MS = 8000;
+export const MAX_LIVE_QUOTE_AGE_SECONDS = 180;
+export const DEFAULT_MAX_AUTONOMOUS_SPREAD_USD = 0.6;
+
+export type AutonomousQuoteGuardReason =
+  | 'MARKET_CLOSED_UTC'
+  | 'STORED_FALLBACK_BLOCKED'
+  | 'STALE_QUOTE'
+  | 'NO_LIVE_QUOTE'
+  | 'HIGH_SPREAD_BLOCKED';
+
+export interface GoldMarketHoursCheck {
+  closed: boolean;
+  reasonCode: 'MARKET_CLOSED_UTC' | null;
+  windowName: string | null;
+  utcIso: string;
+  detail: string;
+}
+
+export interface AutonomousQuoteEvaluation {
+  allowed: boolean;
+  reasonCode: AutonomousQuoteGuardReason | null;
+  detail: string;
+  ageSeconds: number | null;
+  spreadUsd: number | null;
+  maxSpreadUsd: number;
+}
 
 let cachedQuote: LiveGoldQuote | null = null;
 let cachedQuoteAtMs = 0;
 let pendingQuotePromise: Promise<LiveGoldQuote> | null = null;
+
+export function isGoldMarketClosedUtc(dateInput: Date | number = Date.now()): GoldMarketHoursCheck {
+  const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  const utcIso = Number.isNaN(d.getTime()) ? new Date().toISOString() : d.toISOString();
+  const day = d.getUTCDay(); // 0 = Sun, 1 = Mon ... 5 = Fri, 6 = Sat
+  const minutesOfDay = d.getUTCHours() * 60 + d.getUTCMinutes();
+
+  const isWeekendClosed =
+    (day === 5 && minutesOfDay >= 21 * 60 + 55) ||
+    day === 6 ||
+    (day === 0 && minutesOfDay < 23 * 60 + 5);
+
+  if (isWeekendClosed) {
+    return {
+      closed: true,
+      reasonCode: 'MARKET_CLOSED_UTC',
+      windowName: 'WEEKEND_CLOSE_FRI_2155_TO_SUN_2305_UTC',
+      utcIso,
+      detail: `سوق الذهب العالمي مغلق لعطلة نهاية الأسبوع (من الجمعة 21:55 UTC حتى الأحد 23:05 UTC) · التوقيت الحالي: ${utcIso}`,
+    };
+  }
+
+  const isDailyRolloverBreak =
+    day >= 1 &&
+    day <= 4 &&
+    minutesOfDay >= 21 * 60 + 58 &&
+    minutesOfDay < 23 * 60 + 2;
+
+  if (isDailyRolloverBreak) {
+    return {
+      closed: true,
+      reasonCode: 'MARKET_CLOSED_UTC',
+      windowName: 'DAILY_ROLLOVER_2158_TO_2302_UTC',
+      utcIso,
+      detail: `سوق الذهب في فترة الاستراحة اليومية Rollover (الإثنين–الخميس 21:58–23:02 UTC) · التوقيت الحالي: ${utcIso}`,
+    };
+  }
+
+  return {
+    closed: false,
+    reasonCode: null,
+    windowName: null,
+    utcIso,
+    detail: `سوق الذهب مفتوح حالياً بتوقيت UTC (${utcIso})`,
+  };
+}
+
+export function annotateQuoteLiveStatus(
+  quote: LiveGoldQuote,
+  options?: { isStoredFallback?: boolean; maxAgeSeconds?: number; nowMs?: number }
+): LiveGoldQuote {
+  const nowMs = options?.nowMs ?? Date.now();
+  const maxAgeSeconds = options?.maxAgeSeconds ?? MAX_LIVE_QUOTE_AGE_SECONDS;
+  const parsedTs = Date.parse(quote.timestamp);
+  const hasValidTs = Number.isFinite(parsedTs);
+  const ageMs = hasValidTs ? Math.max(0, nowMs - parsedTs) : Number.POSITIVE_INFINITY;
+  const ageSeconds = hasValidTs ? Number((ageMs / 1000).toFixed(1)) : undefined;
+
+  const isStoredFallback = Boolean(
+    options?.isStoredFallback ??
+      quote.isStoredFallback ??
+      (quote.keySource === 'STORED_DB_FALLBACK' || quote.keySource === 'FREE_MARKET_FEED')
+  );
+  const isStale = !hasValidTs || ageMs > maxAgeSeconds * 1000;
+  const isLive = !isStoredFallback && !isStale;
+  const staleReason = isStoredFallback
+    ? 'STORED_DB_FALLBACK'
+    : isStale
+      ? 'STALE_QUOTE'
+      : null;
+
+  return {
+    ...quote,
+    isLive,
+    isStoredFallback,
+    ageSeconds,
+    staleReason,
+  };
+}
+
+export function evaluateLiveQuoteForAutonomousTrade(
+  quote: LiveGoldQuote | null | undefined,
+  options?: { maxAgeSeconds?: number; maxSpreadUsd?: number; nowMs?: number }
+): AutonomousQuoteEvaluation {
+  const nowMs = options?.nowMs ?? Date.now();
+  const maxAgeSeconds = options?.maxAgeSeconds ?? MAX_LIVE_QUOTE_AGE_SECONDS;
+  const maxSpreadUsd = Number.isFinite(Number(options?.maxSpreadUsd)) && Number(options?.maxSpreadUsd) > 0
+    ? Number(Number(options?.maxSpreadUsd).toFixed(2))
+    : DEFAULT_MAX_AUTONOMOUS_SPREAD_USD;
+
+  const marketHours = isGoldMarketClosedUtc(nowMs);
+  if (marketHours.closed) {
+    const rawDiff = quote && Number.isFinite(quote.ask) && Number.isFinite(quote.bid) ? round2(Math.max(0, quote.ask - quote.bid)) : null;
+    const spreadUsd = quote && Number.isFinite(quote.spread) ? round2(Math.max(quote.spread, rawDiff ?? 0)) : rawDiff;
+    const parsedTs = quote ? Date.parse(quote.timestamp) : NaN;
+    const ageSeconds = Number.isFinite(parsedTs) ? Number((Math.max(0, nowMs - parsedTs) / 1000).toFixed(1)) : null;
+    return {
+      allowed: false,
+      reasonCode: 'MARKET_CLOSED_UTC',
+      detail: marketHours.detail,
+      ageSeconds,
+      spreadUsd,
+      maxSpreadUsd,
+    };
+  }
+
+  if (!quote) {
+    return {
+      allowed: false,
+      reasonCode: 'NO_LIVE_QUOTE',
+      detail: 'لا يتوفر سعر حي من المزود لفتح صفقة تلقائية.',
+      ageSeconds: null,
+      spreadUsd: null,
+      maxSpreadUsd,
+    };
+  }
+
+  const parsedTs = Date.parse(quote.timestamp);
+  const hasValidTs = Number.isFinite(parsedTs);
+  const ageMs = hasValidTs ? Math.max(0, nowMs - parsedTs) : Number.POSITIVE_INFINITY;
+  const ageSeconds = hasValidTs ? Number((ageMs / 1000).toFixed(1)) : null;
+
+  const rawDiff = Number.isFinite(quote.ask) && Number.isFinite(quote.bid) ? round2(Math.max(0, quote.ask - quote.bid)) : 0;
+  const spreadUsd = Number.isFinite(quote.spread) ? round2(Math.max(quote.spread, rawDiff)) : rawDiff;
+
+  const isStoredFallback =
+    quote.isStoredFallback === true ||
+    quote.keySource === 'STORED_DB_FALLBACK' ||
+    quote.keySource === 'FREE_MARKET_FEED';
+
+  if (isStoredFallback) {
+    const staleNote =
+      ageSeconds === null || ageSeconds > maxAgeSeconds
+        ? ` · عمر السعر: ${ageSeconds ?? 'غير معروف'}ث (STALE_QUOTE)`
+        : '';
+    return {
+      allowed: false,
+      reasonCode: 'STORED_FALLBACK_BLOCKED',
+      detail: `مصدر السعر احتياطي من قاعدة البيانات (${quote.dataSource}) وليس تغذية حية${staleNote}.`,
+      ageSeconds,
+      spreadUsd,
+      maxSpreadUsd,
+    };
+  }
+
+  if (!hasValidTs || ageMs > maxAgeSeconds * 1000) {
+    return {
+      allowed: false,
+      reasonCode: 'STALE_QUOTE',
+      detail: `السعر متقادم زمنياً (STALE_QUOTE): عمر الطابع الزمني ${ageSeconds ?? 'غير صالح'} ثانية يتجاوز الحد الأقصى (${maxAgeSeconds} ثانية).`,
+      ageSeconds,
+      spreadUsd,
+      maxSpreadUsd,
+    };
+  }
+
+  if (quote.isLive === false) {
+    return {
+      allowed: false,
+      reasonCode: quote.staleReason === 'STALE_QUOTE' ? 'STALE_QUOTE' : 'STORED_FALLBACK_BLOCKED',
+      detail: `السعر الحالي موسوم كغير حي (${quote.staleReason || 'NON_LIVE'}) من المصدر ${quote.dataSource}.`,
+      ageSeconds,
+      spreadUsd,
+      maxSpreadUsd,
+    };
+  }
+
+  if (spreadUsd > maxSpreadUsd) {
+    return {
+      allowed: false,
+      reasonCode: 'HIGH_SPREAD_BLOCKED',
+      detail: `السبريد الحالي ($${spreadUsd.toFixed(2)}) يتجاوز الحد الأقصى المسموح به للذهب ($${maxSpreadUsd.toFixed(2)}).`,
+      ageSeconds,
+      spreadUsd,
+      maxSpreadUsd,
+    };
+  }
+
+  return {
+    allowed: true,
+    reasonCode: null,
+    detail: `LIVE_FRESH_SPREAD_OK (age=${ageSeconds}s, spread=$${spreadUsd.toFixed(2)} <= $${maxSpreadUsd.toFixed(2)})`,
+    ageSeconds,
+    spreadUsd,
+    maxSpreadUsd,
+  };
+}
 
 function round2(n: number): number {
   return Number(n.toFixed(2));
@@ -174,13 +391,22 @@ function persistQuoteToDb(quote: LiveGoldQuote): void {
 }
 
 export function getStoredLatestGoldQuote(): LiveGoldQuote | null {
-  if (cachedQuote) return cachedQuote;
+  if (cachedQuote) {
+    return annotateQuoteLiveStatus(
+      { ...cachedQuote, cached: true },
+      { isStoredFallback: true }
+    );
+  }
   try {
     const row = db
       .prepare(`SELECT value_json FROM institution_settings WHERE key = 'latest_xauusd_quote'`)
       .get() as { value_json: string } | undefined;
     if (row?.value_json) {
-      return JSON.parse(row.value_json) as LiveGoldQuote;
+      const parsed = JSON.parse(row.value_json) as LiveGoldQuote;
+      return annotateQuoteLiveStatus(
+        { ...parsed, cached: true },
+        { isStoredFallback: true }
+      );
     }
   } catch {
     // Ignore parse error
@@ -192,25 +418,28 @@ export function getStoredLatestGoldQuote(): LiveGoldQuote | null {
       .get() as { close: number; open: number; high: number; low: number; ts: number; data_source: string } | undefined;
     if (bar && Number.isFinite(bar.close)) {
       const mid = round2(bar.close);
-      return {
-        symbol: 'XAUUSD',
-        bid: round2(mid - DEFAULT_HALF_SPREAD_BID),
-        ask: round2(mid + DEFAULT_HALF_SPREAD_ASK),
-        mid,
-        spread: round2(DEFAULT_HALF_SPREAD_BID + DEFAULT_HALF_SPREAD_ASK),
-        last: mid,
-        open: round2(bar.open),
-        high: round2(bar.high),
-        low: round2(bar.low),
-        previousClose: null,
-        change: null,
-        changePct: null,
-        timestamp: new Date(bar.ts).toISOString(),
-        latencyMs: 0,
-        dataSource: bar.data_source || 'Deriv / Yahoo+Biquote',
-        keySource: 'FREE_MARKET_FEED',
-        cached: true,
-      };
+      return annotateQuoteLiveStatus(
+        {
+          symbol: 'XAUUSD',
+          bid: round2(mid - DEFAULT_HALF_SPREAD_BID),
+          ask: round2(mid + DEFAULT_HALF_SPREAD_ASK),
+          mid,
+          spread: round2(DEFAULT_HALF_SPREAD_BID + DEFAULT_HALF_SPREAD_ASK),
+          last: mid,
+          open: round2(bar.open),
+          high: round2(bar.high),
+          low: round2(bar.low),
+          previousClose: null,
+          change: null,
+          changePct: null,
+          timestamp: new Date(bar.ts).toISOString(),
+          latencyMs: 0,
+          dataSource: bar.data_source || 'Deriv / Yahoo+Biquote',
+          keySource: 'STORED_DB_FALLBACK',
+          cached: true,
+        },
+        { isStoredFallback: true }
+      );
     }
   } catch {
     // ignore
@@ -396,7 +625,7 @@ async function fetchYahooGoldCandlesRaw(
 export async function fetchFreeLiveGoldQuote(force = false): Promise<LiveGoldQuote> {
   const nowMs = Date.now();
   if (!force && cachedQuote && nowMs - cachedQuoteAtMs < QUOTE_CACHE_TTL_MS) {
-    return { ...cachedQuote, cached: true };
+    return annotateQuoteLiveStatus({ ...cachedQuote, cached: true }, { isStoredFallback: false, nowMs });
   }
   if (pendingQuotePromise) {
     return pendingQuotePromise;
@@ -407,25 +636,28 @@ export async function fetchFreeLiveGoldQuote(force = false): Promise<LiveGoldQuo
     try {
       const derivTick = await derivEngine.fetchLivePublicQuote(true);
       const hasToken = Boolean(derivEngine.getEffectiveToken());
-      const quote: LiveGoldQuote = {
-        symbol: 'XAUUSD',
-        bid: derivTick.bid,
-        ask: derivTick.ask,
-        mid: derivTick.quote,
-        spread: derivTick.spread,
-        last: derivTick.quote,
-        open: null,
-        high: null,
-        low: null,
-        previousClose: null,
-        change: null,
-        changePct: null,
-        timestamp: derivTick.timestamp,
-        latencyMs: derivTick.latencyMs,
-        dataSource: 'Deriv WebSocket (frxXAUUSD)',
-        keySource: hasToken ? 'DERIV_API_TOKEN' : 'DERIV_PUBLIC_WS',
-        cached: false,
-      };
+      const quote = annotateQuoteLiveStatus(
+        {
+          symbol: 'XAUUSD',
+          bid: derivTick.bid,
+          ask: derivTick.ask,
+          mid: derivTick.quote,
+          spread: derivTick.spread,
+          last: derivTick.quote,
+          open: null,
+          high: null,
+          low: null,
+          previousClose: null,
+          change: null,
+          changePct: null,
+          timestamp: derivTick.timestamp,
+          latencyMs: derivTick.latencyMs,
+          dataSource: 'Deriv WebSocket (frxXAUUSD)',
+          keySource: hasToken ? 'DERIV_API_TOKEN' : 'DERIV_PUBLIC_WS',
+          cached: false,
+        },
+        { isStoredFallback: false }
+      );
       cachedQuote = quote;
       cachedQuoteAtMs = Date.now();
       persistQuoteToDb(quote);
@@ -498,6 +730,7 @@ export async function fetchFreeLiveGoldQuote(force = false): Promise<LiveGoldQuo
       };
     }
 
+    quote = annotateQuoteLiveStatus(quote, { isStoredFallback: false });
     cachedQuote = quote;
     cachedQuoteAtMs = Date.now();
     persistQuoteToDb(quote);
