@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Bot, Play, X } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { useAutonomousSync } from '../lib/useAutonomousSync';
 import type { AgentRecord } from '../types';
 import { ThreeNeuralNetwork } from '../components/ThreeNeuralNetwork';
 
@@ -49,6 +50,8 @@ export const AgentsPage: React.FC = () => {
   useEffect(() => {
     loadAgents().catch((err) => setError(err instanceof Error ? err.message : 'تعذر تحميل العقول'));
   }, [loadAgents]);
+
+  useAutonomousSync(loadAgents);
 
   const openAgent = async (agent: AgentRecord) => {
     setSelectedAgent(agent);

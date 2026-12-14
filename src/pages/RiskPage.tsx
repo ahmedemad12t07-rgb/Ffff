@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Calculator, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { useAutonomousSync } from '../lib/useAutonomousSync';
 import { Mt5BridgePanel } from '../components/Mt5BridgePanel';
 
 interface RiskPayload {
@@ -117,6 +118,8 @@ export const RiskPage: React.FC = () => {
   useEffect(() => {
     loadRisk();
   }, [loadRisk]);
+
+  useAutonomousSync(loadRisk);
 
   const handleCalculate = async (e: React.FormEvent) => {
     e.preventDefault();

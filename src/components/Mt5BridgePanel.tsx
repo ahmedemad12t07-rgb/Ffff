@@ -19,6 +19,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { useAutonomousSync } from '../lib/useAutonomousSync';
 
 export interface Mt5AccountData {
   login: string | number | null;
@@ -88,6 +89,8 @@ export const Mt5BridgePanel: React.FC<Props> = ({ compact = false, onSyncComplet
   useEffect(() => {
     loadStatus().catch(() => {});
   }, [loadStatus]);
+
+  useAutonomousSync(loadStatus);
 
   const handleTestConnection = async () => {
     setBusyAction('test');

@@ -13,6 +13,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { useAutonomousSync } from '../lib/useAutonomousSync';
 import type { AuthUser, DemoTradingStateResponse } from '../types';
 
 interface Props {
@@ -76,6 +77,8 @@ export const DemoTradingTerminal: React.FC<Props> = ({
   useEffect(() => {
     void loadState(false);
   }, [loadState]);
+
+  useAutonomousSync(() => loadState(false));
 
   useEffect(() => {
     if (!autoPoll) return;

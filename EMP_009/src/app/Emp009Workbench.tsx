@@ -82,7 +82,7 @@ export const Emp009Workbench: React.FC = () => {
         <div className="text-red-200">{error}</div>
         <button
           type="button"
-          onClick={loadOverview}
+          onClick={() => void loadOverview()}
           className="rounded bg-[#D4AF37] px-3 py-1.5 font-bold text-[#08090D]"
         >
           Retry
@@ -131,7 +131,7 @@ export const Emp009Workbench: React.FC = () => {
             />
             <button
               type="button"
-              onClick={loadOverview}
+              onClick={() => void loadOverview()}
               disabled={loading}
               className="inline-flex items-center gap-1 rounded border border-[#292E38] bg-[#151922] px-2.5 py-1 text-[11px] text-[#F5F5F5] hover:border-[#D4AF37]"
             >

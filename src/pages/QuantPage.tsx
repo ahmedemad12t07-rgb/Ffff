@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Play } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { useAutonomousSync } from '../lib/useAutonomousSync';
 
 const TEST_TYPES = [
   'Historical Backtesting',
@@ -74,6 +75,8 @@ export const QuantPage: React.FC = () => {
   useEffect(() => {
     loadLab().catch((err) => setError(err instanceof Error ? err.message : 'تعذر تحميل المختبر الكمي'));
   }, [loadLab]);
+
+  useAutonomousSync(loadLab);
 
   useEffect(() => {
     if (!selected) return;

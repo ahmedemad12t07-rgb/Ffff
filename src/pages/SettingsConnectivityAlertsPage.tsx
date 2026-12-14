@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Bell, Check, DatabaseBackup, Lock, Power, RefreshCw, ShieldCheck, Trash2, UserPlus, Wifi, WifiOff, Zap } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { useAutonomousSync } from '../lib/useAutonomousSync';
 import type { PersistenceStatusResponse } from '../types';
 import { DerivBrokerPanel } from '../components/DerivBrokerPanel';
 import { Mt5BridgePanel } from '../components/Mt5BridgePanel';
@@ -37,6 +38,8 @@ export const ConnectivityPage: React.FC = () => {
   useEffect(() => {
     loadConn().catch(() => {});
   }, [loadConn]);
+
+  useAutonomousSync(loadConn);
 
   const handleToggleOffline = async () => {
     setTogglingOffline(true);
@@ -203,6 +206,8 @@ export const AlertsPage: React.FC = () => {
     loadAlerts().catch(() => {});
   }, [loadAlerts]);
 
+  useAutonomousSync(loadAlerts);
+
   const handleAck = async (id: string) => {
     await apiRequest(`/api/alerts/${id}/acknowledge`, { method: 'POST' });
     await loadAlerts();
@@ -340,6 +345,8 @@ export const SettingsPage: React.FC = () => {
   useEffect(() => {
     loadSettings().catch(() => {});
   }, [loadSettings]);
+
+  useAutonomousSync(loadSettings);
 
   const handleSaveSetting = async (patch: Record<string, unknown>) => {
     setError(null);

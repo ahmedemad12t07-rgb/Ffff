@@ -17,6 +17,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { useAutonomousSync } from '../lib/useAutonomousSync';
 import {
   GovernanceTestsAndSettingsTab,
   MtfAndEvidenceTab,
@@ -89,6 +90,8 @@ export const Emp002Page: React.FC = () => {
   useEffect(() => {
     void loadState();
   }, [loadState]);
+
+  useAutonomousSync(loadState);
 
   const runAction = async (key: string, fn: () => Promise<void>) => {
     setBusy(key);

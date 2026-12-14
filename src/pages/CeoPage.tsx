@@ -11,6 +11,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { useAutonomousSync } from '../lib/useAutonomousSync';
 import { ThreeGoldEmblem } from '../components/ThreeGoldEmblem';
 
 interface CeoOverview {
@@ -258,6 +259,8 @@ export const CeoPage: React.FC = () => {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useAutonomousSync(loadData);
 
   const handleRunDailyCycle = async () => {
     setError(null);

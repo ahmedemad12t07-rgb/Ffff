@@ -17,6 +17,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { useAutonomousSync } from '../lib/useAutonomousSync';
 
 export interface DerivAccountInfo {
   loginid: string;
@@ -81,6 +82,8 @@ export const DerivBrokerPanel: React.FC = () => {
   useEffect(() => {
     fetchStatus();
   }, [fetchStatus]);
+
+  useAutonomousSync(fetchStatus);
 
   const handleConnect = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();

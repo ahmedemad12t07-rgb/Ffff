@@ -15,6 +15,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { useAutonomousSync } from '../lib/useAutonomousSync';
 
 type Mgr2Tab = 'overview' | 'intelligence' | 'protocol' | 'engines' | 'governance';
 
@@ -369,21 +370,27 @@ export const Mgr2Page: React.FC = () => {
   const [expFastMa, setExpFastMa] = useState(14);
   const [expSlowMa, setExpSlowMa] = useState(38);
 
-  const loadState = useCallback(async () => {
-    setLoading(true);
+  const loadState = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+    }
     try {
       const res = await apiRequest<Mgr2State>('/api/mgr2/command-center');
       setState(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر تحميل لوحة MGR-002');
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     loadState();
   }, [loadState]);
+
+  useAutonomousSync(() => loadState(true));
 
   const handleCreateStrategy = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -19,6 +19,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { useAutonomousSync } from '../lib/useAutonomousSync';
 
 type Emp001Screen =
   | 'A_EXEC'
@@ -236,6 +237,8 @@ export const Emp001Page: React.FC = () => {
   useEffect(() => {
     void loadState();
   }, [loadState]);
+
+  useAutonomousSync(loadState);
 
   const runAction = async (key: string, fn: () => Promise<void>) => {
     setBusy(key);

@@ -21,6 +21,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { useAutonomousSync } from '../lib/useAutonomousSync';
 import { Emp004ErrorBoundary } from '../components/emp004/Emp004ErrorBoundary';
 import { Emp004IndicatorChart } from '../components/emp004/Emp004IndicatorChart';
 import { Emp004ScreensExtended, type Emp004ScreenId } from '../components/emp004/Emp004ScreensExtended';
@@ -78,6 +79,8 @@ export const Emp004Page: React.FC = () => {
   useEffect(() => {
     refresh();
   }, [refresh]);
+
+  useAutonomousSync(refresh);
 
   useEffect(() => {
     if (!selectedDatasetId) {

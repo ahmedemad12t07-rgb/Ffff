@@ -12,6 +12,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { emitAutonomousSync } from '../lib/useAutonomousSync';
 
 interface AutonomousStep {
   stepKey: string;
@@ -34,10 +35,16 @@ interface AutonomousStatusResponse {
     priceMonitorActive: boolean;
     priceMonitorIntervalMs: number;
     priceMonitorLastRunAt: string | null;
+    lastAutoClosedTrades?: unknown[];
     openPositionsCount: number;
     maxConcurrentPositions: number;
     defaultLotSize: number;
   };
+  lastFullSync?: {
+    cycleId?: string;
+    syncedAt?: string;
+    syncedModules?: string[];
+  } | null;
   lastCycle: {
     id: string;
     triggerSource: string;
@@ -109,17 +116,42 @@ export const FullAutoHeaderControl: React.FC<FullAutoHeaderControlProps> = ({
   const [runningNow, setRunningNow] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const lastSyncSignatureRef = useRef<string | null>(null);
 
   const canMutate = userRole !== 'VIEWER';
+
+  const buildSyncSignature = useCallback((data: AutonomousStatusResponse): string => {
+    const closedLen = Array.isArray(data.engine?.lastAutoClosedTrades) ? data.engine.lastAutoClosedTrades.length : 0;
+    return [
+      data.lastCycle?.id ?? '',
+      data.lastCycle?.completedAt ?? '',
+      data.lastFullSync?.syncedAt ?? '',
+      String(data.engine?.openPositionsCount ?? 0),
+      String(closedLen),
+    ].join('|');
+  }, []);
 
   const fetchStatus = useCallback(async () => {
     try {
       const data = await apiRequest<AutonomousStatusResponse>('/api/autonomous/status');
+      const nextSig = buildSyncSignature(data);
+      const prevSig = lastSyncSignatureRef.current;
+      lastSyncSignatureRef.current = nextSig;
       setStatusData(data);
+
+      if (prevSig !== null && prevSig !== nextSig) {
+        emitAutonomousSync({
+          cycleId: data.lastCycle?.id,
+          completedAt: data.lastCycle?.completedAt,
+          syncedAt: data.lastFullSync?.syncedAt,
+          openPositionsCount: data.engine?.openPositionsCount,
+          reason: 'POLL_CYCLE_CHANGED',
+        });
+      }
     } catch {
       // Keep UI resilient if poll skips transiently
     }
-  }, []);
+  }, [buildSyncSignature]);
 
   useEffect(() => {
     void fetchStatus();
@@ -153,7 +185,15 @@ export const FullAutoHeaderControl: React.FC<FullAutoHeaderControlProps> = ({
           body: JSON.stringify({ enabled: nextEnabled }),
         }
       );
+      lastSyncSignatureRef.current = buildSyncSignature(res.status);
       setStatusData(res.status);
+      emitAutonomousSync({
+        cycleId: res.status.lastCycle?.id,
+        completedAt: res.status.lastCycle?.completedAt,
+        syncedAt: res.status.lastFullSync?.syncedAt,
+        openPositionsCount: res.status.engine?.openPositionsCount,
+        reason: 'TOGGLED',
+      });
       setFeedback(
         res.fullAutoEnabled
           ? 'تم تفعيل التشغيل الذاتي الشامل (FULL AUTO) — يعمل تلقائياً كل 5 دقائق + حماية SL/TP كل 15 ثانية.'
@@ -178,7 +218,15 @@ export const FullAutoHeaderControl: React.FC<FullAutoHeaderControlProps> = ({
         method: 'POST',
         body: JSON.stringify({}),
       });
+      lastSyncSignatureRef.current = buildSyncSignature(res.status);
       setStatusData(res.status);
+      emitAutonomousSync({
+        cycleId: res.cycle?.id ?? res.status.lastCycle?.id,
+        completedAt: res.cycle?.completedAt ?? res.status.lastCycle?.completedAt,
+        syncedAt: res.status.lastFullSync?.syncedAt,
+        openPositionsCount: res.status.engine?.openPositionsCount,
+        reason: 'MANUAL_RUN',
+      });
       const sig = res.cycle?.signal ?? 'WAIT';
       const traded = res.cycle?.tradeExecuted
         ? `وتم تنفيذ صفقة 0.05 Lots (${res.cycle.tradePositionId})`

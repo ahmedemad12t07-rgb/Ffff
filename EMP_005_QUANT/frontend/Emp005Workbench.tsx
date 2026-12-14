@@ -17,6 +17,7 @@ import {
   Sliders,
 } from 'lucide-react';
 import { apiRequest, getSessionToken } from '../../src/lib/api';
+import { useAutonomousSync } from '../../src/lib/useAutonomousSync';
 import { Emp005ViewsExtended } from './Emp005ViewsExtended';
 
 const EMP005_VIEWS = [
@@ -88,8 +89,10 @@ export const Emp005Workbench: React.FC = () => {
   const [handoffTarget, setHandoffTarget] = useState('MGR-002');
   const [regimeAdx, setRegimeAdx] = useState(22);
 
-  const loadState = useCallback(async () => {
-    setLoading(true);
+  const loadState = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+    }
     try {
       const res = await apiRequest<any>('/api/emp005/state');
       setState(res);
@@ -105,13 +108,17 @@ export const Emp005Workbench: React.FC = () => {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load EMP-005 state.');
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, [selectedDatasetId, selectedBacktestId]);
 
   useEffect(() => {
     loadState();
   }, [loadState]);
+
+  useAutonomousSync(() => loadState(true));
 
   const runAction = async (fn: () => Promise<void>) => {
     setBusy(true);

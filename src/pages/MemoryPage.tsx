@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Download, Plus, Search } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { useAutonomousSync } from '../lib/useAutonomousSync';
 
 const MEMORY_CATEGORIES = [
   'ALL',
@@ -53,6 +54,8 @@ export const MemoryPage: React.FC = () => {
   useEffect(() => {
     loadMemory().catch((err) => setError(err instanceof Error ? err.message : 'تعذر تحميل الذاكرة'));
   }, [loadMemory]);
+
+  useAutonomousSync(loadMemory);
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();

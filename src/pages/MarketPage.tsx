@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Database, RefreshCw, Upload } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { useAutonomousSync } from '../lib/useAutonomousSync';
 import type { CandleBar, TimeframeAnalysis, TwelveDataLiveQuote } from '../types';
 
 const TIMEFRAMES = ['M5', 'M15', 'M30', 'H1', 'H4', 'D1'] as const;
@@ -51,8 +52,10 @@ export const MarketPage: React.FC = () => {
   const [csvText, setCsvText] = useState('');
   const [showCsvModal, setShowCsvModal] = useState(false);
 
-  const loadMarket = useCallback(async (tf: string) => {
-    setLoading(true);
+  const loadMarket = useCallback(async (tf: string, silent = false) => {
+    if (!silent) {
+      setLoading(true);
+    }
     setError(null);
     try {
       const [candlesRes, quoteRes] = await Promise.all([
@@ -66,13 +69,17 @@ export const MarketPage: React.FC = () => {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر تحميل بيانات السوق');
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     loadMarket(timeframe);
   }, [timeframe, loadMarket]);
+
+  useAutonomousSync(() => loadMarket(timeframe, true));
 
   const handleSyncLive = async () => {
     setBusy(true);

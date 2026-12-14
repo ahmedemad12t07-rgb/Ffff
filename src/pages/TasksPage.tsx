@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { MessageSquare, Plus } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { useAutonomousSync } from '../lib/useAutonomousSync';
 
 interface TaskRow {
   id: string;
@@ -57,6 +58,8 @@ export const TasksPage: React.FC = () => {
   useEffect(() => {
     loadAll().catch((err) => setError(err instanceof Error ? err.message : 'تعذر تحميل المهام'));
   }, [loadAll]);
+
+  useAutonomousSync(loadAll);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -16,6 +16,7 @@ import {
   Users,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { useAutonomousSync } from '../lib/useAutonomousSync';
 
 type Mgr3Tab = 'protection' | 'sizing_decisions' | 'v2_defense' | 'engines_team' | 'emergency_audit';
 
@@ -466,6 +467,8 @@ export const Mgr3Page: React.FC = () => {
   useEffect(() => {
     loadState();
   }, [loadState]);
+
+  useAutonomousSync(loadState);
 
   const handleRunSizing = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { RefreshCw, ShieldAlert, TrendingDown, TrendingUp } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { useAutonomousSync } from '../lib/useAutonomousSync';
 import type { NavPageId, TimeframeAnalysis } from '../types';
 
 interface DashboardData {
@@ -95,6 +96,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
   useEffect(() => {
     loadDashboard();
   }, [loadDashboard]);
+
+  useAutonomousSync(loadDashboard);
 
   const handleSyncGold = async () => {
     setSyncing(true);

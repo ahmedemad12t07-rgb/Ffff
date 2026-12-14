@@ -13,6 +13,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { useAutonomousSync } from '../lib/useAutonomousSync';
 
 type LifecycleStatus = 'NOT STARTED' | 'IN PROGRESS' | 'COMPLETED' | 'FAILED' | 'BLOCKED';
 
@@ -212,21 +213,27 @@ export const Mgr1Page: React.FC = () => {
   const [inflationNote, setInflationNote] = useState('');
   const [fedNote, setFedNote] = useState('');
 
-  const loadState = useCallback(async () => {
-    setLoading(true);
+  const loadState = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+    }
     try {
       const res = await apiRequest<Mgr1State>('/api/mgr1/state');
       setState(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر تحميل مركز MGR-001');
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     loadState();
   }, [loadState]);
+
+  useAutonomousSync(() => loadState(true));
 
   const handleGenerateReport = async () => {
     setBusy(true);

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Plus, Radar } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { useAutonomousSync } from '../lib/useAutonomousSync';
 
 interface StrategyRecord {
   id: string;
@@ -77,6 +78,8 @@ export const StrategiesPage: React.FC = () => {
   useEffect(() => {
     loadAll().catch((err) => setError(err instanceof Error ? err.message : 'تعذر تحميل الاستراتيجيات'));
   }, [loadAll]);
+
+  useAutonomousSync(loadAll);
 
   const handleCreateStrategy = async (e: React.FormEvent) => {
     e.preventDefault();

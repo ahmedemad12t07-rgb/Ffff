@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { CheckCircle2, ClipboardCheck, ShieldAlert } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { useAutonomousSync } from '../lib/useAutonomousSync';
 
 interface AuditPayload {
   findings: Array<{
@@ -110,6 +111,8 @@ export const AuditPage: React.FC = () => {
   useEffect(() => {
     loadAudit().catch((err) => setError(err instanceof Error ? err.message : 'تعذر تحميل لوحة التدقيق'));
   }, [loadAudit]);
+
+  useAutonomousSync(loadAudit);
 
   const handleCreateFinding = async (e: React.FormEvent) => {
     e.preventDefault();

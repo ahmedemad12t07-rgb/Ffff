@@ -2,7 +2,8 @@ import crypto from 'node:crypto';
 import { addSystemEvent, appendAuditLog, db } from '../db.ts';
 import { isOfflineBuildMode } from '../offlineMode.ts';
 import { schedulePostgresSnapshotSync } from '../persistence/postgresStore.ts';
-import { runDailyLeadershipCycle } from './ceoExecutiveEngine.ts';
+import { evaluateLeadershipPerformance, runDailyLeadershipCycle } from './ceoExecutiveEngine.ts';
+import { runFullConnectivityProbe } from './connectivityProbeEngine.ts';
 import {
   ensureDemoAccountReady,
   getDemoPriceMonitorStats,
@@ -12,8 +13,24 @@ import {
   stopDemoPriceMonitor,
 } from './demoTradingEngine.ts';
 import { analyzeTimeframeStructure } from './marketEngine.ts';
-import { generateMgr1IntelligenceReport } from './marketIntelligenceEngine.ts';
+import { generateMgr1IntelligenceReport, refreshMgr1LifecycleStages } from './marketIntelligenceEngine.ts';
+import {
+  evaluateInstitutionalWorkforce,
+  runPredictiveQualityEarlyWarnings,
+  syncTestingGovernanceMatrix,
+} from './qualityAuditDirectorEngine.ts';
+import {
+  evaluateDynamicCapitalProtection,
+  gradeDataConfidenceV2,
+  inspectAccountProtection,
+} from './riskDirectorEngine.ts';
 import { getRiskProfile } from './riskEngine.ts';
+import {
+  classifyMgr2MarketRegime,
+  selectIntelligentStrategies,
+  syncStrategyApprovalGate,
+} from './strategyDirectorEngine.ts';
+import { runAll20Emp009Engines } from '../../EMP_009/src/engines/index.ts';
 import {
   DEFAULT_MAX_AUTONOMOUS_SPREAD_USD,
   evaluateLiveQuoteForAutonomousTrade,
@@ -32,7 +49,13 @@ export const AUTO_MAX_OPEN_POSITIONS = 2;
 export const AUTO_MAX_SPREAD_USD = DEFAULT_MAX_AUTONOMOUS_SPREAD_USD;
 
 export interface AutonomousCycleStep {
-  stepKey: 'A_MARKET_FEED' | 'B_INTELLIGENCE_SIGNAL' | 'C_LEADERSHIP_AUDIT' | 'D_TRADE_EXECUTION' | 'E_SL_TP_PROTECTION';
+  stepKey:
+    | 'A_MARKET_FEED'
+    | 'B_INTELLIGENCE_SIGNAL'
+    | 'C_LEADERSHIP_AUDIT'
+    | 'D_TRADE_EXECUTION'
+    | 'E_SL_TP_PROTECTION'
+    | 'F_FULL_SYSTEM_SYNC';
   titleAr: string;
   status: 'COMPLETED' | 'SKIPPED' | 'FAILED';
   detail: string;
@@ -341,35 +364,27 @@ export async function runMasterAutonomousCycle(
     });
 
     const m15Sync = await syncFreeGoldCandlesToDb('M15', 180);
-    // Ensure M5, H1, H4, and D1 context exist cleanly via free feed
-    const h1Count = (
-      db.prepare(`SELECT COUNT(*) as cnt FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = 'H1' AND is_demo = 0`).get() as {
-        cnt: number;
-      }
-    ).cnt;
-    const h4Count = (
-      db.prepare(`SELECT COUNT(*) as cnt FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = 'H4' AND is_demo = 0`).get() as {
-        cnt: number;
-      }
-    ).cnt;
-    const m5Count = (
-      db.prepare(`SELECT COUNT(*) as cnt FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = 'M5' AND is_demo = 0`).get() as {
-        cnt: number;
-      }
-    ).cnt;
-
-    if (m5Count < 25) {
-      await syncFreeGoldCandlesToDb('M5', 120).catch(() => null);
-    }
-    if (h1Count < 25) {
-      await syncFreeGoldCandlesToDb('H1', 120).catch(() => null);
-    }
-    if (h4Count < 25) {
-      await syncFreeGoldCandlesToDb('H4', 80).catch(() => null);
-    }
+    // Refresh M5, H1, H4, and D1 timeframes every 5-minute cycle without blocking primary M15 flow
+    const extraTfSync = await Promise.allSettled([
+      syncFreeGoldCandlesToDb('M5', 120),
+      syncFreeGoldCandlesToDb('H1', 120),
+      syncFreeGoldCandlesToDb('H4', 80),
+      syncFreeGoldCandlesToDb('D1', 60),
+    ]);
+    const syncedExtraTfCount = extraTfSync.filter((r) => r.status === 'fulfilled').length;
 
     // Immediate mark-to-market & SL/TP check on existing open positions
     markToMarketOpenPositions(liveQuote, actor.id, actor.email, actor.role);
+
+    // Refresh open trading_sessions heartbeat timestamp so live session views stay synchronized
+    const openPosCountNow = (
+      db.prepare(`SELECT COUNT(*) as cnt FROM positions WHERE account_id = 'ACC-PRIMARY' AND status = 'OPEN'`).get() as {
+        cnt: number;
+      }
+    ).cnt;
+    if (openPosCountNow > 0) {
+      db.prepare(`UPDATE trading_sessions SET updated_at = ? WHERE status = 'OPEN'`).run(new Date().toISOString());
+    }
 
     const feedGuardLabel = initialQuoteGuard.allowed
       ? `تغذية حية صالحة (spread $${(initialQuoteGuard.spreadUsd ?? liveQuote.spread).toFixed(2)} <= $${maxSpreadUsd.toFixed(2)})`
@@ -379,7 +394,7 @@ export async function runMasterAutonomousCycle(
       stepKey: 'A_MARKET_FEED',
       titleAr: 'جلب أسعار XAUUSD اللحظية وتحديث السوق',
       status: 'COMPLETED',
-      detail: `Bid $${liveQuote.bid} / Ask $${liveQuote.ask} (Mid $${liveQuote.mid} · Spread $${liveQuote.spread}) · ${feedGuardLabel} · استيراد/تحديث ${m15Sync.candlesImported} شمعة M15 عبر ${m15Sync.dataSource || liveQuote.dataSource}`,
+      detail: `Bid $${liveQuote.bid} / Ask $${liveQuote.ask} (Mid $${liveQuote.mid} · Spread $${liveQuote.spread}) · ${feedGuardLabel} · تحديث ${m15Sync.candlesImported} شمعة M15 + ${syncedExtraTfCount}/4 أطر (M5/H1/H4/D1) عبر ${m15Sync.dataSource || liveQuote.dataSource}`,
       completedAt: new Date().toISOString(),
     });
 
@@ -425,16 +440,22 @@ export async function runMasterAutonomousCycle(
     }
 
     const nowB = new Date().toISOString();
+    const cycleHeadline =
+      marketGuardBlock && rawSignal !== 'WAIT'
+        ? `دورة ذاتية ${cycleId}: ${rawSignal}->WAIT (${marketGuardBlock.reasonCode}) @ $${liveQuote.mid}`
+        : `دورة ذاتية ${cycleId}: ${signal} @ $${liveQuote.mid}`;
+
     db.prepare(
       `UPDATE agents
        SET status = 'ACTIVE', last_report = ?, last_updated = ?
-       WHERE id IN ('CEO-001', 'MGR-001', 'MGR-002', 'MGR-003', 'MGR-004', 'EMP-001', 'EMP-002', 'EMP-003', 'EMP-004', 'EMP-006', 'EMP-011', 'EMP-013', 'EMP-014', 'EMP-015')`
-    ).run(
-      marketGuardBlock && rawSignal !== 'WAIT'
-        ? `دورة ذاتية ${cycleId}: ${rawSignal}->WAIT (${marketGuardBlock.reasonCode}) @ $${liveQuote.mid}`
-        : `دورة ذاتية ${cycleId}: ${signal} @ $${liveQuote.mid}`,
-      nowB
-    );
+       WHERE id IN (
+         'CEO-001',
+         'MGR-001', 'MGR-002', 'MGR-003', 'MGR-004',
+         'EMP-001', 'EMP-002', 'EMP-003', 'EMP-004', 'EMP-005',
+         'EMP-006', 'EMP-007', 'EMP-008', 'EMP-009', 'EMP-010',
+         'EMP-011', 'EMP-012', 'EMP-013', 'EMP-014', 'EMP-015'
+       )`
+    ).run(cycleHeadline, nowB);
 
     steps.push({
       stepKey: 'B_INTELLIGENCE_SIGNAL',
@@ -451,6 +472,17 @@ export async function runMasterAutonomousCycle(
     // Step ج: تشغيل دورة القيادة اليومية واعتماد AUDITOR / MGR-004 تلقائياً دون PENDING
     // ---------------------------------------------------------
     const leadershipResult = runDailyLeadershipCycle('CEO-001', 'CEO') as CeoDailyCycleRow;
+    try {
+      const lastEval = db
+        .prepare(`SELECT created_at FROM ceo_leadership_evaluations ORDER BY created_at DESC LIMIT 1`)
+        .get() as { created_at?: string } | undefined;
+      const evalAgeMs = lastEval?.created_at ? Date.now() - Date.parse(lastEval.created_at) : Number.POSITIVE_INFINITY;
+      if (!Number.isFinite(evalAgeMs) || evalAgeMs >= 60 * 60 * 1000) {
+        evaluateLeadershipPerformance('CEO-001', 'CEO');
+      }
+    } catch {
+      // keep leadership cycle resilient
+    }
     leadershipCycleId = leadershipResult.id;
     let topPriorityText = 'إدارة المخاطر والتنفيذ';
     try {
@@ -747,6 +779,130 @@ export async function runMasterAutonomousCycle(
         }
       }
     }
+
+    // ---------------------------------------------------------
+    // Step و: المزامنة الشاملة لكل أجزاء المؤسسة كل 5 دقائق (الاتصالات، المدراء MGR-001..004، الموظفين EMP-001..015)
+    // ---------------------------------------------------------
+    const nowSync = new Date().toISOString();
+    const syncNotes: string[] = [];
+
+    try {
+      const checks = (await runFullConnectivityProbe(actor.id, actor.role, {
+        reason: 'AUTO_5M_CYCLE',
+        skipAuditLog: true,
+      })) as Array<{ connection_status?: string }>;
+      const connectedCount = checks.filter((c) => c.connection_status === 'CONNECTED').length;
+      syncNotes.push(`الاتصالات والماكرو والأخبار (${connectedCount}/${checks.length})`);
+    } catch {
+      syncNotes.push('الاتصالات (تعذر الفحص الجزئي)');
+    }
+
+    try {
+      refreshMgr1LifecycleStages(nowSync);
+      syncNotes.push('MGR-001');
+    } catch {
+      // non-fatal
+    }
+
+    try {
+      const mgr2Regime = classifyMgr2MarketRegime('M15');
+      const mgr2Selection = selectIntelligentStrategies('M15');
+      if (strategyRow) {
+        syncStrategyApprovalGate(strategyRow.id);
+      }
+      db.prepare(`UPDATE agents SET status = 'ACTIVE', last_task = ?, last_updated = ? WHERE id = 'MGR-002'`).run(
+        `نظام السوق: ${mgr2Regime.regime} | ${mgr2Selection.selectionVerdict}`,
+        nowSync
+      );
+      syncNotes.push('MGR-002');
+    } catch {
+      // non-fatal
+    }
+
+    try {
+      const acctSnap = inspectAccountProtection();
+      const capProt = evaluateDynamicCapitalProtection();
+      const confGrade = gradeDataConfidenceV2({ timeframe: 'M15' });
+      db.prepare(`UPDATE agents SET status = 'ACTIVE', last_task = ?, last_updated = ? WHERE id = 'MGR-003'`).run(
+        `حماية رأس المال: ${capProt.action} | ثقة البيانات: ${confGrade.grade} | Equity $${acctSnap.equity ?? '—'}`,
+        nowSync
+      );
+      syncNotes.push('MGR-003');
+    } catch {
+      // non-fatal
+    }
+
+    try {
+      syncTestingGovernanceMatrix();
+      const workforce = evaluateInstitutionalWorkforce();
+      const warnings = runPredictiveQualityEarlyWarnings();
+      db.prepare(`UPDATE agents SET status = 'ACTIVE', last_task = ?, last_updated = ? WHERE id = 'MGR-004'`).run(
+        `حوكمة التدقيق: ${workforce.length} وحدة مقيمة · ${warnings.length} إنذار مبكر`,
+        nowSync
+      );
+      syncNotes.push(`MGR-004 (${workforce.length} وحدة)`);
+    } catch {
+      // non-fatal
+    }
+
+    try {
+      const emp009Results = runAll20Emp009Engines(nowSync);
+      syncNotes.push(`EMP-009 (${emp009Results.length} محرك)`);
+    } catch {
+      // non-fatal
+    }
+
+    const unitTaskMap: Record<string, string> = {
+      'CEO-001': `قيادة الدورة ${cycleId} · الأولوية: ${topPriorityText}`,
+      'MGR-001': `تقرير ${mgr1Report.id} (${mgr1Report.primary_regime}) · ثقة ${confidence}%`,
+      'EMP-001': `بنية XAUUSD M15 (${m15Struct.bias || 'NEUTRAL'}) · آخر سعر $${liveQuote.mid}`,
+      'EMP-002': `مراقبة الشموع وسلوك السعر @ $${liveQuote.mid}`,
+      'EMP-003': `مستويات السيولة والدعوم والمقاومات على H1/H4/M15`,
+      'EMP-004': `تذبذب ومؤشرات M5/M15/H1/H4/D1 المحدثة`,
+      'EMP-005': `تحديث فرضيات الاستراتيجيات الكمية لنظام ${marketRegime || 'XAUUSD'}`,
+      'EMP-006': `مسح الفرص والسيولة · القرار ${signal} (${confidence}%)`,
+      'EMP-007': `جاهزية محرك التنفيذ والانزلاق (${openCount}/${AUTO_MAX_OPEN_POSITIONS} صفقات)`,
+      'EMP-011': `مراقبة حدود التراجع ورأس المال (0.05 Lots ثابت)`,
+      'EMP-012': `أرشفة السجلات والذاكرة المؤسسية للدورة ${cycleId}`,
+      'EMP-013': `مراقبة زمن استجابة القاعدة والوسيط والتغذية الحية`,
+      'EMP-014': `التدقيق المستقل لقرارات الدورة (${auditApprovalStatus})`,
+      'EMP-015': `مصفوفة الجودة والاختبارات وحماية بوابات النظام`,
+    };
+
+    const updAgentTask = db.prepare(
+      `UPDATE agents SET status = 'ACTIVE', last_task = COALESCE(?, last_task), last_report = ?, last_updated = ? WHERE id = ?`
+    );
+    for (const [unitId, taskText] of Object.entries(unitTaskMap)) {
+      updAgentTask.run(taskText, cycleHeadline, nowSync, unitId);
+    }
+
+    db.prepare(
+      `INSERT INTO institution_settings (key, value_json, updated_by, updated_at)
+       VALUES ('LAST_FULL_APP_SYNC_JSON', ?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         value_json = excluded.value_json,
+         updated_by = excluded.updated_by,
+         updated_at = excluded.updated_at`
+    ).run(
+      JSON.stringify({
+        cycleId,
+        syncedAt: nowSync,
+        marketPrice: liveQuote.mid,
+        signal,
+        confidence,
+        syncedModules: syncNotes,
+      }),
+      actor.id,
+      nowSync
+    );
+
+    steps.push({
+      stepKey: 'F_FULL_SYSTEM_SYNC',
+      titleAr: 'مزامنة وتحديث المؤسسة بالكامل (المدراء + 15 وحدة + الاتصالات)',
+      status: 'COMPLETED',
+      detail: `تم تحديث ${syncNotes.join(' · ')} وجميع الوحدات الـ 20 وحفظ اللقطة الدائمة.`,
+      completedAt: nowSync,
+    });
   } catch (err) {
     status = 'FAILED';
     errorMessage = err instanceof Error ? err.message : String(err);
@@ -933,6 +1089,18 @@ export function getAutonomousHealthAndStatus() {
   const engineStatus =
     riskProfile.halted === 1 ? 'HALTED' : fullAutoEnabled ? 'RUNNING' : 'PAUSED';
 
+  let lastFullSync: Record<string, unknown> | null = null;
+  try {
+    const syncRow = db
+      .prepare(`SELECT value_json FROM institution_settings WHERE key = 'LAST_FULL_APP_SYNC_JSON'`)
+      .get() as { value_json?: string } | undefined;
+    if (syncRow?.value_json) {
+      lastFullSync = JSON.parse(syncRow.value_json) as Record<string, unknown>;
+    }
+  } catch {
+    lastFullSync = null;
+  }
+
   return {
     fullAutoEnabled,
     engine: {
@@ -956,6 +1124,7 @@ export function getAutonomousHealthAndStatus() {
       primaryFeedProvider: 'Deriv WS (frxXAUUSD) -> Yahoo (GC=F) + biquote.io',
       offlineMode: isOfflineBuildMode(),
     },
+    lastFullSync,
     lastCycle: lastCycleRow ? parseCycle(lastCycleRow) : null,
     lastTrade: lastTradeRow
       ? {

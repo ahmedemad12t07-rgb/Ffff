@@ -15,6 +15,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { useAutonomousSync } from '../lib/useAutonomousSync';
 import { DemoTradingTerminal } from '../components/DemoTradingTerminal';
 import {
   syncInstitutionTransactionToFirestore,
@@ -106,6 +107,8 @@ export const TradingSessionsPage: React.FC<TradingSessionsPageProps> = ({ curren
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useAutonomousSync(loadAll);
 
   const handleOpenSession = async (e: React.FormEvent) => {
     e.preventDefault();

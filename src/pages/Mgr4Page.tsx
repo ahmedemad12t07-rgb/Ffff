@@ -21,6 +21,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { useAutonomousSync } from '../lib/useAutonomousSync';
 
 type Mgr4Tab = 'quality_audit' | 'testing_stats' | 'errors_releases' | 'engines_memory_tests' | 'supreme_v2';
 
@@ -452,6 +453,8 @@ export const Mgr4Page: React.FC = () => {
   useEffect(() => {
     void loadState();
   }, [loadState]);
+
+  useAutonomousSync(loadState);
 
   const runAction = async (key: string, fn: () => Promise<void>) => {
     setBusy(key);
