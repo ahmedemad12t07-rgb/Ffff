@@ -1,0 +1,946 @@
+import { db } from '../db.ts';
+import { isOfflineBuildMode } from '../offlineMode.ts';
+import { ensureEmp008Database } from '../../EMP_008_NEWS/backend/db.ts';
+import {
+  ensureEmp011Database,
+  getActiveEmergencyHalt,
+  getActiveRiskPolicy,
+} from '../../EMP_011/database/sqliteStore.ts';
+import {
+  ensureEmp014Database,
+  listAuditFindings,
+} from '../../EMP_014/repositories/sqliteEmp014Repo.ts';
+import {
+  evaluateSessionAndLiquidityConditions,
+  type Emp010SessionEvaluation,
+} from './emp010SessionEngine.ts';
+import {
+  DEFAULT_MAX_AUTONOMOUS_SPREAD_USD,
+  evaluateLiveQuoteForAutonomousTrade,
+  type AutonomousQuoteEvaluation,
+  type LiveGoldQuote,
+} from './freeGoldFeedEngine.ts';
+import { runSpecialistEmp009 } from './marketIntelligenceEngine.ts';
+import { detectInstitutionalIntegrityAnomalies } from './qualityAuditDirectorEngine.ts';
+import {
+  evaluateCorrelatedExposureV2,
+  evaluateDynamicCapitalProtection,
+  evaluatePositionSizingWithVerification,
+  getActiveRiskConfig,
+  gradeDataConfidenceV2,
+  inspectAccountProtection,
+} from './riskDirectorEngine.ts';
+import { getRiskProfile } from './riskEngine.ts';
+import {
+  auditStrategyDataIntegrity,
+  classifyMgr2MarketRegime,
+  selectIntelligentStrategies,
+} from './strategyDirectorEngine.ts';
+
+export interface Emp008ActiveNewsRisk {
+  specialistId: 'EMP-008';
+  status: 'CLEAR' | 'CAUTION_REDUCED' | 'BLOCKED';
+  sizeMultiplier: number;
+  confidenceAdjustment: number;
+  activeEvents: Array<{
+    sourceTable: 'mgr1_economic_events' | 'emp008_economic_calendar' | 'emp008_alert_delivery_registry';
+    id: string;
+    title: string;
+    importance: string;
+    eventTimeUtc: string;
+    minutesDelta: number;
+  }>;
+  unresolvedConflictsCount: number;
+  blockReason: string | null;
+  summary: string;
+}
+
+export interface UnifiedGateInput {
+  direction: 'BUY' | 'SELL' | 'WAIT';
+  signalConfidence: number;
+  quote: LiveGoldQuote;
+  nowMs?: number;
+  requestedLots?: number;
+  maxSpreadUsd?: number;
+  timeframe?: string;
+  cycleId?: string;
+  autonomousMode?: boolean;
+  enforceRegimeAndSignals?: boolean;
+}
+
+export interface UnifiedPreExecutionGateResult {
+  allowed: boolean;
+  hardGovernanceBlocked: boolean;
+  finalSignal: 'BUY' | 'SELL' | 'WAIT';
+  adjustedConfidence: number;
+  finalLots: number;
+  auditApprovalStatus:
+    | 'APPROVED_BY_MGR004_VERIFIED'
+    | 'BLOCKED_BY_MGR004_GATE'
+    | 'REJECTED_BY_UNIFIED_GATE'
+    | 'WAIT_NO_TRADE_VERIFIED';
+  riskClearance: string;
+  primaryBlockCode: string | null;
+  primaryBlockReason: string | null;
+  blockReasons: Array<{ code: string; source: string; detail: string }>;
+  warnings: string[];
+  quoteTimestamp: string;
+  quoteGuard: AutonomousQuoteEvaluation;
+  emp010: Emp010SessionEvaluation;
+  emp008: Emp008ActiveNewsRisk;
+  emp009Macro: ReturnType<typeof runSpecialistEmp009>;
+  mgr002: {
+    allowed: boolean;
+    regime: string;
+    mtfConflictStatus: string;
+    liquiditySweep: string;
+    priceActionPattern: string;
+    strategySelectionVerdict: string;
+    coldStartMode: boolean;
+    sizeMultiplier: number;
+    confidenceAdjustment: number;
+    reasons: string[];
+  };
+  mgr003: {
+    allowed: boolean;
+    capitalAction: string;
+    multiplier: number;
+    effectiveRiskPct: number;
+    dataConfidenceGrade: string;
+    suggestedPositionSize: number | null;
+    correlatedExposureBlocked: boolean;
+    emp011Halted: boolean;
+    emp011PolicyViolation: string | null;
+    reasons: string[];
+  };
+  mgr004: {
+    allowed: boolean;
+    offlineBuildMode: boolean;
+    auditChainValid: boolean;
+    openCriticalLegacyFindings: number;
+    openCriticalMgr4Findings: number;
+    emp014BlockingFindings: number;
+    integrityAnomaliesCount: number;
+    marketIntegrityPassed: boolean;
+    reasons: string[];
+  };
+}
+
+function round2(n: number): number {
+  return Number(n.toFixed(2));
+}
+
+function computeProvisionalSlTp(params: {
+  direction: 'BUY' | 'SELL';
+  entryPrice: number;
+  lots: number;
+  contractSize: number;
+  equity: number;
+  maxRiskPerTradePct: number;
+  spread: number;
+}): { stopLoss: number; takeProfit: number } {
+  const nominalSlDistance = 5.0;
+  const dollarPerPoint = Math.max(0.01, params.lots * params.contractSize);
+  const maxRiskUsd = Math.max(25, params.equity * (Math.max(0.1, params.maxRiskPerTradePct) / 100));
+  const minSafeDistance = Math.max(2.5, round2(params.spread * 5));
+
+  let slDistance = nominalSlDistance;
+  if (dollarPerPoint * nominalSlDistance > maxRiskUsd) {
+    slDistance = Math.min(nominalSlDistance, Math.max(minSafeDistance, round2(maxRiskUsd / dollarPerPoint)));
+  }
+  const tpDistance = round2(slDistance * 2);
+
+  if (params.direction === 'BUY') {
+    return {
+      stopLoss: round2(Math.max(0.01, params.entryPrice - slDistance)),
+      takeProfit: round2(params.entryPrice + tpDistance),
+    };
+  }
+  return {
+    stopLoss: round2(params.entryPrice + slDistance),
+    takeProfit: round2(Math.max(0.01, params.entryPrice - tpDistance)),
+  };
+}
+
+function ensurePrimaryDemoSlotIfUnlinked(): void {
+  const row = db.prepare(`SELECT id, account_type, balance, connection_status FROM accounts WHERE id = 'ACC-PRIMARY'`).get() as
+    | { id: string; account_type: string; balance: number | null; connection_status: string }
+    | undefined;
+
+  if (!row || (row.account_type === 'UNLINKED' && row.connection_status === 'NOT_CONNECTED' && row.balance === null)) {
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO accounts (
+         id, label, account_type, broker_name, currency, balance, equity,
+         used_margin, available_margin, margin_level, daily_pnl, current_drawdown, max_drawdown,
+         connection_status, is_demo, updated_at
+       ) VALUES (
+         'ACC-PRIMARY',
+         'حساب تداول تجريبي واقعي (XAUUSD · Live Feed)',
+         'DEMO_LIVE_FEED',
+         'SUPREME GOLD DEMO DESK (Deriv / Yahoo+Biquote)',
+         'USD',
+         10000, 10000, 0, 10000, NULL, 0, 0, 0,
+         'DEMO_ACTIVE', 1, ?
+       )
+       ON CONFLICT(id) DO UPDATE SET
+         label = excluded.label,
+         account_type = excluded.account_type,
+         broker_name = excluded.broker_name,
+         currency = excluded.currency,
+         balance = excluded.balance,
+         equity = excluded.equity,
+         used_margin = 0,
+         available_margin = excluded.available_margin,
+         margin_level = NULL,
+         daily_pnl = 0,
+         current_drawdown = 0,
+         connection_status = 'DEMO_ACTIVE',
+         is_demo = 1,
+         updated_at = excluded.updated_at`
+    ).run(now);
+  }
+}
+
+export function evaluateEmp008ActiveNewsRisk(nowMs = Date.now()): Emp008ActiveNewsRisk {
+  try {
+    ensureEmp008Database();
+  } catch {
+    // non-fatal if emp008 tables already exist or fail partially
+  }
+
+  const activeEvents: Emp008ActiveNewsRisk['activeEvents'] = [];
+  let hasBlockingWindow = false;
+  let hasCautionWindow = false;
+  let unresolvedConflictsCount = 0;
+
+  try {
+    const mgr1Rows = db
+      .prepare(
+        `SELECT id, event_time_utc, currency, impact_level, title
+         FROM mgr1_economic_events
+         WHERE UPPER(impact_level) IN ('HIGH', 'CRITICAL')`
+      )
+      .all() as Array<{
+      id: string;
+      event_time_utc: string;
+      currency: string;
+      impact_level: string;
+      title: string;
+    }>;
+
+    for (const r of mgr1Rows) {
+      const ts = Date.parse(r.event_time_utc);
+      if (!Number.isFinite(ts)) continue;
+      const diffMin = Number(((ts - nowMs) / 60_000).toFixed(1));
+      if (diffMin >= -30 && diffMin <= 45) {
+        hasBlockingWindow = true;
+        activeEvents.push({
+          sourceTable: 'mgr1_economic_events',
+          id: r.id,
+          title: r.title,
+          importance: r.impact_level,
+          eventTimeUtc: r.event_time_utc,
+          minutesDelta: diffMin,
+        });
+      } else if (diffMin > 45 && diffMin <= 90) {
+        hasCautionWindow = true;
+        activeEvents.push({
+          sourceTable: 'mgr1_economic_events',
+          id: r.id,
+          title: r.title,
+          importance: r.impact_level,
+          eventTimeUtc: r.event_time_utc,
+          minutesDelta: diffMin,
+        });
+      }
+    }
+  } catch {
+    // ignore if table absent
+  }
+
+  try {
+    const calRows = db
+      .prepare(
+        `SELECT event_id, event_name, importance, scheduled_at, utc_time
+         FROM emp008_economic_calendar
+         WHERE UPPER(importance) IN ('HIGH', 'CRITICAL')
+           AND COALESCE(UPPER(cancellation_status), 'NONE') != 'CANCELLED'
+           AND COALESCE(UPPER(release_status), 'SCHEDULED') != 'CANCELLED'`
+      )
+      .all() as Array<{
+      event_id: string;
+      event_name: string;
+      importance: string;
+      scheduled_at: string;
+      utc_time: string | null;
+    }>;
+
+    for (const r of calRows) {
+      const iso = r.utc_time || r.scheduled_at;
+      const ts = Date.parse(iso);
+      if (!Number.isFinite(ts)) continue;
+      const diffMin = Number(((ts - nowMs) / 60_000).toFixed(1));
+      if (diffMin >= -30 && diffMin <= 45) {
+        hasBlockingWindow = true;
+        activeEvents.push({
+          sourceTable: 'emp008_economic_calendar',
+          id: r.event_id,
+          title: r.event_name,
+          importance: r.importance,
+          eventTimeUtc: iso,
+          minutesDelta: diffMin,
+        });
+      } else if (diffMin > 45 && diffMin <= 90) {
+        hasCautionWindow = true;
+        activeEvents.push({
+          sourceTable: 'emp008_economic_calendar',
+          id: r.event_id,
+          title: r.event_name,
+          importance: r.importance,
+          eventTimeUtc: iso,
+          minutesDelta: diffMin,
+        });
+      }
+    }
+
+    const alertRows = db
+      .prepare(
+        `SELECT alert_id, event_id, importance, scheduled_time, reason
+         FROM emp008_alert_delivery_registry
+         WHERE UPPER(importance) IN ('HIGH', 'CRITICAL')
+           AND COALESCE(UPPER(delivery_status), '') != 'CANCELLED'`
+      )
+      .all() as Array<{
+      alert_id: string;
+      event_id: string;
+      importance: string;
+      scheduled_time: string;
+      reason: string;
+    }>;
+
+    for (const a of alertRows) {
+      const ts = Date.parse(a.scheduled_time);
+      if (!Number.isFinite(ts)) continue;
+      const diffMin = Number(((ts - nowMs) / 60_000).toFixed(1));
+      if (diffMin >= -30 && diffMin <= 45) {
+        hasBlockingWindow = true;
+        activeEvents.push({
+          sourceTable: 'emp008_alert_delivery_registry',
+          id: a.alert_id,
+          title: `${a.event_id}: ${a.reason}`,
+          importance: a.importance,
+          eventTimeUtc: a.scheduled_time,
+          minutesDelta: diffMin,
+        });
+      }
+    }
+
+    const conflictRows = db
+      .prepare(
+        `SELECT conflict_id, detected_at
+         FROM emp008_conflicting_reports
+         WHERE UPPER(COALESCE(resolution_status, 'OPEN')) IN ('OPEN', 'UNRESOLVED')`
+      )
+      .all() as Array<{ conflict_id: string; detected_at: string }>;
+
+    unresolvedConflictsCount = conflictRows.filter((c) => {
+      const ts = Date.parse(c.detected_at);
+      return Number.isFinite(ts) && Math.abs(nowMs - ts) <= 6 * 3600 * 1000;
+    }).length;
+    if (unresolvedConflictsCount > 0) {
+      hasCautionWindow = true;
+    }
+  } catch {
+    // non-fatal
+  }
+
+  if (hasBlockingWindow) {
+    const top = activeEvents[0];
+    const blockReason = `نافذة خبر اقتصادي عالي التأثير (${top.title} · فارق ${top.minutesDelta} دقيقة) — حظر الدخول الجديد لحماية رأس المال.`;
+    return {
+      specialistId: 'EMP-008',
+      status: 'BLOCKED',
+      sizeMultiplier: 0,
+      confidenceAdjustment: -30,
+      activeEvents,
+      unresolvedConflictsCount,
+      blockReason,
+      summary: blockReason,
+    };
+  }
+
+  if (hasCautionWindow) {
+    const summary =
+      unresolvedConflictsCount > 0
+        ? `تعارض أخبار غير محسوم في EMP-008 (${unresolvedConflictsCount}) أو خبر مرتقب خلال 90 دقيقة — تقليص الحجم والثقة.`
+        : `خبر اقتصادي عالي التأثير مقترب خلال ${activeEvents[0]?.minutesDelta ?? 60} دقيقة — تقليص المخاطرة للنصف.`;
+    return {
+      specialistId: 'EMP-008',
+      status: 'CAUTION_REDUCED',
+      sizeMultiplier: 0.5,
+      confidenceAdjustment: -10,
+      activeEvents,
+      unresolvedConflictsCount,
+      blockReason: null,
+      summary,
+    };
+  }
+
+  return {
+    specialistId: 'EMP-008',
+    status: 'CLEAR',
+    sizeMultiplier: 1.0,
+    confidenceAdjustment: 0,
+    activeEvents,
+    unresolvedConflictsCount,
+    blockReason: null,
+    summary: 'لا توجد أخبار اقتصادية عالية التأثير أو إنذارات نشطة ضمن نافذة التنفيذ (-30/+45 دقيقة).',
+  };
+}
+
+export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): UnifiedPreExecutionGateResult {
+  const nowMs =
+    typeof input.nowMs === 'number' && Number.isFinite(input.nowMs) ? input.nowMs : Date.now();
+  const timeframe = input.timeframe || 'M15';
+  const maxSpreadUsd =
+    typeof input.maxSpreadUsd === 'number' && input.maxSpreadUsd > 0
+      ? input.maxSpreadUsd
+      : DEFAULT_MAX_AUTONOMOUS_SPREAD_USD;
+  const requestedLots = round2(Math.max(0.01, input.requestedLots ?? 0.05));
+  const enforceRegimeAndSignals = input.enforceRegimeAndSignals !== false;
+
+  const blockReasons: Array<{ code: string; source: string; detail: string }> = [];
+  const warnings: string[] = [];
+
+  // 1. Live quote freshness, weekend/rollover UTC market closure & spread sanity
+  const quoteGuard = evaluateLiveQuoteForAutonomousTrade(input.quote, {
+    maxSpreadUsd,
+    nowMs,
+  });
+  if (!quoteGuard.allowed) {
+    blockReasons.push({
+      code: quoteGuard.reasonCode || 'QUOTE_GUARD_BLOCKED',
+      source: 'FREE_GOLD_FEED',
+      detail: quoteGuard.detail,
+    });
+  }
+
+  // 2. MGR-002 + EMP-001/002/004/006 + EMP-009 market intelligence & strategy compatibility
+  const mgr2Snapshot = classifyMgr2MarketRegime(timeframe);
+  const strategySelection = selectIntelligentStrategies(timeframe);
+  const emp009Macro = runSpecialistEmp009();
+
+  // 3. EMP-010 Trading Session, Liquidity & Spread Norm
+  const emp010 = evaluateSessionAndLiquidityConditions({
+    nowMs,
+    spreadUsd: input.quote.spread,
+    maxSpreadUsd,
+    volatilityClass: mgr2Snapshot.indicators.volatilityClassification,
+    atr14: mgr2Snapshot.indicators.atr14,
+    cycleId: input.cycleId ?? null,
+    persistSnapshot: false,
+  });
+
+  if (emp010.tradeEligibility === 'BLOCKED') {
+    blockReasons.push({
+      code: 'EMP010_SESSION_BLOCKED',
+      source: 'EMP-010',
+      detail: emp010.blockReason || `جلسة التداول ${emp010.activeSession} محظورة التنفيذ حالياً.`,
+    });
+  } else if (emp010.warnings.length > 0) {
+    warnings.push(...emp010.warnings);
+  }
+
+  // 4. EMP-008 Active High-Impact Economic News & Alert Window
+  const emp008 = evaluateEmp008ActiveNewsRisk(nowMs);
+  if (emp008.status === 'BLOCKED') {
+    blockReasons.push({
+      code: 'EMP008_HIGH_IMPACT_NEWS_WINDOW',
+      source: 'EMP-008',
+      detail: emp008.blockReason || emp008.summary,
+    });
+  } else if (emp008.status === 'CAUTION_REDUCED') {
+    warnings.push(emp008.summary);
+  }
+
+  // 5. Evaluate MGR-002 Regime, False Signals & Strategy Compatibility
+  const mgr2Reasons: string[] = [];
+  let mgr2Allowed = true;
+  let mgr2SizeMultiplier = 1.0;
+  let mgr2ConfidenceAdj = 0;
+
+  const ranked = strategySelection.rankedStrategies || [];
+  const hasAnyBacktestRuns = ranked.some((r) => r.sufficientTrades);
+  const coldStartMode = !hasAnyBacktestRuns && !strategySelection.hasSufficientEvidenceForSelection;
+
+  if (enforceRegimeAndSignals) {
+    if (mgr2Snapshot.regime === 'ظروف غير مناسبة للتداول') {
+      mgr2Allowed = false;
+      mgr2Reasons.push(
+        `نظام السوق MGR-002 غير مناسب للتداول (${mgr2Snapshot.mtf.conflictStatus}: ${mgr2Snapshot.mtf.conflictDetails})`
+      );
+      blockReasons.push({
+        code: 'MGR002_REGIME_UNSUITABLE',
+        source: 'MGR-002',
+        detail: mgr2Reasons[mgr2Reasons.length - 1],
+      });
+    }
+
+    if (
+      mgr2Snapshot.indicators.volatilityClassification === 'HIGH VOLATILITY' &&
+      mgr2Snapshot.mtf.conflictStatus !== 'NO_CONFLICT'
+    ) {
+      mgr2Allowed = false;
+      const msg = `رفض MGR-002: تقلب مرتفع مع تعارض الأطر الزمنية (${mgr2Snapshot.mtf.conflictStatus}).`;
+      mgr2Reasons.push(msg);
+      blockReasons.push({ code: 'MGR002_HIGH_VOL_CONFLICT', source: 'MGR-002', detail: msg });
+    }
+
+    if (input.direction === 'BUY') {
+      if (mgr2Snapshot.regime === 'اتجاه هابط') {
+        mgr2Allowed = false;
+        const msg = 'تعارض اتجاهي: إشارة BUY مرفوضة لأن نظام السوق MGR-002 في اتجاه هابط.';
+        mgr2Reasons.push(msg);
+        blockReasons.push({ code: 'MGR002_COUNTERTREND_BUY_REJECTED', source: 'MGR-002', detail: msg });
+      }
+      if (
+        mgr2Snapshot.liquidity.sweepBehavior === 'BUY_SIDE_LIQUIDITY_SWEEP_REJECTION' ||
+        mgr2Snapshot.priceAction.pattern === 'BEARISH_PINBAR_REJECTION' ||
+        mgr2Snapshot.priceAction.pattern === 'BEARISH_ENGULFING'
+      ) {
+        mgr2Allowed = false;
+        const msg = `تحذير سيولة/شموع معاكس لـ BUY (${mgr2Snapshot.liquidity.sweepBehavior} / ${mgr2Snapshot.priceAction.pattern}).`;
+        mgr2Reasons.push(msg);
+        blockReasons.push({ code: 'EMP006_BUY_LIQUIDITY_REJECTION', source: 'EMP-006/MGR-002', detail: msg });
+      }
+    } else if (input.direction === 'SELL') {
+      if (mgr2Snapshot.regime === 'اتجاه صاعد') {
+        mgr2Allowed = false;
+        const msg = 'تعارض اتجاهي: إشارة SELL مرفوضة لأن نظام السوق MGR-002 في اتجاه صاعد.';
+        mgr2Reasons.push(msg);
+        blockReasons.push({ code: 'MGR002_COUNTERTREND_SELL_REJECTED', source: 'MGR-002', detail: msg });
+      }
+      if (
+        mgr2Snapshot.liquidity.sweepBehavior === 'SELL_SIDE_LIQUIDITY_SWEEP_RECLAIM' ||
+        mgr2Snapshot.priceAction.pattern === 'BULLISH_PINBAR_REJECTION' ||
+        mgr2Snapshot.priceAction.pattern === 'BULLISH_ENGULFING'
+      ) {
+        mgr2Allowed = false;
+        const msg = `تحذير سيولة/شموع معاكس لـ SELL (${mgr2Snapshot.liquidity.sweepBehavior} / ${mgr2Snapshot.priceAction.pattern}).`;
+        mgr2Reasons.push(msg);
+        blockReasons.push({ code: 'EMP006_SELL_LIQUIDITY_RECLAIM', source: 'EMP-006/MGR-002', detail: msg });
+      }
+    }
+
+    if (
+      hasAnyBacktestRuns &&
+      !strategySelection.bestCurrentMarketFit &&
+      !strategySelection.bestRobust &&
+      ranked.every((r) => r.classification === 'STRATEGY NOT SUITABLE')
+    ) {
+      mgr2Allowed = false;
+      const msg = `MGR-002: جميع الاستراتيجيات المختبرة غير مؤهلة للسوق الحالي (${strategySelection.selectionVerdict}).`;
+      mgr2Reasons.push(msg);
+      blockReasons.push({ code: 'MGR002_STRATEGY_REJECTED', source: 'MGR-002', detail: msg });
+    } else if (coldStartMode) {
+      warnings.push('MGR-002 في وضع البداية المنضبط (لا توجد نتائج Out-of-Sample كافية بعد — تطبيق انضباط النظام والسيولة).');
+    }
+
+    if (mgr2Snapshot.priceAction.pattern === 'DOJI_INDECISION') {
+      mgr2ConfidenceAdj -= 8;
+      mgr2SizeMultiplier = Math.min(mgr2SizeMultiplier, 0.75);
+      warnings.push('EMP-002: شمعة تردد DOJI تقلل الثقة وحجم المركز.');
+    }
+    if (mgr2Snapshot.mtf.conflictStatus === 'MINOR_PULLBACK_CONFLICT') {
+      mgr2ConfidenceAdj -= 10;
+      mgr2SizeMultiplier = Math.min(mgr2SizeMultiplier, 0.75);
+      warnings.push('MGR-001/MGR-002: تباين ثانوي بين الأطر الزمنية يخفض الثقة.');
+    }
+    if (
+      (input.direction === 'BUY' && emp009Macro.macroBias === 'BEARISH_HEADWIND_STRONG_USD') ||
+      (input.direction === 'SELL' && emp009Macro.macroBias === 'BULLISH_TAILWIND_SOFT_USD')
+    ) {
+      mgr2ConfidenceAdj -= 8;
+      warnings.push(`EMP-009: معاكسة ماكرو (${emp009Macro.macroBias}) تقلل الثقة.`);
+    }
+  }
+
+  // 6. MGR-003 + EMP-011 Capital Protection, Sizing, Correlated Exposure & Policy Cross-Check
+  ensurePrimaryDemoSlotIfUnlinked();
+  const profile = getRiskProfile();
+  const riskConfig = getActiveRiskConfig();
+  const acctRow = db.prepare(`SELECT currency, balance, equity FROM accounts WHERE id = 'ACC-PRIMARY'`).get() as
+    | { currency?: string; balance?: number | null; equity?: number | null }
+    | undefined;
+  const brokerOverride = {
+    contractSize: Number(profile.broker_contract_size || 100),
+    tickSize: Number(profile.broker_tick_size || 0.01),
+    tickValue: Number(profile.broker_tick_value || 1.0),
+    leverage: Number(profile.broker_leverage || 100),
+    minLot: Number(profile.broker_min_lot || 0.01),
+    lotStep: Number(profile.broker_lot_step || 0.01),
+    maxLot: Number(profile.broker_max_lot || 50),
+    accountCurrency: String(acctRow?.currency || 'USD').toUpperCase(),
+  };
+
+  const acctSnap = inspectAccountProtection();
+  const capProt = evaluateDynamicCapitalProtection();
+  const spreadPips = Number((input.quote.spread * 10).toFixed(2));
+  const confGrade = gradeDataConfidenceV2({
+    timeframe,
+    brokerOverride,
+    commissionPerLot: 0,
+    spreadPips,
+  });
+
+  try {
+    ensureEmp011Database();
+  } catch {
+    // non-fatal
+  }
+  const emp011Halt = getActiveEmergencyHalt();
+  const emp011Policy = getActiveRiskPolicy();
+  let emp011PolicyViolation: string | null = null;
+
+  const mgr3Reasons: string[] = [];
+  let mgr3Allowed = true;
+
+  if (profile.halted === 1) {
+    mgr3Allowed = false;
+    const msg = `Kill Switch مفعل (${profile.halt_reason || 'Emergency Halt'}).`;
+    mgr3Reasons.push(msg);
+    blockReasons.push({ code: 'MGR003_KILL_SWITCH_HALTED', source: 'MGR-003', detail: msg });
+  }
+  if (emp011Halt.halted) {
+    mgr3Allowed = false;
+    const msg = `توقف طوارئ EMP-011 مفعل (${emp011Halt.protectionLevel}: ${emp011Halt.triggers.join(' | ') || emp011Halt.eventId}).`;
+    mgr3Reasons.push(msg);
+    blockReasons.push({ code: 'EMP011_EMERGENCY_HALT', source: 'EMP-011', detail: msg });
+  }
+  if (emp011Policy) {
+    const maxDd = Number(emp011Policy.maxTotalDrawdownPct);
+    const maxDaily = Number(emp011Policy.maxDailyDrawdownPct);
+    const currentDd = Number(acctSnap.currentDrawdownPct ?? 0);
+    const currentDailyLoss = Number(acctSnap.dailyLossPct ?? 0);
+    if (Number.isFinite(maxDd) && maxDd > 0 && currentDd >= maxDd) {
+      emp011PolicyViolation = `تجاوز حد التراجع في سياسة EMP-011 (${currentDd}% >= ${maxDd}%).`;
+    } else if (Number.isFinite(maxDaily) && maxDaily > 0 && currentDailyLoss >= maxDaily) {
+      emp011PolicyViolation = `تجاوز حد الخسارة اليومية في سياسة EMP-011 (${currentDailyLoss}% >= ${maxDaily}%).`;
+    }
+    if (emp011PolicyViolation) {
+      mgr3Allowed = false;
+      mgr3Reasons.push(emp011PolicyViolation);
+      blockReasons.push({ code: 'EMP011_POLICY_LIMIT_BREACHED', source: 'EMP-011', detail: emp011PolicyViolation });
+    }
+  }
+
+  if (capProt.action === 'BLOCK_NEW_TRADES' || !acctSnap.newAccountOpsAllowed) {
+    mgr3Allowed = false;
+    const detail = [
+      ...acctSnap.conflictReasons,
+      ...capProt.triggers,
+      !acctSnap.connected ? 'حساب التداول غير متصل.' : '',
+      !acctSnap.marginSafe ? 'مستوى الهامش غير آمن.' : '',
+    ]
+      .filter(Boolean)
+      .join(' | ') || `حظر فتح الصفقات (${capProt.action})`;
+    mgr3Reasons.push(detail);
+    blockReasons.push({ code: 'MGR003_CAPITAL_PROTECTION_BLOCK', source: 'MGR-003', detail });
+  }
+
+  if (!confGrade.tradeAllowed && confGrade.grade === 'D') {
+    mgr3Allowed = false;
+    const msg = `جودة البيانات فئة D غير صالحة للتداول: ${confGrade.missingElements.join('، ')}`;
+    mgr3Reasons.push(msg);
+    blockReasons.push({ code: 'MGR003_DATA_CONFIDENCE_D', source: 'MGR-003', detail: msg });
+  } else if (confGrade.grade === 'C' && input.direction !== 'WAIT') {
+    mgr3Allowed = false;
+    const msg = `جودة البيانات فئة C محظورة للتداول التلقائي: ${confGrade.missingElements.join('، ')}`;
+    mgr3Reasons.push(msg);
+    blockReasons.push({ code: 'MGR003_DATA_CONFIDENCE_C', source: 'MGR-003', detail: msg });
+  }
+
+  let suggestedPositionSize: number | null = requestedLots;
+  let finalLots = requestedLots;
+  let correlatedExposureBlocked = false;
+
+  if (input.direction === 'BUY' || input.direction === 'SELL') {
+    const entryPrice = input.direction === 'BUY' ? input.quote.ask : input.quote.bid;
+    const equity = Number(acctSnap.equity ?? acctSnap.balance ?? 10000);
+    const provisional = computeProvisionalSlTp({
+      direction: input.direction,
+      entryPrice,
+      lots: requestedLots,
+      contractSize: brokerOverride.contractSize,
+      equity,
+      maxRiskPerTradePct: riskConfig.max_risk_per_trade_pct,
+      spread: input.quote.spread,
+    });
+
+    const effectiveRiskPct = capProt.effectiveRiskPct > 0 ? capProt.effectiveRiskPct : riskConfig.max_risk_per_trade_pct;
+    const sizing = evaluatePositionSizingWithVerification({
+      accountCurrency: brokerOverride.accountCurrency,
+      balance: acctSnap.balance ?? equity,
+      equity,
+      riskPercentage: effectiveRiskPct,
+      entryPrice,
+      stopLoss: provisional.stopLoss,
+      spreadPips,
+      commissionPerLot: 0,
+      slippagePips: 0,
+      brokerOverride,
+    });
+
+    suggestedPositionSize = sizing.suggestedPositionSize;
+
+    const spreadOnlyUnapprovedReject =
+      !sizing.valid &&
+      !sizing.error &&
+      sizing.suggestedPositionSize !== null &&
+      riskConfig.approval_status !== 'APPROVED' &&
+      input.quote.spread <= maxSpreadUsd;
+
+    if (!sizing.valid && !spreadOnlyUnapprovedReject) {
+      mgr3Allowed = false;
+      const msg = sizing.error || `فشل التحقق المستقل لحجم العقد (${sizing.decisionHint}).`;
+      mgr3Reasons.push(msg);
+      blockReasons.push({ code: 'MGR003_POSITION_SIZING_REJECTED', source: 'MGR-003', detail: msg });
+      finalLots = 0;
+    } else {
+      const combinedMultiplier = Math.max(
+        0,
+        Math.min(
+          capProt.multiplier,
+          emp010.sizeMultiplier,
+          emp008.sizeMultiplier,
+          mgr2SizeMultiplier
+        )
+      );
+      const boundedLots = Math.min(
+        requestedLots,
+        sizing.suggestedPositionSize ?? requestedLots,
+        requestedLots * combinedMultiplier
+      );
+      const stepped = Math.floor(boundedLots / brokerOverride.lotStep + 1e-9) * brokerOverride.lotStep;
+      finalLots = round2(stepped);
+
+      if (finalLots < brokerOverride.minLot) {
+        mgr3Allowed = false;
+        const msg = `حجم العقد المنضبط (${finalLots}) أقل من الحد الأدنى (${brokerOverride.minLot}) بعد تطبيق معاملات المخاطر والسيولة.`;
+        mgr3Reasons.push(msg);
+        blockReasons.push({ code: 'MGR003_SIZE_BELOW_MIN_LOT', source: 'MGR-003', detail: msg });
+        finalLots = 0;
+      } else {
+        const exposure = evaluateCorrelatedExposureV2({
+          proposedDirection: input.direction,
+          proposedEntryPrice: entryPrice,
+          proposedLots: finalLots,
+          proposedRiskPct: effectiveRiskPct,
+        });
+        if (exposure.blocked) {
+          correlatedExposureBlocked = true;
+          mgr3Allowed = false;
+          const msg = `رفض التعرض المترابط MGR-003: ${exposure.reasons.join(' | ')}`;
+          mgr3Reasons.push(msg);
+          blockReasons.push({ code: 'MGR003_CORRELATED_EXPOSURE_BLOCKED', source: 'MGR-003', detail: msg });
+        }
+      }
+    }
+  }
+
+  // 7. MGR-004 + EMP-014 Integrity, Audit Findings & Governance Verification
+  try {
+    ensureEmp014Database();
+  } catch {
+    // non-fatal
+  }
+
+  const offlineModeActive = isOfflineBuildMode();
+  const openCriticalLegacyFindings = (
+    db
+      .prepare(`SELECT COUNT(*) as cnt FROM audit_findings WHERE status = 'OPEN' AND severity IN ('CRITICAL', 'HIGH')`)
+      .get() as { cnt: number }
+  ).cnt;
+  const openCriticalMgr4Findings = (
+    db
+      .prepare(
+        `SELECT COUNT(*) as cnt FROM mgr4_findings WHERE severity IN ('CRITICAL', 'HIGH') AND closure_status != 'VERIFIED_FIXED'`
+      )
+      .get() as { cnt: number }
+  ).cnt;
+  const emp014Findings = listAuditFindings();
+  const emp014Blockers = emp014Findings.filter(
+    (f) =>
+      (f.severity === 'CRITICAL' || f.severity === 'HIGH') &&
+      !['CLOSED', 'VERIFIED_FIXED', 'RESOLVED'].includes(String(f.status).toUpperCase())
+  );
+  const integrity = detectInstitutionalIntegrityAnomalies();
+  const criticalIntegrityAnomalies = integrity.anomalies.filter((a) => a.severity === 'CRITICAL');
+  const mktIntegrity = auditStrategyDataIntegrity(timeframe);
+
+  const mgr4Reasons: string[] = [];
+  let mgr4Allowed = true;
+
+  if (offlineModeActive) {
+    mgr4Allowed = false;
+    mgr4Reasons.push('وضع OFFLINE_BUILD_MODE مفعل — يمنع التنفيذ الحي.');
+    blockReasons.push({
+      code: 'OFFLINE_BUILD_MODE_ACTIVE',
+      source: 'MGR-004',
+      detail: 'وضع التطوير غير المتصل OFFLINE_BUILD_MODE مفعل — يحظر التداول التلقائي.',
+    });
+  }
+  if (openCriticalLegacyFindings > 0) {
+    mgr4Allowed = false;
+    const msg = `توجد ${openCriticalLegacyFindings} مخالفة تدقيق حرجة/عالية مفتوحة في audit_findings.`;
+    mgr4Reasons.push(msg);
+    blockReasons.push({ code: 'MGR004_OPEN_CRITICAL_FINDING', source: 'MGR-004', detail: msg });
+  }
+  if (openCriticalMgr4Findings > 0) {
+    mgr4Allowed = false;
+    const msg = `توجد ${openCriticalMgr4Findings} مخالفة غير مغلقة في mgr4_findings.`;
+    mgr4Reasons.push(msg);
+    blockReasons.push({ code: 'MGR004_UNVERIFIED_MGR4_FINDING', source: 'MGR-004', detail: msg });
+  }
+  if (emp014Blockers.length > 0) {
+    mgr4Allowed = false;
+    const msg = `EMP-014 رصد ${emp014Blockers.length} مخالفة حرجة/عالية مفتوحة (${emp014Blockers[0].findingId}: ${emp014Blockers[0].title}).`;
+    mgr4Reasons.push(msg);
+    blockReasons.push({ code: 'EMP014_CRITICAL_AUDIT_FINDING', source: 'EMP-014', detail: msg });
+  }
+  if (!integrity.auditChainValid || criticalIntegrityAnomalies.length > 0) {
+    mgr4Allowed = false;
+    const msg = !integrity.auditChainValid
+      ? 'انقطاع سلامة سلسلة التجزئة SHA-256 في audit_logs.'
+      : criticalIntegrityAnomalies.map((a) => a.detail).join(' | ');
+    mgr4Reasons.push(msg);
+    blockReasons.push({ code: 'MGR004_INTEGRITY_CHAIN_FAULT', source: 'MGR-004', detail: msg });
+  }
+  const mktHardCorruption =
+    mktIntegrity.abnormalSpikes > 0 ||
+    mktIntegrity.duplicateCount > 0 ||
+    mktIntegrity.outOfOrderCount > 0 ||
+    mktIntegrity.blockingReasons.some(
+      (f: string) => f.includes('شاذة') || f.includes('تالف') || f.includes('فاسد') || f.includes('مكرر') || f.includes('معكوس')
+    );
+  const marketIntegrityPassed = !mktHardCorruption && mktIntegrity.suitabilityStatus !== 'BLOCKED_UNRELIABLE';
+
+  if (mktIntegrity.suitabilityStatus === 'BLOCKED_UNRELIABLE' && input.direction !== 'WAIT') {
+    if (mktHardCorruption) {
+      mgr4Allowed = false;
+      const msg = `فشل تدقيق سلامة بيانات السوق (${timeframe}): ${mktIntegrity.blockingReasons.join(' | ')}`;
+      mgr4Reasons.push(msg);
+      blockReasons.push({ code: 'MGR004_MARKET_DATA_CORRUPTION', source: 'MGR-004/MGR-002', detail: msg });
+    } else if (mktIntegrity.blockingReasons.length > 0) {
+      warnings.push(...mktIntegrity.blockingReasons);
+    }
+  }
+
+  const adjustedConfidence = round2(
+    Math.max(
+      0,
+      Math.min(
+        95,
+        input.signalConfidence +
+          emp010.confidenceAdjustment +
+          emp008.confidenceAdjustment +
+          mgr2ConfidenceAdj
+      )
+    )
+  );
+
+  // If confidence fell too low (< 52%) due to signal/session/news penalties, downgrade actionable signal
+  if ((input.direction === 'BUY' || input.direction === 'SELL') && adjustedConfidence < 52) {
+    blockReasons.push({
+      code: 'LOW_ADJUSTED_CONFIDENCE_WAIT',
+      source: 'UNIFIED_GATE',
+      detail: `انخفضت الثقة المعدّلة إلى ${adjustedConfidence}% بعد احتساب مخاطر الجلسة والأخبار والسوق — تحويل القرار إلى WAIT.`,
+    });
+  }
+
+  const hardGovernanceBlocked = !mgr4Allowed || profile.halted === 1 || emp011Halt.halted;
+  const allowed =
+    !hardGovernanceBlocked &&
+    quoteGuard.allowed &&
+    emp010.tradeEligibility !== 'BLOCKED' &&
+    emp008.status !== 'BLOCKED' &&
+    mgr2Allowed &&
+    mgr3Allowed &&
+    blockReasons.length === 0 &&
+    (input.direction === 'BUY' || input.direction === 'SELL');
+
+  const finalSignal: 'BUY' | 'SELL' | 'WAIT' = allowed ? input.direction : 'WAIT';
+
+  const auditApprovalStatus: UnifiedPreExecutionGateResult['auditApprovalStatus'] = hardGovernanceBlocked
+    ? 'BLOCKED_BY_MGR004_GATE'
+    : blockReasons.length > 0
+      ? 'REJECTED_BY_UNIFIED_GATE'
+      : input.direction === 'WAIT'
+        ? 'WAIT_NO_TRADE_VERIFIED'
+        : 'APPROVED_BY_MGR004_VERIFIED';
+
+  const riskClearance = !mgr3Allowed
+    ? 'BLOCKED_MGR003_EMP011'
+    : !quoteGuard.allowed || emp010.tradeEligibility === 'BLOCKED' || emp008.status === 'BLOCKED'
+      ? 'BLOCKED_MARKET_NEWS_SESSION'
+      : input.direction === 'WAIT'
+        ? 'NEUTRAL_WAIT'
+        : 'CLEARED_BY_MGR003_EMP011';
+
+  const primaryBlock = blockReasons[0] ?? null;
+
+  return {
+    allowed,
+    hardGovernanceBlocked,
+    finalSignal,
+    adjustedConfidence,
+    finalLots: allowed ? finalLots : 0,
+    auditApprovalStatus,
+    riskClearance,
+    primaryBlockCode: primaryBlock?.code ?? null,
+    primaryBlockReason: primaryBlock ? `${primaryBlock.code}: ${primaryBlock.detail}` : null,
+    blockReasons,
+    warnings,
+    quoteTimestamp: input.quote.timestamp,
+    quoteGuard,
+    emp010,
+    emp008,
+    emp009Macro,
+    mgr002: {
+      allowed: mgr2Allowed,
+      regime: mgr2Snapshot.regime,
+      mtfConflictStatus: mgr2Snapshot.mtf.conflictStatus,
+      liquiditySweep: mgr2Snapshot.liquidity.sweepBehavior,
+      priceActionPattern: mgr2Snapshot.priceAction.pattern,
+      strategySelectionVerdict: strategySelection.selectionVerdict,
+      coldStartMode,
+      sizeMultiplier: mgr2SizeMultiplier,
+      confidenceAdjustment: mgr2ConfidenceAdj,
+      reasons: mgr2Reasons,
+    },
+    mgr003: {
+      allowed: mgr3Allowed,
+      capitalAction: capProt.action,
+      multiplier: capProt.multiplier,
+      effectiveRiskPct: capProt.effectiveRiskPct,
+      dataConfidenceGrade: confGrade.grade,
+      suggestedPositionSize,
+      correlatedExposureBlocked,
+      emp011Halted: emp011Halt.halted,
+      emp011PolicyViolation,
+      reasons: mgr3Reasons,
+    },
+    mgr004: {
+      allowed: mgr4Allowed,
+      offlineBuildMode: offlineModeActive,
+      auditChainValid: integrity.auditChainValid,
+      openCriticalLegacyFindings,
+      openCriticalMgr4Findings,
+      emp014BlockingFindings: emp014Blockers.length,
+      integrityAnomaliesCount: criticalIntegrityAnomalies.length,
+      marketIntegrityPassed,
+      reasons: mgr4Reasons,
+    },
+  };
+}

@@ -38,7 +38,7 @@ describe('EMP-009 Integration Suite: Adapters Offline Guard, Contracts, PDF Repo
     const emp014 = contracts.find((c) => c.peerId === 'EMP-014')!;
     expect(emp008.deliveryStatus).toBe('DELIVERED');
     expect(mgr001.deliveryStatus).toBe('DELIVERED');
-    expect(emp010.deliveryStatus).toBe('NOT_CONNECTED');
+    expect(emp010.deliveryStatus).toBe('DELIVERED');
     expect(emp014.deliveryStatus).toBe('BLOCKED');
   });
 

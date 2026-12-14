@@ -283,6 +283,7 @@ import { registerEmp006Routes } from '../EMP_006_LIQUIDITY/backend_ts/registerEm
 import { registerEmp007Routes } from '../EMP_007_EXECUTION/backend/registerEmp007Routes.ts';
 import { registerEmp008Routes } from '../EMP_008_NEWS/backend/registerEmp008Routes.ts';
 import { registerEmp009Routes } from '../EMP_009/src/api/registerEmp009Routes.ts';
+import { registerEmp010Routes } from './engines/emp010SessionEngine.ts';
 import { registerEmp011Routes } from '../EMP_011/server/api/registerEmp011Routes.ts';
 import { registerEmp012Routes } from '../EMP_012/services/api/registerEmp012Routes.ts';
 import { registerEmp013Routes } from '../EMP_013/server/api/registerEmp013Routes.ts';
@@ -5874,6 +5875,11 @@ export function registerApiRoutes(app: Express): void {
   // 27. EMP-009 TITAN GOLD MACROECONOMIC INTELLIGENCE – V3.0 MACRO & PIT API
   // ═══════════════════════════════════════════════════════════════════════════
   registerEmp009Routes(app);
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 27B. EMP-010 TRADING SESSIONS, LIQUIDITY & SPREAD SPECIALIST API
+  // ═══════════════════════════════════════════════════════════════════════════
+  registerEmp010Routes(app);
 
   // ═══════════════════════════════════════════════════════════════════════════
   // 28. EMP-011 SUPREME CAPITAL MANAGEMENT SPECIALIST – V4.0 RISK & CAPITAL API

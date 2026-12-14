@@ -1,4 +1,6 @@
+import crypto from 'node:crypto';
 import { appendAuditLog, db } from '../db.ts';
+import { evaluateSessionAndLiquidityConditions } from './emp010SessionEngine.ts';
 import { analyzeTimeframeStructure, type CandleBar } from './marketEngine.ts';
 
 export type LifecycleStatus = 'NOT STARTED' | 'IN PROGRESS' | 'COMPLETED' | 'FAILED' | 'BLOCKED';
@@ -544,37 +546,17 @@ export function runSpecialistEmp009() {
 // ==========================================
 // EMP-010: Trading Sessions & Market Conditions Monitor (MGR1-ENG-10)
 // ==========================================
-export function runSpecialistEmp010(volatilityClass = 'NORMAL VOLATILITY', dateUtc = new Date()) {
-  const hourUtc = dateUtc.getUTCHours();
-  let session = 'ASIAN_SESSION';
-  let expectedLiquidity = 'MODERATE_LOW';
-
-  if (hourUtc >= 21 || hourUtc < 1) {
-    session = 'ROLLOVER_PACIFIC';
-    expectedLiquidity = 'LOW_WIDE_SPREAD_RISK';
-  } else if (hourUtc >= 1 && hourUtc < 7) {
-    session = 'ASIAN_SESSION';
-    expectedLiquidity = 'LOW_TO_MODERATE';
-  } else if (hourUtc >= 7 && hourUtc < 12) {
-    session = 'LONDON_SESSION';
-    expectedLiquidity = 'HIGH_INSTITUTIONAL';
-  } else if (hourUtc >= 12 && hourUtc < 16) {
-    session = 'LONDON_NEWYORK_OVERLAP';
-    expectedLiquidity = 'PEAK_LIQUIDITY';
-  } else {
-    session = 'NEWYORK_PM_SESSION';
-    expectedLiquidity = 'MODERATE_HIGH';
-  }
-
-  return {
-    specialistId: 'EMP-010',
-    status: 'OK',
-    utcTime: dateUtc.toISOString(),
-    hourUtc,
-    activeSession: session,
-    expectedLiquidity,
-    marketCondition: `${session} · ${volatilityClass}`,
-  };
+export function runSpecialistEmp010(
+  volatilityClass = 'NORMAL VOLATILITY',
+  dateUtc = new Date(),
+  spreadUsd?: number | null
+) {
+  return evaluateSessionAndLiquidityConditions({
+    volatilityClass,
+    dateUtc,
+    spreadUsd,
+    persistSnapshot: false,
+  });
 }
 
 // ==========================================
@@ -674,7 +656,7 @@ export function classifyMarketRegime(params: {
 // ==========================================
 export function generateMgr1IntelligenceReport(actorId: string, actorRole: string) {
   const now = new Date().toISOString();
-  const id = `M1RPT-${Date.now()}`;
+  const id = `M1RPT-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
 
   const qM15 = validateMarketDataQuality('M15');
   const qH1 = validateMarketDataQuality('H1');
@@ -846,7 +828,7 @@ export function generateMgr1IntelligenceReport(actorId: string, actorRole: strin
     ['EMP-006', qM15.available ? (qM15.isDemo ? 'DEMO_DATA_ONLY' : 'DATA_READY') : 'DATA_UNAVAILABLE', emp006],
     ['EMP-008', emp008.liveFeedConnected ? 'DATA_READY' : emp008.events.length > 0 ? 'MANUAL_EVENTS_ONLY' : 'DATA_UNAVAILABLE', emp008],
     ['EMP-009', emp009.liveFeedConnected ? 'DATA_READY' : emp009.snapshot ? 'MANUAL_SNAPSHOT_ONLY' : 'DATA_UNAVAILABLE', emp009],
-    ['EMP-010', 'CLOCK_READY', emp010],
+    ['EMP-010', emp010.tradeEligibility === 'BLOCKED' ? 'SESSION_RESTRICTED' : 'DATA_READY', emp010],
   ];
   const updSpec = db.prepare(
     `UPDATE mgr1_specialists SET data_status = ?, last_run_at = ?, last_output_json = ?, updated_at = ? WHERE specialist_id = ?`

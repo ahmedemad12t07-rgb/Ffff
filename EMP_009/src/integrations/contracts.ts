@@ -59,7 +59,7 @@ export function dispatchEmp009PeerContracts(
     : 0;
   const hasEmp005 = tableExists('emp005_strategies') || tableExists('strategies');
   const hasEmp007 = tableExists('emp007_experiments');
-  const emp010Built = false; // EMP-010 standalone session/spread module not yet built in workspace
+  const emp010Built = tableExists('emp010_session_snapshots');
 
   const definitions: Array<{
     peerId: string;
@@ -159,10 +159,17 @@ export function dispatchEmp009PeerContracts(
       peerName: 'Session, Liquidity & Spread Specialist',
       direction: 'INBOUND_SYNC',
       status: emp010Built ? 'DELIVERED' : 'NOT_CONNECTED',
-      summary: 'NOT_CONNECTED: EMP-010 independent implementation is not yet built in repository.',
-      payload: {
-        dependencyState: 'UNBUILT_PEER_HONEST_NOT_CONNECTED',
-      },
+      summary: emp010Built
+        ? 'Synchronized UTC session liquidity, rollover windows, and spread-norm conditions with EMP-010.'
+        : 'NOT_CONNECTED: EMP-010 independent implementation is not yet built in repository.',
+      payload: emp010Built
+        ? {
+            contractVersion: 'EMP009-CONTRACT-v3.0',
+            authoritativeBoundary: 'EMP-010 owns session/liquidity/spread conditions; EMP-009 owns macro transmission & regime.',
+          }
+        : {
+            dependencyState: 'UNBUILT_PEER_HONEST_NOT_CONNECTED',
+          },
     },
     {
       peerId: 'EMP-014',

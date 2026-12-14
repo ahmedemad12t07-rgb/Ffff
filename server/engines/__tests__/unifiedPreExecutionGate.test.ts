@@ -1,0 +1,504 @@
+import crypto from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { db } from '../../db.ts';
+import { isOfflineBuildMode, setOfflineBuildMode } from '../../offlineMode.ts';
+import { ensureEmp008Database } from '../../../EMP_008_NEWS/backend/db.ts';
+import {
+  approveEmergencyRecovery,
+  ensureEmp011Database,
+  triggerEmergencyHalt,
+} from '../../../EMP_011/database/sqliteStore.ts';
+import { ensureEmp014Database } from '../../../EMP_014/repositories/sqliteEmp014Repo.ts';
+import * as connectivityProbe from '../connectivityProbeEngine.ts';
+import * as freeGoldFeed from '../freeGoldFeedEngine.ts';
+import { ensureDemoAccountReady, openDemoTrade } from '../demoTradingEngine.ts';
+import { evaluateSessionAndLiquidityConditions } from '../emp010SessionEngine.ts';
+import { evaluateUnifiedPreExecutionGate } from '../preExecutionGate.ts';
+import { AUTO_DEFAULT_LOTS, runMasterAutonomousCycle } from '../autonomousLoopEngine.ts';
+
+const LONDON_NY_OVERLAP_MS = Date.parse('2026-12-15T14:00:00.000Z');
+
+function buildLiveQuote(
+  nowMs: number,
+  overrides: Partial<freeGoldFeed.LiveGoldQuote> = {}
+): freeGoldFeed.LiveGoldQuote {
+  return {
+    symbol: 'XAUUSD',
+    bid: 3705.0,
+    ask: 3705.35,
+    mid: 3705.18,
+    spread: 0.35,
+    last: 3705.18,
+    open: 3700.0,
+    high: 3706.0,
+    low: 3699.0,
+    previousClose: 3698.0,
+    change: 7.18,
+    changePct: 0.19,
+    timestamp: new Date(nowMs - 5_000).toISOString(),
+    latencyMs: 25,
+    dataSource: 'Deriv WebSocket (frxXAUUSD)',
+    keySource: 'DERIV_PUBLIC_WS',
+    cached: false,
+    isLive: true,
+    isStoredFallback: false,
+    ageSeconds: 5,
+    staleReason: null,
+    dualSourceConfirmed: true,
+    ...overrides,
+  };
+}
+
+function seedTrendCandles(
+  nowMs: number,
+  direction: 'BULLISH' | 'BEARISH' | 'NEUTRAL',
+  options?: { m15SweepRejection?: boolean }
+) {
+  db.prepare(`DELETE FROM market_data WHERE symbol = 'XAUUSD'`).run();
+
+  const insert = db.prepare(
+    `INSERT INTO market_data (
+       symbol, timeframe, ts, open, high, low, close, volume, spread, data_source, is_demo
+     ) VALUES ('XAUUSD', ?, ?, ?, ?, ?, ?, ?, 0.35, 'TestMockFeed', 1)`
+  );
+
+  const timeframes: Array<{ tf: string; stepMs: number; count: number; stepPrice: number }> = [
+    { tf: 'M15', stepMs: 15 * 60_000, count: 65, stepPrice: 0.45 },
+    { tf: 'H1', stepMs: 60 * 60_000, count: 65, stepPrice: 0.7 },
+    { tf: 'H4', stepMs: 4 * 60 * 60_000, count: 65, stepPrice: 1.0 },
+  ];
+
+  const tx = db.transaction(() => {
+    for (const cfg of timeframes) {
+      for (let i = 0; i < cfg.count; i++) {
+        const ts = nowMs - (cfg.count - 1 - i) * cfg.stepMs;
+        const iso = new Date(ts).toISOString();
+        let open: number;
+        let close: number;
+        let high: number;
+        let low: number;
+
+        if (direction === 'BULLISH') {
+          // Ascending zig-zag with realistic XAUUSD ATR (~$7.50 -> NORMAL VOLATILITY) & RSI ~64
+          const base = 3705 - (cfg.count - 1 - i) * cfg.stepPrice * 1.4;
+          const wave = i % 3 === 0 ? -1.4 : 2.1;
+          open = Number((base - wave * 0.4).toFixed(2));
+          close = Number((base + (i % 3 === 0 ? -0.9 : 2.3)).toFixed(2));
+          high = Number((Math.max(open, close) + 3.2).toFixed(2));
+          low = Number((Math.min(open, close) - 3.1).toFixed(2));
+
+          // Make final candle clean bullish breakout (or liquidity sweep rejection if requested)
+          if (i === cfg.count - 1) {
+            if (cfg.tf === 'M15' && options?.m15SweepRejection) {
+              open = 3704.0;
+              high = 3722.0;
+              low = 3701.0;
+              close = 3702.5; // swept high and rejected back below prev highs
+            } else {
+              open = 3703.2;
+              close = 3709.5;
+              high = 3711.2;
+              low = 3702.8;
+            }
+          }
+        } else if (direction === 'BEARISH') {
+          const base = 3705 + (cfg.count - 1 - i) * cfg.stepPrice * 1.4;
+          open = Number((base + 1.0).toFixed(2));
+          close = Number((base - (i % 3 === 0 ? -0.9 : 2.3)).toFixed(2));
+          high = Number((Math.max(open, close) + 3.1).toFixed(2));
+          low = Number((Math.min(open, close) - 3.2).toFixed(2));
+        } else {
+          // Alternating tight range -> neutral WAIT
+          const delta = i % 2 === 0 ? 1.5 : -1.5;
+          open = 3705.0;
+          close = Number((3705.0 + delta).toFixed(2));
+          high = Number((Math.max(open, close) + 2.5).toFixed(2));
+          low = Number((Math.min(open, close) - 2.5).toFixed(2));
+        }
+
+        insert.run(
+          cfg.tf,
+          ts,
+          open,
+          high,
+          low,
+          close,
+          100 + i
+        );
+      }
+    }
+
+    const quoteIso = new Date(nowMs - 5_000).toISOString();
+    db.prepare(
+      `INSERT INTO institution_settings (key, value_json, updated_by, updated_at)
+       VALUES ('latest_xauusd_quote', ?, 'SYSTEM', ?)
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`
+    ).run(
+      JSON.stringify({ mid: 3705.18, bid: 3705.0, ask: 3705.35, timestamp: quoteIso }),
+      quoteIso
+    );
+  });
+
+  tx();
+}
+
+function resetTestGovernanceState(nowMs = LONDON_NY_OVERLAP_MS) {
+  ensureEmp008Database();
+  ensureEmp011Database();
+  ensureEmp014Database();
+  ensureDemoAccountReady(10000);
+
+  const nowIso = new Date(nowMs).toISOString();
+  db.prepare(`DELETE FROM positions WHERE account_id = 'ACC-PRIMARY'`).run();
+  db.prepare(
+    `DELETE FROM execution_reports WHERE order_id IN (SELECT id FROM orders WHERE account_id = 'ACC-PRIMARY')`
+  ).run();
+  db.prepare(`DELETE FROM orders WHERE account_id = 'ACC-PRIMARY'`).run();
+  db.prepare(
+    `UPDATE accounts
+     SET balance = 10000, equity = 10000, used_margin = 0, available_margin = 10000,
+         margin_level = NULL, daily_pnl = 0, current_drawdown = 0, max_drawdown = 0,
+         connection_status = 'DEMO_ACTIVE', updated_at = ?
+     WHERE id = 'ACC-PRIMARY'`
+  ).run(nowIso);
+
+  db.prepare(
+    `UPDATE risk_profiles
+     SET halted = 0, halt_reason = NULL, updated_at = ?
+     WHERE id = 'RISK-DEFAULT'`
+  ).run(nowIso);
+  db.prepare(
+    `UPDATE mgr3_kill_switch_state
+     SET consecutive_losses = 0, current_level = 0, updated_at = ?
+     WHERE id = 'ACTIVE'`
+  ).run(nowIso);
+
+  db.prepare(`UPDATE audit_findings SET status = 'CLOSED', updated_at = ? WHERE status = 'OPEN'`).run(nowIso);
+  db.prepare(`UPDATE mgr4_findings SET closure_status = 'VERIFIED_FIXED' WHERE closure_status != 'VERIFIED_FIXED'`).run();
+  db.prepare(`UPDATE emp014_audit_findings SET status = 'CLOSED', updated_at = ? WHERE status != 'CLOSED'`).run(nowIso);
+  db.prepare(`DELETE FROM emp008_economic_calendar`).run();
+  db.prepare(`DELETE FROM emp008_alert_delivery_registry`).run();
+  db.prepare(`DELETE FROM emp008_conflicting_reports`).run();
+  db.prepare(`DELETE FROM mgr1_economic_events`).run();
+  approveEmergencyRecovery({
+    actorId: 'TEST-RESET',
+    actorRole: 'ADMIN',
+    reason: 'Reset test fixture',
+    verifiedConditions: ['CLEAN_FIXTURE'],
+  });
+  setOfflineBuildMode(false, 'SYSTEM');
+}
+
+function mockLiveEnvironment(nowMs: number, quoteOverrides: Partial<freeGoldFeed.LiveGoldQuote> = {}) {
+  const quote = buildLiveQuote(nowMs, quoteOverrides);
+  const fetchSpy = vi.spyOn(freeGoldFeed, 'fetchFreeLiveGoldQuote').mockResolvedValue(quote);
+  const candleSpy = vi.spyOn(freeGoldFeed, 'syncFreeGoldCandlesToDb').mockImplementation(async (tf) => ({
+    connected: true,
+    timeframe: tf as freeGoldFeed.SupportedGoldTimeframe,
+    candlesImported: 0,
+    latestPrice: quote.mid,
+    changePct: 0.19,
+    dataSource: 'TestMockFeed',
+    latencyMs: 5,
+  }));
+  vi.spyOn(connectivityProbe, 'runFullConnectivityProbe').mockResolvedValue(
+    db.prepare(`SELECT * FROM connectivity_checks ORDER BY service_key ASC`).all() as any
+  );
+  return { quote, fetchSpy, candleSpy };
+}
+
+describe('Unified Pre-Execution Gate & Architectural Synchronization', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(LONDON_NY_OVERLAP_MS));
+    resetTestGovernanceState(LONDON_NY_OVERLAP_MS);
+  });
+
+  afterEach(() => {
+    resetTestGovernanceState(LONDON_NY_OVERLAP_MS);
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('executes BUY at 0.05 lots with single quote snapshot consistency when all gates clear', async () => {
+    seedTrendCandles(LONDON_NY_OVERLAP_MS, 'BULLISH');
+    const { quote, fetchSpy } = mockLiveEnvironment(LONDON_NY_OVERLAP_MS);
+
+    const cycle = await runMasterAutonomousCycle('MANUAL_TRIGGER');
+    if (cycle.error_message) {
+      throw new Error(`Unexpected cycle error: ${cycle.error_message}`);
+    }
+
+    expect(cycle.status).toBe('COMPLETED');
+    expect(cycle.signal).toBe('BUY');
+    expect(cycle.trade_executed).toBe(1);
+    expect(cycle.trade_position_id).toBeTruthy();
+    expect(cycle.audit_approval_status).toBe('APPROVED_BY_MGR004_VERIFIED');
+
+    // Single live quote snapshot reused from Step A into openDemoTrade (never fetched twice)
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    const pos = db
+      .prepare(`SELECT id, direction, lots, open_price, status FROM positions WHERE id = ?`)
+      .get(cycle.trade_position_id!) as {
+      id: string;
+      direction: string;
+      lots: number;
+      open_price: number;
+      status: string;
+    };
+    expect(pos.direction).toBe('BUY');
+    expect(pos.lots).toBe(AUTO_DEFAULT_LOTS);
+    expect(pos.open_price).toBe(quote.ask);
+    expect(pos.status).toBe('OPEN');
+
+    const opp = db
+      .prepare(`SELECT status FROM opportunities WHERE id = ?`)
+      .get(cycle.opportunity_id!) as { status: string };
+    expect(opp.status).toBe('APPROVED');
+
+    const dec = db
+      .prepare(`SELECT decision_type, audit_clearance, risk_clearance FROM decisions WHERE id = ?`)
+      .get(cycle.decision_id!) as { decision_type: string; audit_clearance: string; risk_clearance: string };
+    expect(dec.decision_type).toBe('ACCEPT');
+    expect(dec.audit_clearance).toBe('APPROVED_BY_MGR004_VERIFIED');
+    expect(dec.risk_clearance).toBe('CLEARED_BY_MGR003_EMP011');
+  });
+
+  it('blocks counter-trend SELL and opposing EMP-006 liquidity sweep BUY in MGR-002 gate', async () => {
+    seedTrendCandles(LONDON_NY_OVERLAP_MS, 'BULLISH');
+    const liveQuote = buildLiveQuote(LONDON_NY_OVERLAP_MS);
+
+    // 1) Counter-trend SELL against confirmed bullish regime
+    const counterTrendGate = evaluateUnifiedPreExecutionGate({
+      direction: 'SELL',
+      signalConfidence: 80,
+      quote: liveQuote,
+      nowMs: LONDON_NY_OVERLAP_MS,
+      requestedLots: 0.05,
+      autonomousMode: true,
+    });
+    expect(counterTrendGate.allowed).toBe(false);
+    expect(counterTrendGate.finalSignal).toBe('WAIT');
+    expect(counterTrendGate.blockReasons.some((b) => b.code === 'MGR002_COUNTERTREND_SELL_REJECTED')).toBe(true);
+
+    await expect(
+      openDemoTrade({
+        userId: 'CEO-001',
+        userEmail: 'ceo@supremegold.local',
+        userRole: 'CEO',
+        direction: 'SELL',
+        lots: 0.05,
+        autonomousMode: true,
+        nowMs: LONDON_NY_OVERLAP_MS,
+        prefetchedQuote: liveQuote,
+      })
+    ).rejects.toMatchObject({ code: 'MGR002_COUNTERTREND_SELL_REJECTED' });
+
+    // 2) Opposing EMP-006 buy-side liquidity sweep rejection
+    seedTrendCandles(LONDON_NY_OVERLAP_MS, 'BULLISH', { m15SweepRejection: true });
+    const sweepGate = evaluateUnifiedPreExecutionGate({
+      direction: 'BUY',
+      signalConfidence: 80,
+      quote: liveQuote,
+      nowMs: LONDON_NY_OVERLAP_MS,
+      requestedLots: 0.05,
+      autonomousMode: true,
+    });
+    expect(sweepGate.allowed).toBe(false);
+    expect(sweepGate.blockReasons.some((b) => b.code === 'EMP006_BUY_LIQUIDITY_REJECTION')).toBe(true);
+  });
+
+  it('enforces MGR-003 consecutive loss size reduction and blocks on EMP-011 emergency halt', async () => {
+    seedTrendCandles(LONDON_NY_OVERLAP_MS, 'BULLISH');
+    const liveQuote = buildLiveQuote(LONDON_NY_OVERLAP_MS);
+
+    // Consecutive losses >= 2 reduces capital multiplier to 0.5 -> 0.05 * 0.5 = 0.02 lots
+    db.prepare(`UPDATE mgr3_kill_switch_state SET consecutive_losses = 2 WHERE id = 'ACTIVE'`).run();
+    const reducedGate = evaluateUnifiedPreExecutionGate({
+      direction: 'BUY',
+      signalConfidence: 82,
+      quote: liveQuote,
+      nowMs: LONDON_NY_OVERLAP_MS,
+      requestedLots: 0.05,
+      autonomousMode: true,
+    });
+    expect(reducedGate.allowed).toBe(true);
+    expect(reducedGate.mgr003.multiplier).toBe(0.5);
+    expect(reducedGate.finalLots).toBe(0.02);
+
+    // EMP-011 emergency halt blocks execution both in gate and in cycle
+    triggerEmergencyHalt({
+      protectionLevel: 'EMERGENCY_STOP',
+      triggers: ['MAX_DRAWDOWN_TEST_BREACH'],
+      actions: ['BLOCK_ALL_NEW_ENTRIES'],
+      actorId: 'EMP-011',
+      actorRole: 'RISK',
+    });
+
+    mockLiveEnvironment(LONDON_NY_OVERLAP_MS);
+    const blockedCycle = await runMasterAutonomousCycle('MANUAL_TRIGGER');
+    expect(blockedCycle.error_message).toBeNull();
+    expect(blockedCycle.trade_executed).toBe(0);
+    expect(blockedCycle.signal).toBe('WAIT');
+    expect(blockedCycle.audit_approval_status).toBe('BLOCKED_BY_MGR004_GATE');
+    expect(blockedCycle.trade_skip_reason).toContain('EMP011_EMERGENCY_HALT');
+  });
+
+  it('blocks execution in MGR-004 + EMP-014 gate when an open CRITICAL audit finding exists', async () => {
+    seedTrendCandles(LONDON_NY_OVERLAP_MS, 'BULLISH');
+    mockLiveEnvironment(LONDON_NY_OVERLAP_MS);
+    const nowIso = new Date(LONDON_NY_OVERLAP_MS).toISOString();
+
+    db.prepare(
+      `INSERT INTO emp014_audit_tasks (task_id, target_unit, audit_scope, objective, status, owner_uid, created_at, updated_at)
+       VALUES ('TASK-TEST-CRIT', 'MGR-003', 'GOVERNANCE', 'Verify blocking', 'OPEN', 'EMP-014', ?, ?)`
+    ).run(nowIso, nowIso);
+    db.prepare(
+      `INSERT INTO emp014_audit_findings (
+         finding_id, task_id, unit_id, title, description, severity, status, corrective_action, deadline, owner_uid, created_at, updated_at
+       ) VALUES (
+         'FND-CRIT-TEST', 'TASK-TEST-CRIT', 'MGR-003', 'Critical Gate Breach', 'Blocking open finding',
+         'CRITICAL', 'OPEN', 'Resolve before trading', ?, 'EMP-014', ?, ?
+       )`
+    ).run(nowIso, nowIso, nowIso);
+
+    const cycle = await runMasterAutonomousCycle('MANUAL_TRIGGER');
+    expect(cycle.trade_executed).toBe(0);
+    expect(cycle.signal).toBe('WAIT');
+    expect(cycle.audit_approval_status).toBe('BLOCKED_BY_MGR004_GATE');
+    expect(cycle.trade_skip_reason).toContain('EMP014_CRITICAL_AUDIT_FINDING');
+
+    const opp = db
+      .prepare(`SELECT status FROM opportunities WHERE id = ?`)
+      .get(cycle.opportunity_id!) as { status: string };
+    expect(opp.status).toBe('BLOCKED');
+
+    const dec = db
+      .prepare(`SELECT decision_type, audit_clearance FROM decisions WHERE id = ?`)
+      .get(cycle.decision_id!) as { decision_type: string; audit_clearance: string };
+    expect(dec.decision_type).toBe('NO_TRADE');
+    expect(dec.audit_clearance).toBe('BLOCKED_BY_MGR004_GATE');
+  });
+
+  it('blocks execution during EMP-008 active high-impact news window (-30/+45m) while ignoring old past events', async () => {
+    seedTrendCandles(LONDON_NY_OVERLAP_MS, 'BULLISH');
+    mockLiveEnvironment(LONDON_NY_OVERLAP_MS);
+
+    // 1) Past event (> 90m ago) must NOT block
+    const oldIso = new Date(LONDON_NY_OVERLAP_MS - 120 * 60_000).toISOString();
+    db.prepare(
+      `INSERT INTO emp008_economic_calendar (
+         event_id, canonical_event_id, event_name, country, currency, indicator_id, reference_period,
+         scheduled_at, original_timezone, utc_time, local_time, actual, consensus, previous,
+         importance, release_status, official_source, last_update, cancellation_status, created_at
+       ) VALUES (
+         'EVT-OLD', 'CAN-OLD', 'Old US CPI', 'US', 'USD', 'CPI_YOY', '2026-11',
+         ?, 'UTC', ?, ?, 3.0, 3.0, 3.0,
+         'HIGH', 'RELEASED', 'BLS', ?, 'NONE', ?
+       )`
+    ).run(oldIso, oldIso, oldIso, oldIso, oldIso);
+
+    const clearGate = evaluateUnifiedPreExecutionGate({
+      direction: 'BUY',
+      signalConfidence: 80,
+      quote: buildLiveQuote(LONDON_NY_OVERLAP_MS),
+      nowMs: LONDON_NY_OVERLAP_MS,
+      requestedLots: 0.05,
+      autonomousMode: true,
+    });
+    expect(clearGate.emp008.status).toBe('CLEAR');
+    expect(clearGate.allowed).toBe(true);
+
+    // 2) Active event (+15m ahead) MUST block trade execution
+    const upcomingIso = new Date(LONDON_NY_OVERLAP_MS + 15 * 60_000).toISOString();
+    db.prepare(
+      `INSERT INTO emp008_economic_calendar (
+         event_id, canonical_event_id, event_name, country, currency, indicator_id, reference_period,
+         scheduled_at, original_timezone, utc_time, local_time, actual, consensus, previous,
+         importance, release_status, official_source, last_update, cancellation_status, created_at
+       ) VALUES (
+         'EVT-FOMC', 'CAN-FOMC', 'FOMC Rate Decision', 'US', 'USD', 'FED_FUNDS', '2026-12',
+         ?, 'UTC', ?, ?, NULL, 4.5, 4.5,
+         'CRITICAL', 'SCHEDULED', 'FED', ?, 'NONE', ?
+       )`
+    ).run(upcomingIso, upcomingIso, upcomingIso, upcomingIso, upcomingIso);
+
+    const cycle = await runMasterAutonomousCycle('MANUAL_TRIGGER');
+    expect(cycle.signal).toBe('WAIT');
+    expect(cycle.trade_executed).toBe(0);
+
+    const openCount = (
+      db.prepare(`SELECT COUNT(*) as cnt FROM positions WHERE account_id = 'ACC-PRIMARY' AND status = 'OPEN'`).get() as {
+        cnt: number;
+      }
+    ).cnt;
+    expect(openCount).toBe(0);
+  });
+
+  it('enforces EMP-010 rollover/session blocks and persists EMP-010 snapshots during cycles', async () => {
+    const coreRolloverMs = Date.parse('2026-12-15T21:50:00.000Z');
+    const rolloverEval = evaluateSessionAndLiquidityConditions({
+      nowMs: coreRolloverMs,
+      spreadUsd: 0.35,
+      maxSpreadUsd: 0.6,
+      persistSnapshot: false,
+    });
+    expect(rolloverEval.activeSession).toBe('ROLLOVER_PACIFIC');
+    expect(rolloverEval.tradeEligibility).toBe('BLOCKED');
+
+    const overlapEval = evaluateSessionAndLiquidityConditions({
+      nowMs: LONDON_NY_OVERLAP_MS,
+      spreadUsd: 0.28,
+      maxSpreadUsd: 0.6,
+      persistSnapshot: false,
+    });
+    expect(overlapEval.activeSession).toBe('LONDON_NEWYORK_OVERLAP');
+    expect(overlapEval.tradeEligibility).toBe('ALLOW');
+
+    // Run cycle in overlap and verify EMP-010 snapshot + specialist row are updated
+    seedTrendCandles(LONDON_NY_OVERLAP_MS, 'NEUTRAL');
+    mockLiveEnvironment(LONDON_NY_OVERLAP_MS);
+    const cycle = await runMasterAutonomousCycle('MANUAL_TRIGGER');
+    expect(cycle.signal).toBe('WAIT');
+    expect(cycle.trade_executed).toBe(0);
+
+    const snap = db
+      .prepare(`SELECT active_session, trade_eligibility FROM emp010_session_snapshots WHERE cycle_id = ?`)
+      .get(cycle.id) as { active_session: string; trade_eligibility: string } | undefined;
+    expect(snap).toBeDefined();
+    expect(snap!.active_session).toBe('LONDON_NEWYORK_OVERLAP');
+
+    // WAIT signal must NEVER be recorded as APPROVED opportunity
+    const opp = db
+      .prepare(`SELECT status FROM opportunities WHERE id = ?`)
+      .get(cycle.opportunity_id!) as { status: string };
+    expect(opp.status).toBe('WAIT_NO_TRADE');
+  });
+
+  it('checks OFFLINE_BUILD_MODE before network fetches and preserves operator offline setting', async () => {
+    seedTrendCandles(LONDON_NY_OVERLAP_MS, 'BULLISH');
+    const { fetchSpy, candleSpy } = mockLiveEnvironment(LONDON_NY_OVERLAP_MS);
+
+    setOfflineBuildMode(true, 'ADMIN-OPERATOR');
+    expect(isOfflineBuildMode()).toBe(true);
+
+    const cycle = await runMasterAutonomousCycle('MANUAL_TRIGGER');
+    if (cycle.error_message) {
+      throw new Error(`Unexpected offline cycle error: ${cycle.error_message}`);
+    }
+    expect(cycle.status).toBe('COMPLETED');
+    expect(cycle.signal).toBe('WAIT');
+    expect(cycle.trade_executed).toBe(0);
+    expect(cycle.audit_approval_status).toBe('BLOCKED_BY_MGR004_GATE');
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(candleSpy).not.toHaveBeenCalled();
+    expect(isOfflineBuildMode()).toBe(true);
+
+    const opp = db
+      .prepare(`SELECT status FROM opportunities WHERE id = ?`)
+      .get(cycle.opportunity_id!) as { status: string };
+    expect(opp.status).toBe('BLOCKED');
+  });
+});

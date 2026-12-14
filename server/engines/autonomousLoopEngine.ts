@@ -12,8 +12,23 @@ import {
   startDemoPriceMonitor,
   stopDemoPriceMonitor,
 } from './demoTradingEngine.ts';
+import {
+  evaluateSessionAndLiquidityConditions,
+  type Emp010SessionEvaluation,
+} from './emp010SessionEngine.ts';
+import {
+  evaluateEmp008ActiveNewsRisk,
+  evaluateUnifiedPreExecutionGate,
+  type Emp008ActiveNewsRisk,
+  type UnifiedPreExecutionGateResult,
+} from './preExecutionGate.ts';
 import { analyzeTimeframeStructure } from './marketEngine.ts';
-import { generateMgr1IntelligenceReport, refreshMgr1LifecycleStages } from './marketIntelligenceEngine.ts';
+import {
+  generateMgr1IntelligenceReport,
+  refreshMgr1LifecycleStages,
+  runSpecialistEmp006,
+  runSpecialistEmp009,
+} from './marketIntelligenceEngine.ts';
 import {
   evaluateInstitutionalWorkforce,
   runPredictiveQualityEarlyWarnings,
@@ -31,6 +46,8 @@ import {
   syncStrategyApprovalGate,
 } from './strategyDirectorEngine.ts';
 import { runAll20Emp009Engines } from '../../EMP_009/src/engines/index.ts';
+import { ensureEmp011Database, getActiveEmergencyHalt } from '../../EMP_011/database/sqliteStore.ts';
+import { ensureEmp014Database, listAuditFindings } from '../../EMP_014/repositories/sqliteEmp014Repo.ts';
 import {
   DEFAULT_MAX_AUTONOMOUS_SPREAD_USD,
   evaluateLiveQuoteForAutonomousTrade,
@@ -39,7 +56,6 @@ import {
   isQuoteEligibleForMarkToMarket,
   MAX_LIVE_QUOTE_AGE_SECONDS,
   syncFreeGoldCandlesToDb,
-  type AutonomousQuoteEvaluation,
   type LiveGoldQuote,
 } from './freeGoldFeedEngine.ts';
 
@@ -188,8 +204,8 @@ function getSystemActor(): { id: string; email: string; role: string } {
   const owner = db
     .prepare(
       `SELECT id, email, role_id FROM users
-       WHERE status = 'ACTIVE' AND role_id IN ('SUPER ADMIN', 'CEO', 'TRADER')
-       ORDER BY CASE role_id WHEN 'SUPER ADMIN' THEN 0 WHEN 'CEO' THEN 1 ELSE 2 END, created_at ASC
+       WHERE status = 'ACTIVE' AND role_id IN ('SUPER ADMIN', 'CEO', 'DIRECTOR', 'TRADER')
+       ORDER BY CASE role_id WHEN 'SUPER ADMIN' THEN 0 WHEN 'CEO' THEN 1 WHEN 'DIRECTOR' THEN 2 ELSE 3 END, created_at ASC
        LIMIT 1`
     )
     .get() as { id: string; email: string; role_id: string } | undefined;
@@ -197,6 +213,19 @@ function getSystemActor(): { id: string; email: string; role: string } {
   if (owner) {
     return { id: owner.id, email: owner.email, role: owner.role_id };
   }
+
+  const anyActive = db
+    .prepare(`SELECT id, email, role_id FROM users WHERE status = 'ACTIVE' ORDER BY created_at ASC LIMIT 1`)
+    .get() as { id: string; email: string; role_id: string } | undefined;
+  if (anyActive) {
+    return { id: anyActive.id, email: anyActive.email, role: anyActive.role_id };
+  }
+
+  db.prepare(
+    `INSERT OR IGNORE INTO users (id, email, full_name, password_hash, role_id, status, created_at)
+     VALUES ('CEO-001', 'ceo@supremegold.local', 'CEO Autonomous System Service', '!SYSTEM_SERVICE_NO_LOGIN!', 'CEO', 'ACTIVE', ?)`
+  ).run(new Date().toISOString());
+
   return { id: 'CEO-001', email: 'ceo@supremegold.local', role: 'CEO' };
 }
 
@@ -212,11 +241,20 @@ interface CeoDailyCycleRow {
   phase_2_priorities_json: string;
 }
 
+export interface AutonomousSignalContext {
+  emp006?: ReturnType<typeof runSpecialistEmp006>;
+  emp008Risk?: Emp008ActiveNewsRisk;
+  emp010Session?: Emp010SessionEvaluation;
+  emp009Macro?: ReturnType<typeof runSpecialistEmp009>;
+  mgr2Regime?: ReturnType<typeof classifyMgr2MarketRegime>;
+}
+
 function deriveAutonomousSignal(
   m15: ReturnType<typeof analyzeTimeframeStructure>,
   h1: ReturnType<typeof analyzeTimeframeStructure>,
   h4: ReturnType<typeof analyzeTimeframeStructure>,
-  mgr1Report: Mgr1ReportRow
+  mgr1Report: Mgr1ReportRow,
+  context?: AutonomousSignalContext
 ): {
   signal: 'BUY' | 'SELL' | 'WAIT';
   confidence: number;
@@ -290,8 +328,59 @@ function deriveAutonomousSignal(
     };
   }
 
+  // Integrate EMP-008 news risk, EMP-010 session clarity, MGR-002 regime & EMP-006 liquidity sweeps
+  if (context?.emp008Risk?.status === 'BLOCKED') {
+    return {
+      signal: 'WAIT',
+      confidence: Math.max(25, baseConf - 30),
+      rationale: `EMP-008 حظر الإشارة مؤقتاً بسبب نافذة خبر اقتصادي عالي التأثير: ${context.emp008Risk.blockReason}`,
+    };
+  }
+
+  if (context?.emp010Session?.tradeEligibility === 'BLOCKED') {
+    return {
+      signal: 'WAIT',
+      confidence: Math.max(25, baseConf - 25),
+      rationale: `EMP-010 حظر الإشارة بسبب حالة الجلسة/السيولة (${context.emp010Session.activeSession}): ${context.emp010Session.blockReason}`,
+    };
+  }
+
+  if (context?.mgr2Regime?.regime === 'ظروف غير مناسبة للتداول') {
+    return {
+      signal: 'WAIT',
+      confidence: Math.max(30, baseConf - 25),
+      rationale: `MGR-002: ظروف غير مناسبة للتداول (${context.mgr2Regime.mtf.conflictStatus}) — الانتظار إلزامي.`,
+    };
+  }
+
+  let envConfAdj =
+    (context?.emp008Risk?.confidenceAdjustment ?? 0) +
+    (context?.emp010Session?.confidenceAdjustment ?? 0);
+
+  if (context?.emp010Session) {
+    reasons.push(`جلسة ${context.emp010Session.activeSession}`);
+  }
+  if (context?.emp008Risk && context.emp008Risk.status === 'CAUTION_REDUCED') {
+    reasons.push('تنبيه حذر أخبار EMP-008');
+  }
+
+  const sweep = context?.emp006?.sweepBehavior;
   if (score >= 2 && h4Bias !== 'BEARISH') {
-    const conf = Math.min(95, Math.max(58, baseConf + score * 5));
+    if (sweep === 'BUY_SIDE_LIQUIDITY_SWEEP_REJECTION') {
+      return {
+        signal: 'WAIT',
+        confidence: Math.max(35, baseConf - 15),
+        rationale: `EMP-006/MGR-002: رفض شرائي لوجود سحب سيولة عكسي عند القمة (${sweep}).`,
+      };
+    }
+    if (context?.emp009Macro?.macroBias === 'BEARISH_HEADWIND_STRONG_USD') {
+      envConfAdj -= 6;
+      reasons.push('معاكسة ماكرو EMP-009 (قوة الدولار)');
+    } else if (context?.emp009Macro?.macroBias === 'BULLISH_TAILWIND_SOFT_USD') {
+      envConfAdj += 3;
+      reasons.push('دعم ماكرو EMP-009');
+    }
+    const conf = Math.min(95, Math.max(45, baseConf + score * 5 + envConfAdj));
     return {
       signal: 'BUY',
       confidence: conf,
@@ -300,7 +389,21 @@ function deriveAutonomousSignal(
   }
 
   if (score <= -2 && h4Bias !== 'BULLISH') {
-    const conf = Math.min(95, Math.max(58, baseConf + Math.abs(score) * 5));
+    if (sweep === 'SELL_SIDE_LIQUIDITY_SWEEP_RECLAIM') {
+      return {
+        signal: 'WAIT',
+        confidence: Math.max(35, baseConf - 15),
+        rationale: `EMP-006/MGR-002: رفض بيعي لوجود استرداد سيولة عكسي عند القاع (${sweep}).`,
+      };
+    }
+    if (context?.emp009Macro?.macroBias === 'BULLISH_TAILWIND_SOFT_USD') {
+      envConfAdj -= 6;
+      reasons.push('معاكسة ماكرو EMP-009 (ضعف الدولار)');
+    } else if (context?.emp009Macro?.macroBias === 'BEARISH_HEADWIND_STRONG_USD') {
+      envConfAdj += 3;
+      reasons.push('دعم ماكرو EMP-009');
+    }
+    const conf = Math.min(95, Math.max(45, baseConf + Math.abs(score) * 5 + envConfAdj));
     return {
       signal: 'SELL',
       confidence: conf,
@@ -310,7 +413,7 @@ function deriveAutonomousSignal(
 
   return {
     signal: 'WAIT',
-    confidence: Math.max(40, baseConf),
+    confidence: Math.max(35, baseConf + envConfAdj),
     rationale: `حياد استراتيجي WAIT (${regime}) · الدرجة المركبة=${score} · ${reasons.join(' · ') || 'توازن نطاق سعري'}`,
   };
 }
@@ -342,43 +445,86 @@ export async function runMasterAutonomousCycle(
   let tradePositionId: string | null = null;
   let tradeSkipReason: string | null = null;
   let errorMessage: string | null = null;
-  let marketGuardBlock: AutonomousQuoteEvaluation | null = null;
 
   try {
+    const nowMs = Date.now();
+    const offlineModeAtStart = isOfflineBuildMode();
+
     // ---------------------------------------------------------
-    // Step أ: جلب أحدث أسعار XAUUSD من Deriv WS (أو Yahoo + biquote.io احتياطياً) وتحديث السوق
+    // Step أ: فحص وضع الأوفلاين أولاً، ثم جلب أحدث أسعار XAUUSD وتحديث السوق
     // ---------------------------------------------------------
     let liveQuote: LiveGoldQuote;
-    try {
-      liveQuote = await fetchFreeLiveGoldQuote(true);
-    } catch (err) {
-      const stored = getStoredLatestGoldQuote();
-      if (!stored) throw err;
-      liveQuote = stored;
-    }
-    marketPrice = liveQuote.mid;
+    let m15Sync: { connected: boolean; candlesImported: number; dataSource: string };
+    let syncedExtraTfCount = 0;
 
+    if (offlineModeAtStart) {
+      const stored = getStoredLatestGoldQuote(nowMs);
+      if (stored) {
+        liveQuote = stored;
+      } else {
+        const lastBar = db
+          .prepare(`SELECT close, spread, ts FROM market_data WHERE symbol = 'XAUUSD' ORDER BY ts DESC LIMIT 1`)
+          .get() as { close?: number; spread?: number | null; ts?: number } | undefined;
+        const mid = Number(lastBar?.close ?? 2650.0);
+        const spread = Number(lastBar?.spread ?? 0.4);
+        liveQuote = {
+          symbol: 'XAUUSD',
+          bid: round2(mid - spread / 2),
+          ask: round2(mid + spread / 2),
+          mid: round2(mid),
+          spread: round2(spread),
+          last: round2(mid),
+          open: round2(mid),
+          high: round2(mid),
+          low: round2(mid),
+          previousClose: round2(mid),
+          change: 0,
+          changePct: 0,
+          timestamp: lastBar?.ts ? new Date(lastBar.ts).toISOString() : new Date(nowMs).toISOString(),
+          latencyMs: 0,
+          dataSource: 'OFFLINE_BUILD_MODE_LOCAL_ONLY',
+          keySource: 'OFFLINE_LOCAL_DB',
+          cached: true,
+          isLive: false,
+          isStoredFallback: true,
+          ageSeconds: 0,
+          staleReason: 'OFFLINE_BUILD_MODE',
+        };
+      }
+      m15Sync = { connected: false, candlesImported: 0, dataSource: 'OFFLINE_BUILD_MODE' };
+    } else {
+      try {
+        liveQuote = await fetchFreeLiveGoldQuote(true);
+      } catch (err) {
+        const stored = getStoredLatestGoldQuote(nowMs);
+        if (!stored) throw err;
+        liveQuote = stored;
+      }
+
+      m15Sync = await syncFreeGoldCandlesToDb('M15', 180);
+      // Refresh M5, H1, H4, and D1 timeframes every 5-minute cycle without blocking primary M15 flow
+      const extraTfSync = await Promise.allSettled([
+        syncFreeGoldCandlesToDb('M5', 120),
+        syncFreeGoldCandlesToDb('H1', 120),
+        syncFreeGoldCandlesToDb('H4', 80),
+        syncFreeGoldCandlesToDb('D1', 60),
+      ]);
+      syncedExtraTfCount = extraTfSync.filter((r) => r.status === 'fulfilled').length;
+
+      // Immediate mark-to-market & SL/TP check on existing open positions only when quote is live and passes sanity guard
+      const m2mEligibility = isQuoteEligibleForMarkToMarket(liveQuote, { nowMs });
+      if (m2mEligibility.eligible) {
+        markToMarketOpenPositions(liveQuote, actor.id, actor.email, actor.role);
+      }
+    }
+
+    marketPrice = liveQuote.mid;
     const maxSpreadUsd = getMaxAllowedAutonomousSpreadUsd();
     const initialQuoteGuard = evaluateLiveQuoteForAutonomousTrade(liveQuote, {
       maxAgeSeconds: MAX_LIVE_QUOTE_AGE_SECONDS,
       maxSpreadUsd,
+      nowMs,
     });
-
-    const m15Sync = await syncFreeGoldCandlesToDb('M15', 180);
-    // Refresh M5, H1, H4, and D1 timeframes every 5-minute cycle without blocking primary M15 flow
-    const extraTfSync = await Promise.allSettled([
-      syncFreeGoldCandlesToDb('M5', 120),
-      syncFreeGoldCandlesToDb('H1', 120),
-      syncFreeGoldCandlesToDb('H4', 80),
-      syncFreeGoldCandlesToDb('D1', 60),
-    ]);
-    const syncedExtraTfCount = extraTfSync.filter((r) => r.status === 'fulfilled').length;
-
-    // Immediate mark-to-market & SL/TP check on existing open positions only when quote is live and passes sanity guard
-    const m2mEligibility = isQuoteEligibleForMarkToMarket(liveQuote);
-    if (m2mEligibility.eligible) {
-      markToMarketOpenPositions(liveQuote, actor.id, actor.email, actor.role);
-    }
 
     // Refresh open trading_sessions heartbeat timestamp so live session views stay synchronized
     const openPosCountNow = (
@@ -390,9 +536,11 @@ export async function runMasterAutonomousCycle(
       db.prepare(`UPDATE trading_sessions SET updated_at = ? WHERE status = 'OPEN'`).run(new Date().toISOString());
     }
 
-    const feedGuardLabel = initialQuoteGuard.allowed
-      ? `تغذية حية صالحة (spread $${(initialQuoteGuard.spreadUsd ?? liveQuote.spread).toFixed(2)} <= $${maxSpreadUsd.toFixed(2)})`
-      : `بوابة الحماية: ${initialQuoteGuard.reasonCode}`;
+    const feedGuardLabel = offlineModeAtStart
+      ? 'وضع التطوير غير المتصل OFFLINE_BUILD_MODE (محلي فقط)'
+      : initialQuoteGuard.allowed
+        ? `تغذية حية صالحة (spread $${(initialQuoteGuard.spreadUsd ?? liveQuote.spread).toFixed(2)} <= $${maxSpreadUsd.toFixed(2)})`
+        : `بوابة الحماية: ${initialQuoteGuard.reasonCode}`;
 
     steps.push({
       stepKey: 'A_MARKET_FEED',
@@ -403,7 +551,7 @@ export async function runMasterAutonomousCycle(
     });
 
     // ---------------------------------------------------------
-    // Step ب: تشغيل العقول النشطة وتحليل السوق وإصدار قرار التداول + فحص بوابات السوق/السبريد/الحداثة
+    // Step ب: تشغيل العقول النشطة + دمج إشارات السوق والأخبار والجلسات والسيولة + بوابة القرار الموحدة
     // ---------------------------------------------------------
     const m15Struct = analyzeTimeframeStructure('M15');
     const h1Struct = analyzeTimeframeStructure('H1');
@@ -411,42 +559,73 @@ export async function runMasterAutonomousCycle(
     const mgr1Report = generateMgr1IntelligenceReport('MGR-001', 'DIRECTOR') as Mgr1ReportRow;
     marketRegime = mgr1Report.primary_regime;
 
-    const derived = deriveAutonomousSignal(m15Struct, h1Struct, h4Struct, mgr1Report);
-    const rawSignal = derived.signal;
-    signal = derived.signal;
-    confidence = round2(derived.confidence);
+    const emp006Snap = runSpecialistEmp006('M15');
+    const emp008Risk = evaluateEmp008ActiveNewsRisk(nowMs);
+    const mgr2Preview = classifyMgr2MarketRegime('M15');
+    const emp010Session = evaluateSessionAndLiquidityConditions({
+      nowMs,
+      spreadUsd: liveQuote.spread,
+      maxSpreadUsd,
+      volatilityClass: mgr2Preview.indicators.volatilityClassification,
+      atr14: mgr2Preview.indicators.atr14,
+      cycleId,
+      persistSnapshot: false,
+    });
+    const emp009Macro = runSpecialistEmp009();
 
-    if (!initialQuoteGuard.allowed) {
-      marketGuardBlock = initialQuoteGuard;
-      if (rawSignal !== 'WAIT') {
-        signal = 'WAIT';
-        appendAuditLog('MGR-003', 'RISK', initialQuoteGuard.reasonCode || 'MARKET_GUARD_BLOCKED', 'autonomous_cycles', cycleId, {
-          rawSignal,
-          convertedTo: 'WAIT',
-          reasonCode: initialQuoteGuard.reasonCode,
-          detail: initialQuoteGuard.detail,
-          spreadUsd: initialQuoteGuard.spreadUsd,
-          maxSpreadUsd: initialQuoteGuard.maxSpreadUsd,
-          ageSeconds: initialQuoteGuard.ageSeconds,
-          quoteTimestamp: liveQuote.timestamp,
-          dataSource: liveQuote.dataSource,
-          isStoredFallback: Boolean(liveQuote.isStoredFallback),
-          isLive: Boolean(liveQuote.isLive),
-        });
-        addSystemEvent(
-          'AUTONOMOUS_ENGINE',
-          'WARNING',
-          `منع فتح صفقة ${rawSignal} تلقائياً (${initialQuoteGuard.reasonCode})`,
-          initialQuoteGuard.detail,
-          actor.id
-        );
-      }
+    const derived = deriveAutonomousSignal(m15Struct, h1Struct, h4Struct, mgr1Report, {
+      emp006: emp006Snap,
+      emp008Risk,
+      emp010Session,
+      emp009Macro,
+      mgr2Regime: mgr2Preview,
+    });
+    const rawSignal = derived.signal;
+
+    // Unified Pre-Execution Gate BEFORE opening any trade (MGR-002 + MGR-003/EMP-011 + MGR-004/EMP-014 + EMP-008/010)
+    const unifiedGate: UnifiedPreExecutionGateResult = evaluateUnifiedPreExecutionGate({
+      direction: rawSignal,
+      signalConfidence: derived.confidence,
+      quote: liveQuote,
+      nowMs,
+      requestedLots: AUTO_DEFAULT_LOTS,
+      maxSpreadUsd,
+      timeframe: 'M15',
+      cycleId,
+      autonomousMode: true,
+      enforceRegimeAndSignals: true,
+    });
+
+    signal = unifiedGate.finalSignal;
+    confidence = round2(unifiedGate.adjustedConfidence);
+    auditApprovalStatus = unifiedGate.auditApprovalStatus;
+
+    if (rawSignal !== 'WAIT' && !unifiedGate.allowed && unifiedGate.primaryBlockCode) {
+      tradeSkipReason = unifiedGate.primaryBlockReason;
+      appendAuditLog('MGR-003', 'RISK', unifiedGate.primaryBlockCode, 'autonomous_cycles', cycleId, {
+        rawSignal,
+        convertedTo: 'WAIT',
+        reasonCode: unifiedGate.primaryBlockCode,
+        detail: unifiedGate.primaryBlockReason,
+        blockReasons: unifiedGate.blockReasons,
+        spreadUsd: liveQuote.spread,
+        maxSpreadUsd,
+        quoteTimestamp: liveQuote.timestamp,
+        dataSource: liveQuote.dataSource,
+      });
+      addSystemEvent(
+        'AUTONOMOUS_ENGINE',
+        'WARNING',
+        `بوابة القرار الموحدة منعت فتح ${rawSignal} (${unifiedGate.primaryBlockCode})`,
+        unifiedGate.primaryBlockReason || unifiedGate.primaryBlockCode,
+        actor.id
+      );
     }
 
     const nowB = new Date().toISOString();
     const cycleHeadline =
-      marketGuardBlock && rawSignal !== 'WAIT'
-        ? `دورة ذاتية ${cycleId}: ${rawSignal}->WAIT (${marketGuardBlock.reasonCode}) @ $${liveQuote.mid}`
+      rawSignal !== 'WAIT' && !unifiedGate.allowed
+        ? `دورة ذاتية ${cycleId}: ${rawSignal}->WAIT (${unifiedGate.primaryBlockCode}) @ $${liveQuote.mid}`
         : `دورة ذاتية ${cycleId}: ${signal} @ $${liveQuote.mid}`;
 
     db.prepare(
@@ -463,17 +642,17 @@ export async function runMasterAutonomousCycle(
 
     steps.push({
       stepKey: 'B_INTELLIGENCE_SIGNAL',
-      titleAr: 'تشغيل العقول النشطة وتحليل السوق وإصدار القرار',
+      titleAr: 'تشغيل العقول النشطة + دمج الأخبار والجلسات وبوابة التحقق الموحدة',
       status: 'COMPLETED',
       detail:
-        marketGuardBlock && rawSignal !== 'WAIT'
-          ? `تقرير ${mgr1Report.id} (${mgr1Report.primary_regime}) -> الإشارة الفنية ${rawSignal} حُوِّلت إلى WAIT بسبب ${marketGuardBlock.reasonCode}: ${marketGuardBlock.detail}`
-          : `تقرير ${mgr1Report.id} (${mgr1Report.primary_regime}) -> القرار الأولي: ${signal} (ثقة ${confidence}%) · ${derived.rationale}`,
+        rawSignal !== 'WAIT' && !unifiedGate.allowed
+          ? `تقرير ${mgr1Report.id} (${mgr1Report.primary_regime} | جلسة ${emp010Session.activeSession} | أخبار ${emp008Risk.status}) -> الإشارة ${rawSignal} حُوِّلت إلى WAIT عبر البوابة الموحدة (${unifiedGate.primaryBlockReason})`
+          : `تقرير ${mgr1Report.id} (${mgr1Report.primary_regime} | جلسة ${emp010Session.activeSession} | أخبار ${emp008Risk.status}) -> القرار الموحد: ${signal} (ثقة ${confidence}%) · ${derived.rationale}`,
       completedAt: nowB,
     });
 
     // ---------------------------------------------------------
-    // Step ج: تشغيل دورة القيادة اليومية واعتماد AUDITOR / MGR-004 تلقائياً دون PENDING
+    // Step ج: دورة القيادة اليومية والتحقق المستقل MGR-004 / EMP-014 دون تسجيل WAIT كـ APPROVED
     // ---------------------------------------------------------
     const leadershipResult = runDailyLeadershipCycle('CEO-001', 'CEO') as CeoDailyCycleRow;
     try {
@@ -501,16 +680,10 @@ export async function runMasterAutonomousCycle(
       // keep default
     }
 
-    const riskProfile = getRiskProfile();
-    const openCriticalFindings = (
-      db
-        .prepare(`SELECT COUNT(*) as cnt FROM audit_findings WHERE status = 'OPEN' AND severity IN ('CRITICAL', 'HIGH')`)
-        .get() as { cnt: number }
-    ).cnt;
-
-    const isHalted = riskProfile.halted === 1;
-    const complianceBlocked = isHalted || openCriticalFindings > 0 || isOfflineBuildMode();
-    auditApprovalStatus = complianceBlocked ? 'BLOCKED_BY_MGR004_RISK_GATE' : 'APPROVED_BY_MGR004_AUTO';
+    const openPositionsRow = db
+      .prepare(`SELECT COUNT(*) as cnt FROM positions WHERE account_id = 'ACC-PRIMARY' AND status = 'OPEN'`)
+      .get() as { cnt: number };
+    const openCount = openPositionsRow?.cnt ?? 0;
 
     const nowC = new Date().toISOString();
     decisionId = `DEC-AUTO-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
@@ -519,9 +692,38 @@ export async function runMasterAutonomousCycle(
       .prepare(`SELECT id FROM strategies ORDER BY CASE WHEN id = 'STRAT-001' THEN 0 ELSE 1 END, created_at ASC LIMIT 1`)
       .get() as { id: string } | undefined;
 
+    const wasBlockedOrRejected =
+      unifiedGate.hardGovernanceBlocked || (rawSignal !== 'WAIT' && !unifiedGate.allowed);
+    const canApproveOpportunity =
+      !wasBlockedOrRejected &&
+      unifiedGate.allowed &&
+      (signal === 'BUY' || signal === 'SELL') &&
+      openCount < AUTO_MAX_OPEN_POSITIONS;
+
     if (strategyRow) {
       opportunityId = `OPP-AUTO-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-      const oppStatus = complianceBlocked ? 'BLOCKED' : 'APPROVED';
+      const oppStatus = wasBlockedOrRejected
+        ? 'BLOCKED'
+        : signal === 'WAIT'
+          ? 'WAIT_NO_TRADE'
+          : openCount >= AUTO_MAX_OPEN_POSITIONS
+            ? 'DEFERRED_MAX_POSITIONS'
+            : 'APPROVED';
+
+      const oppRiskAssessment = wasBlockedOrRejected
+        ? `مرفوض/محظور من البوابة الموحدة: ${unifiedGate.primaryBlockReason || 'حوكمة/مخاطر'}`
+        : signal === 'WAIT'
+          ? 'حياد WAIT — لا توجد فرصة تداول معتمدة للتنفيذ'
+          : openCount >= AUTO_MAX_OPEN_POSITIONS
+            ? `مؤجل لبلوغ الحد الأقصى للصفقات المفتوحة (${openCount}/${AUTO_MAX_OPEN_POSITIONS})`
+            : `معتمد بعد اجتياز MGR-002 + MGR-003/EMP-011 + MGR-004/EMP-014 (${unifiedGate.finalLots} Lots, SL/TP آلي)`;
+
+      const safeSpreadCost = Number.isFinite(Number(liveQuote.spread))
+        ? round2(Math.max(0, Number(liveQuote.spread)))
+        : Number.isFinite(Number(liveQuote.ask) - Number(liveQuote.bid))
+          ? round2(Math.max(0, Number(liveQuote.ask) - Number(liveQuote.bid)))
+          : 0;
+
       db.prepare(
         `INSERT INTO opportunities (
            id, strategy_id, symbol, timeframe, direction, strategy_conditions, data_quality,
@@ -533,20 +735,18 @@ export async function runMasterAutonomousCycle(
         strategyRow.id,
         signal,
         derived.rationale,
-        `Live Free Feed (${m15Struct.dataSource})`,
+        `Feed (${m15Struct.dataSource}) · ConfGrade=${unifiedGate.mgr003.dataConfidenceGrade}`,
         `H4:${h4Struct.bias} | H1:${h1Struct.bias} | M15:${m15Struct.bias}`,
-        liveQuote.spread,
-        complianceBlocked
-          ? `محظور حوكمة: halted=${riskProfile.halted}, criticalAudit=${openCriticalFindings}`
-          : `معتمد آلياً من AUDITOR / MGR-004 (${AUTO_DEFAULT_LOTS} Lots, SL/TP آلي)`,
+        safeSpreadCost,
+        oppRiskAssessment,
         oppStatus,
         nowC,
         nowC
       );
     }
 
-    const decisionType = complianceBlocked ? 'NO_TRADE' : signal === 'WAIT' ? 'WAIT' : 'ACCEPT';
-    const riskClearance = complianceBlocked ? 'BLOCKED_RISK_GATE' : 'CLEARED_BY_MGR003_AUTO';
+    const decisionType = wasBlockedOrRejected ? 'NO_TRADE' : signal === 'WAIT' ? 'WAIT' : 'ACCEPT';
+    const riskClearance = unifiedGate.riskClearance;
 
     db.prepare(
       `INSERT INTO decisions (
@@ -557,7 +757,7 @@ export async function runMasterAutonomousCycle(
       decisionId,
       decisionType,
       `قرار ذاتي (${signal}) لـ XAUUSD @ $${liveQuote.mid}`,
-      `${derived.rationale} | دورة القيادة: ${leadershipCycleId} (${topPriorityText})`,
+      `${derived.rationale} | دورة القيادة: ${leadershipCycleId} (${topPriorityText}) | بوابة موحدة: ${unifiedGate.primaryBlockReason || 'CLEARED'}`,
       opportunityId,
       riskClearance,
       auditApprovalStatus,
@@ -566,7 +766,7 @@ export async function runMasterAutonomousCycle(
 
     db.prepare(`UPDATE mgr1_intelligence_reports SET sent_to_ceo = 1 WHERE id = ?`).run(mgr1Report.id);
 
-    if (!complianceBlocked) {
+    if (!unifiedGate.hardGovernanceBlocked) {
       db.prepare(`UPDATE agents SET approval_status = 'APPROVED', last_updated = ? WHERE id = 'CEO-001'`).run(nowC);
     }
 
@@ -576,48 +776,48 @@ export async function runMasterAutonomousCycle(
        ) VALUES (?, 'AUTONOMOUS_EXECUTION', ?, ?, 'MGR-004', ?, 1, NULL, 'MGR-004', ?)`
     ).run(
       `MEM-AUTO-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
-      `اعتماد ذاتي ${auditApprovalStatus} · ${signal} XAUUSD`,
-      `الدورة ${cycleId} | القيادة ${leadershipCycleId} | القرار ${decisionId} | السعر $${liveQuote.mid} | ${derived.rationale}`,
+      `قرار موحد ${auditApprovalStatus} · ${signal} XAUUSD`,
+      `الدورة ${cycleId} | القيادة ${leadershipCycleId} | القرار ${decisionId} | السعر $${liveQuote.mid} | ${unifiedGate.primaryBlockReason || derived.rationale}`,
       Math.round(confidence),
       nowC
     );
 
-    appendAuditLog('MGR-004', 'AUDITOR', 'AUTO_AUDIT_APPROVAL_MGR004', 'decisions', decisionId, {
+    appendAuditLog('MGR-004', 'AUDITOR', 'UNIFIED_PRE_EXECUTION_GATE_MGR004', 'decisions', decisionId, {
       cycleId,
       leadershipCycleId,
       opportunityId,
-      signal,
+      rawSignal,
+      finalSignal: signal,
       auditApprovalStatus,
       riskClearance,
-      openCriticalFindings,
-      halted: isHalted,
+      canApproveOpportunity,
+      mgr002Regime: unifiedGate.mgr002.regime,
+      mgr003Action: unifiedGate.mgr003.capitalAction,
+      dataConfidenceGrade: unifiedGate.mgr003.dataConfidenceGrade,
+      emp008Status: unifiedGate.emp008.status,
+      emp010Session: unifiedGate.emp010.activeSession,
+      emp014BlockingFindings: unifiedGate.mgr004.emp014BlockingFindings,
+      blockReasons: unifiedGate.blockReasons,
     });
 
     steps.push({
       stepKey: 'C_LEADERSHIP_AUDIT',
-      titleAr: 'دورة القيادة اليومية واعتماد AUDITOR / MGR-004',
+      titleAr: 'دورة القيادة اليومية وبوابة التحقق MGR-002 / MGR-003 / MGR-004',
       status: 'COMPLETED',
-      detail: `دورة القيادة ${leadershipCycleId} (الأولوية: ${topPriorityText}) · القرار ${decisionId} · حالة التدقيق: ${auditApprovalStatus} (بدون تعليق PENDING)`,
+      detail: `دورة القيادة ${leadershipCycleId} (الأولوية: ${topPriorityText}) · القرار ${decisionId} (${decisionType}) · التدقيق: ${auditApprovalStatus} · المخاطر: ${riskClearance}`,
       completedAt: nowC,
     });
 
     // ---------------------------------------------------------
-    // Step د & هـ: تنفيذ الصفقة التلقائية 0.05 Lots (بحد أقصى صفقتين مفتوحتين) + SL/TP آلي
+    // Step د & هـ: تنفيذ الصفقة التلقائية بنفس لقطة السعر المنضبطة + SL/TP آلي
     // ---------------------------------------------------------
-    const openPositionsRow = db
-      .prepare(`SELECT COUNT(*) as cnt FROM positions WHERE account_id = 'ACC-PRIMARY' AND status = 'OPEN'`)
-      .get() as { cnt: number };
-    const openCount = openPositionsRow?.cnt ?? 0;
-
-    if (complianceBlocked) {
-      tradeSkipReason = isHalted
-        ? `SYSTEM_HALTED_KILL_SWITCH (${riskProfile.halt_reason || 'Kill Switch'})`
-        : 'BLOCKED_OPEN_CRITICAL_AUDIT_FINDING';
+    if (unifiedGate.hardGovernanceBlocked) {
+      tradeSkipReason = unifiedGate.primaryBlockReason || 'BLOCKED_BY_UNIFIED_GOVERNANCE_GATE';
       steps.push({
         stepKey: 'D_TRADE_EXECUTION',
         titleAr: 'تنفيذ الصفقة التلقائي (0.05 Lots)',
         status: 'SKIPPED',
-        detail: `تم حظر التنفيذ وفق بوابة الحوكمة: ${tradeSkipReason}`,
+        detail: `تم حظر التنفيذ وفق بوابة الحوكمة والتدقيق: ${tradeSkipReason}`,
         completedAt: new Date().toISOString(),
       });
       steps.push({
@@ -627,16 +827,15 @@ export async function runMasterAutonomousCycle(
         detail: 'لم تُفتح صفقة جديدة بسبب حظر بوابة المخاطر/التدقيق.',
         completedAt: new Date().toISOString(),
       });
-    } else if (signal === 'WAIT') {
-      tradeSkipReason = marketGuardBlock
-        ? `${marketGuardBlock.reasonCode}: ${marketGuardBlock.detail}`
-        : 'SIGNAL_IS_WAIT_NO_CLEAR_SETUP';
+    } else if (signal === 'WAIT' || !unifiedGate.allowed) {
+      tradeSkipReason =
+        unifiedGate.primaryBlockReason || tradeSkipReason || 'SIGNAL_IS_WAIT_NO_CLEAR_SETUP';
       steps.push({
         stepKey: 'D_TRADE_EXECUTION',
         titleAr: 'تنفيذ الصفقة التلقائي (0.05 Lots)',
         status: 'SKIPPED',
-        detail: marketGuardBlock
-          ? `تم منع الفتح وتحويل القرار إلى WAIT (${marketGuardBlock.reasonCode}): ${marketGuardBlock.detail}`
+        detail: unifiedGate.primaryBlockReason
+          ? `تم منع التنفيذ عبر البوابة الموحدة (${unifiedGate.primaryBlockReason})`
           : `إشارة السوق الحالية WAIT (${derived.rationale}) — لا توجد صفقة مطلوبة الآن.`,
         completedAt: new Date().toISOString(),
       });
@@ -664,128 +863,121 @@ export async function runMasterAutonomousCycle(
         completedAt: new Date().toISOString(),
       });
     } else {
-      const preOpenGuard = evaluateLiveQuoteForAutonomousTrade(liveQuote, {
-        maxAgeSeconds: MAX_LIVE_QUOTE_AGE_SECONDS,
-        maxSpreadUsd,
-      });
-
-      if (!preOpenGuard.allowed) {
-        const preOpenSignal = signal;
-        signal = 'WAIT';
-        tradeSkipReason = `${preOpenGuard.reasonCode}: ${preOpenGuard.detail}`;
-        appendAuditLog('MGR-003', 'RISK', preOpenGuard.reasonCode || 'MARKET_GUARD_BLOCKED', 'autonomous_cycles', cycleId, {
-          rawSignal: preOpenSignal,
-          convertedTo: 'WAIT',
-          reasonCode: preOpenGuard.reasonCode,
-          detail: preOpenGuard.detail,
-          spreadUsd: preOpenGuard.spreadUsd,
-          maxSpreadUsd: preOpenGuard.maxSpreadUsd,
+      try {
+        const execLots = unifiedGate.finalLots > 0 ? unifiedGate.finalLots : AUTO_DEFAULT_LOTS;
+        const opened = await openDemoTrade({
+          userId: actor.id,
+          userEmail: actor.email,
+          userRole: actor.role,
+          direction: signal,
+          lots: execLots,
+          stopLoss: null,
+          takeProfit: null,
+          notes: `تنفيذ ذاتي موحد (${cycleId}) · اعتماد MGR-002/003/004 (${decisionId})`,
+          autonomousMode: true,
+          maxSpreadUsd,
+          nowMs,
+          prefetchedQuote: liveQuote,
+          preEvaluatedGate: unifiedGate,
         });
-        addSystemEvent(
-          'AUTONOMOUS_ENGINE',
-          'WARNING',
-          `منع فتح صفقة ${preOpenSignal} قبل التنفيذ (${preOpenGuard.reasonCode})`,
-          preOpenGuard.detail,
-          actor.id
-        );
+        tradeExecuted = true;
+        tradePositionId = opened.position.id;
+
+        const slDist = round2(Math.abs(opened.position.open_price - (opened.position.stop_loss ?? opened.position.open_price)));
+        const tpDist = round2(Math.abs((opened.position.take_profit ?? opened.position.open_price) - opened.position.open_price));
+
         steps.push({
           stepKey: 'D_TRADE_EXECUTION',
           titleAr: 'تنفيذ الصفقة التلقائي (0.05 Lots)',
-          status: 'SKIPPED',
-          detail: `تم منع التنفيذ وتحويل القرار إلى WAIT (${preOpenGuard.reasonCode}): ${preOpenGuard.detail}`,
+          status: 'COMPLETED',
+          detail: `تم فتح صفقة ${signal} بحجم ${opened.position.lots} Lots بسعر دخول $${opened.position.open_price} (${opened.position.id})`,
           completedAt: new Date().toISOString(),
         });
         steps.push({
           stepKey: 'E_SL_TP_PROTECTION',
           titleAr: 'تطبيق وقف الخسارة SL وجني الأرباح TP تلقائياً',
-          status: 'SKIPPED',
-          detail: `تستمر مراقبة الصفقات المفتوحة حالياً (${openCount}/${AUTO_MAX_OPEN_POSITIONS}) كل 15 ثانية.`,
+          status: 'COMPLETED',
+          detail: `SL: $${opened.position.stop_loss} (فارق $${slDist}) · TP: $${opened.position.take_profit} (فارق $${tpDist}) · المراقبة النشطة كل 15 ثانية.`,
           completedAt: new Date().toISOString(),
         });
-      } else {
-        try {
-          const opened = await openDemoTrade({
-            userId: actor.id,
-            userEmail: actor.email,
-            userRole: actor.role,
-            direction: signal,
-            lots: AUTO_DEFAULT_LOTS,
-            stopLoss: null,
-            takeProfit: null,
-            notes: `تنفيذ ذاتي 100% (${cycleId}) · اعتماد MGR-004 (${decisionId})`,
-            autonomousMode: true,
-            maxSpreadUsd,
+      } catch (openErr) {
+        const guardCode = (openErr as { code?: string })?.code;
+        const knownGateCodes = new Set([
+          'MARKET_CLOSED_UTC',
+          'STALE_QUOTE',
+          'STORED_FALLBACK_BLOCKED',
+          'NO_LIVE_QUOTE',
+          'HIGH_SPREAD_BLOCKED',
+          'OUT_OF_RANGE_PRICE',
+          'ABNORMAL_PRICE_JUMP',
+          'UNCONFIRMED_GAP_JUMP',
+          'EMP010_SESSION_BLOCKED',
+          'EMP008_HIGH_IMPACT_NEWS_WINDOW',
+          'MGR002_REGIME_UNSUITABLE',
+          'MGR002_HIGH_VOL_CONFLICT',
+          'MGR002_COUNTERTREND_BUY_REJECTED',
+          'MGR002_COUNTERTREND_SELL_REJECTED',
+          'EMP006_BUY_LIQUIDITY_REJECTION',
+          'EMP006_SELL_LIQUIDITY_RECLAIM',
+          'MGR002_STRATEGY_REJECTED',
+          'MGR003_KILL_SWITCH_HALTED',
+          'EMP011_EMERGENCY_HALT',
+          'EMP011_POLICY_LIMIT_BREACHED',
+          'MGR003_CAPITAL_PROTECTION_BLOCK',
+          'MGR003_DATA_CONFIDENCE_C',
+          'MGR003_DATA_CONFIDENCE_D',
+          'MGR003_POSITION_SIZING_REJECTED',
+          'MGR003_SIZE_BELOW_MIN_LOT',
+          'MGR003_CORRELATED_EXPOSURE_BLOCKED',
+          'OFFLINE_BUILD_MODE_ACTIVE',
+          'MGR004_OPEN_CRITICAL_FINDING',
+          'MGR004_UNVERIFIED_MGR4_FINDING',
+          'EMP014_CRITICAL_AUDIT_FINDING',
+          'MGR004_INTEGRITY_CHAIN_FAULT',
+          'MGR004_MARKET_DATA_CORRUPTION',
+          'LOW_ADJUSTED_CONFIDENCE_WAIT',
+          'UNIFIED_GATE_BLOCKED',
+        ]);
+        if (guardCode && knownGateCodes.has(guardCode)) {
+          const preOpenSignal = signal;
+          const errMsg = openErr instanceof Error ? openErr.message : String(openErr);
+          signal = 'WAIT';
+          tradeSkipReason = `${guardCode}: ${errMsg}`;
+          appendAuditLog('MGR-003', 'RISK', guardCode, 'autonomous_cycles', cycleId, {
+            rawSignal: preOpenSignal,
+            convertedTo: 'WAIT',
+            reasonCode: guardCode,
+            detail: errMsg,
           });
-          tradeExecuted = true;
-          tradePositionId = opened.position.id;
-
-          const slDist = round2(Math.abs(opened.position.open_price - (opened.position.stop_loss ?? opened.position.open_price)));
-          const tpDist = round2(Math.abs((opened.position.take_profit ?? opened.position.open_price) - opened.position.open_price));
-
+          addSystemEvent(
+            'AUTONOMOUS_ENGINE',
+            'WARNING',
+            `منع فتح صفقة ${preOpenSignal} عند التنفيذ (${guardCode})`,
+            errMsg,
+            actor.id
+          );
           steps.push({
             stepKey: 'D_TRADE_EXECUTION',
             titleAr: 'تنفيذ الصفقة التلقائي (0.05 Lots)',
-            status: 'COMPLETED',
-            detail: `تم فتح صفقة ${signal} بحجم ${AUTO_DEFAULT_LOTS} Lots بسعر دخول $${opened.position.open_price} (${opened.position.id})`,
+            status: 'SKIPPED',
+            detail: errMsg,
             completedAt: new Date().toISOString(),
           });
           steps.push({
             stepKey: 'E_SL_TP_PROTECTION',
             titleAr: 'تطبيق وقف الخسارة SL وجني الأرباح TP تلقائياً',
-            status: 'COMPLETED',
-            detail: `SL: $${opened.position.stop_loss} (فارق $${slDist}) · TP: $${opened.position.take_profit} (فارق $${tpDist}) · المراقبة النشطة كل 15 ثانية.`,
+            status: 'SKIPPED',
+            detail: `تستمر مراقبة الصفقات المفتوحة حالياً (${openCount}/${AUTO_MAX_OPEN_POSITIONS}) كل 15 ثانية.`,
             completedAt: new Date().toISOString(),
           });
-        } catch (openErr) {
-          const guardCode = (openErr as { code?: string })?.code;
-          const guardCodes = new Set([
-            'MARKET_CLOSED_UTC',
-            'STALE_QUOTE',
-            'STORED_FALLBACK_BLOCKED',
-            'NO_LIVE_QUOTE',
-            'HIGH_SPREAD_BLOCKED',
-          ]);
-          if (guardCode && guardCodes.has(guardCode)) {
-            const preOpenSignal = signal;
-            const errMsg = openErr instanceof Error ? openErr.message : String(openErr);
-            signal = 'WAIT';
-            tradeSkipReason = `${guardCode}: ${errMsg}`;
-            appendAuditLog('MGR-003', 'RISK', guardCode, 'autonomous_cycles', cycleId, {
-              rawSignal: preOpenSignal,
-              convertedTo: 'WAIT',
-              reasonCode: guardCode,
-              detail: errMsg,
-            });
-            addSystemEvent(
-              'AUTONOMOUS_ENGINE',
-              'WARNING',
-              `منع فتح صفقة ${preOpenSignal} عند التنفيذ (${guardCode})`,
-              errMsg,
-              actor.id
-            );
-            steps.push({
-              stepKey: 'D_TRADE_EXECUTION',
-              titleAr: 'تنفيذ الصفقة التلقائي (0.05 Lots)',
-              status: 'SKIPPED',
-              detail: errMsg,
-              completedAt: new Date().toISOString(),
-            });
-            steps.push({
-              stepKey: 'E_SL_TP_PROTECTION',
-              titleAr: 'تطبيق وقف الخسارة SL وجني الأرباح TP تلقائياً',
-              status: 'SKIPPED',
-              detail: `تستمر مراقبة الصفقات المفتوحة حالياً (${openCount}/${AUTO_MAX_OPEN_POSITIONS}) كل 15 ثانية.`,
-              completedAt: new Date().toISOString(),
-            });
-          } else {
-            throw openErr;
-          }
+        } else {
+          throw openErr;
         }
       }
     }
 
     // ---------------------------------------------------------
-    // Step و: المزامنة الشاملة لكل أجزاء المؤسسة كل 5 دقائق (الاتصالات، المدراء MGR-001..004، الموظفين EMP-001..015)
+    // Step و: المزامنة الشاملة الدقيقة لكل أجزاء المؤسسة (المدراء MGR-001..004 + الوحدات EMP-001..015)
     // ---------------------------------------------------------
     const nowSync = new Date().toISOString();
     const syncNotes: string[] = [];
@@ -796,9 +988,24 @@ export async function runMasterAutonomousCycle(
         skipAuditLog: true,
       })) as Array<{ connection_status?: string }>;
       const connectedCount = checks.filter((c) => c.connection_status === 'CONNECTED').length;
-      syncNotes.push(`الاتصالات والماكرو والأخبار (${connectedCount}/${checks.length})`);
+      syncNotes.push(`الاتصالات (${connectedCount}/${checks.length})`);
     } catch {
-      syncNotes.push('الاتصالات (تعذر الفحص الجزئي)');
+      syncNotes.push('الاتصالات (فحص جزئي)');
+    }
+
+    try {
+      const persistedEmp10 = evaluateSessionAndLiquidityConditions({
+        nowMs,
+        spreadUsd: liveQuote.spread,
+        maxSpreadUsd,
+        volatilityClass: mgr2Preview.indicators.volatilityClassification,
+        atr14: mgr2Preview.indicators.atr14,
+        cycleId,
+        persistSnapshot: true,
+      });
+      syncNotes.push(`EMP-010 (${persistedEmp10.activeSession})`);
+    } catch {
+      // non-fatal
     }
 
     try {
@@ -808,14 +1015,16 @@ export async function runMasterAutonomousCycle(
       // non-fatal
     }
 
+    let mgr2SummaryTask = `نظام السوق: ${unifiedGate.mgr002.regime} | ${unifiedGate.mgr002.strategySelectionVerdict}`;
     try {
       const mgr2Regime = classifyMgr2MarketRegime('M15');
       const mgr2Selection = selectIntelligentStrategies('M15');
       if (strategyRow) {
         syncStrategyApprovalGate(strategyRow.id);
       }
+      mgr2SummaryTask = `نظام السوق: ${mgr2Regime.regime} | ${mgr2Selection.selectionVerdict}`;
       db.prepare(`UPDATE agents SET status = 'ACTIVE', last_task = ?, last_updated = ? WHERE id = 'MGR-002'`).run(
-        `نظام السوق: ${mgr2Regime.regime} | ${mgr2Selection.selectionVerdict}`,
+        mgr2SummaryTask,
         nowSync
       );
       syncNotes.push('MGR-002');
@@ -823,12 +1032,35 @@ export async function runMasterAutonomousCycle(
       // non-fatal
     }
 
+    let emp011HaltedLabel = 'مستقر';
     try {
+      const riskProf = getRiskProfile();
       const acctSnap = inspectAccountProtection();
       const capProt = evaluateDynamicCapitalProtection();
-      const confGrade = gradeDataConfidenceV2({ timeframe: 'M15' });
+      const confGrade = gradeDataConfidenceV2({
+        timeframe: 'M15',
+        brokerOverride: {
+          contractSize: Number(riskProf.broker_contract_size || 100),
+          tickSize: Number(riskProf.broker_tick_size || 0.01),
+          tickValue: Number(riskProf.broker_tick_value || 1.0),
+          leverage: Number(riskProf.broker_leverage || 100),
+          minLot: Number(riskProf.broker_min_lot || 0.01),
+          lotStep: Number(riskProf.broker_lot_step || 0.01),
+          maxLot: Number(riskProf.broker_max_lot || 50),
+          accountCurrency: acctSnap.currency || 'USD',
+        },
+        commissionPerLot: 0,
+        spreadPips: Number((liveQuote.spread * 10).toFixed(2)),
+      });
+      try {
+        ensureEmp011Database();
+        const emp11Halt = getActiveEmergencyHalt();
+        emp011HaltedLabel = emp11Halt.halted ? `HALTED (${emp11Halt.protectionLevel})` : 'CLEAR';
+      } catch {
+        emp011HaltedLabel = 'LOCAL_OK';
+      }
       db.prepare(`UPDATE agents SET status = 'ACTIVE', last_task = ?, last_updated = ? WHERE id = 'MGR-003'`).run(
-        `حماية رأس المال: ${capProt.action} | ثقة البيانات: ${confGrade.grade} | Equity $${acctSnap.equity ?? '—'}`,
+        `حماية رأس المال: ${capProt.action} | ثقة البيانات: ${confGrade.grade} | Equity $${acctSnap.equity ?? '—'} | EMP-011=${emp011HaltedLabel}`,
         nowSync
       );
       syncNotes.push('MGR-003');
@@ -836,12 +1068,23 @@ export async function runMasterAutonomousCycle(
       // non-fatal
     }
 
+    let emp014OpenBlockers = unifiedGate.mgr004.emp014BlockingFindings;
     try {
       syncTestingGovernanceMatrix();
       const workforce = evaluateInstitutionalWorkforce();
       const warnings = runPredictiveQualityEarlyWarnings();
+      try {
+        ensureEmp014Database();
+        emp014OpenBlockers = listAuditFindings().filter(
+          (f) =>
+            (f.severity === 'CRITICAL' || f.severity === 'HIGH') &&
+            !['CLOSED', 'VERIFIED_FIXED', 'RESOLVED'].includes(String(f.status).toUpperCase())
+        ).length;
+      } catch {
+        // keep value from unified gate
+      }
       db.prepare(`UPDATE agents SET status = 'ACTIVE', last_task = ?, last_updated = ? WHERE id = 'MGR-004'`).run(
-        `حوكمة التدقيق: ${workforce.length} وحدة مقيمة · ${warnings.length} إنذار مبكر`,
+        `تدقيق MGR-004: ${workforce.length} وحدة مقيمة · ${warnings.length} إنذار مبكر · EMP-014 مخالفات حرجة=${emp014OpenBlockers}`,
         nowSync
       );
       syncNotes.push(`MGR-004 (${workforce.length} وحدة)`);
@@ -856,21 +1099,43 @@ export async function runMasterAutonomousCycle(
       // non-fatal
     }
 
+    let emp012JobsCount = 0;
+    let emp013OrdersCount = 0;
+    let emp015PassedCount = 0;
+    try {
+      emp012JobsCount = (db.prepare(`SELECT COUNT(*) as c FROM emp012_jobs`).get() as { c: number }).c;
+    } catch {
+      emp012JobsCount = 0;
+    }
+    try {
+      emp013OrdersCount = (db.prepare(`SELECT COUNT(*) as c FROM orders WHERE account_id = 'ACC-PRIMARY'`).get() as { c: number }).c;
+    } catch {
+      emp013OrdersCount = 0;
+    }
+    try {
+      emp015PassedCount = (db.prepare(`SELECT COUNT(*) as c FROM emp015_test_runs`).get() as { c: number }).c;
+    } catch {
+      emp015PassedCount = 0;
+    }
+
     const unitTaskMap: Record<string, string> = {
-      'CEO-001': `قيادة الدورة ${cycleId} · الأولوية: ${topPriorityText}`,
+      'CEO-001': `قيادة الدورة ${cycleId} · الأولوية: ${topPriorityText} · القرار: ${signal}`,
       'MGR-001': `تقرير ${mgr1Report.id} (${mgr1Report.primary_regime}) · ثقة ${confidence}%`,
       'EMP-001': `بنية XAUUSD M15 (${m15Struct.bias || 'NEUTRAL'}) · آخر سعر $${liveQuote.mid}`,
-      'EMP-002': `مراقبة الشموع وسلوك السعر @ $${liveQuote.mid}`,
+      'EMP-002': `سلوك الشموع (${unifiedGate.mgr002.priceActionPattern}) @ $${liveQuote.mid}`,
       'EMP-003': `مستويات السيولة والدعوم والمقاومات على H1/H4/M15`,
-      'EMP-004': `تذبذب ومؤشرات M5/M15/H1/H4/D1 المحدثة`,
-      'EMP-005': `تحديث فرضيات الاستراتيجيات الكمية لنظام ${marketRegime || 'XAUUSD'}`,
-      'EMP-006': `مسح الفرص والسيولة · القرار ${signal} (${confidence}%)`,
-      'EMP-007': `جاهزية محرك التنفيذ والانزلاق (${openCount}/${AUTO_MAX_OPEN_POSITIONS} صفقات)`,
-      'EMP-011': `مراقبة حدود التراجع ورأس المال (0.05 Lots ثابت)`,
-      'EMP-012': `أرشفة السجلات والذاكرة المؤسسية للدورة ${cycleId}`,
-      'EMP-013': `مراقبة زمن استجابة القاعدة والوسيط والتغذية الحية`,
-      'EMP-014': `التدقيق المستقل لقرارات الدورة (${auditApprovalStatus})`,
-      'EMP-015': `مصفوفة الجودة والاختبارات وحماية بوابات النظام`,
+      'EMP-004': `مؤشرات M5/M15/H1/H4/D1 وتذبذب ${mgr2Preview.indicators.volatilityClassification}`,
+      'EMP-005': `توافق الاستراتيجيات (${unifiedGate.mgr002.coldStartMode ? 'Cold-Start منضبط' : unifiedGate.mgr002.strategySelectionVerdict})`,
+      'EMP-006': `مسح السيولة (${emp006Snap.sweepBehavior}) · إشارة ${signal} (${confidence}%)`,
+      'EMP-007': `جاهزية التنفيذ (${openCount}/${AUTO_MAX_OPEN_POSITIONS} صفقات · حجم مقترح ${unifiedGate.finalLots || AUTO_DEFAULT_LOTS} Lots)`,
+      'EMP-008': `مراقبة الأخبار الاقتصادية: ${emp008Risk.status} (${emp008Risk.activeEvents.length} حدث نشط)`,
+      'EMP-009': `تحليل الماكرو والذهب (${emp009Macro.macroBias}) · 20 محرك نشط`,
+      'EMP-010': `جلسة ${emp010Session.activeSession} (${emp010Session.tradeEligibility}) · سبريد $${liveQuote.spread}`,
+      'EMP-011': `حماية رأس المال وحجم العقد (${unifiedGate.mgr003.capitalAction} · EMP-011=${emp011HaltedLabel})`,
+      'EMP-012': `مراقبة المخاطر الكمية والذاكرة المؤسسية (${emp012JobsCount} مهمة كمية · ثقة=${unifiedGate.mgr003.dataConfidenceGrade})`,
+      'EMP-013': `مراقبة سلامة التنفيذ والأوامر والوسيط (${emp013OrdersCount} أمر مسجل · ${openCount} مفتوح)`,
+      'EMP-014': `التدقيق المستقل وبوابة التحقق (${auditApprovalStatus} · مخالفات مفتوحة=${emp014OpenBlockers})`,
+      'EMP-015': `مصفوفة الاختبارات والأداء (${emp015PassedCount} تشغيل اختباري · بوابات المراجعة نشطة)`,
     };
 
     const updAgentTask = db.prepare(
@@ -894,6 +1159,11 @@ export async function runMasterAutonomousCycle(
         marketPrice: liveQuote.mid,
         signal,
         confidence,
+        auditApprovalStatus,
+        emp008Status: emp008Risk.status,
+        emp010Session: emp010Session.activeSession,
+        mgr002Regime: unifiedGate.mgr002.regime,
+        mgr003Action: unifiedGate.mgr003.capitalAction,
         syncedModules: syncNotes,
       }),
       actor.id,

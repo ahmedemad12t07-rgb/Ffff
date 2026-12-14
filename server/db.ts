@@ -880,6 +880,27 @@ export function initDatabase(): void {
     );
     CREATE INDEX IF NOT EXISTS idx_autonomous_cycles_started ON autonomous_cycles(started_at DESC);
 
+    CREATE TABLE IF NOT EXISTS emp010_session_snapshots (
+      id TEXT PRIMARY KEY,
+      cycle_id TEXT,
+      utc_time TEXT NOT NULL,
+      hour_utc INTEGER NOT NULL,
+      active_session TEXT NOT NULL,
+      expected_liquidity TEXT NOT NULL,
+      clarity TEXT NOT NULL,
+      volatility_class TEXT NOT NULL,
+      spread_usd REAL,
+      typical_spread_usd REAL NOT NULL,
+      spread_to_normal_ratio REAL,
+      trade_eligibility TEXT NOT NULL,
+      size_multiplier REAL NOT NULL,
+      confidence_adjustment REAL NOT NULL,
+      block_reason TEXT,
+      warnings_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_emp010_snapshots_created ON emp010_session_snapshots(created_at DESC);
+
     CREATE TABLE IF NOT EXISTS mgr1_lifecycle_stages (
       stage_key TEXT PRIMARY KEY,
       title_ar TEXT NOT NULL,

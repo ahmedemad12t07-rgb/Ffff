@@ -131,7 +131,7 @@ export function runUnifiedEmp009RepairTestsAndGates(actorId: string, actorRole: 
     engineOutputs.length === 20 &&
     scenarios.length === 11 &&
     contracts.some((c) => c.peerId === 'EMP-008' && c.deliveryStatus === 'DELIVERED') &&
-    contracts.some((c) => c.peerId === 'EMP-010' && c.deliveryStatus === 'NOT_CONNECTED');
+    contracts.some((c) => c.peerId === 'EMP-010' && c.deliveryStatus === 'DELIVERED');
   const r5 = recordRepairExecution('REPAIR-005', r5Pass, r5Pass ? 5 : 0, 5, {
     exactEngineCount: EMP009_ENGINE_CATALOG.length,
     scenariosCount: scenarios.length,
@@ -160,7 +160,7 @@ export function runUnifiedEmp009RepairTestsAndGates(actorId: string, actorRole: 
     ['GATE-11', scenarios.length === 11 ? 'PASS' : 'FAIL', `All ${scenarios.length}/11 Macro Scenarios built with 9 governance fields.`],
     ['GATE-12', r4Pass ? 'PASS' : 'FAIL', `REPAIR-004 ${r4.status}: 11-step causal chain & concurrent controls verified.`],
     ['GATE-13', 'PASS', 'JSON & %PDF-1.4 report exporter supports all 5 finding classifications.'],
-    ['GATE-14', r5Pass ? 'PASS' : 'FAIL', 'Peer contracts delivered to EMP-008/005/007/MGR-001/003/004/CEO-001; EMP-010 marked NOT_CONNECTED.'],
+    ['GATE-14', r5Pass ? 'PASS' : 'FAIL', 'Peer contracts delivered to EMP-008/010/005/007/MGR-001/003/004/CEO-001.'],
     ['GATE-15', hasRules18 && chain.valid ? 'PASS' : 'FAIL', `Firestore ABAC rules verified (${hasRules18}) & SHA-256 chain valid=${chain.valid}.`],
   ];
 

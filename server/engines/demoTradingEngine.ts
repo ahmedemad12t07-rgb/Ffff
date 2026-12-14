@@ -16,6 +16,11 @@ import {
   isQuoteEligibleForMarkToMarket,
   type LiveGoldQuote,
 } from './freeGoldFeedEngine.ts';
+import {
+  evaluateUnifiedPreExecutionGate,
+  type UnifiedPreExecutionGateResult,
+} from './preExecutionGate.ts';
+import { ensureEmp011Database, getActiveEmergencyHalt } from '../../EMP_011/database/sqliteStore.ts';
 
 export interface DemoAccountRow {
   id: string;
@@ -870,6 +875,8 @@ export async function openDemoTrade(params: {
   autonomousMode?: boolean;
   maxSpreadUsd?: number;
   nowMs?: number;
+  prefetchedQuote?: LiveGoldQuote;
+  preEvaluatedGate?: UnifiedPreExecutionGateResult;
 }): Promise<{
   position: DemoPositionRow;
   order: DemoOrderRow;
@@ -877,6 +884,7 @@ export async function openDemoTrade(params: {
   quote: LiveGoldQuote;
   slAutoApplied: boolean;
   tpAutoApplied: boolean;
+  gateResult?: UnifiedPreExecutionGateResult;
 }> {
   if (params.userRole === 'VIEWER') {
     throw Object.assign(new Error('دور VIEWER للعرض فقط ولا يملك صلاحية فتح صفقات تجريبية.'), { status: 403 });
@@ -886,8 +894,23 @@ export async function openDemoTrade(params: {
   if (profile.halted === 1) {
     throw Object.assign(
       new Error(`النظام متوقف حالياً بواسطة Kill Switch (${profile.halt_reason || 'Emergency Halt'}). لا يمكن فتح صفقات جديدة.`),
-      { status: 403 }
+      { status: 403, code: 'MGR003_KILL_SWITCH_HALTED' }
     );
+  }
+
+  try {
+    ensureEmp011Database();
+    const emp011Halt = getActiveEmergencyHalt();
+    if (emp011Halt.halted) {
+      throw Object.assign(
+        new Error(`توقف طوارئ EMP-011 مفعل (${emp011Halt.protectionLevel}): ${emp011Halt.triggers.join(' | ') || emp011Halt.eventId}`),
+        { status: 403, code: 'EMP011_EMERGENCY_HALT' }
+      );
+    }
+  } catch (haltErr) {
+    if ((haltErr as { code?: string })?.code === 'EMP011_EMERGENCY_HALT') {
+      throw haltErr;
+    }
   }
 
   if (params.direction !== 'BUY' && params.direction !== 'SELL') {
@@ -898,14 +921,15 @@ export async function openDemoTrade(params: {
   if (!Number.isFinite(lots) || lots < minLot || lots > maxLot) {
     throw Object.assign(new Error(`حجم اللوت يجب أن يكون بين ${minLot} و ${maxLot}.`), { status: 400 });
   }
-  const roundedLots = Number((Math.round(lots / lotStep) * lotStep).toFixed(2));
+  let roundedLots = Number((Math.round(lots / lotStep) * lotStep).toFixed(2));
   if (Math.abs(roundedLots - lots) > 0.0001) {
     throw Object.assign(new Error(`حجم اللوت يجب أن يكون من مضاعفات ${lotStep}.`), { status: 400 });
   }
 
-  // Always fetch fresh real-time XAU/USD quote from Deriv WS (or Yahoo+biquote fallback)
-  const quote = await fetchFreeLiveGoldQuote(true);
+  // Use validated prefetched quote snapshot if supplied (single snapshot consistency), otherwise fetch fresh
+  const quote = params.prefetchedQuote ?? (await fetchFreeLiveGoldQuote(true));
 
+  let gateResult: UnifiedPreExecutionGateResult | undefined;
   if (params.autonomousMode) {
     const quoteGuard = evaluateLiveQuoteForAutonomousTrade(quote, {
       maxSpreadUsd: params.maxSpreadUsd ?? DEFAULT_MAX_AUTONOMOUS_SPREAD_USD,
@@ -920,6 +944,41 @@ export async function openDemoTrade(params: {
           quoteGuard,
         }
       );
+    }
+
+    const reusedGate =
+      params.preEvaluatedGate &&
+      params.preEvaluatedGate.quoteTimestamp === quote.timestamp &&
+      params.preEvaluatedGate.finalSignal === params.direction
+        ? params.preEvaluatedGate
+        : undefined;
+
+    gateResult =
+      reusedGate ??
+      evaluateUnifiedPreExecutionGate({
+        direction: params.direction,
+        signalConfidence: 70,
+        quote,
+        nowMs: params.nowMs,
+        requestedLots: roundedLots,
+        maxSpreadUsd: params.maxSpreadUsd ?? DEFAULT_MAX_AUTONOMOUS_SPREAD_USD,
+        autonomousMode: true,
+        enforceRegimeAndSignals: true,
+      });
+
+    if (!gateResult.allowed) {
+      throw Object.assign(
+        new Error(`تم حظر الصفقة بواسطة بوابة القرار الموحدة (${gateResult.primaryBlockCode}): ${gateResult.primaryBlockReason}`),
+        {
+          status: 400,
+          code: gateResult.primaryBlockCode || 'UNIFIED_GATE_BLOCKED',
+          gateResult,
+        }
+      );
+    }
+
+    if (gateResult.finalLots >= minLot && gateResult.finalLots <= roundedLots) {
+      roundedLots = gateResult.finalLots;
     }
   }
 
@@ -1122,6 +1181,7 @@ export async function openDemoTrade(params: {
     quote,
     slAutoApplied,
     tpAutoApplied,
+    gateResult,
   };
 }
 

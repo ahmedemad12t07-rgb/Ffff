@@ -624,6 +624,12 @@ function markFreeMarketConnectivityHealthy(latencyMs: number, providerLabel: str
   const now = new Date().toISOString();
   try {
     if (isOfflineBuildMode()) {
+      const offlineMeta = db
+        .prepare(`SELECT updated_by FROM institution_settings WHERE key = 'OFFLINE_BUILD_MODE'`)
+        .get() as { updated_by?: string } | undefined;
+      if (offlineMeta && offlineMeta.updated_by && offlineMeta.updated_by !== 'SYSTEM') {
+        return;
+      }
       setOfflineBuildMode(false, 'FREE_MARKET_AUTO_ONLINE');
       appendAuditLog('SYSTEM', 'SYSTEM', 'AUTO_EXIT_OFFLINE_MODE', 'institution_settings', 'OFFLINE_BUILD_MODE', {
         reason,
@@ -706,11 +712,11 @@ function persistQuoteToDb(quote: LiveGoldQuote): void {
   }
 }
 
-export function getStoredLatestGoldQuote(): LiveGoldQuote | null {
+export function getStoredLatestGoldQuote(nowMs?: number): LiveGoldQuote | null {
   if (cachedQuote) {
     return annotateQuoteLiveStatus(
       { ...cachedQuote, cached: true },
-      { isStoredFallback: true }
+      { isStoredFallback: true, nowMs }
     );
   }
   try {
@@ -719,9 +725,16 @@ export function getStoredLatestGoldQuote(): LiveGoldQuote | null {
       .get() as { value_json: string } | undefined;
     if (row?.value_json) {
       const parsed = JSON.parse(row.value_json) as LiveGoldQuote;
+      const bid = Number(parsed.bid);
+      const ask = Number(parsed.ask);
+      const normalizedSpread = Number.isFinite(Number(parsed.spread))
+        ? round2(Math.max(0, Number(parsed.spread)))
+        : Number.isFinite(ask) && Number.isFinite(bid)
+          ? round2(Math.max(0, ask - bid))
+          : round2(DEFAULT_HALF_SPREAD_BID + DEFAULT_HALF_SPREAD_ASK);
       return annotateQuoteLiveStatus(
-        { ...parsed, cached: true },
-        { isStoredFallback: true }
+        { ...parsed, spread: normalizedSpread, cached: true },
+        { isStoredFallback: true, nowMs }
       );
     }
   } catch {
@@ -754,7 +767,7 @@ export function getStoredLatestGoldQuote(): LiveGoldQuote | null {
           keySource: 'STORED_DB_FALLBACK',
           cached: true,
         },
-        { isStoredFallback: true }
+        { isStoredFallback: true, nowMs }
       );
     }
   } catch {
