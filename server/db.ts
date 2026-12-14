@@ -1,14 +1,24 @@
 import Database from 'better-sqlite3';
 import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 
-const dataDir = path.resolve(process.cwd(), 'data');
-if (!fs.existsSync(dataDir)) {
-  fs.mkdirSync(dataDir, { recursive: true });
-}
+const explicitDbPath = process.env.SUPREME_GOLD_DB_PATH?.trim();
+const isVitestRuntime = process.env.VITEST === 'true';
+const isAutoIsolatedTestDb = isVitestRuntime && !explicitDbPath;
 
-const dbPath = path.join(dataDir, 'supreme_gold.db');
+const dataDir = path.resolve(process.cwd(), 'data');
+const dbPath = explicitDbPath
+  ? path.resolve(explicitDbPath)
+  : isAutoIsolatedTestDb
+    ? path.join(os.tmpdir(), `supreme_gold_vitest_${process.pid}_${crypto.randomBytes(4).toString('hex')}.db`)
+    : path.join(dataDir, 'supreme_gold.db');
+
+const dbDir = path.dirname(dbPath);
+if (!fs.existsSync(dbDir)) {
+  fs.mkdirSync(dbDir, { recursive: true });
+}
 
 export function getDatabaseFilePath(): string {
   return dbPath;
@@ -44,12 +54,34 @@ function openSafeDatabase(targetPath: string): Database.Database {
 
 export const db = openSafeDatabase(dbPath);
 
+function cleanupIsolatedTestDb(): void {
+  try {
+    db.close();
+  } catch {
+    // ignore close error
+  }
+  if (!isAutoIsolatedTestDb) return;
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    const target = `${dbPath}${suffix}`;
+    try {
+      if (fs.existsSync(target)) fs.unlinkSync(target);
+    } catch {
+      // ignore cleanup error
+    }
+  }
+}
+
 process.once('SIGTERM', () => {
-  try { db.close(); } catch {}
+  cleanupIsolatedTestDb();
 });
 process.once('SIGINT', () => {
-  try { db.close(); } catch {}
+  cleanupIsolatedTestDb();
 });
+if (isAutoIsolatedTestDb) {
+  process.once('exit', () => {
+    cleanupIsolatedTestDb();
+  });
+}
 
 export function initDatabase(): void {
   try {
@@ -6184,6 +6216,15 @@ function seedEmp004Data(): void {
   );
   for (const t of testCases) {
     insT.run(t[0], t[1], t[2], t[3], t[4]);
+  }
+}
+
+if (isVitestRuntime || explicitDbPath) {
+  const hasUsersTable = db
+    .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'users'`)
+    .get() as { name?: string } | undefined;
+  if (!hasUsersTable) {
+    initDatabase();
   }
 }
 

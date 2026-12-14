@@ -13,6 +13,7 @@ import {
   evaluateLiveQuoteForAutonomousTrade,
   fetchFreeLiveGoldQuote,
   getStoredLatestGoldQuote,
+  isQuoteEligibleForMarkToMarket,
   type LiveGoldQuote,
 } from './freeGoldFeedEngine.ts';
 
@@ -80,6 +81,9 @@ export interface DemoOrderRow {
 function round2(n: number): number {
   return Number(n.toFixed(2));
 }
+
+export const TP_MAX_FAVORABLE_DEVIATION_USD = 1.5;
+export const SL_MAX_UNCONFIRMED_SLIPPAGE_USD = 5.0;
 
 export interface AutoClosedDemoTrade {
   id: string;
@@ -162,9 +166,9 @@ export function ensureDemoAccountReady(initialBalance = 10000): DemoAccountRow {
          connection_status, is_demo, updated_at
        ) VALUES (
          'ACC-PRIMARY',
-         'حساب تداول تجريبي واقعي (XAUUSD · Twelve Data)',
-         'DEMO_TWELVEDATA',
-         'SUPREME GOLD DEMO DESK (Twelve Data Spot)',
+         'حساب تداول تجريبي واقعي (XAUUSD · Live Feed)',
+         'DEMO_LIVE_FEED',
+         'SUPREME GOLD DEMO DESK (Deriv / Yahoo+Biquote)',
          'USD',
          ?, ?, 0, ?, NULL, 0, 0, 0,
          'DEMO_ACTIVE', 1, ?
@@ -220,9 +224,9 @@ export function initOrResetDemoAccount(
        connection_status, is_demo, updated_at
      ) VALUES (
        'ACC-PRIMARY',
-       'حساب تداول تجريبي واقعي (XAUUSD · Twelve Data)',
-       'DEMO_TWELVEDATA',
-       'SUPREME GOLD DEMO DESK (Twelve Data Spot)',
+       'حساب تداول تجريبي واقعي (XAUUSD · Live Feed)',
+       'DEMO_LIVE_FEED',
+       'SUPREME GOLD DEMO DESK (Deriv / Yahoo+Biquote)',
        'USD',
        ?, ?, 0, ?, NULL, 0, 0, 0,
        'DEMO_ACTIVE', 1, ?
@@ -247,7 +251,7 @@ export function initOrResetDemoAccount(
 
   appendAuditLog(actorId, actorRole, 'DEMO_ACCOUNT_INITIALIZED', 'accounts', 'ACC-PRIMARY', {
     balance: rounded,
-    mode: 'DEMO_TWELVEDATA',
+    mode: 'DEMO_LIVE_FEED',
   });
 
   schedulePostgresSnapshotSync(db);
@@ -271,6 +275,7 @@ function recordCloseIntoOpenTradingSession(params: {
   exitPrice: number;
   realizedPnl: number;
   closeStatus: string;
+  priceSource: string;
   actorId: string;
   actorEmail: string;
   actorRole: string;
@@ -331,7 +336,7 @@ function recordCloseIntoOpenTradingSession(params: {
   const nextRealizedPnl = round2(session.realized_pnl + params.realizedPnl);
   const nextBalance = round2(session.opening_balance + nextRealizedPnl);
   const nextCount = session.operations_count + 1;
-  const note = `إغلاق صفقة تجريبية (${params.position.id} · ${params.closeStatus}) بسعر Twelve Data الفعلي`;
+  const note = `إغلاق صفقة تجريبية (${params.position.id} · ${params.closeStatus}) · ${params.priceSource}`;
 
   db.prepare(
     `INSERT INTO trading_session_operations (
@@ -367,7 +372,7 @@ function recordCloseIntoOpenTradingSession(params: {
     closePrice: params.exitPrice,
     realizedPnl: params.realizedPnl,
     balanceAfter: nextBalance,
-    priceSource: 'Twelve Data (XAU/USD)',
+    priceSource: params.priceSource,
   });
 
   db.prepare(
@@ -431,6 +436,7 @@ function finalizePositionCloseInTx(params: {
   position: DemoPositionRow;
   closePrice: number;
   closeStatus: 'CLOSED' | 'CLOSED_SL' | 'CLOSED_TP';
+  priceSource?: string;
   actorId: string;
   actorEmail: string;
   actorRole: string;
@@ -442,6 +448,7 @@ function finalizePositionCloseInTx(params: {
 } {
   const { contractSize } = getBrokerParameters();
   const now = new Date().toISOString();
+  const effectivePriceSource = params.priceSource || params.position.price_source || 'Deriv WS / Yahoo+Biquote';
   const diff =
     params.position.direction === 'BUY'
       ? params.closePrice - params.position.open_price
@@ -468,7 +475,7 @@ function finalizePositionCloseInTx(params: {
     `INSERT INTO orders (
        id, account_id, opportunity_id, symbol, order_type, direction, lots,
        requested_price, filled_price, stop_loss, take_profit, price_source, status, created_by, created_at
-     ) VALUES (?, ?, NULL, 'XAUUSD', 'MARKET_CLOSE', ?, ?, ?, ?, NULL, NULL, 'Twelve Data (XAU/USD)', 'FILLED', ?, ?)`
+     ) VALUES (?, ?, NULL, 'XAUUSD', 'MARKET_CLOSE', ?, ?, ?, ?, NULL, NULL, ?, 'FILLED', ?, ?)`
   ).run(
     orderId,
     params.position.account_id,
@@ -476,6 +483,7 @@ function finalizePositionCloseInTx(params: {
     params.position.lots,
     params.closePrice,
     params.closePrice,
+    effectivePriceSource,
     params.actorId,
     now
   );
@@ -483,12 +491,12 @@ function finalizePositionCloseInTx(params: {
   const execId = `EXE-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
   db.prepare(
     `INSERT INTO execution_reports (id, order_id, executed_price, slippage, commission, status, notes, created_at)
-     VALUES (?, ?, ?, 0, 0, 'FILLED_DEMO_TWELVEDATA', ?, ?)`
+     VALUES (?, ?, ?, 0, 0, 'FILLED_DEMO_LIVE', ?, ?)`
   ).run(
     execId,
     orderId,
     params.closePrice,
-    `إغلاق ${params.position.id} (${params.closeStatus}) | PnL: ${realizedPnl >= 0 ? '+' : ''}$${realizedPnl}`,
+    `إغلاق ${params.position.id} (${params.closeStatus}) | ${effectivePriceSource} | PnL: ${realizedPnl >= 0 ? '+' : ''}$${realizedPnl}`,
     now
   );
 
@@ -499,6 +507,7 @@ function finalizePositionCloseInTx(params: {
     exitPrice: params.closePrice,
     realizedPnl,
     closeStatus: params.closeStatus,
+    priceSource: effectivePriceSource,
     actorId: params.actorId,
     actorEmail: params.actorEmail,
     actorRole: params.actorRole,
@@ -543,8 +552,34 @@ function resolvePositionActor(
 
 /**
  * Recomputes floating Unrealized PnL, Equity, Margin, Drawdown, and auto-triggers SL/TP
- * against the real-time XAU/USD Bid/Ask price from Twelve Data.
+ * against a live, sanity-verified XAU/USD Bid/Ask price.
  */
+export function resolveSlTpAutoClosePrice(params: {
+  direction: 'BUY' | 'SELL';
+  triggerType: 'TP' | 'SL';
+  targetPrice: number;
+  marketPrice: number;
+  dualSourceConfirmed?: boolean;
+}): number {
+  const target = round2(params.targetPrice);
+  const market = round2(params.marketPrice);
+
+  if (params.triggerType === 'TP') {
+    const favorableDiff =
+      params.direction === 'BUY' ? Math.max(0, market - target) : Math.max(0, target - market);
+    return favorableDiff <= TP_MAX_FAVORABLE_DEVIATION_USD ? market : target;
+  }
+
+  const slippage =
+    params.direction === 'BUY' ? Math.max(0, target - market) : Math.max(0, market - target);
+  if (slippage <= SL_MAX_UNCONFIRMED_SLIPPAGE_USD || params.dualSourceConfirmed) {
+    return market;
+  }
+  return params.direction === 'BUY'
+    ? round2(Math.max(0.01, target - SL_MAX_UNCONFIRMED_SLIPPAGE_USD))
+    : round2(target + SL_MAX_UNCONFIRMED_SLIPPAGE_USD);
+}
+
 export function markToMarketOpenPositions(
   quote: LiveGoldQuote,
   actorId = 'SYSTEM',
@@ -555,13 +590,23 @@ export function markToMarketOpenPositions(
   autoClosedIds: string[];
   autoClosedTrades: AutoClosedDemoTrade[];
 } {
+  const currentAccount = ensureDemoAccountReady();
+  const eligibility = isQuoteEligibleForMarkToMarket(quote);
+  if (!eligibility.eligible) {
+    return {
+      account: currentAccount,
+      autoClosedIds: [],
+      autoClosedTrades: [],
+    };
+  }
+
   const { contractSize } = getBrokerParameters();
-  ensureDemoAccountReady();
   const autoClosedIds: string[] = [];
   const autoClosedTrades: AutoClosedDemoTrade[] = [];
   const autoClosedEvents: Array<{
     actorId: string;
     actorRole: string;
+    priceSource: string;
     trade: AutoClosedDemoTrade;
   }> = [];
 
@@ -575,30 +620,58 @@ export function markToMarketOpenPositions(
 
       if (pos.direction === 'BUY') {
         if (pos.stop_loss !== null && quote.bid <= pos.stop_loss) {
+          const closePrice = resolveSlTpAutoClosePrice({
+            direction: 'BUY',
+            triggerType: 'SL',
+            targetPrice: pos.stop_loss,
+            marketPrice: quote.bid,
+            dualSourceConfirmed: quote.dualSourceConfirmed,
+          });
           triggerClose = {
-            closePrice: quote.bid,
+            closePrice,
             closeStatus: 'CLOSED_SL',
-            note: `تفعيل وقف الخسارة تلقائياً عند Bid $${quote.bid}`,
+            note: `تفعيل وقف الخسارة تلقائياً عند $${closePrice} (Bid $${quote.bid})`,
           };
         } else if (pos.take_profit !== null && quote.bid >= pos.take_profit) {
+          const closePrice = resolveSlTpAutoClosePrice({
+            direction: 'BUY',
+            triggerType: 'TP',
+            targetPrice: pos.take_profit,
+            marketPrice: quote.bid,
+            dualSourceConfirmed: quote.dualSourceConfirmed,
+          });
           triggerClose = {
-            closePrice: quote.bid,
+            closePrice,
             closeStatus: 'CLOSED_TP',
-            note: `تفعيل جني الأرباح تلقائياً عند Bid $${quote.bid}`,
+            note: `تفعيل جني الأرباح تلقائياً عند $${closePrice} (Bid $${quote.bid})`,
           };
         }
       } else {
         if (pos.stop_loss !== null && quote.ask >= pos.stop_loss) {
+          const closePrice = resolveSlTpAutoClosePrice({
+            direction: 'SELL',
+            triggerType: 'SL',
+            targetPrice: pos.stop_loss,
+            marketPrice: quote.ask,
+            dualSourceConfirmed: quote.dualSourceConfirmed,
+          });
           triggerClose = {
-            closePrice: quote.ask,
+            closePrice,
             closeStatus: 'CLOSED_SL',
-            note: `تفعيل وقف الخسارة تلقائياً عند Ask $${quote.ask}`,
+            note: `تفعيل وقف الخسارة تلقائياً عند $${closePrice} (Ask $${quote.ask})`,
           };
         } else if (pos.take_profit !== null && quote.ask <= pos.take_profit) {
+          const closePrice = resolveSlTpAutoClosePrice({
+            direction: 'SELL',
+            triggerType: 'TP',
+            targetPrice: pos.take_profit,
+            marketPrice: quote.ask,
+            dualSourceConfirmed: quote.dualSourceConfirmed,
+          });
           triggerClose = {
-            closePrice: quote.ask,
+            closePrice,
             closeStatus: 'CLOSED_TP',
-            note: `تفعيل جني الأرباح تلقائياً عند Ask $${quote.ask}`,
+            note: `تفعيل جني الأرباح تلقائياً عند $${closePrice} (Ask $${quote.ask})`,
           };
         }
       }
@@ -609,6 +682,7 @@ export function markToMarketOpenPositions(
           position: pos,
           closePrice: triggerClose.closePrice,
           closeStatus: triggerClose.closeStatus,
+          priceSource: quote.dataSource,
           actorId: resolvedActor.actorId,
           actorEmail: resolvedActor.actorEmail,
           actorRole: resolvedActor.actorRole,
@@ -630,6 +704,7 @@ export function markToMarketOpenPositions(
         autoClosedEvents.push({
           actorId: resolvedActor.actorId,
           actorRole: resolvedActor.actorRole,
+          priceSource: quote.dataSource,
           trade: tradeSummary,
         });
         continue;
@@ -701,7 +776,7 @@ export function markToMarketOpenPositions(
           takeProfit: t.takeProfit,
           realizedPnl: t.realizedPnl,
           newBalance: updatedAccount.balance,
-          priceSource: 'Twelve Data (XAU/USD)',
+          priceSource: evt.priceSource,
         }
       );
 
@@ -1095,6 +1170,7 @@ export async function closeDemoTrade(params: {
       position: freshPos,
       closePrice,
       closeStatus: 'CLOSED',
+      priceSource: quote.dataSource,
       actorId: params.userId,
       actorEmail: params.userEmail,
       actorRole: params.userRole,

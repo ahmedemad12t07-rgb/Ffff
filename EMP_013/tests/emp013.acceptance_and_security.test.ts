@@ -95,8 +95,9 @@ describe('EMP-013 TITAN EXECUTION INTEGRITY MONITOR – 35 Acceptance Tests, Sec
       status: 'ACTIVE',
     });
 
-    // Clear any residual active halt from previous manual runs before testing HTTP lifecycle
-    const { listHaltEvents, saveHaltEvent } = await import('../repositories/sqliteEmp013Repo.ts');
+    // Ensure SIMULATION mode is active for deterministic scenario testing (clean isolated DB defaults to PAPER)
+    const { listHaltEvents, saveHaltEvent, setOperatingMode } = await import('../repositories/sqliteEmp013Repo.ts');
+    setOperatingMode('SIMULATION');
     for (const h of listHaltEvents()) {
       if (['HALT_REQUESTED', 'HALT_ACTIVE', 'HALT_FAILED', 'RESUME_PENDING'].includes(h.state)) {
         saveHaltEvent({ ...h, state: 'RESUMED', updatedAtUtc: now });

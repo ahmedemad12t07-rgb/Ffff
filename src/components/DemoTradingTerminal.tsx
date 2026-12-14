@@ -22,6 +22,28 @@ interface Props {
   onTradeChanged?: () => void;
 }
 
+function formatShortPositionId(id: string): string {
+  if (!id) return '—';
+  return id.length > 14 ? `#${id.slice(-10)}` : id;
+}
+
+function formatTradeDateTimeGmt2(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  const formatted = d.toLocaleString('en-GB', {
+    timeZone: 'Africa/Khartoum',
+    year: '2-digit',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+  return `${formatted} GMT+2`;
+}
+
 export const DemoTradingTerminal: React.FC<Props> = ({
   currentUser,
   activeSessionId,
@@ -627,18 +649,20 @@ export const DemoTradingTerminal: React.FC<Props> = ({
             {closedPositions.length === 0 ? (
               <div className="py-3 text-center text-[11px] text-[#9298A5]">لا توجد صفقات مغلقة بعد.</div>
             ) : (
-              <div className="max-h-56 overflow-y-auto">
+              <div className="max-h-64 overflow-x-auto overflow-y-auto">
                 <table className="w-full text-right text-[11px]">
                   <thead className="border-b border-[#292E38] text-[#9298A5]">
                     <tr>
-                      <th className="px-2 py-1.5">النوع</th>
-                      <th className="px-2 py-1.5">الحجم</th>
-                      <th className="px-2 py-1.5">الدخول</th>
-                      <th className="px-2 py-1.5">SL / TP</th>
-                      <th className="px-2 py-1.5">الإغلاق</th>
-                      <th className="px-2 py-1.5">الربح المحقق</th>
-                      <th className="px-2 py-1.5">الحالة</th>
-                      <th className="px-2 py-1.5">وقت الإغلاق</th>
+                      <th className="px-2 py-1.5 whitespace-nowrap">رقم الصفقة</th>
+                      <th className="px-2 py-1.5 whitespace-nowrap">النوع</th>
+                      <th className="px-2 py-1.5 whitespace-nowrap">الحجم</th>
+                      <th className="px-2 py-1.5 whitespace-nowrap">الدخول</th>
+                      <th className="px-2 py-1.5 whitespace-nowrap">SL / TP</th>
+                      <th className="px-2 py-1.5 whitespace-nowrap">الإغلاق</th>
+                      <th className="px-2 py-1.5 whitespace-nowrap">الربح المحقق</th>
+                      <th className="px-2 py-1.5 whitespace-nowrap">الحالة</th>
+                      <th className="px-2 py-1.5 whitespace-nowrap">وقت الفتح (GMT+2)</th>
+                      <th className="px-2 py-1.5 whitespace-nowrap">وقت الإغلاق (GMT+2)</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#292E38]/50">
@@ -646,28 +670,35 @@ export const DemoTradingTerminal: React.FC<Props> = ({
                       const rpnl = Number(cp.realized_pnl || 0);
                       return (
                         <tr key={cp.id}>
-                          <td className="px-2 py-1.5 font-en font-bold">
+                          <td
+                            className="px-2 py-1.5 font-mono-num whitespace-nowrap text-[#D4AF37]"
+                            dir="ltr"
+                            title={cp.id}
+                          >
+                            {formatShortPositionId(cp.id)}
+                          </td>
+                          <td className="px-2 py-1.5 font-en font-bold whitespace-nowrap">
                             <span className={cp.direction === 'BUY' ? 'text-[#20B486]' : 'text-[#E34D59]'}>
                               {cp.direction}
                             </span>
                           </td>
-                          <td className="px-2 py-1.5 font-mono-num" dir="ltr">{cp.lots}</td>
-                          <td className="px-2 py-1.5 font-mono-num" dir="ltr">${cp.open_price.toFixed(2)}</td>
-                          <td className="px-2 py-1.5 font-mono-num text-[#9298A5]" dir="ltr">
+                          <td className="px-2 py-1.5 font-mono-num whitespace-nowrap" dir="ltr">{cp.lots}</td>
+                          <td className="px-2 py-1.5 font-mono-num whitespace-nowrap" dir="ltr">${cp.open_price.toFixed(2)}</td>
+                          <td className="px-2 py-1.5 font-mono-num whitespace-nowrap text-[#9298A5]" dir="ltr">
                             {cp.stop_loss ?? '—'} / {cp.take_profit ?? '—'}
                           </td>
-                          <td className="px-2 py-1.5 font-mono-num" dir="ltr">
+                          <td className="px-2 py-1.5 font-mono-num whitespace-nowrap" dir="ltr">
                             {cp.close_price !== null ? `$${cp.close_price.toFixed(2)}` : '—'}
                           </td>
                           <td
-                            className={`px-2 py-1.5 font-mono-num font-bold ${
+                            className={`px-2 py-1.5 font-mono-num font-bold whitespace-nowrap ${
                               rpnl >= 0 ? 'text-[#20B486]' : 'text-[#E34D59]'
                             }`}
                             dir="ltr"
                           >
                             {rpnl >= 0 ? '+' : ''}${rpnl.toFixed(2)}
                           </td>
-                          <td className="px-2 py-1.5 font-en">
+                          <td className="px-2 py-1.5 font-en whitespace-nowrap" title={cp.price_source ?? undefined}>
                             <span
                               className={`font-bold ${
                                 cp.status === 'CLOSED_TP'
@@ -680,8 +711,11 @@ export const DemoTradingTerminal: React.FC<Props> = ({
                               {cp.status}
                             </span>
                           </td>
-                          <td className="px-2 py-1.5 font-mono-num text-[#9298A5]" dir="ltr">
-                            {cp.closed_at ? new Date(cp.closed_at).toLocaleTimeString('en-GB') : '—'}
+                          <td className="px-2 py-1.5 font-mono-num whitespace-nowrap text-[#9298A5]" dir="ltr">
+                            {formatTradeDateTimeGmt2(cp.opened_at)}
+                          </td>
+                          <td className="px-2 py-1.5 font-mono-num whitespace-nowrap text-[#9298A5]" dir="ltr">
+                            {formatTradeDateTimeGmt2(cp.closed_at)}
                           </td>
                         </tr>
                       );

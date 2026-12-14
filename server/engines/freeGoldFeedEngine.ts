@@ -38,6 +38,7 @@ export interface LiveGoldQuote {
   isStoredFallback?: boolean;
   ageSeconds?: number;
   staleReason?: string | null;
+  dualSourceConfirmed?: boolean;
 }
 
 const YAHOO_TF_MAP: Record<SupportedGoldTimeframe, { interval: string; range: string; seconds: number }> = {
@@ -54,13 +55,46 @@ const DEFAULT_HALF_SPREAD_ASK = 0.18;
 const QUOTE_CACHE_TTL_MS = 8000;
 export const MAX_LIVE_QUOTE_AGE_SECONDS = 180;
 export const DEFAULT_MAX_AUTONOMOUS_SPREAD_USD = 0.6;
+export const GOLD_MIN_REASONABLE_PRICE_USD = 1500;
+export const GOLD_MAX_REASONABLE_PRICE_USD = 6500;
+export const GOLD_MAX_SANITY_SPREAD_USD = 15;
+export const GOLD_SHORT_WINDOW_SECONDS = 15 * 60;
+export const GOLD_MAX_SHORT_JUMP_PCT = 2.5;
+export const GOLD_MAX_GAP_JUMP_PCT = 5.0;
+export const GOLD_DUAL_SOURCE_AGREEMENT_PCT = 1.0;
+
+export type QuoteSanityReasonCode =
+  | 'INVALID_BID_ASK'
+  | 'ABNORMAL_SPREAD'
+  | 'OUT_OF_RANGE_PRICE'
+  | 'ABNORMAL_PRICE_JUMP'
+  | 'UNCONFIRMED_GAP_JUMP';
+
+export interface QuoteSanityEvaluation {
+  valid: boolean;
+  reasonCode: QuoteSanityReasonCode | null;
+  detail: string;
+  referencePrice: number | null;
+  referenceAgeSeconds: number | null;
+  deviationPct: number | null;
+  allowedDeviationPct: number | null;
+  dualSourceConfirmed: boolean;
+}
+
+export interface MarkToMarketQuoteEligibility {
+  eligible: boolean;
+  reasonCode: string | null;
+  detail: string;
+  sanity: QuoteSanityEvaluation;
+}
 
 export type AutonomousQuoteGuardReason =
   | 'MARKET_CLOSED_UTC'
   | 'STORED_FALLBACK_BLOCKED'
   | 'STALE_QUOTE'
   | 'NO_LIVE_QUOTE'
-  | 'HIGH_SPREAD_BLOCKED';
+  | 'HIGH_SPREAD_BLOCKED'
+  | QuoteSanityReasonCode;
 
 export interface GoldMarketHoursCheck {
   closed: boolean;
@@ -164,7 +198,12 @@ export function annotateQuoteLiveStatus(
 
 export function evaluateLiveQuoteForAutonomousTrade(
   quote: LiveGoldQuote | null | undefined,
-  options?: { maxAgeSeconds?: number; maxSpreadUsd?: number; nowMs?: number }
+  options?: {
+    maxAgeSeconds?: number;
+    maxSpreadUsd?: number;
+    nowMs?: number;
+    referenceQuote?: { mid: number; timestamp: string } | null;
+  }
 ): AutonomousQuoteEvaluation {
   const nowMs = options?.nowMs ?? Date.now();
   const maxAgeSeconds = options?.maxAgeSeconds ?? MAX_LIVE_QUOTE_AGE_SECONDS;
@@ -260,6 +299,21 @@ export function evaluateLiveQuoteForAutonomousTrade(
     };
   }
 
+  const sanity = validateGoldQuoteSanity(quote, {
+    nowMs,
+    referenceQuote: options?.referenceQuote,
+  });
+  if (!sanity.valid) {
+    return {
+      allowed: false,
+      reasonCode: sanity.reasonCode,
+      detail: sanity.detail,
+      ageSeconds,
+      spreadUsd,
+      maxSpreadUsd,
+    };
+  }
+
   return {
     allowed: true,
     reasonCode: null,
@@ -267,6 +321,264 @@ export function evaluateLiveQuoteForAutonomousTrade(
     ageSeconds,
     spreadUsd,
     maxSpreadUsd,
+  };
+}
+
+function isWithinReasonableGoldBounds(price: number): boolean {
+  return Number.isFinite(price) && price >= GOLD_MIN_REASONABLE_PRICE_USD && price <= GOLD_MAX_REASONABLE_PRICE_USD;
+}
+
+export function getReliableReferenceGoldQuote(): { mid: number; timestamp: string } | null {
+  if (
+    cachedQuote &&
+    isWithinReasonableGoldBounds(cachedQuote.mid) &&
+    Number.isFinite(cachedQuote.bid) &&
+    Number.isFinite(cachedQuote.ask) &&
+    cachedQuote.bid > 0 &&
+    cachedQuote.ask >= cachedQuote.bid
+  ) {
+    return { mid: cachedQuote.mid, timestamp: cachedQuote.timestamp };
+  }
+
+  try {
+    const row = db
+      .prepare(`SELECT value_json FROM institution_settings WHERE key = 'latest_xauusd_quote'`)
+      .get() as { value_json?: string } | undefined;
+    if (row?.value_json) {
+      const parsed = JSON.parse(row.value_json) as Partial<LiveGoldQuote>;
+      const mid = Number(parsed.mid ?? 0);
+      if (isWithinReasonableGoldBounds(mid) && typeof parsed.timestamp === 'string') {
+        return { mid, timestamp: parsed.timestamp };
+      }
+    }
+  } catch {
+    // ignore parse failure
+  }
+
+  try {
+    const bar = db
+      .prepare(
+        `SELECT close, ts FROM market_data
+         WHERE symbol = 'XAUUSD' AND close >= ? AND close <= ?
+         ORDER BY ts DESC LIMIT 1`
+      )
+      .get(GOLD_MIN_REASONABLE_PRICE_USD, GOLD_MAX_REASONABLE_PRICE_USD) as { close: number; ts: number } | undefined;
+    if (bar && isWithinReasonableGoldBounds(bar.close)) {
+      return { mid: round2(bar.close), timestamp: new Date(bar.ts).toISOString() };
+    }
+  } catch {
+    // ignore query error
+  }
+
+  return null;
+}
+
+export function validateGoldQuoteSanity(
+  quote: LiveGoldQuote | null | undefined,
+  options?: {
+    referenceQuote?: { mid: number; timestamp: string } | null;
+    dualSourceConfirmed?: boolean;
+    nowMs?: number;
+  }
+): QuoteSanityEvaluation {
+  const dualSourceConfirmed = Boolean(options?.dualSourceConfirmed ?? quote?.dualSourceConfirmed);
+
+  if (
+    !quote ||
+    !Number.isFinite(quote.bid) ||
+    !Number.isFinite(quote.ask) ||
+    !Number.isFinite(quote.mid) ||
+    quote.bid <= 0 ||
+    quote.ask < quote.bid ||
+    quote.mid <= 0
+  ) {
+    return {
+      valid: false,
+      reasonCode: 'INVALID_BID_ASK',
+      detail: 'رفض السعر لعدم صلاحية قيم العرض والطلب (bid <= 0 أو ask < bid).',
+      referencePrice: null,
+      referenceAgeSeconds: null,
+      deviationPct: null,
+      allowedDeviationPct: null,
+      dualSourceConfirmed,
+    };
+  }
+
+  const computedSpread = round2(quote.ask - quote.bid);
+  const spreadUsd = Number.isFinite(quote.spread) ? round2(Math.max(quote.spread, computedSpread)) : computedSpread;
+  if (spreadUsd > GOLD_MAX_SANITY_SPREAD_USD) {
+    return {
+      valid: false,
+      reasonCode: 'ABNORMAL_SPREAD',
+      detail: `رفض السعر لارتفاع السبريد بشكل شاذ ($${spreadUsd.toFixed(2)} > $${GOLD_MAX_SANITY_SPREAD_USD.toFixed(2)}).`,
+      referencePrice: null,
+      referenceAgeSeconds: null,
+      deviationPct: null,
+      allowedDeviationPct: null,
+      dualSourceConfirmed,
+    };
+  }
+
+  if (
+    !isWithinReasonableGoldBounds(quote.bid) ||
+    !isWithinReasonableGoldBounds(quote.ask) ||
+    !isWithinReasonableGoldBounds(quote.mid)
+  ) {
+    return {
+      valid: false,
+      reasonCode: 'OUT_OF_RANGE_PRICE',
+      detail: `رفض السعر لخروجه عن النطاق المنطقي للذهب ($${GOLD_MIN_REASONABLE_PRICE_USD}–$${GOLD_MAX_REASONABLE_PRICE_USD}): $${quote.mid.toFixed(2)}.`,
+      referencePrice: null,
+      referenceAgeSeconds: null,
+      deviationPct: null,
+      allowedDeviationPct: null,
+      dualSourceConfirmed,
+    };
+  }
+
+  const ref = options?.referenceQuote !== undefined ? options.referenceQuote : getReliableReferenceGoldQuote();
+  if (!ref || !isWithinReasonableGoldBounds(ref.mid)) {
+    return {
+      valid: true,
+      reasonCode: null,
+      detail: 'SANITY_OK_NO_PRIOR_REFERENCE',
+      referencePrice: null,
+      referenceAgeSeconds: null,
+      deviationPct: null,
+      allowedDeviationPct: GOLD_MAX_SHORT_JUMP_PCT,
+      dualSourceConfirmed,
+    };
+  }
+
+  const nowMs = options?.nowMs ?? Date.now();
+  const quoteTsMs = Date.parse(quote.timestamp);
+  const effectiveQuoteMs = Number.isFinite(quoteTsMs) ? quoteTsMs : nowMs;
+  const refTsMs = Date.parse(ref.timestamp);
+  const referenceAgeSeconds = Number.isFinite(refTsMs)
+    ? Number((Math.max(0, effectiveQuoteMs - refTsMs) / 1000).toFixed(1))
+    : Number.POSITIVE_INFINITY;
+
+  const deviationPct = Number(((Math.abs(quote.mid - ref.mid) / ref.mid) * 100).toFixed(3));
+  const isShortWindow = referenceAgeSeconds <= GOLD_SHORT_WINDOW_SECONDS;
+  const allowedDeviationPct = isShortWindow ? GOLD_MAX_SHORT_JUMP_PCT : GOLD_MAX_GAP_JUMP_PCT;
+
+  if (isShortWindow && deviationPct > GOLD_MAX_SHORT_JUMP_PCT) {
+    return {
+      valid: false,
+      reasonCode: 'ABNORMAL_PRICE_JUMP',
+      detail: `رفض سعر شاذ ($${quote.mid.toFixed(2)}): ينحرف بنسبة ${deviationPct}% عن آخر سعر موثوق ($${ref.mid.toFixed(2)}) خلال ${Math.round(referenceAgeSeconds)}ث (الحد المسموح ±${GOLD_MAX_SHORT_JUMP_PCT}%).`,
+      referencePrice: ref.mid,
+      referenceAgeSeconds,
+      deviationPct,
+      allowedDeviationPct,
+      dualSourceConfirmed,
+    };
+  }
+
+  if (!isShortWindow && deviationPct > GOLD_MAX_GAP_JUMP_PCT) {
+    return {
+      valid: false,
+      reasonCode: 'ABNORMAL_PRICE_JUMP',
+      detail: `رفض سعر شاذ ($${quote.mid.toFixed(2)}): ينحرف بنسبة ${deviationPct}% عن المرجع ($${ref.mid.toFixed(2)}) متجاوزاً حد الفجوة القصوى ±${GOLD_MAX_GAP_JUMP_PCT}%.`,
+      referencePrice: ref.mid,
+      referenceAgeSeconds: Number.isFinite(referenceAgeSeconds) ? referenceAgeSeconds : null,
+      deviationPct,
+      allowedDeviationPct,
+      dualSourceConfirmed,
+    };
+  }
+
+  if (!isShortWindow && deviationPct > GOLD_MAX_SHORT_JUMP_PCT && !dualSourceConfirmed) {
+    return {
+      valid: false,
+      reasonCode: 'UNCONFIRMED_GAP_JUMP',
+      detail: `رفض فجوة سعرية غير مؤكدة ($${quote.mid.toFixed(2)}، انحراف ${deviationPct}% عن $${ref.mid.toFixed(2)}) لعدم تطابق مصدرين مستقلين.`,
+      referencePrice: ref.mid,
+      referenceAgeSeconds: Number.isFinite(referenceAgeSeconds) ? referenceAgeSeconds : null,
+      deviationPct,
+      allowedDeviationPct,
+      dualSourceConfirmed,
+    };
+  }
+
+  return {
+    valid: true,
+    reasonCode: null,
+    detail: `SANITY_OK (dev=${deviationPct}% <= ±${allowedDeviationPct}%)`,
+    referencePrice: ref.mid,
+    referenceAgeSeconds: Number.isFinite(referenceAgeSeconds) ? referenceAgeSeconds : null,
+    deviationPct,
+    allowedDeviationPct,
+    dualSourceConfirmed,
+  };
+}
+
+export function isQuoteEligibleForMarkToMarket(
+  quote: LiveGoldQuote | null | undefined,
+  options?: {
+    maxAgeSeconds?: number;
+    referenceQuote?: { mid: number; timestamp: string } | null;
+    dualSourceConfirmed?: boolean;
+    nowMs?: number;
+  }
+): MarkToMarketQuoteEligibility {
+  const nowMs = options?.nowMs ?? Date.now();
+  const maxAgeSeconds = options?.maxAgeSeconds ?? MAX_LIVE_QUOTE_AGE_SECONDS;
+  const sanity = validateGoldQuoteSanity(quote, {
+    referenceQuote: options?.referenceQuote,
+    dualSourceConfirmed: options?.dualSourceConfirmed,
+    nowMs,
+  });
+
+  if (!quote) {
+    return {
+      eligible: false,
+      reasonCode: 'NO_LIVE_QUOTE',
+      detail: 'لا يتوفر سعر حي لتقييم الصفقات المفتوحة.',
+      sanity,
+    };
+  }
+
+  const isStoredFallback =
+    quote.isStoredFallback === true ||
+    quote.keySource === 'STORED_DB_FALLBACK' ||
+    quote.keySource === 'FREE_MARKET_FEED';
+
+  if (isStoredFallback) {
+    return {
+      eligible: false,
+      reasonCode: 'STORED_FALLBACK_BLOCKED',
+      detail: `ممنوع تقييم أو إغلاق الصفقات بسعر مخزون قاعدة البيانات الاحتياطي (${quote.dataSource}).`,
+      sanity,
+    };
+  }
+
+  const parsedTs = Date.parse(quote.timestamp);
+  const hasValidTs = Number.isFinite(parsedTs);
+  const ageMs = hasValidTs ? Math.max(0, nowMs - parsedTs) : Number.POSITIVE_INFINITY;
+  if (!hasValidTs || ageMs > maxAgeSeconds * 1000 || quote.staleReason === 'STALE_QUOTE' || quote.isLive === false) {
+    return {
+      eligible: false,
+      reasonCode: 'STALE_QUOTE',
+      detail: `ممنوع تقييم أو إغلاق الصفقات بسعر متقادم أو غير حي (STALE_QUOTE).`,
+      sanity,
+    };
+  }
+
+  if (!sanity.valid) {
+    return {
+      eligible: false,
+      reasonCode: sanity.reasonCode,
+      detail: sanity.detail,
+      sanity,
+    };
+  }
+
+  return {
+    eligible: true,
+    reasonCode: null,
+    detail: 'ELIGIBLE_LIVE_SANITY_VERIFIED',
+    sanity,
   };
 }
 
@@ -357,6 +669,10 @@ function markFreeMarketConnectivityHealthy(latencyMs: number, providerLabel: str
 }
 
 function persistQuoteToDb(quote: LiveGoldQuote): void {
+  const sanity = validateGoldQuoteSanity(quote, { dualSourceConfirmed: quote.dualSourceConfirmed });
+  if (!sanity.valid) {
+    return;
+  }
   try {
     const parsedTs = Date.parse(quote.timestamp);
     const epochMs = Number.isFinite(parsedTs) ? parsedTs : Date.now();
@@ -636,7 +952,7 @@ export async function fetchFreeLiveGoldQuote(force = false): Promise<LiveGoldQuo
     try {
       const derivTick = await derivEngine.fetchLivePublicQuote(true);
       const hasToken = Boolean(derivEngine.getEffectiveToken());
-      const quote = annotateQuoteLiveStatus(
+      let quote = annotateQuoteLiveStatus(
         {
           symbol: 'XAUUSD',
           bid: derivTick.bid,
@@ -655,9 +971,27 @@ export async function fetchFreeLiveGoldQuote(force = false): Promise<LiveGoldQuo
           dataSource: 'Deriv WebSocket (frxXAUUSD)',
           keySource: hasToken ? 'DERIV_API_TOKEN' : 'DERIV_PUBLIC_WS',
           cached: false,
+          dualSourceConfirmed: false,
         },
         { isStoredFallback: false }
       );
+      let sanity = validateGoldQuoteSanity(quote);
+      if (!sanity.valid && sanity.reasonCode === 'UNCONFIRMED_GAP_JUMP') {
+        const confirmSpot = await fetchBiquoteSpotQuote().catch(() => null);
+        const confirmYf = confirmSpot ? null : await fetchYahooGoldCandlesRaw('M15', 10).catch(() => null);
+        const secondPrice = confirmSpot?.mid ?? confirmYf?.latestPrice ?? null;
+        if (
+          secondPrice !== null &&
+          quote.mid > 0 &&
+          (Math.abs(quote.mid - secondPrice) / quote.mid) * 100 <= GOLD_DUAL_SOURCE_AGREEMENT_PCT
+        ) {
+          quote = { ...quote, dualSourceConfirmed: true };
+          sanity = validateGoldQuoteSanity(quote, { dualSourceConfirmed: true });
+        }
+      }
+      if (!sanity.valid) {
+        throw new Error(sanity.detail);
+      }
       cachedQuote = quote;
       cachedQuoteAtMs = Date.now();
       persistQuoteToDb(quote);
@@ -682,6 +1016,14 @@ export async function fetchFreeLiveGoldQuote(force = false): Promise<LiveGoldQuo
       throw new Error(`تعذر جلب سعر XAUUSD من Deriv والبدائل المجانية (${bqErr} | ${yfErr})`);
     }
 
+    const dualSourceConfirmed = Boolean(
+      bq &&
+        yf &&
+        bq.mid > 0 &&
+        yf.latestPrice > 0 &&
+        (Math.abs(bq.mid - yf.latestPrice) / bq.mid) * 100 <= GOLD_DUAL_SOURCE_AGREEMENT_PCT
+    );
+
     let quote: LiveGoldQuote;
     if (bq) {
       const prevClose = yf?.previousClose ?? null;
@@ -702,6 +1044,7 @@ export async function fetchFreeLiveGoldQuote(force = false): Promise<LiveGoldQuo
         changePct,
         dataSource: yf ? 'Yahoo Finance (GC=F) + biquote.io' : 'biquote.io (XAUUSD)',
         keySource: yf ? 'YAHOO_BIQUOTE_FREE' : 'BIQUOTE_FREE_SPOT',
+        dualSourceConfirmed,
       };
     } else {
       const yfData = yf!;
@@ -727,10 +1070,15 @@ export async function fetchFreeLiveGoldQuote(force = false): Promise<LiveGoldQuo
         dataSource: 'Yahoo Finance (GC=F)',
         keySource: 'YAHOO_GC_F_FREE',
         cached: false,
+        dualSourceConfirmed: false,
       };
     }
 
     quote = annotateQuoteLiveStatus(quote, { isStoredFallback: false });
+    const secondarySanity = validateGoldQuoteSanity(quote, { dualSourceConfirmed });
+    if (!secondarySanity.valid) {
+      throw new Error(secondarySanity.detail);
+    }
     cachedQuote = quote;
     cachedQuoteAtMs = Date.now();
     persistQuoteToDb(quote);

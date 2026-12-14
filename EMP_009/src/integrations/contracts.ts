@@ -5,6 +5,7 @@
 import crypto from 'node:crypto';
 import { EMP009_IDENTITY } from '../core/types.ts';
 import { appendEmp009Audit, db, ensureEmp009Database, sha256Hex } from '../database/db.ts';
+import { ensureEmp008Database } from '../../../EMP_008_NEWS/backend/db.ts';
 import { createEngineContext } from '../engines/engineHelpers.ts';
 import { runEngine016 } from '../engines/engine-016/index.ts';
 import { runEngine017 } from '../engines/engine-017/index.ts';
@@ -44,7 +45,14 @@ export function dispatchEmp009PeerContracts(
   const e19 = runEngine019(ctx);
   const now = new Date().toISOString();
 
-  // Inspect real local module availability
+  // Inspect real local module availability (ensure EMP-008 tables exist on clean DBs)
+  if (!tableExists('emp008_economic_calendar')) {
+    try {
+      ensureEmp008Database();
+    } catch {
+      // Leave offline/unbuilt if EMP-008 initialization is unavailable
+    }
+  }
   const hasEmp008 = tableExists('emp008_economic_calendar');
   const emp008CalCount = hasEmp008
     ? (db.prepare(`SELECT COUNT(*) as c FROM emp008_economic_calendar`).get() as { c: number }).c

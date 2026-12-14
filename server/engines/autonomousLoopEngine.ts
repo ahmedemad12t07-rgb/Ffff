@@ -36,6 +36,7 @@ import {
   evaluateLiveQuoteForAutonomousTrade,
   fetchFreeLiveGoldQuote,
   getStoredLatestGoldQuote,
+  isQuoteEligibleForMarkToMarket,
   MAX_LIVE_QUOTE_AGE_SECONDS,
   syncFreeGoldCandlesToDb,
   type AutonomousQuoteEvaluation,
@@ -373,8 +374,11 @@ export async function runMasterAutonomousCycle(
     ]);
     const syncedExtraTfCount = extraTfSync.filter((r) => r.status === 'fulfilled').length;
 
-    // Immediate mark-to-market & SL/TP check on existing open positions
-    markToMarketOpenPositions(liveQuote, actor.id, actor.email, actor.role);
+    // Immediate mark-to-market & SL/TP check on existing open positions only when quote is live and passes sanity guard
+    const m2mEligibility = isQuoteEligibleForMarkToMarket(liveQuote);
+    if (m2mEligibility.eligible) {
+      markToMarketOpenPositions(liveQuote, actor.id, actor.email, actor.role);
+    }
 
     // Refresh open trading_sessions heartbeat timestamp so live session views stay synchronized
     const openPosCountNow = (
