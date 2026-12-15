@@ -1,0 +1,765 @@
+import crypto from 'crypto';
+import type { Pool } from 'pg';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { db, initDatabase } from '../../db.ts';
+import {
+  getActiveMindWeights,
+  getFastActiveWeightsSnapshot,
+  invalidateMindWeightsCache,
+} from '../../engines/mindShadowLearningEngine.ts';
+import {
+  ensureMindLearningSqliteSchema,
+  hydrateMindLearningFromPostgres,
+  pushMindLearningToPostgres,
+} from '../mindLearningPostgres.ts';
+import {
+  getPersistenceStatus,
+  hydrateFromPostgresOnDemand,
+  pushInstitutionSnapshotToPostgres,
+} from '../postgresStore.ts';
+
+interface MockPgState {
+  pg_institution_users: Array<Record<string, unknown>>;
+  pg_user_sessions: Array<Record<string, unknown>>;
+  pg_user_workspace_state: Array<Record<string, unknown>>;
+  pg_institution_transactions: Array<Record<string, unknown>>;
+  pg_trading_sessions: Array<Record<string, unknown>>;
+  pg_trading_session_operations: Array<Record<string, unknown>>;
+  pg_trading_session_reports: Array<Record<string, unknown>>;
+  pg_institution_snapshots: Array<Record<string, unknown>>;
+  pg_accounts: Array<Record<string, unknown>>;
+  pg_strategies: Array<Record<string, unknown>>;
+  pg_strategy_versions: Array<Record<string, unknown>>;
+  pg_opportunities: Array<Record<string, unknown>>;
+  pg_positions: Array<Record<string, unknown>>;
+  pg_orders: Array<Record<string, unknown>>;
+  pg_autonomous_cycles: Array<Record<string, unknown>>;
+  pg_decisions: Array<Record<string, unknown>>;
+  pg_market_data: Array<Record<string, unknown>>;
+  pg_risk_profiles: Array<Record<string, unknown>>;
+  pg_risk_events: Array<Record<string, unknown>>;
+  pg_audit_logs: Array<Record<string, unknown>>;
+  pg_system_events: Array<Record<string, unknown>>;
+  pg_mind_stress_simulations: Array<Record<string, unknown>>;
+  pg_mind_weight_versions: Array<Record<string, unknown>>;
+  pg_mind_reward_evaluations: Array<Record<string, unknown>>;
+  pg_mind_shadow_comparisons: Array<Record<string, unknown>>;
+}
+
+function createEmptyMockState(): MockPgState {
+  return {
+    pg_institution_users: [],
+    pg_user_sessions: [],
+    pg_user_workspace_state: [],
+    pg_institution_transactions: [],
+    pg_trading_sessions: [],
+    pg_trading_session_operations: [],
+    pg_trading_session_reports: [],
+    pg_institution_snapshots: [],
+    pg_accounts: [],
+    pg_strategies: [],
+    pg_strategy_versions: [],
+    pg_opportunities: [],
+    pg_positions: [],
+    pg_orders: [],
+    pg_autonomous_cycles: [],
+    pg_decisions: [],
+    pg_market_data: [],
+    pg_risk_profiles: [],
+    pg_risk_events: [],
+    pg_audit_logs: [],
+    pg_system_events: [],
+    pg_mind_stress_simulations: [],
+    pg_mind_weight_versions: [],
+    pg_mind_reward_evaluations: [],
+    pg_mind_shadow_comparisons: [],
+  };
+}
+
+function createMockPool(state: MockPgState): Pool {
+  const query = async (sql: string, params: unknown[] = []): Promise<{ rows: Array<Record<string, unknown>> }> => {
+    const clean = sql.replace(/\s+/g, ' ').trim();
+
+    if (/^SELECT \* FROM ([a-z_]+)/i.test(clean)) {
+      const m = clean.match(/^SELECT \* FROM ([a-z_]+)/i);
+      const table = m![1] as keyof MockPgState;
+      let rows = [...(state[table] || [])];
+      if (table === 'pg_audit_logs') {
+        rows.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)) || Number(a.source_seq) - Number(b.source_seq));
+      } else if (table === 'pg_mind_weight_versions') {
+        rows.sort((a, b) => String(a.mind_id).localeCompare(String(b.mind_id)) || Number(a.version_number) - Number(b.version_number));
+      } else if (table === 'pg_market_data') {
+        rows.sort((a, b) => Number(b.ts) - Number(a.ts));
+      }
+      return { rows };
+    }
+
+    if (/^SELECT payload_json FROM pg_institution_snapshots/i.test(clean)) {
+      const row = state.pg_institution_snapshots.find((r) => r.snapshot_key === 'CORE_STATE');
+      return { rows: row ? [row] : [] };
+    }
+
+    if (/SELECT id, status, promoted_by, promoted_at, created_at FROM pg_mind_weight_versions/i.test(clean)) {
+      const [mindId, verNum] = params;
+      const found = state.pg_mind_weight_versions.find(
+        (r) => r.mind_id === mindId && Number(r.version_number) === Number(verNum)
+      );
+      return { rows: found ? [found] : [] };
+    }
+
+    if (/SELECT id, version_number, promoted_at, created_at FROM pg_mind_weight_versions/i.test(clean)) {
+      const [mindId, excludeId] = params;
+      const found = state.pg_mind_weight_versions.find(
+        (r) => r.mind_id === mindId && r.status === 'ACTIVE' && r.id !== excludeId
+      );
+      return { rows: found ? [found] : [] };
+    }
+
+    if (/^UPDATE pg_mind_weight_versions SET status = 'ARCHIVED' WHERE id = \$1/i.test(clean)) {
+      const [id] = params;
+      for (const r of state.pg_mind_weight_versions) {
+        if (r.id === id && r.status === 'ACTIVE') r.status = 'ARCHIVED';
+      }
+      return { rows: [] };
+    }
+
+    if (/^INSERT INTO pg_institution_snapshots/i.test(clean)) {
+      const [payloadJson, updatedAt] = params;
+      const idx = state.pg_institution_snapshots.findIndex((r) => r.snapshot_key === 'CORE_STATE');
+      const rec = { snapshot_key: 'CORE_STATE', payload_json: payloadJson, updated_at: updatedAt };
+      if (idx >= 0) state.pg_institution_snapshots[idx] = rec;
+      else state.pg_institution_snapshots.push(rec);
+      return { rows: [] };
+    }
+
+    if (/^INSERT INTO pg_accounts/i.test(clean)) {
+      const [
+        id, label, account_type, broker_name, currency, balance, equity,
+        used_margin, available_margin, margin_level, daily_pnl, current_drawdown,
+        max_drawdown, connection_status, is_demo, updated_at,
+      ] = params;
+      const rec = {
+        id, label, account_type, broker_name, currency, balance, equity,
+        used_margin, available_margin, margin_level, daily_pnl, current_drawdown,
+        max_drawdown, connection_status, is_demo, updated_at,
+      };
+      const existing = state.pg_accounts.find((r) => r.id === id);
+      if (!existing) {
+        state.pg_accounts.push(rec);
+      } else {
+        const pgIsSeed = existing.account_type === 'UNLINKED' && existing.connection_status === 'NOT_CONNECTED' && existing.balance === null;
+        const incomingIsSeed = account_type === 'UNLINKED' && connection_status === 'NOT_CONNECTED' && balance === null;
+        if (pgIsSeed || (!incomingIsSeed && String(updated_at) >= String(existing.updated_at))) {
+          Object.assign(existing, rec);
+        }
+      }
+      return { rows: [] };
+    }
+
+    if (/^INSERT INTO pg_risk_profiles/i.test(clean)) {
+      const [
+        id, name, max_daily_drawdown_pct, max_total_drawdown_pct, max_risk_per_trade_pct,
+        max_open_lots, min_margin_level_pct, broker_contract_size, broker_tick_size,
+        broker_tick_value, broker_leverage, broker_min_lot, broker_lot_step, broker_max_lot,
+        halted, halt_reason, updated_by, updated_at,
+      ] = params;
+      const rec = {
+        id, name, max_daily_drawdown_pct, max_total_drawdown_pct, max_risk_per_trade_pct,
+        max_open_lots, min_margin_level_pct, broker_contract_size, broker_tick_size,
+        broker_tick_value, broker_leverage, broker_min_lot, broker_lot_step, broker_max_lot,
+        halted, halt_reason, updated_by, updated_at,
+      };
+      const existing = state.pg_risk_profiles.find((r) => r.id === id);
+      if (!existing) {
+        state.pg_risk_profiles.push(rec);
+      } else {
+        const pgIsSeed = existing.broker_contract_size === null && existing.updated_by === null;
+        const incomingIsSeed = broker_contract_size === null && updated_by === null;
+        if (pgIsSeed || (!incomingIsSeed && String(updated_at) >= String(existing.updated_at))) {
+          Object.assign(existing, rec);
+        }
+      }
+      return { rows: [] };
+    }
+
+    if (/^INSERT INTO pg_strategies/i.test(clean)) {
+      const [
+        id, name, code, status, market_regime, timeframe, backtest_status, oos_status,
+        demo_status, hypothesis, entry_rules, exit_rules, stop_loss_rule, take_profit_rule,
+        trade_management, no_trade_conditions, risk_notes, params_json, current_version,
+        created_at, updated_at,
+      ] = params;
+      const rec = {
+        id, name, code, status, market_regime, timeframe, backtest_status, oos_status,
+        demo_status, hypothesis, entry_rules, exit_rules, stop_loss_rule, take_profit_rule,
+        trade_management, no_trade_conditions, risk_notes, params_json, current_version,
+        created_at, updated_at,
+      };
+      const existing = state.pg_strategies.find((r) => r.id === id);
+      if (!existing) {
+        state.pg_strategies.push(rec);
+      } else {
+        const pgIsSeed = existing.status === 'DRAFT' && existing.backtest_status === 'NOT_RUN' && existing.oos_status === 'NOT_RUN' && existing.demo_status === 'NOT_RUN';
+        const incomingIsSeed = status === 'DRAFT' && backtest_status === 'NOT_RUN' && oos_status === 'NOT_RUN' && demo_status === 'NOT_RUN';
+        if (pgIsSeed || (!incomingIsSeed && String(updated_at) >= String(existing.updated_at))) {
+          Object.assign(existing, rec);
+        }
+      }
+      return { rows: [] };
+    }
+
+    if (/^INSERT INTO pg_market_data/i.test(clean)) {
+      const [syms, tfs, tss, opens, highs, lows, closes, vols, spreads, srcs, demos] = params as Array<unknown[]>;
+      for (let i = 0; i < syms.length; i++) {
+        const keyMatch = (r: Record<string, unknown>) =>
+          r.symbol === syms[i] && r.timeframe === tfs[i] && Number(r.ts) === Number(tss[i]) && r.data_source === srcs[i];
+        const existing = state.pg_market_data.find(keyMatch);
+        if (!existing) {
+          state.pg_market_data.push({
+            symbol: syms[i], timeframe: tfs[i], ts: tss[i], open: opens[i], high: highs[i],
+            low: lows[i], close: closes[i], volume: vols[i], spread: spreads[i],
+            data_source: srcs[i], is_demo: demos[i],
+          });
+        } else {
+          existing.high = Math.max(Number(existing.high), Number(highs[i]));
+          existing.low = Math.min(Number(existing.low), Number(lows[i]));
+          existing.close = closes[i];
+        }
+      }
+      return { rows: [] };
+    }
+
+    if (/^INSERT INTO pg_audit_logs/i.test(clean)) {
+      const [hashes, seqs, actors, roles, actions, tTypes, tIds, details, prevs, createds] = params as Array<unknown[]>;
+      for (let i = 0; i < hashes.length; i++) {
+        if (!state.pg_audit_logs.some((r) => r.record_hash === hashes[i])) {
+          state.pg_audit_logs.push({
+            record_hash: hashes[i], source_seq: seqs[i], actor_id: actors[i], actor_role: roles[i],
+            action: actions[i], target_type: tTypes[i], target_id: tIds[i], details_json: details[i],
+            prev_hash: prevs[i], created_at: createds[i],
+          });
+        }
+      }
+      return { rows: [] };
+    }
+
+    if (/^INSERT INTO pg_mind_weight_versions/i.test(clean)) {
+      const [
+        id, mind_id, version_number, parent_version_id, status, weights_json, bounds_json,
+        reward_score_at_save, last_stress_sim_id, mgr003_cleared, mgr004_cleared,
+        sha256_hash, change_reason, promoted_by, created_at, promoted_at,
+      ] = params;
+      if (!state.pg_mind_weight_versions.some((r) => r.id === id)) {
+        state.pg_mind_weight_versions.push({
+          id, mind_id, version_number, parent_version_id,
+          status: clean.includes("'ARCHIVED'") ? 'ARCHIVED' : status,
+          weights_json: typeof weights_json === 'string' ? JSON.parse(weights_json) : weights_json,
+          bounds_json: typeof bounds_json === 'string' ? JSON.parse(bounds_json) : bounds_json,
+          reward_score_at_save, last_stress_sim_id, mgr003_cleared, mgr004_cleared,
+          sha256_hash, change_reason, promoted_by,
+          created_at: new Date(String(created_at)),
+          promoted_at: promoted_at ? new Date(String(promoted_at)) : null,
+        });
+      }
+      return { rows: [] };
+    }
+
+    if (/^INSERT INTO pg_positions/i.test(clean)) {
+      const [
+        id, account_id, symbol, direction, lots, open_price, stop_loss, take_profit,
+        unrealized_pnl, status, opened_at, user_id, close_price, realized_pnl,
+        commission, spread, margin_used, price_source, trading_session_id, notes, closed_at,
+      ] = params;
+      const existing = state.pg_positions.find((r) => r.id === id);
+      if (!existing) {
+        state.pg_positions.push({
+          id, account_id, symbol, direction, lots, open_price, stop_loss, take_profit,
+          unrealized_pnl, status, opened_at, user_id, close_price, realized_pnl,
+          commission, spread, margin_used, price_source, trading_session_id, notes, closed_at,
+        });
+      } else if (existing.status !== 'CLOSED' || status === 'CLOSED') {
+        Object.assign(existing, { status, close_price, realized_pnl, unrealized_pnl, closed_at });
+      }
+      return { rows: [] };
+    }
+
+    return { rows: [] };
+  };
+
+  return { query } as unknown as Pool;
+}
+
+describe('PostgreSQL Hydration & Sync Layer', () => {
+  beforeAll(() => {
+    initDatabase();
+    ensureMindLearningSqliteSchema();
+  });
+
+  beforeEach(() => {
+    invalidateMindWeightsCache();
+    db.prepare(`DELETE FROM orders`).run();
+    db.prepare(`DELETE FROM positions`).run();
+    db.prepare(`DELETE FROM opportunities`).run();
+    db.prepare(`DELETE FROM strategy_versions`).run();
+    db.prepare(`DELETE FROM strategies`).run();
+    db.prepare(`DELETE FROM accounts`).run();
+    db.prepare(`DELETE FROM risk_profiles`).run();
+    db.prepare(`DELETE FROM risk_events`).run();
+    db.prepare(`DELETE FROM autonomous_cycles`).run();
+    db.prepare(`DELETE FROM decisions`).run();
+    db.prepare(`DELETE FROM market_data`).run();
+    db.prepare(`DELETE FROM audit_logs`).run();
+    db.prepare(`DELETE FROM system_events`).run();
+    db.prepare(`DELETE FROM institution_settings`).run();
+    db.prepare(`DELETE FROM pg_mind_shadow_comparisons`).run();
+    db.prepare(`DELETE FROM pg_mind_reward_evaluations`).run();
+    db.prepare(`DELETE FROM pg_mind_weight_versions`).run();
+    db.prepare(`DELETE FROM pg_mind_stress_simulations`).run();
+    initDatabase();
+    ensureMindLearningSqliteSchema();
+  });
+
+  it('safely returns hydrated:false when PostgreSQL pool is unavailable (no DATABASE_URL)', async () => {
+    const res = await hydrateFromPostgresOnDemand(db, null);
+    expect(res.hydrated).toBe(false);
+    expect(res.restoredCounts.positions).toBe(0);
+
+    const status = await getPersistenceStatus(db, ':test:');
+    expect(status.sqlite.active).toBe(true);
+    expect(status.counts.accounts).toBeGreaterThanOrEqual(1);
+    expect(status.counts.strategies).toBeGreaterThanOrEqual(2);
+  });
+
+  it('replaces fresh boot placeholder seeds (ACC-PRIMARY, DEFAULT-RISK, STRAT-001) with configured PG rows and restores core operational tables', async () => {
+    const pgState = createEmptyMockState();
+    const olderIso = '2026-01-10T10:00:00.000Z';
+
+    pgState.pg_accounts.push({
+      id: 'ACC-PRIMARY',
+      label: 'Deriv Demo 50k',
+      account_type: 'DERIV_DEMO',
+      broker_name: 'Deriv',
+      currency: 'USD',
+      balance: 50250,
+      equity: 50300,
+      used_margin: 120,
+      available_margin: 50180,
+      margin_level: 41916,
+      daily_pnl: 250,
+      current_drawdown: 0,
+      max_drawdown: 0.4,
+      connection_status: 'CONNECTED',
+      is_demo: 1,
+      updated_at: olderIso,
+    });
+
+    pgState.pg_risk_profiles.push({
+      id: 'DEFAULT-RISK',
+      name: 'Configured Risk Policy',
+      max_daily_drawdown_pct: 2.0,
+      max_total_drawdown_pct: 6.0,
+      max_risk_per_trade_pct: 0.5,
+      max_open_lots: 2.0,
+      min_margin_level_pct: 300.0,
+      broker_contract_size: 100,
+      broker_tick_size: 0.01,
+      broker_tick_value: 1,
+      broker_leverage: 100,
+      broker_min_lot: 0.01,
+      broker_lot_step: 0.01,
+      broker_max_lot: 5,
+      halted: 0,
+      halt_reason: null,
+      updated_by: 'ADMIN-01',
+      updated_at: olderIso,
+    });
+
+    pgState.pg_strategies.push({
+      id: 'STRAT-001',
+      name: 'اختراق البنية السعرية XAUUSD',
+      code: 'XAU-BOS-LIQ-V1',
+      status: 'APPROVED',
+      market_regime: 'TRENDING',
+      timeframe: 'M15',
+      backtest_status: 'PASSED',
+      oos_status: 'PASSED',
+      demo_status: 'PASSED',
+      hypothesis: 'H',
+      entry_rules: 'E',
+      exit_rules: 'X',
+      stop_loss_rule: 'SL',
+      take_profit_rule: 'TP',
+      trade_management: 'TM',
+      no_trade_conditions: 'NT',
+      risk_notes: 'RN',
+      params_json: '{"fastMa":20}',
+      current_version: '1.2.0',
+      created_at: olderIso,
+      updated_at: olderIso,
+    });
+
+    pgState.pg_strategy_versions.push({
+      id: 'SV-STRAT-001-1.2.0',
+      strategy_id: 'STRAT-001',
+      version: '1.2.0',
+      changelog: 'Restored v1.2',
+      params_json: '{"fastMa":20}',
+      created_by: 'EMP-005',
+      created_at: olderIso,
+    });
+
+    pgState.pg_opportunities.push({
+      id: 'OPP-PG-1',
+      strategy_id: 'STRAT-001',
+      symbol: 'XAUUSD',
+      timeframe: 'M15',
+      direction: 'BUY',
+      strategy_conditions: 'OK',
+      data_quality: 'GOOD',
+      timeframe_alignment: 'ALIGNED',
+      execution_cost_estimate: 0.25,
+      risk_assessment: 'APPROVED',
+      status: 'APPROVED',
+      is_demo: 1,
+      reviewed_by: 'MGR-003',
+      created_at: olderIso,
+      updated_at: olderIso,
+    });
+
+    pgState.pg_positions.push({
+      id: 'POS-PG-1',
+      account_id: 'ACC-PRIMARY',
+      symbol: 'XAUUSD',
+      direction: 'BUY',
+      lots: 0.05,
+      open_price: 2740.5,
+      stop_loss: 2732,
+      take_profit: 2758,
+      unrealized_pnl: 0,
+      status: 'CLOSED',
+      opened_at: olderIso,
+      user_id: 'USR-1',
+      close_price: 2749.5,
+      realized_pnl: 45,
+      commission: 0.5,
+      spread: 0.25,
+      margin_used: 137,
+      price_source: 'DERIV_WS',
+      trading_session_id: null,
+      notes: 'Restored trade',
+      closed_at: '2026-01-10T11:00:00.000Z',
+    });
+
+    pgState.pg_orders.push({
+      id: 'ORD-PG-1',
+      account_id: 'ACC-PRIMARY',
+      opportunity_id: 'OPP-PG-1',
+      symbol: 'XAUUSD',
+      order_type: 'MARKET',
+      direction: 'BUY',
+      lots: 0.05,
+      requested_price: 2740.5,
+      stop_loss: 2732,
+      take_profit: 2758,
+      status: 'FILLED',
+      created_by: 'CEO-001',
+      created_at: olderIso,
+      filled_price: 2740.5,
+      price_source: 'DERIV_WS',
+    });
+
+    pgState.pg_autonomous_cycles.push({
+      id: 'CYC-PG-1',
+      trigger_source: 'SCHEDULER',
+      status: 'COMPLETED',
+      signal: 'BUY',
+      confidence: 82,
+      market_price: 2740.5,
+      market_regime: 'TRENDING',
+      decision_id: 'DEC-PG-1',
+      opportunity_id: 'OPP-PG-1',
+      leadership_cycle_id: 'LC-1',
+      audit_approval_status: 'APPROVED',
+      trade_executed: 1,
+      trade_position_id: 'POS-PG-1',
+      trade_skip_reason: null,
+      steps_json: '[]',
+      error_message: null,
+      duration_ms: 410,
+      started_at: olderIso,
+      completed_at: olderIso,
+    });
+
+    pgState.pg_decisions.push({
+      id: 'DEC-PG-1',
+      decision_type: 'TRADE_EXECUTION',
+      title: 'BUY XAUUSD',
+      rationale: 'Aligned trend',
+      target_type: 'opportunity',
+      target_id: 'OPP-PG-1',
+      risk_clearance: 'APPROVED',
+      audit_clearance: 'APPROVED',
+      issued_by: 'CEO-001',
+      created_at: olderIso,
+    });
+
+    pgState.pg_market_data.push({
+      symbol: 'XAUUSD',
+      timeframe: 'M15',
+      ts: '1768039200', // node-pg returns BIGINT as string
+      open: 2739.1,
+      high: 2742.4,
+      low: 2738.5,
+      close: 2741.8,
+      volume: 320,
+      spread: 0.25,
+      data_source: 'DERIV_WS',
+      is_demo: 0,
+    });
+
+    pgState.pg_risk_events.push({
+      id: 'RE-PG-1',
+      event_type: 'RISK_CHECK',
+      severity: 'INFO',
+      message: 'Margin healthy',
+      target_ref: 'POS-PG-1',
+      action_taken: 'ALLOW',
+      actor_id: 'MGR-003',
+      created_at: olderIso,
+    });
+
+    pgState.pg_system_events.push({
+      id: 'SE-PG-1',
+      category: 'SYNC',
+      severity: 'INFO',
+      title: 'Cloud sync check',
+      details: 'Verified',
+      actor_id: 'SYSTEM',
+      created_at: olderIso,
+    });
+
+    const hash1 = crypto.createHash('sha256').update('A1').digest('hex');
+    const hash2 = crypto.createHash('sha256').update('A2').digest('hex');
+    pgState.pg_audit_logs.push(
+      {
+        record_hash: hash1,
+        source_seq: 1,
+        actor_id: 'SYSTEM',
+        actor_role: 'SUPER ADMIN',
+        action: 'BOOT_INIT',
+        target_type: 'system',
+        target_id: '1',
+        details_json: { step: 1 },
+        prev_hash: 'GENESIS_SUPREME_GOLD_AI_V1',
+        created_at: '2026-01-10T10:00:00.000Z',
+      },
+      {
+        record_hash: hash2,
+        source_seq: 2,
+        actor_id: 'MGR-004',
+        actor_role: 'AUDITOR',
+        action: 'VERIFY_CHAIN',
+        target_type: 'system',
+        target_id: '2',
+        details_json: { step: 2 },
+        prev_hash: hash1,
+        created_at: '2026-01-10T10:05:00.000Z',
+      }
+    );
+
+    const mockPool = createMockPool(pgState);
+    const res = await hydrateFromPostgresOnDemand(db, mockPool);
+    expect(res.hydrated).toBe(true);
+    expect(res.restoredCounts.accounts).toBe(1);
+    expect(res.restoredCounts.riskProfiles).toBe(1);
+    expect(res.restoredCounts.strategies).toBe(1);
+    expect(res.restoredCounts.strategyVersions).toBe(1);
+    expect(res.restoredCounts.opportunities).toBe(1);
+    expect(res.restoredCounts.positions).toBe(1);
+    expect(res.restoredCounts.orders).toBe(1);
+    expect(res.restoredCounts.autonomousCycles).toBe(1);
+    expect(res.restoredCounts.decisions).toBe(1);
+    expect(res.restoredCounts.marketData).toBe(1);
+    expect(res.restoredCounts.riskEvents).toBe(1);
+    expect(res.restoredCounts.systemEvents).toBe(1);
+    expect(res.restoredCounts.auditLogs).toBe(2);
+
+    const acc = db.prepare(`SELECT account_type, balance, connection_status FROM accounts WHERE id = 'ACC-PRIMARY'`).get() as {
+      account_type: string;
+      balance: number;
+      connection_status: string;
+    };
+    expect(acc.account_type).toBe('DERIV_DEMO');
+    expect(acc.balance).toBe(50250);
+    expect(acc.connection_status).toBe('CONNECTED');
+
+    const rp = db.prepare(`SELECT broker_contract_size, updated_by FROM risk_profiles WHERE id = 'DEFAULT-RISK'`).get() as {
+      broker_contract_size: number;
+      updated_by: string;
+    };
+    expect(rp.broker_contract_size).toBe(100);
+    expect(rp.updated_by).toBe('ADMIN-01');
+
+    const strat = db.prepare(`SELECT status, backtest_status FROM strategies WHERE id = 'STRAT-001'`).get() as {
+      status: string;
+      backtest_status: string;
+    };
+    expect(strat.status).toBe('APPROVED');
+    expect(strat.backtest_status).toBe('PASSED');
+
+    const audits = db.prepare(`SELECT prev_hash, record_hash FROM audit_logs ORDER BY id ASC`).all() as Array<{
+      prev_hash: string;
+      record_hash: string;
+    }>;
+    expect(audits).toHaveLength(2);
+    expect(audits[0].prev_hash).toBe('GENESIS_SUPREME_GOLD_AI_V1');
+    expect(audits[1].prev_hash).toBe(audits[0].record_hash);
+  });
+
+  it('restores pg_mind_* versions (converting PG Date/JSONB types), replaces unused baseline seed, and invalidates active cache', async () => {
+    // Prime local baseline seed v1 + cache first
+    const baseline = getActiveMindWeights('CEO-001');
+    expect(baseline.version.versionNumber).toBe(1);
+    expect(getFastActiveWeightsSnapshot().versionsByMind['CEO-001']).toBe(1);
+
+    const pgState = createEmptyMockState();
+    pgState.pg_mind_stress_simulations.push({
+      id: 'STRESS-PG-1',
+      mind_id: 'CEO-001',
+      candidate_version_id: 'MWV-CEO-PG-2',
+      scenario_code: 'FLASH_CRASH_25USD',
+      scenario_label: 'Flash crash',
+      passed: true,
+      worst_drawdown_pct: 1.4,
+      worst_loss_usd: 140,
+      risk_cap_breached: false,
+      cost_multiplier: 3,
+      details_json: { checks: 5 },
+      created_at: new Date('2026-02-01T09:00:00.000Z'),
+    });
+
+    pgState.pg_mind_weight_versions.push(
+      {
+        id: 'MWV-CEO-PG-1',
+        mind_id: 'CEO-001',
+        version_number: 1,
+        parent_version_id: null,
+        status: 'ARCHIVED',
+        weights_json: { regimeAlignmentWeight: 1.0, defensiveWaitBias: 0.15 },
+        bounds_json: { regimeAlignmentWeight: { min: 0.7, max: 1.4, stepLimit: 0.05 } },
+        reward_score_at_save: 0,
+        last_stress_sim_id: null,
+        mgr003_cleared: true,
+        mgr004_cleared: true,
+        sha256_hash: 'h1',
+        change_reason: 'Initial',
+        promoted_by: 'SYSTEM_BASELINE_SEED',
+        created_at: new Date('2026-02-01T08:00:00.000Z'),
+        promoted_at: new Date('2026-02-01T08:00:00.000Z'),
+      },
+      {
+        id: 'MWV-CEO-PG-2',
+        mind_id: 'CEO-001',
+        version_number: 2,
+        parent_version_id: 'MWV-CEO-PG-1',
+        status: 'ACTIVE',
+        weights_json: {
+          regimeAlignmentWeight: 1.05,
+          defensiveWaitBias: 0.18,
+          directorConflictPenaltyWeight: 0.25,
+          riskAppetiteMultiplier: 0.85,
+        },
+        bounds_json: { regimeAlignmentWeight: { min: 0.7, max: 1.4, stepLimit: 0.05 } },
+        reward_score_at_save: 14.2,
+        last_stress_sim_id: 'STRESS-PG-1',
+        mgr003_cleared: true,
+        mgr004_cleared: true,
+        sha256_hash: 'h2',
+        change_reason: 'Promoted after stress pass',
+        promoted_by: 'MGR-004',
+        created_at: new Date('2026-02-01T09:05:00.000Z'),
+        promoted_at: new Date('2026-02-01T09:06:00.000Z'),
+      }
+    );
+
+    pgState.pg_mind_reward_evaluations.push({
+      id: 'MRE-PG-1',
+      mind_id: 'CEO-001',
+      source_type: 'CLOSED_TRADE',
+      source_ref_id: 'POS-PG-1',
+      weight_version_id: 'MWV-CEO-PG-2',
+      evaluation_mode: 'ACTIVE',
+      reward_points: 6,
+      penalty_points: 0,
+      net_score: 6,
+      outcome_pnl: 45,
+      regime_label: 'TRENDING',
+      metrics_json: { rr: 2.1 },
+      reason: 'Profitable aligned trade',
+      created_at: new Date('2026-02-01T09:10:00.000Z'),
+    });
+
+    pgState.pg_mind_shadow_comparisons.push({
+      id: 'MSC-PG-1',
+      mind_id: 'CEO-001',
+      cycle_or_trade_id: 'CYC-PG-1',
+      active_version_id: 'MWV-CEO-PG-2',
+      shadow_version_id: 'MWV-CEO-PG-2',
+      active_decision: 'BUY',
+      shadow_decision: 'BUY',
+      diverged: false,
+      active_confidence: 82,
+      shadow_confidence: 84,
+      simulated_pnl_delta: 4.5,
+      details_json: { cycle: 'CYC-PG-1' },
+      created_at: new Date('2026-02-01T09:12:00.000Z'),
+    });
+
+    const mockPool = createMockPool(pgState);
+    const hydrated = await hydrateMindLearningFromPostgres(mockPool, db);
+    expect(hydrated.hydrated).toBe(true);
+    expect(hydrated.counts.stressSimulations).toBe(1);
+    expect(hydrated.counts.weightVersions).toBe(2);
+    expect(hydrated.counts.rewardEvaluations).toBe(1);
+    expect(hydrated.counts.shadowComparisons).toBe(1);
+
+    // Cache should have been invalidated so fast snapshot immediately reads restored v2!
+    const fast = getFastActiveWeightsSnapshot();
+    expect(fast.versionsByMind['CEO-001']).toBe(2);
+    expect(fast.weightsByMind['CEO-001'].regimeAlignmentWeight).toBe(1.05);
+  });
+
+  it('prevents untouched local boot seeds from overwriting configured PostgreSQL data on push', async () => {
+    const pgState = createEmptyMockState();
+    pgState.pg_accounts.push({
+      id: 'ACC-PRIMARY',
+      label: 'Existing Live Account',
+      account_type: 'DERIV_DEMO',
+      broker_name: 'Deriv',
+      currency: 'USD',
+      balance: 25000,
+      equity: 25000,
+      used_margin: 0,
+      available_margin: 25000,
+      margin_level: 0,
+      daily_pnl: 0,
+      current_drawdown: 0,
+      max_drawdown: 0,
+      connection_status: 'CONNECTED',
+      is_demo: 1,
+      updated_at: '2026-01-01T00:00:00.000Z',
+    });
+
+    // Local SQLite still has untouched UNLINKED ACC-PRIMARY with newer updated_at from initDatabase()
+    const mockPool = createMockPool(pgState);
+    const pushed = await pushInstitutionSnapshotToPostgres(db, mockPool);
+    expect(pushed).toBe(true);
+
+    expect(pgState.pg_accounts[0].account_type).toBe('DERIV_DEMO');
+    expect(pgState.pg_accounts[0].balance).toBe(25000);
+
+    // Also ensure pushMindLearningToPostgres works cleanly
+    const mindPush = await pushMindLearningToPostgres(mockPool, db);
+    expect(mindPush.pushed).toBe(true);
+  });
+});

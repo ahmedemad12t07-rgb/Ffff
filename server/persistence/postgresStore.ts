@@ -2,6 +2,8 @@ import { Pool, type PoolConfig } from 'pg';
 import type Database from 'better-sqlite3';
 import {
   ensureMindLearningPostgresSchema,
+  hydrateMindLearningFromPostgres,
+  pushMindLearningToPostgres,
   registerMindLearningPostgresPoolProvider,
 } from './mindLearningPostgres.ts';
 
@@ -90,7 +92,74 @@ export async function getPostgresPool(): Promise<Pool | null> {
 
 registerMindLearningPostgresPoolProvider(getPostgresPool);
 
-async function ensurePostgresSchema(pool: Pool): Promise<void> {
+function toIsoTimestamp(value: unknown, fallback = new Date().toISOString()): string {
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'string' && value.trim()) return value;
+  return fallback;
+}
+
+function toOptionalIsoTimestamp(value: unknown): string | null {
+  if (value === null || value === undefined || value === '') return null;
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'string' && value.trim()) return value;
+  return null;
+}
+
+function toJsonText(value: unknown, fallback = '{}'): string {
+  if (typeof value === 'string') return value;
+  if (value === null || value === undefined) return fallback;
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return fallback;
+  }
+}
+
+function toNullableNumber(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+}
+
+function toIntFlag(value: unknown, fallback = 0): number {
+  if (value === null || value === undefined) return fallback;
+  if (typeof value === 'boolean') return value ? 1 : 0;
+  const num = Number(value);
+  return Number.isFinite(num) && num !== 0 ? 1 : 0;
+}
+
+function isUntouchedSeedAccount(row: Record<string, unknown> | undefined): boolean {
+  if (!row) return false;
+  return (
+    String(row.id) === 'ACC-PRIMARY' &&
+    String(row.account_type || '') === 'UNLINKED' &&
+    String(row.connection_status || '') === 'NOT_CONNECTED' &&
+    (row.balance === null || row.balance === undefined)
+  );
+}
+
+function isUntouchedSeedRiskProfile(row: Record<string, unknown> | undefined): boolean {
+  if (!row) return false;
+  return (
+    String(row.id) === 'DEFAULT-RISK' &&
+    (row.broker_contract_size === null || row.broker_contract_size === undefined) &&
+    (row.updated_by === null || row.updated_by === undefined || row.updated_by === '')
+  );
+}
+
+function isUntouchedSeedStrategy(row: Record<string, unknown> | undefined): boolean {
+  if (!row) return false;
+  const id = String(row.id || '');
+  return (
+    (id === 'STRAT-001' || id === 'STRAT-002') &&
+    String(row.status || '') === 'DRAFT' &&
+    String(row.backtest_status || '') === 'NOT_RUN' &&
+    String(row.oos_status || '') === 'NOT_RUN' &&
+    String(row.demo_status || '') === 'NOT_RUN'
+  );
+}
+
+export async function ensurePostgresSchema(pool: Pool): Promise<void> {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS pg_institution_users (
       id TEXT PRIMARY KEY,
@@ -198,6 +267,228 @@ async function ensurePostgresSchema(pool: Pool): Promise<void> {
       snapshot_key TEXT PRIMARY KEY,
       payload_json TEXT NOT NULL,
       updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS pg_accounts (
+      id TEXT PRIMARY KEY,
+      label TEXT NOT NULL,
+      account_type TEXT NOT NULL,
+      broker_name TEXT,
+      currency TEXT NOT NULL DEFAULT 'USD',
+      balance DOUBLE PRECISION,
+      equity DOUBLE PRECISION,
+      used_margin DOUBLE PRECISION,
+      available_margin DOUBLE PRECISION,
+      margin_level DOUBLE PRECISION,
+      daily_pnl DOUBLE PRECISION,
+      current_drawdown DOUBLE PRECISION,
+      max_drawdown DOUBLE PRECISION,
+      connection_status TEXT NOT NULL DEFAULT 'NOT_CONNECTED',
+      is_demo INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS pg_strategies (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      code TEXT NOT NULL UNIQUE,
+      status TEXT NOT NULL DEFAULT 'DRAFT',
+      market_regime TEXT NOT NULL,
+      timeframe TEXT NOT NULL,
+      backtest_status TEXT NOT NULL DEFAULT 'NOT_RUN',
+      oos_status TEXT NOT NULL DEFAULT 'NOT_RUN',
+      demo_status TEXT NOT NULL DEFAULT 'NOT_RUN',
+      hypothesis TEXT NOT NULL,
+      entry_rules TEXT NOT NULL,
+      exit_rules TEXT NOT NULL,
+      stop_loss_rule TEXT NOT NULL,
+      take_profit_rule TEXT NOT NULL,
+      trade_management TEXT NOT NULL,
+      no_trade_conditions TEXT NOT NULL,
+      risk_notes TEXT NOT NULL,
+      params_json TEXT NOT NULL,
+      current_version TEXT NOT NULL DEFAULT '1.0.0',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS pg_strategy_versions (
+      id TEXT PRIMARY KEY,
+      strategy_id TEXT NOT NULL,
+      version TEXT NOT NULL,
+      changelog TEXT NOT NULL,
+      params_json TEXT NOT NULL,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS pg_opportunities (
+      id TEXT PRIMARY KEY,
+      strategy_id TEXT NOT NULL,
+      symbol TEXT NOT NULL,
+      timeframe TEXT NOT NULL,
+      direction TEXT NOT NULL,
+      strategy_conditions TEXT NOT NULL,
+      data_quality TEXT NOT NULL,
+      timeframe_alignment TEXT NOT NULL,
+      execution_cost_estimate DOUBLE PRECISION NOT NULL,
+      risk_assessment TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'DETECTED',
+      is_demo INTEGER NOT NULL DEFAULT 0,
+      reviewed_by TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS pg_positions (
+      id TEXT PRIMARY KEY,
+      account_id TEXT NOT NULL,
+      symbol TEXT NOT NULL,
+      direction TEXT NOT NULL,
+      lots DOUBLE PRECISION NOT NULL,
+      open_price DOUBLE PRECISION NOT NULL,
+      stop_loss DOUBLE PRECISION,
+      take_profit DOUBLE PRECISION,
+      unrealized_pnl DOUBLE PRECISION,
+      status TEXT NOT NULL DEFAULT 'OPEN',
+      opened_at TEXT NOT NULL,
+      user_id TEXT,
+      close_price DOUBLE PRECISION,
+      realized_pnl DOUBLE PRECISION,
+      commission DOUBLE PRECISION DEFAULT 0,
+      spread DOUBLE PRECISION DEFAULT 0,
+      margin_used DOUBLE PRECISION DEFAULT 0,
+      price_source TEXT,
+      trading_session_id TEXT,
+      notes TEXT,
+      closed_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS pg_orders (
+      id TEXT PRIMARY KEY,
+      account_id TEXT NOT NULL,
+      opportunity_id TEXT,
+      symbol TEXT NOT NULL,
+      order_type TEXT NOT NULL,
+      direction TEXT NOT NULL,
+      lots DOUBLE PRECISION NOT NULL,
+      requested_price DOUBLE PRECISION,
+      stop_loss DOUBLE PRECISION,
+      take_profit DOUBLE PRECISION,
+      status TEXT NOT NULL DEFAULT 'PENDING_RISK',
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      filled_price DOUBLE PRECISION,
+      price_source TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS pg_autonomous_cycles (
+      id TEXT PRIMARY KEY,
+      trigger_source TEXT NOT NULL,
+      status TEXT NOT NULL,
+      signal TEXT NOT NULL,
+      confidence DOUBLE PRECISION NOT NULL DEFAULT 0,
+      market_price DOUBLE PRECISION,
+      market_regime TEXT,
+      decision_id TEXT,
+      opportunity_id TEXT,
+      leadership_cycle_id TEXT,
+      audit_approval_status TEXT NOT NULL,
+      trade_executed INTEGER NOT NULL DEFAULT 0,
+      trade_position_id TEXT,
+      trade_skip_reason TEXT,
+      steps_json TEXT NOT NULL,
+      error_message TEXT,
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      started_at TEXT NOT NULL,
+      completed_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_autonomous_cycles_started ON pg_autonomous_cycles (started_at DESC);
+
+    CREATE TABLE IF NOT EXISTS pg_decisions (
+      id TEXT PRIMARY KEY,
+      decision_type TEXT NOT NULL,
+      title TEXT NOT NULL,
+      rationale TEXT NOT NULL,
+      target_type TEXT,
+      target_id TEXT,
+      risk_clearance TEXT NOT NULL,
+      audit_clearance TEXT NOT NULL,
+      issued_by TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS pg_market_data (
+      symbol TEXT NOT NULL,
+      timeframe TEXT NOT NULL,
+      ts BIGINT NOT NULL,
+      open DOUBLE PRECISION NOT NULL,
+      high DOUBLE PRECISION NOT NULL,
+      low DOUBLE PRECISION NOT NULL,
+      close DOUBLE PRECISION NOT NULL,
+      volume DOUBLE PRECISION NOT NULL DEFAULT 0,
+      spread DOUBLE PRECISION,
+      data_source TEXT NOT NULL,
+      is_demo INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (symbol, timeframe, ts, data_source)
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_market_data_lookup ON pg_market_data (symbol, timeframe, ts DESC);
+
+    CREATE TABLE IF NOT EXISTS pg_risk_profiles (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      max_daily_drawdown_pct DOUBLE PRECISION NOT NULL,
+      max_total_drawdown_pct DOUBLE PRECISION NOT NULL,
+      max_risk_per_trade_pct DOUBLE PRECISION NOT NULL,
+      max_open_lots DOUBLE PRECISION NOT NULL,
+      min_margin_level_pct DOUBLE PRECISION NOT NULL,
+      broker_contract_size DOUBLE PRECISION,
+      broker_tick_size DOUBLE PRECISION,
+      broker_tick_value DOUBLE PRECISION,
+      broker_leverage INTEGER,
+      broker_min_lot DOUBLE PRECISION,
+      broker_lot_step DOUBLE PRECISION,
+      broker_max_lot DOUBLE PRECISION,
+      halted INTEGER NOT NULL DEFAULT 0,
+      halt_reason TEXT,
+      updated_by TEXT,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS pg_risk_events (
+      id TEXT PRIMARY KEY,
+      event_type TEXT NOT NULL,
+      severity TEXT NOT NULL,
+      message TEXT NOT NULL,
+      target_ref TEXT,
+      action_taken TEXT NOT NULL,
+      actor_id TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS pg_audit_logs (
+      record_hash TEXT PRIMARY KEY,
+      source_seq BIGINT NOT NULL DEFAULT 0,
+      actor_id TEXT NOT NULL,
+      actor_role TEXT NOT NULL,
+      action TEXT NOT NULL,
+      target_type TEXT NOT NULL,
+      target_id TEXT,
+      details_json TEXT NOT NULL,
+      prev_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_audit_logs_prev ON pg_audit_logs (prev_hash);
+    CREATE INDEX IF NOT EXISTS idx_pg_audit_logs_order ON pg_audit_logs (created_at ASC, source_seq ASC);
+
+    CREATE TABLE IF NOT EXISTS pg_system_events (
+      id TEXT PRIMARY KEY,
+      category TEXT NOT NULL,
+      severity TEXT NOT NULL,
+      title TEXT NOT NULL,
+      details TEXT NOT NULL,
+      actor_id TEXT,
+      created_at TEXT NOT NULL
     );
   `);
 
@@ -599,9 +890,19 @@ export function schedulePostgresSnapshotSync(sqliteDb: Database.Database): void 
   }, 1500);
 }
 
-export async function pushInstitutionSnapshotToPostgres(sqliteDb: Database.Database): Promise<boolean> {
-  const pool = await getPostgresPool();
+export async function pushInstitutionSnapshotToPostgres(
+  sqliteDb: Database.Database,
+  poolOverride?: Pool | null
+): Promise<boolean> {
+  const pool = poolOverride !== undefined ? poolOverride : await getPostgresPool();
   if (!pool) return false;
+
+  let hasAnyError = false;
+  const recordSectionError = (err: unknown) => {
+    hasAnyError = true;
+    pgLastError = err instanceof Error ? err.message : String(err);
+  };
+
   try {
     const payload = {
       strategies: sqliteDb.prepare(`SELECT * FROM strategies`).all(),
@@ -618,14 +919,594 @@ export async function pushInstitutionSnapshotToPostgres(sqliteDb: Database.Datab
          updated_at = EXCLUDED.updated_at`,
       [JSON.stringify(payload), new Date().toISOString()]
     );
-    return true;
   } catch (err) {
-    pgLastError = err instanceof Error ? err.message : String(err);
-    return false;
+    recordSectionError(err);
   }
+
+  // 1. accounts
+  try {
+    const accounts = sqliteDb.prepare(`SELECT * FROM accounts`).all() as Array<Record<string, unknown>>;
+    for (const a of accounts) {
+      await pool.query(
+        `INSERT INTO pg_accounts (
+          id, label, account_type, broker_name, currency, balance, equity,
+          used_margin, available_margin, margin_level, daily_pnl, current_drawdown,
+          max_drawdown, connection_status, is_demo, updated_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+        ON CONFLICT (id) DO UPDATE SET
+          label = EXCLUDED.label,
+          account_type = EXCLUDED.account_type,
+          broker_name = EXCLUDED.broker_name,
+          currency = EXCLUDED.currency,
+          balance = EXCLUDED.balance,
+          equity = EXCLUDED.equity,
+          used_margin = EXCLUDED.used_margin,
+          available_margin = EXCLUDED.available_margin,
+          margin_level = EXCLUDED.margin_level,
+          daily_pnl = EXCLUDED.daily_pnl,
+          current_drawdown = EXCLUDED.current_drawdown,
+          max_drawdown = EXCLUDED.max_drawdown,
+          connection_status = EXCLUDED.connection_status,
+          is_demo = EXCLUDED.is_demo,
+          updated_at = EXCLUDED.updated_at
+        WHERE (
+          pg_accounts.account_type = 'UNLINKED'
+          AND pg_accounts.connection_status = 'NOT_CONNECTED'
+          AND pg_accounts.balance IS NULL
+        ) OR (
+          NOT (
+            EXCLUDED.account_type = 'UNLINKED'
+            AND EXCLUDED.connection_status = 'NOT_CONNECTED'
+            AND EXCLUDED.balance IS NULL
+          )
+          AND EXCLUDED.updated_at >= pg_accounts.updated_at
+        )`,
+        [
+          String(a.id),
+          String(a.label),
+          String(a.account_type),
+          a.broker_name ?? null,
+          String(a.currency || 'USD'),
+          toNullableNumber(a.balance),
+          toNullableNumber(a.equity),
+          toNullableNumber(a.used_margin),
+          toNullableNumber(a.available_margin),
+          toNullableNumber(a.margin_level),
+          toNullableNumber(a.daily_pnl),
+          toNullableNumber(a.current_drawdown),
+          toNullableNumber(a.max_drawdown),
+          String(a.connection_status || 'NOT_CONNECTED'),
+          toIntFlag(a.is_demo, 0),
+          toIsoTimestamp(a.updated_at),
+        ]
+      );
+    }
+  } catch (err) {
+    recordSectionError(err);
+  }
+
+  // 2. strategies
+  try {
+    const strategies = sqliteDb.prepare(`SELECT * FROM strategies`).all() as Array<Record<string, unknown>>;
+    for (const s of strategies) {
+      await pool.query(
+        `INSERT INTO pg_strategies (
+          id, name, code, status, market_regime, timeframe,
+          backtest_status, oos_status, demo_status, hypothesis, entry_rules,
+          exit_rules, stop_loss_rule, take_profit_rule, trade_management,
+          no_trade_conditions, risk_notes, params_json, current_version,
+          created_at, updated_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+        ON CONFLICT (id) DO UPDATE SET
+          name = EXCLUDED.name,
+          code = EXCLUDED.code,
+          status = EXCLUDED.status,
+          market_regime = EXCLUDED.market_regime,
+          timeframe = EXCLUDED.timeframe,
+          backtest_status = EXCLUDED.backtest_status,
+          oos_status = EXCLUDED.oos_status,
+          demo_status = EXCLUDED.demo_status,
+          hypothesis = EXCLUDED.hypothesis,
+          entry_rules = EXCLUDED.entry_rules,
+          exit_rules = EXCLUDED.exit_rules,
+          stop_loss_rule = EXCLUDED.stop_loss_rule,
+          take_profit_rule = EXCLUDED.take_profit_rule,
+          trade_management = EXCLUDED.trade_management,
+          no_trade_conditions = EXCLUDED.no_trade_conditions,
+          risk_notes = EXCLUDED.risk_notes,
+          params_json = EXCLUDED.params_json,
+          current_version = EXCLUDED.current_version,
+          updated_at = EXCLUDED.updated_at
+        WHERE (
+          pg_strategies.status = 'DRAFT'
+          AND pg_strategies.backtest_status = 'NOT_RUN'
+          AND pg_strategies.oos_status = 'NOT_RUN'
+          AND pg_strategies.demo_status = 'NOT_RUN'
+        ) OR (
+          NOT (
+            EXCLUDED.status = 'DRAFT'
+            AND EXCLUDED.backtest_status = 'NOT_RUN'
+            AND EXCLUDED.oos_status = 'NOT_RUN'
+            AND EXCLUDED.demo_status = 'NOT_RUN'
+          )
+          AND EXCLUDED.updated_at >= pg_strategies.updated_at
+        )`,
+        [
+          String(s.id),
+          String(s.name),
+          String(s.code),
+          String(s.status || 'DRAFT'),
+          String(s.market_regime),
+          String(s.timeframe),
+          String(s.backtest_status || 'NOT_RUN'),
+          String(s.oos_status || 'NOT_RUN'),
+          String(s.demo_status || 'NOT_RUN'),
+          String(s.hypothesis),
+          String(s.entry_rules),
+          String(s.exit_rules),
+          String(s.stop_loss_rule),
+          String(s.take_profit_rule),
+          String(s.trade_management),
+          String(s.no_trade_conditions),
+          String(s.risk_notes),
+          toJsonText(s.params_json, '{}'),
+          String(s.current_version || '1.0.0'),
+          toIsoTimestamp(s.created_at),
+          toIsoTimestamp(s.updated_at),
+        ]
+      );
+    }
+  } catch (err) {
+    recordSectionError(err);
+  }
+
+  // 3. strategy_versions
+  try {
+    const stratVers = sqliteDb.prepare(`SELECT * FROM strategy_versions`).all() as Array<Record<string, unknown>>;
+    for (const sv of stratVers) {
+      await pool.query(
+        `INSERT INTO pg_strategy_versions (id, strategy_id, version, changelog, params_json, created_by, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          String(sv.id),
+          String(sv.strategy_id),
+          String(sv.version),
+          String(sv.changelog),
+          toJsonText(sv.params_json, '{}'),
+          String(sv.created_by),
+          toIsoTimestamp(sv.created_at),
+        ]
+      );
+    }
+  } catch (err) {
+    recordSectionError(err);
+  }
+
+  // 4. opportunities
+  try {
+    const opportunities = sqliteDb
+      .prepare(`SELECT * FROM opportunities ORDER BY updated_at DESC LIMIT 500`)
+      .all() as Array<Record<string, unknown>>;
+    for (const o of opportunities) {
+      await pool.query(
+        `INSERT INTO pg_opportunities (
+          id, strategy_id, symbol, timeframe, direction, strategy_conditions,
+          data_quality, timeframe_alignment, execution_cost_estimate, risk_assessment,
+          status, is_demo, reviewed_by, created_at, updated_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+        ON CONFLICT (id) DO UPDATE SET
+          status = EXCLUDED.status,
+          reviewed_by = COALESCE(EXCLUDED.reviewed_by, pg_opportunities.reviewed_by),
+          risk_assessment = EXCLUDED.risk_assessment,
+          updated_at = EXCLUDED.updated_at
+        WHERE EXCLUDED.updated_at >= pg_opportunities.updated_at`,
+        [
+          String(o.id),
+          String(o.strategy_id),
+          String(o.symbol),
+          String(o.timeframe),
+          String(o.direction),
+          String(o.strategy_conditions),
+          String(o.data_quality),
+          String(o.timeframe_alignment),
+          Number(o.execution_cost_estimate ?? 0),
+          String(o.risk_assessment),
+          String(o.status || 'DETECTED'),
+          toIntFlag(o.is_demo, 0),
+          o.reviewed_by ?? null,
+          toIsoTimestamp(o.created_at),
+          toIsoTimestamp(o.updated_at),
+        ]
+      );
+    }
+  } catch (err) {
+    recordSectionError(err);
+  }
+
+  // 5. positions
+  try {
+    const positions = sqliteDb
+      .prepare(`SELECT * FROM positions ORDER BY opened_at DESC LIMIT 1000`)
+      .all() as Array<Record<string, unknown>>;
+    for (const p of positions) {
+      await pool.query(
+        `INSERT INTO pg_positions (
+          id, account_id, symbol, direction, lots, open_price, stop_loss, take_profit,
+          unrealized_pnl, status, opened_at, user_id, close_price, realized_pnl,
+          commission, spread, margin_used, price_source, trading_session_id, notes, closed_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+        ON CONFLICT (id) DO UPDATE SET
+          stop_loss = EXCLUDED.stop_loss,
+          take_profit = EXCLUDED.take_profit,
+          unrealized_pnl = EXCLUDED.unrealized_pnl,
+          status = EXCLUDED.status,
+          close_price = COALESCE(EXCLUDED.close_price, pg_positions.close_price),
+          realized_pnl = COALESCE(EXCLUDED.realized_pnl, pg_positions.realized_pnl),
+          commission = EXCLUDED.commission,
+          spread = EXCLUDED.spread,
+          margin_used = EXCLUDED.margin_used,
+          notes = COALESCE(EXCLUDED.notes, pg_positions.notes),
+          closed_at = COALESCE(EXCLUDED.closed_at, pg_positions.closed_at)
+        WHERE pg_positions.status != 'CLOSED' OR EXCLUDED.status = 'CLOSED'`,
+        [
+          String(p.id),
+          String(p.account_id),
+          String(p.symbol),
+          String(p.direction),
+          Number(p.lots),
+          Number(p.open_price),
+          toNullableNumber(p.stop_loss),
+          toNullableNumber(p.take_profit),
+          toNullableNumber(p.unrealized_pnl),
+          String(p.status || 'OPEN'),
+          toIsoTimestamp(p.opened_at),
+          p.user_id ?? null,
+          toNullableNumber(p.close_price),
+          toNullableNumber(p.realized_pnl),
+          Number(p.commission ?? 0),
+          Number(p.spread ?? 0),
+          Number(p.margin_used ?? 0),
+          p.price_source ?? null,
+          p.trading_session_id ?? null,
+          p.notes ?? null,
+          toOptionalIsoTimestamp(p.closed_at),
+        ]
+      );
+    }
+  } catch (err) {
+    recordSectionError(err);
+  }
+
+  // 6. orders
+  try {
+    const orders = sqliteDb
+      .prepare(`SELECT * FROM orders ORDER BY created_at DESC LIMIT 1000`)
+      .all() as Array<Record<string, unknown>>;
+    for (const o of orders) {
+      await pool.query(
+        `INSERT INTO pg_orders (
+          id, account_id, opportunity_id, symbol, order_type, direction, lots,
+          requested_price, stop_loss, take_profit, status, created_by, created_at,
+          filled_price, price_source
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+        ON CONFLICT (id) DO UPDATE SET
+          status = EXCLUDED.status,
+          filled_price = COALESCE(EXCLUDED.filled_price, pg_orders.filled_price),
+          price_source = COALESCE(EXCLUDED.price_source, pg_orders.price_source)
+        WHERE pg_orders.status = 'PENDING_RISK' OR EXCLUDED.status != 'PENDING_RISK'`,
+        [
+          String(o.id),
+          String(o.account_id),
+          o.opportunity_id ?? null,
+          String(o.symbol),
+          String(o.order_type),
+          String(o.direction),
+          Number(o.lots),
+          toNullableNumber(o.requested_price),
+          toNullableNumber(o.stop_loss),
+          toNullableNumber(o.take_profit),
+          String(o.status || 'PENDING_RISK'),
+          String(o.created_by),
+          toIsoTimestamp(o.created_at),
+          toNullableNumber(o.filled_price),
+          o.price_source ?? null,
+        ]
+      );
+    }
+  } catch (err) {
+    recordSectionError(err);
+  }
+
+  // 7. autonomous_cycles
+  try {
+    const cycles = sqliteDb
+      .prepare(`SELECT * FROM autonomous_cycles ORDER BY started_at DESC LIMIT 500`)
+      .all() as Array<Record<string, unknown>>;
+    for (const c of cycles) {
+      await pool.query(
+        `INSERT INTO pg_autonomous_cycles (
+          id, trigger_source, status, signal, confidence, market_price, market_regime,
+          decision_id, opportunity_id, leadership_cycle_id, audit_approval_status,
+          trade_executed, trade_position_id, trade_skip_reason, steps_json,
+          error_message, duration_ms, started_at, completed_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+        ON CONFLICT (id) DO NOTHING`,
+        [
+          String(c.id),
+          String(c.trigger_source),
+          String(c.status),
+          String(c.signal),
+          Number(c.confidence ?? 0),
+          toNullableNumber(c.market_price),
+          c.market_regime ?? null,
+          c.decision_id ?? null,
+          c.opportunity_id ?? null,
+          c.leadership_cycle_id ?? null,
+          String(c.audit_approval_status),
+          toIntFlag(c.trade_executed, 0),
+          c.trade_position_id ?? null,
+          c.trade_skip_reason ?? null,
+          toJsonText(c.steps_json, '[]'),
+          c.error_message ?? null,
+          Number(c.duration_ms ?? 0),
+          toIsoTimestamp(c.started_at),
+          toIsoTimestamp(c.completed_at),
+        ]
+      );
+    }
+  } catch (err) {
+    recordSectionError(err);
+  }
+
+  // 8. decisions
+  try {
+    const decisions = sqliteDb
+      .prepare(`SELECT * FROM decisions ORDER BY created_at DESC LIMIT 500`)
+      .all() as Array<Record<string, unknown>>;
+    for (const d of decisions) {
+      await pool.query(
+        `INSERT INTO pg_decisions (
+          id, decision_type, title, rationale, target_type, target_id,
+          risk_clearance, audit_clearance, issued_by, created_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+        ON CONFLICT (id) DO NOTHING`,
+        [
+          String(d.id),
+          String(d.decision_type),
+          String(d.title),
+          String(d.rationale),
+          d.target_type ?? null,
+          d.target_id ?? null,
+          String(d.risk_clearance),
+          String(d.audit_clearance),
+          String(d.issued_by),
+          toIsoTimestamp(d.created_at),
+        ]
+      );
+    }
+  } catch (err) {
+    recordSectionError(err);
+  }
+
+  // 9. market_data (batched 500 rows per roundtrip using UNNEST)
+  try {
+    const candles = sqliteDb
+      .prepare(`SELECT * FROM market_data ORDER BY ts DESC LIMIT 2500`)
+      .all() as Array<Record<string, unknown>>;
+    const CHUNK = 500;
+    for (let i = 0; i < candles.length; i += CHUNK) {
+      const slice = candles.slice(i, i + CHUNK);
+      await pool.query(
+        `INSERT INTO pg_market_data (symbol, timeframe, ts, open, high, low, close, volume, spread, data_source, is_demo)
+         SELECT * FROM UNNEST(
+           $1::text[], $2::text[], $3::bigint[], $4::double precision[], $5::double precision[],
+           $6::double precision[], $7::double precision[], $8::double precision[], $9::double precision[],
+           $10::text[], $11::integer[]
+         )
+         ON CONFLICT (symbol, timeframe, ts, data_source) DO UPDATE SET
+           high = GREATEST(pg_market_data.high, EXCLUDED.high),
+           low = LEAST(pg_market_data.low, EXCLUDED.low),
+           close = EXCLUDED.close,
+           volume = GREATEST(pg_market_data.volume, EXCLUDED.volume),
+           spread = COALESCE(EXCLUDED.spread, pg_market_data.spread)`,
+        [
+          slice.map((r) => String(r.symbol)),
+          slice.map((r) => String(r.timeframe)),
+          slice.map((r) => Number(r.ts)),
+          slice.map((r) => Number(r.open)),
+          slice.map((r) => Number(r.high)),
+          slice.map((r) => Number(r.low)),
+          slice.map((r) => Number(r.close)),
+          slice.map((r) => Number(r.volume ?? 0)),
+          slice.map((r) => toNullableNumber(r.spread)),
+          slice.map((r) => String(r.data_source)),
+          slice.map((r) => toIntFlag(r.is_demo, 0)),
+        ]
+      );
+    }
+  } catch (err) {
+    recordSectionError(err);
+  }
+
+  // 10. risk_profiles
+  try {
+    const profiles = sqliteDb.prepare(`SELECT * FROM risk_profiles`).all() as Array<Record<string, unknown>>;
+    for (const rp of profiles) {
+      await pool.query(
+        `INSERT INTO pg_risk_profiles (
+          id, name, max_daily_drawdown_pct, max_total_drawdown_pct, max_risk_per_trade_pct,
+          max_open_lots, min_margin_level_pct, broker_contract_size, broker_tick_size,
+          broker_tick_value, broker_leverage, broker_min_lot, broker_lot_step, broker_max_lot,
+          halted, halt_reason, updated_by, updated_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+        ON CONFLICT (id) DO UPDATE SET
+          name = EXCLUDED.name,
+          max_daily_drawdown_pct = EXCLUDED.max_daily_drawdown_pct,
+          max_total_drawdown_pct = EXCLUDED.max_total_drawdown_pct,
+          max_risk_per_trade_pct = EXCLUDED.max_risk_per_trade_pct,
+          max_open_lots = EXCLUDED.max_open_lots,
+          min_margin_level_pct = EXCLUDED.min_margin_level_pct,
+          broker_contract_size = EXCLUDED.broker_contract_size,
+          broker_tick_size = EXCLUDED.broker_tick_size,
+          broker_tick_value = EXCLUDED.broker_tick_value,
+          broker_leverage = EXCLUDED.broker_leverage,
+          broker_min_lot = EXCLUDED.broker_min_lot,
+          broker_lot_step = EXCLUDED.broker_lot_step,
+          broker_max_lot = EXCLUDED.broker_max_lot,
+          halted = EXCLUDED.halted,
+          halt_reason = EXCLUDED.halt_reason,
+          updated_by = EXCLUDED.updated_by,
+          updated_at = EXCLUDED.updated_at
+        WHERE (
+          pg_risk_profiles.broker_contract_size IS NULL
+          AND pg_risk_profiles.updated_by IS NULL
+        ) OR (
+          NOT (
+            EXCLUDED.broker_contract_size IS NULL
+            AND EXCLUDED.updated_by IS NULL
+          )
+          AND EXCLUDED.updated_at >= pg_risk_profiles.updated_at
+        )`,
+        [
+          String(rp.id),
+          String(rp.name),
+          Number(rp.max_daily_drawdown_pct),
+          Number(rp.max_total_drawdown_pct),
+          Number(rp.max_risk_per_trade_pct),
+          Number(rp.max_open_lots),
+          Number(rp.min_margin_level_pct),
+          toNullableNumber(rp.broker_contract_size),
+          toNullableNumber(rp.broker_tick_size),
+          toNullableNumber(rp.broker_tick_value),
+          toNullableNumber(rp.broker_leverage),
+          toNullableNumber(rp.broker_min_lot),
+          toNullableNumber(rp.broker_lot_step),
+          toNullableNumber(rp.broker_max_lot),
+          toIntFlag(rp.halted, 0),
+          rp.halt_reason ?? null,
+          rp.updated_by ?? null,
+          toIsoTimestamp(rp.updated_at),
+        ]
+      );
+    }
+  } catch (err) {
+    recordSectionError(err);
+  }
+
+  // 11. risk_events
+  try {
+    const riskEvents = sqliteDb
+      .prepare(`SELECT * FROM risk_events ORDER BY created_at DESC LIMIT 500`)
+      .all() as Array<Record<string, unknown>>;
+    for (const re of riskEvents) {
+      await pool.query(
+        `INSERT INTO pg_risk_events (id, event_type, severity, message, target_ref, action_taken, actor_id, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          String(re.id),
+          String(re.event_type),
+          String(re.severity),
+          String(re.message),
+          re.target_ref ?? null,
+          String(re.action_taken),
+          String(re.actor_id),
+          toIsoTimestamp(re.created_at),
+        ]
+      );
+    }
+  } catch (err) {
+    recordSectionError(err);
+  }
+
+  // 12. audit_logs (keep earliest genesis head + latest tail so SHA-256 chain remains unbroken)
+  try {
+    const totalAudit = (sqliteDb.prepare(`SELECT COUNT(*) AS c FROM audit_logs`).get() as { c: number }).c;
+    let auditRows: Array<Record<string, unknown>>;
+    if (totalAudit <= 2500) {
+      auditRows = sqliteDb.prepare(`SELECT * FROM audit_logs ORDER BY id ASC`).all() as Array<Record<string, unknown>>;
+    } else {
+      const head = sqliteDb.prepare(`SELECT * FROM audit_logs ORDER BY id ASC LIMIT 500`).all() as Array<Record<string, unknown>>;
+      const tail = sqliteDb.prepare(`SELECT * FROM audit_logs ORDER BY id DESC LIMIT 2000`).all() as Array<Record<string, unknown>>;
+      const seen = new Set<number>();
+      auditRows = [...head, ...tail.reverse()].filter((row) => {
+        const id = Number(row.id);
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      });
+    }
+    const CHUNK = 500;
+    for (let i = 0; i < auditRows.length; i += CHUNK) {
+      const slice = auditRows.slice(i, i + CHUNK);
+      await pool.query(
+        `INSERT INTO pg_audit_logs (record_hash, source_seq, actor_id, actor_role, action, target_type, target_id, details_json, prev_hash, created_at)
+         SELECT * FROM UNNEST(
+           $1::text[], $2::bigint[], $3::text[], $4::text[], $5::text[],
+           $6::text[], $7::text[], $8::text[], $9::text[], $10::text[]
+         )
+         ON CONFLICT (record_hash) DO NOTHING`,
+        [
+          slice.map((r) => String(r.record_hash)),
+          slice.map((r) => Number(r.id ?? 0)),
+          slice.map((r) => String(r.actor_id)),
+          slice.map((r) => String(r.actor_role)),
+          slice.map((r) => String(r.action)),
+          slice.map((r) => String(r.target_type)),
+          slice.map((r) => (r.target_id !== null && r.target_id !== undefined ? String(r.target_id) : null)),
+          slice.map((r) => toJsonText(r.details_json, '{}')),
+          slice.map((r) => String(r.prev_hash)),
+          slice.map((r) => toIsoTimestamp(r.created_at)),
+        ]
+      );
+    }
+  } catch (err) {
+    recordSectionError(err);
+  }
+
+  // 13. system_events
+  try {
+    const sysEvents = sqliteDb
+      .prepare(`SELECT * FROM system_events ORDER BY created_at DESC LIMIT 500`)
+      .all() as Array<Record<string, unknown>>;
+    for (const se of sysEvents) {
+      await pool.query(
+        `INSERT INTO pg_system_events (id, category, severity, title, details, actor_id, created_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          String(se.id),
+          String(se.category),
+          String(se.severity),
+          String(se.title),
+          String(se.details),
+          se.actor_id ?? null,
+          toIsoTimestamp(se.created_at),
+        ]
+      );
+    }
+  } catch (err) {
+    recordSectionError(err);
+  }
+
+  // 14. Mind shadow learning tables
+  try {
+    await pushMindLearningToPostgres(pool, sqliteDb);
+  } catch (err) {
+    recordSectionError(err);
+  }
+
+  if (!hasAnyError) {
+    pgLastError = null;
+  }
+  return !hasAnyError;
 }
 
-export async function hydrateFromPostgresOnDemand(sqliteDb: Database.Database): Promise<{
+export async function hydrateFromPostgresOnDemand(
+  sqliteDb: Database.Database,
+  poolOverride?: Pool | null
+): Promise<{
   hydrated: boolean;
   restoredCounts: Record<string, number>;
 }> {
@@ -637,12 +1518,34 @@ export async function hydrateFromPostgresOnDemand(sqliteDb: Database.Database): 
     tradingSessions: 0,
     tradingOperations: 0,
     tradingReports: 0,
+    accounts: 0,
+    strategies: 0,
+    strategyVersions: 0,
+    opportunities: 0,
+    positions: 0,
+    orders: 0,
+    autonomousCycles: 0,
+    decisions: 0,
+    marketData: 0,
+    riskProfiles: 0,
+    riskEvents: 0,
+    auditLogs: 0,
+    systemEvents: 0,
+    institutionSettings: 0,
+    mindStressSimulations: 0,
+    mindWeightVersions: 0,
+    mindRewardEvaluations: 0,
+    mindShadowComparisons: 0,
   };
-  const pool = await getPostgresPool();
+
+  const pool = poolOverride !== undefined ? poolOverride : await getPostgresPool();
   if (!pool) {
     return { hydrated: false, restoredCounts };
   }
 
+  let anySectionSucceeded = false;
+
+  // Existing auth/workspace/session tables
   try {
     const usersRes = await pool.query(`SELECT * FROM pg_institution_users`);
     const insUser = sqliteDb.prepare(
@@ -650,7 +1553,17 @@ export async function hydrateFromPostgresOnDemand(sqliteDb: Database.Database): 
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     for (const u of usersRes.rows) {
-      const info = insUser.run(u.id, u.email, u.full_name, u.password_hash, u.role_id, u.status, u.firebase_uid ?? null, u.created_at, u.last_login_at ?? null);
+      const info = insUser.run(
+        u.id,
+        u.email,
+        u.full_name,
+        u.password_hash,
+        u.role_id,
+        u.status,
+        u.firebase_uid ?? null,
+        toIsoTimestamp(u.created_at),
+        toOptionalIsoTimestamp(u.last_login_at)
+      );
       restoredCounts.users += info.changes;
     }
 
@@ -660,7 +1573,18 @@ export async function hydrateFromPostgresOnDemand(sqliteDb: Database.Database): 
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     for (const s of sessRes.rows) {
-      const info = insSess.run(s.id, s.user_id, s.refresh_token_hash, s.access_jti, s.remember_me ?? 1, s.user_agent ?? null, s.expires_at, s.last_active_at, s.revoked_at ?? null, s.created_at);
+      const info = insSess.run(
+        s.id,
+        s.user_id,
+        s.refresh_token_hash,
+        s.access_jti,
+        toIntFlag(s.remember_me, 1),
+        s.user_agent ?? null,
+        toIsoTimestamp(s.expires_at),
+        toIsoTimestamp(s.last_active_at),
+        toOptionalIsoTimestamp(s.revoked_at),
+        toIsoTimestamp(s.created_at)
+      );
       restoredCounts.sessions += info.changes;
     }
 
@@ -670,7 +1594,15 @@ export async function hydrateFromPostgresOnDemand(sqliteDb: Database.Database): 
        VALUES (?, ?, ?, ?, ?, ?, ?)`
     );
     for (const w of wsRes.rows) {
-      const info = insWs.run(w.user_id, w.last_page, w.active_filters_json, w.draft_state_json, w.preferences_json, w.last_transaction_id ?? null, w.updated_at);
+      const info = insWs.run(
+        w.user_id,
+        w.last_page,
+        toJsonText(w.active_filters_json, '{}'),
+        toJsonText(w.draft_state_json, '{}'),
+        toJsonText(w.preferences_json, '{}'),
+        w.last_transaction_id ?? null,
+        toIsoTimestamp(w.updated_at)
+      );
       restoredCounts.workspaces += info.changes;
     }
 
@@ -680,7 +1612,21 @@ export async function hydrateFromPostgresOnDemand(sqliteDb: Database.Database): 
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     for (const t of txRes.rows) {
-      const info = insTx.run(t.id, t.user_id, t.user_email, t.user_role, t.tx_type, t.symbol, t.title, t.summary, t.payload_json, t.status, t.page_context, t.created_at, t.updated_at);
+      const info = insTx.run(
+        t.id,
+        t.user_id,
+        t.user_email,
+        t.user_role,
+        t.tx_type,
+        t.symbol,
+        t.title,
+        t.summary,
+        toJsonText(t.payload_json, '{}'),
+        t.status,
+        t.page_context,
+        toIsoTimestamp(t.created_at),
+        toIsoTimestamp(t.updated_at)
+      );
       restoredCounts.transactions += info.changes;
     }
 
@@ -690,7 +1636,25 @@ export async function hydrateFromPostgresOnDemand(sqliteDb: Database.Database): 
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     for (const r of tsRes.rows) {
-      const info = insTs.run(r.id, r.user_id, r.user_email, r.account_ref, r.symbol, r.mode, r.opening_balance, r.current_balance, r.closing_balance ?? null, r.realized_pnl ?? 0, r.operations_count ?? 0, r.status, r.opened_at, r.closed_at ?? null, r.notes ?? null, r.closing_report_id ?? null, r.updated_at);
+      const info = insTs.run(
+        r.id,
+        r.user_id,
+        r.user_email,
+        r.account_ref,
+        r.symbol,
+        r.mode,
+        Number(r.opening_balance),
+        Number(r.current_balance),
+        toNullableNumber(r.closing_balance),
+        Number(r.realized_pnl ?? 0),
+        Number(r.operations_count ?? 0),
+        r.status,
+        toIsoTimestamp(r.opened_at),
+        toOptionalIsoTimestamp(r.closed_at),
+        r.notes ?? null,
+        r.closing_report_id ?? null,
+        toIsoTimestamp(r.updated_at)
+      );
       restoredCounts.tradingSessions += info.changes;
     }
 
@@ -700,7 +1664,21 @@ export async function hydrateFromPostgresOnDemand(sqliteDb: Database.Database): 
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     for (const op of opRes.rows) {
-      const info = insOp.run(op.id, op.session_id, op.user_id, op.side, op.symbol, op.volume, op.entry_price, op.exit_price ?? null, op.pnl ?? 0, op.balance_after, op.notes ?? null, op.status, op.created_at);
+      const info = insOp.run(
+        op.id,
+        op.session_id,
+        op.user_id,
+        op.side,
+        op.symbol,
+        Number(op.volume),
+        Number(op.entry_price),
+        toNullableNumber(op.exit_price),
+        Number(op.pnl ?? 0),
+        Number(op.balance_after),
+        op.notes ?? null,
+        op.status,
+        toIsoTimestamp(op.created_at)
+      );
       restoredCounts.tradingOperations += info.changes;
     }
 
@@ -710,40 +1688,739 @@ export async function hydrateFromPostgresOnDemand(sqliteDb: Database.Database): 
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     for (const rep of repRes.rows) {
-      const info = insRep.run(rep.id, rep.session_id, rep.user_id, rep.opening_balance, rep.closing_balance, rep.total_pnl, rep.total_operations, rep.buy_count, rep.sell_count, rep.summary_json, rep.report_hash, rep.created_at);
+      const info = insRep.run(
+        rep.id,
+        rep.session_id,
+        rep.user_id,
+        Number(rep.opening_balance),
+        Number(rep.closing_balance),
+        Number(rep.total_pnl),
+        Number(rep.total_operations),
+        Number(rep.buy_count),
+        Number(rep.sell_count),
+        toJsonText(rep.summary_json, '{}'),
+        rep.report_hash,
+        toIsoTimestamp(rep.created_at)
+      );
       restoredCounts.tradingReports += info.changes;
     }
-
-    const snapRes = await pool.query(`SELECT payload_json FROM pg_institution_snapshots WHERE snapshot_key = 'CORE_STATE'`);
-    if (snapRes.rows.length > 0 && snapRes.rows[0]?.payload_json) {
-      try {
-        const parsed = JSON.parse(snapRes.rows[0].payload_json as string) as {
-          institution_settings?: Array<{ key: string; value_json: string; updated_by: string; updated_at: string }>;
-        };
-        if (Array.isArray(parsed.institution_settings)) {
-          const getLocalSetting = sqliteDb.prepare(`SELECT updated_at FROM institution_settings WHERE key = ?`);
-          const upsertSetting = sqliteDb.prepare(
-            `INSERT INTO institution_settings (key, value_json, updated_by, updated_at) VALUES (?, ?, ?, ?)
-             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`
-          );
-          for (const st of parsed.institution_settings) {
-            if (!st?.key) continue;
-            const local = getLocalSetting.get(st.key) as { updated_at?: string } | undefined;
-            if (!local || (st.updated_at && (!local.updated_at || st.updated_at > local.updated_at))) {
-              upsertSetting.run(st.key, st.value_json, st.updated_by || 'PG_RESTORE', st.updated_at || new Date().toISOString());
-            }
-          }
-        }
-      } catch {
-        // ignore snapshot parse mismatch
-      }
-    }
-
-    return { hydrated: true, restoredCounts };
+    anySectionSucceeded = true;
   } catch (err) {
     pgLastError = err instanceof Error ? err.message : String(err);
-    return { hydrated: false, restoredCounts };
   }
+
+  // 1. accounts (parent FK for positions & orders)
+  try {
+    const res = await pool.query(`SELECT * FROM pg_accounts`);
+    const getLocal = sqliteDb.prepare(`SELECT * FROM accounts WHERE id = ?`);
+    const insAcc = sqliteDb.prepare(
+      `INSERT INTO accounts (
+        id, label, account_type, broker_name, currency, balance, equity, used_margin,
+        available_margin, margin_level, daily_pnl, current_drawdown, max_drawdown,
+        connection_status, is_demo, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    const updAcc = sqliteDb.prepare(
+      `UPDATE accounts SET
+        label = ?, account_type = ?, broker_name = ?, currency = ?, balance = ?,
+        equity = ?, used_margin = ?, available_margin = ?, margin_level = ?,
+        daily_pnl = ?, current_drawdown = ?, max_drawdown = ?, connection_status = ?,
+        is_demo = ?, updated_at = ?
+       WHERE id = ?`
+    );
+    for (const a of res.rows) {
+      const id = String(a.id);
+      const local = getLocal.get(id) as Record<string, unknown> | undefined;
+      const remoteUpdatedAt = toIsoTimestamp(a.updated_at);
+      if (!local) {
+        const info = insAcc.run(
+          id,
+          String(a.label),
+          String(a.account_type),
+          a.broker_name ?? null,
+          String(a.currency || 'USD'),
+          toNullableNumber(a.balance),
+          toNullableNumber(a.equity),
+          toNullableNumber(a.used_margin),
+          toNullableNumber(a.available_margin),
+          toNullableNumber(a.margin_level),
+          toNullableNumber(a.daily_pnl),
+          toNullableNumber(a.current_drawdown),
+          toNullableNumber(a.max_drawdown),
+          String(a.connection_status || 'NOT_CONNECTED'),
+          toIntFlag(a.is_demo, 0),
+          remoteUpdatedAt
+        );
+        restoredCounts.accounts += info.changes;
+        continue;
+      }
+      const localIsSeed = isUntouchedSeedAccount(local);
+      const remoteIsSeed = isUntouchedSeedAccount(a);
+      const localUpdatedAt = String(local.updated_at || '');
+      if (!remoteIsSeed && (localIsSeed || remoteUpdatedAt > localUpdatedAt)) {
+        const info = updAcc.run(
+          String(a.label),
+          String(a.account_type),
+          a.broker_name ?? null,
+          String(a.currency || 'USD'),
+          toNullableNumber(a.balance),
+          toNullableNumber(a.equity),
+          toNullableNumber(a.used_margin),
+          toNullableNumber(a.available_margin),
+          toNullableNumber(a.margin_level),
+          toNullableNumber(a.daily_pnl),
+          toNullableNumber(a.current_drawdown),
+          toNullableNumber(a.max_drawdown),
+          String(a.connection_status || 'NOT_CONNECTED'),
+          toIntFlag(a.is_demo, 0),
+          remoteUpdatedAt,
+          id
+        );
+        restoredCounts.accounts += info.changes;
+      }
+    }
+    anySectionSucceeded = true;
+  } catch (err) {
+    pgLastError = err instanceof Error ? err.message : String(err);
+  }
+
+  // 2. strategies (parent FK for strategy_versions & opportunities)
+  try {
+    const res = await pool.query(`SELECT * FROM pg_strategies`);
+    const getById = sqliteDb.prepare(`SELECT * FROM strategies WHERE id = ?`);
+    const getByCode = sqliteDb.prepare(`SELECT * FROM strategies WHERE code = ?`);
+    const insStrat = sqliteDb.prepare(
+      `INSERT INTO strategies (
+        id, name, code, status, market_regime, timeframe, backtest_status, oos_status,
+        demo_status, hypothesis, entry_rules, exit_rules, stop_loss_rule, take_profit_rule,
+        trade_management, no_trade_conditions, risk_notes, params_json, current_version,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    const updStrat = sqliteDb.prepare(
+      `UPDATE strategies SET
+        name = ?, status = ?, market_regime = ?, timeframe = ?, backtest_status = ?,
+        oos_status = ?, demo_status = ?, hypothesis = ?, entry_rules = ?, exit_rules = ?,
+        stop_loss_rule = ?, take_profit_rule = ?, trade_management = ?, no_trade_conditions = ?,
+        risk_notes = ?, params_json = ?, current_version = ?, updated_at = ?
+       WHERE id = ?`
+    );
+
+    for (const s of res.rows) {
+      const id = String(s.id);
+      const code = String(s.code);
+      const remoteUpdatedAt = toIsoTimestamp(s.updated_at);
+      const remoteIsSeed = isUntouchedSeedStrategy(s);
+      const localById = getById.get(id) as Record<string, unknown> | undefined;
+      const localByCode = !localById ? (getByCode.get(code) as Record<string, unknown> | undefined) : undefined;
+      const local = localById ?? localByCode;
+
+      if (!local) {
+        const info = insStrat.run(
+          id,
+          String(s.name),
+          code,
+          String(s.status || 'DRAFT'),
+          String(s.market_regime),
+          String(s.timeframe),
+          String(s.backtest_status || 'NOT_RUN'),
+          String(s.oos_status || 'NOT_RUN'),
+          String(s.demo_status || 'NOT_RUN'),
+          String(s.hypothesis),
+          String(s.entry_rules),
+          String(s.exit_rules),
+          String(s.stop_loss_rule),
+          String(s.take_profit_rule),
+          String(s.trade_management),
+          String(s.no_trade_conditions),
+          String(s.risk_notes),
+          toJsonText(s.params_json, '{}'),
+          String(s.current_version || '1.0.0'),
+          toIsoTimestamp(s.created_at),
+          remoteUpdatedAt
+        );
+        restoredCounts.strategies += info.changes;
+        continue;
+      }
+
+      const localIsSeed = isUntouchedSeedStrategy(local);
+      const localUpdatedAt = String(local.updated_at || '');
+      if (!remoteIsSeed && (localIsSeed || remoteUpdatedAt > localUpdatedAt)) {
+        const info = updStrat.run(
+          String(s.name),
+          String(s.status || 'DRAFT'),
+          String(s.market_regime),
+          String(s.timeframe),
+          String(s.backtest_status || 'NOT_RUN'),
+          String(s.oos_status || 'NOT_RUN'),
+          String(s.demo_status || 'NOT_RUN'),
+          String(s.hypothesis),
+          String(s.entry_rules),
+          String(s.exit_rules),
+          String(s.stop_loss_rule),
+          String(s.take_profit_rule),
+          String(s.trade_management),
+          String(s.no_trade_conditions),
+          String(s.risk_notes),
+          toJsonText(s.params_json, '{}'),
+          String(s.current_version || '1.0.0'),
+          remoteUpdatedAt,
+          String(local.id)
+        );
+        restoredCounts.strategies += info.changes;
+      }
+    }
+    anySectionSucceeded = true;
+  } catch (err) {
+    pgLastError = err instanceof Error ? err.message : String(err);
+  }
+
+  // 3. strategy_versions
+  try {
+    const res = await pool.query(`SELECT * FROM pg_strategy_versions ORDER BY created_at ASC`);
+    const hasStrategy = sqliteDb.prepare(`SELECT 1 FROM strategies WHERE id = ?`);
+    const insSv = sqliteDb.prepare(
+      `INSERT OR IGNORE INTO strategy_versions (id, strategy_id, version, changelog, params_json, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const sv of res.rows) {
+      if (!hasStrategy.get(String(sv.strategy_id))) continue;
+      const info = insSv.run(
+        String(sv.id),
+        String(sv.strategy_id),
+        String(sv.version),
+        String(sv.changelog),
+        toJsonText(sv.params_json, '{}'),
+        String(sv.created_by),
+        toIsoTimestamp(sv.created_at)
+      );
+      restoredCounts.strategyVersions += info.changes;
+    }
+    anySectionSucceeded = true;
+  } catch (err) {
+    pgLastError = err instanceof Error ? err.message : String(err);
+  }
+
+  // 4. opportunities (parent FK for orders.opportunity_id)
+  try {
+    const res = await pool.query(`SELECT * FROM pg_opportunities ORDER BY updated_at DESC LIMIT 500`);
+    const hasStrategy = sqliteDb.prepare(`SELECT 1 FROM strategies WHERE id = ?`);
+    const getOpp = sqliteDb.prepare(`SELECT updated_at FROM opportunities WHERE id = ?`);
+    const insOpp = sqliteDb.prepare(
+      `INSERT INTO opportunities (
+        id, strategy_id, symbol, timeframe, direction, strategy_conditions, data_quality,
+        timeframe_alignment, execution_cost_estimate, risk_assessment, status, is_demo,
+        reviewed_by, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    const updOpp = sqliteDb.prepare(
+      `UPDATE opportunities SET status = ?, reviewed_by = COALESCE(?, reviewed_by), risk_assessment = ?, updated_at = ? WHERE id = ?`
+    );
+    for (const o of res.rows) {
+      if (!hasStrategy.get(String(o.strategy_id))) continue;
+      const id = String(o.id);
+      const remoteUpdatedAt = toIsoTimestamp(o.updated_at);
+      const local = getOpp.get(id) as { updated_at?: string } | undefined;
+      if (!local) {
+        const info = insOpp.run(
+          id,
+          String(o.strategy_id),
+          String(o.symbol),
+          String(o.timeframe),
+          String(o.direction),
+          String(o.strategy_conditions),
+          String(o.data_quality),
+          String(o.timeframe_alignment),
+          Number(o.execution_cost_estimate ?? 0),
+          String(o.risk_assessment),
+          String(o.status || 'DETECTED'),
+          toIntFlag(o.is_demo, 0),
+          o.reviewed_by ?? null,
+          toIsoTimestamp(o.created_at),
+          remoteUpdatedAt
+        );
+        restoredCounts.opportunities += info.changes;
+      } else if (remoteUpdatedAt > String(local.updated_at || '')) {
+        const info = updOpp.run(
+          String(o.status || 'DETECTED'),
+          o.reviewed_by ?? null,
+          String(o.risk_assessment),
+          remoteUpdatedAt,
+          id
+        );
+        restoredCounts.opportunities += info.changes;
+      }
+    }
+    anySectionSucceeded = true;
+  } catch (err) {
+    pgLastError = err instanceof Error ? err.message : String(err);
+  }
+
+  // 5. positions
+  try {
+    const res = await pool.query(`SELECT * FROM pg_positions ORDER BY opened_at DESC LIMIT 1000`);
+    const hasAccount = sqliteDb.prepare(`SELECT 1 FROM accounts WHERE id = ?`);
+    const getPos = sqliteDb.prepare(`SELECT status, closed_at FROM positions WHERE id = ?`);
+    const insPos = sqliteDb.prepare(
+      `INSERT INTO positions (
+        id, account_id, symbol, direction, lots, open_price, stop_loss, take_profit,
+        unrealized_pnl, status, opened_at, user_id, close_price, realized_pnl,
+        commission, spread, margin_used, price_source, trading_session_id, notes, closed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    const updPosClose = sqliteDb.prepare(
+      `UPDATE positions SET
+        status = ?, close_price = COALESCE(?, close_price), realized_pnl = COALESCE(?, realized_pnl),
+        unrealized_pnl = ?, commission = ?, spread = ?, notes = COALESCE(?, notes),
+        closed_at = COALESCE(?, closed_at)
+       WHERE id = ?`
+    );
+    for (const p of res.rows) {
+      if (!hasAccount.get(String(p.account_id))) continue;
+      const id = String(p.id);
+      const remoteStatus = String(p.status || 'OPEN');
+      const remoteClosedAt = toOptionalIsoTimestamp(p.closed_at);
+      const local = getPos.get(id) as { status?: string; closed_at?: string | null } | undefined;
+      if (!local) {
+        const info = insPos.run(
+          id,
+          String(p.account_id),
+          String(p.symbol),
+          String(p.direction),
+          Number(p.lots),
+          Number(p.open_price),
+          toNullableNumber(p.stop_loss),
+          toNullableNumber(p.take_profit),
+          toNullableNumber(p.unrealized_pnl),
+          remoteStatus,
+          toIsoTimestamp(p.opened_at),
+          p.user_id ?? null,
+          toNullableNumber(p.close_price),
+          toNullableNumber(p.realized_pnl),
+          Number(p.commission ?? 0),
+          Number(p.spread ?? 0),
+          Number(p.margin_used ?? 0),
+          p.price_source ?? null,
+          p.trading_session_id ?? null,
+          p.notes ?? null,
+          remoteClosedAt
+        );
+        restoredCounts.positions += info.changes;
+      } else {
+        const remoteClosedProgression = local.status !== 'CLOSED' && remoteStatus === 'CLOSED';
+        const remoteNewerClose = Boolean(remoteClosedAt && (!local.closed_at || remoteClosedAt > local.closed_at));
+        if (remoteClosedProgression || remoteNewerClose) {
+          const info = updPosClose.run(
+            remoteStatus,
+            toNullableNumber(p.close_price),
+            toNullableNumber(p.realized_pnl),
+            toNullableNumber(p.unrealized_pnl),
+            Number(p.commission ?? 0),
+            Number(p.spread ?? 0),
+            p.notes ?? null,
+            remoteClosedAt,
+            id
+          );
+          restoredCounts.positions += info.changes;
+        }
+      }
+    }
+    anySectionSucceeded = true;
+  } catch (err) {
+    pgLastError = err instanceof Error ? err.message : String(err);
+  }
+
+  // 6. orders
+  try {
+    const res = await pool.query(`SELECT * FROM pg_orders ORDER BY created_at DESC LIMIT 1000`);
+    const hasAccount = sqliteDb.prepare(`SELECT 1 FROM accounts WHERE id = ?`);
+    const hasOpp = sqliteDb.prepare(`SELECT 1 FROM opportunities WHERE id = ?`);
+    const getOrd = sqliteDb.prepare(`SELECT status FROM orders WHERE id = ?`);
+    const insOrd = sqliteDb.prepare(
+      `INSERT INTO orders (
+        id, account_id, opportunity_id, symbol, order_type, direction, lots,
+        requested_price, stop_loss, take_profit, status, created_by, created_at,
+        filled_price, price_source
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    const updOrd = sqliteDb.prepare(
+      `UPDATE orders SET status = ?, filled_price = COALESCE(?, filled_price), price_source = COALESCE(?, price_source) WHERE id = ?`
+    );
+    for (const o of res.rows) {
+      if (!hasAccount.get(String(o.account_id))) continue;
+      const oppId = o.opportunity_id && hasOpp.get(String(o.opportunity_id)) ? String(o.opportunity_id) : null;
+      const id = String(o.id);
+      const remoteStatus = String(o.status || 'PENDING_RISK');
+      const local = getOrd.get(id) as { status?: string } | undefined;
+      if (!local) {
+        const info = insOrd.run(
+          id,
+          String(o.account_id),
+          oppId,
+          String(o.symbol),
+          String(o.order_type),
+          String(o.direction),
+          Number(o.lots),
+          toNullableNumber(o.requested_price),
+          toNullableNumber(o.stop_loss),
+          toNullableNumber(o.take_profit),
+          remoteStatus,
+          String(o.created_by),
+          toIsoTimestamp(o.created_at),
+          toNullableNumber(o.filled_price),
+          o.price_source ?? null
+        );
+        restoredCounts.orders += info.changes;
+      } else if (local.status === 'PENDING_RISK' && remoteStatus !== 'PENDING_RISK') {
+        const info = updOrd.run(
+          remoteStatus,
+          toNullableNumber(o.filled_price),
+          o.price_source ?? null,
+          id
+        );
+        restoredCounts.orders += info.changes;
+      }
+    }
+    anySectionSucceeded = true;
+  } catch (err) {
+    pgLastError = err instanceof Error ? err.message : String(err);
+  }
+
+  // 7. autonomous_cycles
+  try {
+    const res = await pool.query(`SELECT * FROM pg_autonomous_cycles ORDER BY started_at DESC LIMIT 500`);
+    const insCycle = sqliteDb.prepare(
+      `INSERT OR IGNORE INTO autonomous_cycles (
+        id, trigger_source, status, signal, confidence, market_price, market_regime,
+        decision_id, opportunity_id, leadership_cycle_id, audit_approval_status,
+        trade_executed, trade_position_id, trade_skip_reason, steps_json,
+        error_message, duration_ms, started_at, completed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const c of res.rows) {
+      const info = insCycle.run(
+        String(c.id),
+        String(c.trigger_source),
+        String(c.status),
+        String(c.signal),
+        Number(c.confidence ?? 0),
+        toNullableNumber(c.market_price),
+        c.market_regime ?? null,
+        c.decision_id ?? null,
+        c.opportunity_id ?? null,
+        c.leadership_cycle_id ?? null,
+        String(c.audit_approval_status),
+        toIntFlag(c.trade_executed, 0),
+        c.trade_position_id ?? null,
+        c.trade_skip_reason ?? null,
+        toJsonText(c.steps_json, '[]'),
+        c.error_message ?? null,
+        Number(c.duration_ms ?? 0),
+        toIsoTimestamp(c.started_at),
+        toIsoTimestamp(c.completed_at)
+      );
+      restoredCounts.autonomousCycles += info.changes;
+    }
+    anySectionSucceeded = true;
+  } catch (err) {
+    pgLastError = err instanceof Error ? err.message : String(err);
+  }
+
+  // 8. decisions
+  try {
+    const res = await pool.query(`SELECT * FROM pg_decisions ORDER BY created_at DESC LIMIT 500`);
+    const insDec = sqliteDb.prepare(
+      `INSERT OR IGNORE INTO decisions (
+        id, decision_type, title, rationale, target_type, target_id,
+        risk_clearance, audit_clearance, issued_by, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const d of res.rows) {
+      const info = insDec.run(
+        String(d.id),
+        String(d.decision_type),
+        String(d.title),
+        String(d.rationale),
+        d.target_type ?? null,
+        d.target_id ?? null,
+        String(d.risk_clearance),
+        String(d.audit_clearance),
+        String(d.issued_by),
+        toIsoTimestamp(d.created_at)
+      );
+      restoredCounts.decisions += info.changes;
+    }
+    anySectionSucceeded = true;
+  } catch (err) {
+    pgLastError = err instanceof Error ? err.message : String(err);
+  }
+
+  // 9. market_data (deduplicated via UNIQUE(symbol, timeframe, ts, data_source))
+  try {
+    const res = await pool.query(`SELECT * FROM pg_market_data ORDER BY ts DESC LIMIT 2500`);
+    const insCandle = sqliteDb.prepare(
+      `INSERT OR IGNORE INTO market_data (symbol, timeframe, ts, open, high, low, close, volume, spread, data_source, is_demo)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    const applyCandles = sqliteDb.transaction((rows: Array<Record<string, unknown>>) => {
+      for (const m of rows) {
+        const info = insCandle.run(
+          String(m.symbol),
+          String(m.timeframe),
+          Number(m.ts),
+          Number(m.open),
+          Number(m.high),
+          Number(m.low),
+          Number(m.close),
+          Number(m.volume ?? 0),
+          toNullableNumber(m.spread),
+          String(m.data_source),
+          toIntFlag(m.is_demo, 0)
+        );
+        restoredCounts.marketData += info.changes;
+      }
+    });
+    applyCandles(res.rows);
+    anySectionSucceeded = true;
+  } catch (err) {
+    pgLastError = err instanceof Error ? err.message : String(err);
+  }
+
+  // 10. risk_profiles
+  try {
+    const res = await pool.query(`SELECT * FROM pg_risk_profiles`);
+    const getRp = sqliteDb.prepare(`SELECT * FROM risk_profiles WHERE id = ?`);
+    const insRp = sqliteDb.prepare(
+      `INSERT INTO risk_profiles (
+        id, name, max_daily_drawdown_pct, max_total_drawdown_pct, max_risk_per_trade_pct,
+        max_open_lots, min_margin_level_pct, broker_contract_size, broker_tick_size,
+        broker_tick_value, broker_leverage, broker_min_lot, broker_lot_step, broker_max_lot,
+        halted, halt_reason, updated_by, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    const updRp = sqliteDb.prepare(
+      `UPDATE risk_profiles SET
+        name = ?, max_daily_drawdown_pct = ?, max_total_drawdown_pct = ?, max_risk_per_trade_pct = ?,
+        max_open_lots = ?, min_margin_level_pct = ?, broker_contract_size = ?, broker_tick_size = ?,
+        broker_tick_value = ?, broker_leverage = ?, broker_min_lot = ?, broker_lot_step = ?,
+        broker_max_lot = ?, halted = ?, halt_reason = ?, updated_by = ?, updated_at = ?
+       WHERE id = ?`
+    );
+    for (const rp of res.rows) {
+      const id = String(rp.id);
+      const local = getRp.get(id) as Record<string, unknown> | undefined;
+      const remoteUpdatedAt = toIsoTimestamp(rp.updated_at);
+      if (!local) {
+        const info = insRp.run(
+          id,
+          String(rp.name),
+          Number(rp.max_daily_drawdown_pct),
+          Number(rp.max_total_drawdown_pct),
+          Number(rp.max_risk_per_trade_pct),
+          Number(rp.max_open_lots),
+          Number(rp.min_margin_level_pct),
+          toNullableNumber(rp.broker_contract_size),
+          toNullableNumber(rp.broker_tick_size),
+          toNullableNumber(rp.broker_tick_value),
+          toNullableNumber(rp.broker_leverage),
+          toNullableNumber(rp.broker_min_lot),
+          toNullableNumber(rp.broker_lot_step),
+          toNullableNumber(rp.broker_max_lot),
+          toIntFlag(rp.halted, 0),
+          rp.halt_reason ?? null,
+          rp.updated_by ?? null,
+          remoteUpdatedAt
+        );
+        restoredCounts.riskProfiles += info.changes;
+        continue;
+      }
+      const localIsSeed = isUntouchedSeedRiskProfile(local);
+      const remoteIsSeed = isUntouchedSeedRiskProfile(rp);
+      const localUpdatedAt = String(local.updated_at || '');
+      if (!remoteIsSeed && (localIsSeed || remoteUpdatedAt > localUpdatedAt)) {
+        const info = updRp.run(
+          String(rp.name),
+          Number(rp.max_daily_drawdown_pct),
+          Number(rp.max_total_drawdown_pct),
+          Number(rp.max_risk_per_trade_pct),
+          Number(rp.max_open_lots),
+          Number(rp.min_margin_level_pct),
+          toNullableNumber(rp.broker_contract_size),
+          toNullableNumber(rp.broker_tick_size),
+          toNullableNumber(rp.broker_tick_value),
+          toNullableNumber(rp.broker_leverage),
+          toNullableNumber(rp.broker_min_lot),
+          toNullableNumber(rp.broker_lot_step),
+          toNullableNumber(rp.broker_max_lot),
+          toIntFlag(rp.halted, 0),
+          rp.halt_reason ?? null,
+          rp.updated_by ?? null,
+          remoteUpdatedAt,
+          id
+        );
+        restoredCounts.riskProfiles += info.changes;
+      }
+    }
+    anySectionSucceeded = true;
+  } catch (err) {
+    pgLastError = err instanceof Error ? err.message : String(err);
+  }
+
+  // 11. risk_events
+  try {
+    const res = await pool.query(`SELECT * FROM pg_risk_events ORDER BY created_at DESC LIMIT 500`);
+    const insRe = sqliteDb.prepare(
+      `INSERT OR IGNORE INTO risk_events (id, event_type, severity, message, target_ref, action_taken, actor_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const re of res.rows) {
+      const info = insRe.run(
+        String(re.id),
+        String(re.event_type),
+        String(re.severity),
+        String(re.message),
+        re.target_ref ?? null,
+        String(re.action_taken),
+        String(re.actor_id),
+        toIsoTimestamp(re.created_at)
+      );
+      restoredCounts.riskEvents += info.changes;
+    }
+    anySectionSucceeded = true;
+  } catch (err) {
+    pgLastError = err instanceof Error ? err.message : String(err);
+  }
+
+  // 12. system_events
+  try {
+    const res = await pool.query(`SELECT * FROM pg_system_events ORDER BY created_at DESC LIMIT 500`);
+    const insSe = sqliteDb.prepare(
+      `INSERT OR IGNORE INTO system_events (id, category, severity, title, details, actor_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const se of res.rows) {
+      const info = insSe.run(
+        String(se.id),
+        String(se.category),
+        String(se.severity),
+        String(se.title),
+        String(se.details),
+        se.actor_id ?? null,
+        toIsoTimestamp(se.created_at)
+      );
+      restoredCounts.systemEvents += info.changes;
+    }
+    anySectionSucceeded = true;
+  } catch (err) {
+    pgLastError = err instanceof Error ? err.message : String(err);
+  }
+
+  // 13. audit_logs (strict SHA-256 chain continuity restoration)
+  try {
+    const res = await pool.query(`SELECT * FROM pg_audit_logs ORDER BY created_at ASC, source_seq ASC`);
+    if (res.rows.length > 0) {
+      const localAudits = sqliteDb
+        .prepare(`SELECT id, prev_hash, record_hash FROM audit_logs ORDER BY id ASC`)
+        .all() as Array<{ id: number; prev_hash: string; record_hash: string }>;
+      const seenHashes = new Set(localAudits.map((row) => row.record_hash));
+      const byPrevHash = new Map<string, Array<Record<string, unknown>>>();
+      for (const row of res.rows) {
+        const prev = String(row.prev_hash);
+        const list = byPrevHash.get(prev);
+        if (list) list.push(row);
+        else byPrevHash.set(prev, [row]);
+      }
+
+      const insAudit = sqliteDb.prepare(
+        `INSERT INTO audit_logs (actor_id, actor_role, action, target_type, target_id, details_json, prev_hash, record_hash, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+
+      const applyAuditChain = sqliteDb.transaction(() => {
+        let cursorHash =
+          localAudits.length === 0
+            ? 'GENESIS_SUPREME_GOLD_AI_V1'
+            : localAudits[localAudits.length - 1].record_hash;
+        let safetyCounter = res.rows.length + 1;
+        while (safetyCounter-- > 0) {
+          const candidates = byPrevHash.get(cursorHash);
+          if (!candidates || candidates.length === 0) break;
+          const next = candidates.find((c) => !seenHashes.has(String(c.record_hash)));
+          if (!next) break;
+          const recordHash = String(next.record_hash);
+          const info = insAudit.run(
+            String(next.actor_id),
+            String(next.actor_role),
+            String(next.action),
+            String(next.target_type),
+            next.target_id ?? null,
+            toJsonText(next.details_json, '{}'),
+            String(next.prev_hash),
+            recordHash,
+            toIsoTimestamp(next.created_at)
+          );
+          restoredCounts.auditLogs += info.changes;
+          seenHashes.add(recordHash);
+          cursorHash = recordHash;
+        }
+      });
+      applyAuditChain();
+    }
+    anySectionSucceeded = true;
+  } catch (err) {
+    pgLastError = err instanceof Error ? err.message : String(err);
+  }
+
+  // 14. institution_settings from CORE_STATE snapshot
+  try {
+    const snapRes = await pool.query(`SELECT payload_json FROM pg_institution_snapshots WHERE snapshot_key = 'CORE_STATE'`);
+    if (snapRes.rows.length > 0 && snapRes.rows[0]?.payload_json) {
+      const raw = snapRes.rows[0].payload_json;
+      const parsed = (typeof raw === 'string' ? JSON.parse(raw) : raw) as {
+        institution_settings?: Array<{ key: string; value_json: string; updated_by: string; updated_at: string }>;
+      };
+      if (Array.isArray(parsed?.institution_settings)) {
+        const getLocalSetting = sqliteDb.prepare(`SELECT updated_at FROM institution_settings WHERE key = ?`);
+        const upsertSetting = sqliteDb.prepare(
+          `INSERT INTO institution_settings (key, value_json, updated_by, updated_at) VALUES (?, ?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`
+        );
+        for (const st of parsed.institution_settings) {
+          if (!st?.key) continue;
+          const local = getLocalSetting.get(st.key) as { updated_at?: string } | undefined;
+          const remoteUpdatedAt = toIsoTimestamp(st.updated_at);
+          if (!local || (remoteUpdatedAt && (!local.updated_at || remoteUpdatedAt > local.updated_at))) {
+            const info = upsertSetting.run(
+              st.key,
+              toJsonText(st.value_json, '{}'),
+              st.updated_by || 'PG_RESTORE',
+              remoteUpdatedAt
+            );
+            restoredCounts.institutionSettings += info.changes;
+          }
+        }
+      }
+    }
+    anySectionSucceeded = true;
+  } catch (err) {
+    pgLastError = err instanceof Error ? err.message : String(err);
+  }
+
+  // 15. Mind shadow learning tables
+  try {
+    const mindHydration = await hydrateMindLearningFromPostgres(pool, sqliteDb);
+    if (mindHydration.hydrated) {
+      restoredCounts.mindStressSimulations = mindHydration.counts.stressSimulations;
+      restoredCounts.mindWeightVersions = mindHydration.counts.weightVersions;
+      restoredCounts.mindRewardEvaluations = mindHydration.counts.rewardEvaluations;
+      restoredCounts.mindShadowComparisons = mindHydration.counts.shadowComparisons;
+      anySectionSucceeded = true;
+    }
+  } catch (err) {
+    pgLastError = err instanceof Error ? err.message : String(err);
+  }
+
+  return { hydrated: anySectionSucceeded, restoredCounts };
 }
 
 export async function getPersistenceStatus(sqliteDb: Database.Database, dbFilePath: string) {
@@ -761,12 +2438,32 @@ export async function getPersistenceStatus(sqliteDb: Database.Database, dbFilePa
     }
   }
 
+  const safeCount = (sql: string): number => {
+    try {
+      return (sqliteDb.prepare(sql).get() as { c: number }).c;
+    } catch {
+      return 0;
+    }
+  };
+
   const counts = {
-    users: (sqliteDb.prepare(`SELECT COUNT(*) as c FROM users`).get() as { c: number }).c,
-    activeAuthSessions: (sqliteDb.prepare(`SELECT COUNT(*) as c FROM user_sessions WHERE revoked_at IS NULL`).get() as { c: number }).c,
-    transactions: (sqliteDb.prepare(`SELECT COUNT(*) as c FROM institution_transactions`).get() as { c: number }).c,
-    openTradingSessions: (sqliteDb.prepare(`SELECT COUNT(*) as c FROM trading_sessions WHERE status = 'OPEN'`).get() as { c: number }).c,
-    archivedTradingSessions: (sqliteDb.prepare(`SELECT COUNT(*) as c FROM trading_sessions WHERE status = 'CLOSED'`).get() as { c: number }).c,
+    users: safeCount(`SELECT COUNT(*) as c FROM users`),
+    activeAuthSessions: safeCount(`SELECT COUNT(*) as c FROM user_sessions WHERE revoked_at IS NULL`),
+    transactions: safeCount(`SELECT COUNT(*) as c FROM institution_transactions`),
+    openTradingSessions: safeCount(`SELECT COUNT(*) as c FROM trading_sessions WHERE status = 'OPEN'`),
+    archivedTradingSessions: safeCount(`SELECT COUNT(*) as c FROM trading_sessions WHERE status = 'CLOSED'`),
+    accounts: safeCount(`SELECT COUNT(*) as c FROM accounts`),
+    positions: safeCount(`SELECT COUNT(*) as c FROM positions`),
+    orders: safeCount(`SELECT COUNT(*) as c FROM orders`),
+    autonomousCycles: safeCount(`SELECT COUNT(*) as c FROM autonomous_cycles`),
+    decisions: safeCount(`SELECT COUNT(*) as c FROM decisions`),
+    opportunities: safeCount(`SELECT COUNT(*) as c FROM opportunities`),
+    marketDataCandles: safeCount(`SELECT COUNT(*) as c FROM market_data`),
+    strategies: safeCount(`SELECT COUNT(*) as c FROM strategies`),
+    riskProfiles: safeCount(`SELECT COUNT(*) as c FROM risk_profiles`),
+    auditLogs: safeCount(`SELECT COUNT(*) as c FROM audit_logs`),
+    mindWeightVersions: safeCount(`SELECT COUNT(*) as c FROM pg_mind_weight_versions`),
+    mindRewardEvaluations: safeCount(`SELECT COUNT(*) as c FROM pg_mind_reward_evaluations`),
   };
 
   return {

@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import type Database from 'better-sqlite3';
 import type { Pool } from 'pg';
 import { db } from '../db.ts';
 
@@ -103,10 +104,15 @@ export interface MindShadowComparisonRecord {
 
 type PostgresPoolProvider = () => Promise<Pool | null>;
 let postgresPoolProvider: PostgresPoolProvider | null = null;
+let mindCacheInvalidator: (() => void) | null = null;
 let sqliteSchemaInitialized = false;
 
 export function registerMindLearningPostgresPoolProvider(provider: PostgresPoolProvider): void {
   postgresPoolProvider = provider;
+}
+
+export function registerMindCacheInvalidator(invalidator: () => void): void {
+  mindCacheInvalidator = invalidator;
 }
 
 export function isAllowedLearningMind(mindId: string): mindId is LearningMindId {
@@ -209,16 +215,7 @@ export async function ensureMindLearningPostgresSchema(pool: Pool): Promise<void
   `);
 }
 
-export function ensureMindLearningSqliteSchema(): void {
-  if (sqliteSchemaInitialized) {
-    // Verify table exists in case DB was reset in tests
-    const row = db
-      .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'pg_mind_weight_versions'`)
-      .get() as { name?: string } | undefined;
-    if (row?.name) return;
-  }
-
-  db.exec(`
+const MIND_LEARNING_SQLITE_DDL = `
     CREATE TABLE IF NOT EXISTS pg_mind_reward_evaluations (
       id TEXT PRIMARY KEY,
       mind_id TEXT NOT NULL CHECK (mind_id IN ('CEO-001','MGR-001','MGR-002','EMP-005','EMP-006','EMP-007')),
@@ -297,9 +294,23 @@ export function ensureMindLearningSqliteSchema(): void {
     );
     CREATE INDEX IF NOT EXISTS idx_pg_mind_shadow_cmp_mind_ts
       ON pg_mind_shadow_comparisons(mind_id, created_at DESC);
-  `);
+`;
 
-  sqliteSchemaInitialized = true;
+function ensureMindLearningSqliteSchemaOn(targetDb: Database.Database): void {
+  if (targetDb === db && sqliteSchemaInitialized) {
+    const row = targetDb
+      .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'pg_mind_weight_versions'`)
+      .get() as { name?: string } | undefined;
+    if (row?.name) return;
+  }
+  targetDb.exec(MIND_LEARNING_SQLITE_DDL);
+  if (targetDb === db) {
+    sqliteSchemaInitialized = true;
+  }
+}
+
+export function ensureMindLearningSqliteSchema(): void {
+  ensureMindLearningSqliteSchemaOn(db);
 }
 
 function mirrorToPostgresNonBlocking(task: (pool: Pool) => Promise<void>): void {
@@ -1035,4 +1046,517 @@ export function listShadowComparisons(mindId?: LearningMindId, limit = 50): Mind
     )
     .all(safeLimit);
   return rows.map(mapShadowComparisonRow);
+}
+
+function toIsoTimestamp(value: unknown, fallback = new Date().toISOString()): string {
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'string' && value.trim()) return value;
+  return fallback;
+}
+
+function toOptionalIsoTimestamp(value: unknown): string | null {
+  if (value === null || value === undefined || value === '') return null;
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'string' && value.trim()) return value;
+  return null;
+}
+
+function toJsonText(value: unknown, fallback = '{}'): string {
+  if (typeof value === 'string') return value;
+  if (value === null || value === undefined) return fallback;
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return fallback;
+  }
+}
+
+export async function pushMindLearningToPostgres(
+  poolOverride?: Pool | null,
+  sqliteDbOverride?: Database.Database
+): Promise<{
+  pushed: boolean;
+  counts: {
+    stressSimulations: number;
+    weightVersions: number;
+    rewardEvaluations: number;
+    shadowComparisons: number;
+  };
+}> {
+  const counts = {
+    stressSimulations: 0,
+    weightVersions: 0,
+    rewardEvaluations: 0,
+    shadowComparisons: 0,
+  };
+  const targetDb = sqliteDbOverride ?? db;
+  ensureMindLearningSqliteSchemaOn(targetDb);
+
+  const pool = poolOverride !== undefined ? poolOverride : postgresPoolProvider ? await postgresPoolProvider() : null;
+  if (!pool) return { pushed: false, counts };
+
+  try {
+    const stressRows = targetDb
+      .prepare(`SELECT * FROM pg_mind_stress_simulations ORDER BY created_at ASC`)
+      .all() as Array<Record<string, unknown>>;
+    for (const r of stressRows) {
+      await pool.query(
+        `INSERT INTO pg_mind_stress_simulations (
+          id, mind_id, candidate_version_id, scenario_code, scenario_label,
+          passed, worst_drawdown_pct, worst_loss_usd, risk_cap_breached,
+          cost_multiplier, details_json, created_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::timestamptz)
+        ON CONFLICT (id) DO NOTHING`,
+        [
+          r.id,
+          r.mind_id,
+          r.candidate_version_id,
+          r.scenario_code,
+          r.scenario_label,
+          Number(r.passed) === 1 || r.passed === true,
+          Number(r.worst_drawdown_pct),
+          Number(r.worst_loss_usd),
+          Number(r.risk_cap_breached) === 1 || r.risk_cap_breached === true,
+          Number(r.cost_multiplier ?? 3.0),
+          toJsonText(r.details_json, '{}'),
+          toIsoTimestamp(r.created_at),
+        ]
+      );
+      counts.stressSimulations += 1;
+    }
+
+    const versionRows = targetDb
+      .prepare(`SELECT * FROM pg_mind_weight_versions ORDER BY mind_id ASC, version_number ASC`)
+      .all() as Array<Record<string, unknown>>;
+    for (const v of versionRows) {
+      const existingPgAtVersion = await pool.query(
+        `SELECT id, status, promoted_by, promoted_at, created_at FROM pg_mind_weight_versions WHERE mind_id = $1 AND version_number = $2 LIMIT 1`,
+        [v.mind_id, Number(v.version_number)]
+      );
+      if (existingPgAtVersion.rows.length > 0 && String(existingPgAtVersion.rows[0].id) !== String(v.id)) {
+        // Different local/remote ID at same version_number: do not clash with existing PG version history
+        continue;
+      }
+
+      if (String(v.status) === 'ACTIVE') {
+        const activePg = await pool.query(
+          `SELECT id, version_number, promoted_at, created_at FROM pg_mind_weight_versions WHERE mind_id = $1 AND status = 'ACTIVE' AND id != $2 LIMIT 1`,
+          [v.mind_id, v.id]
+        );
+        if (activePg.rows.length > 0) {
+          const remoteTs = toOptionalIsoTimestamp(activePg.rows[0].promoted_at) || toIsoTimestamp(activePg.rows[0].created_at);
+          const localTs = toOptionalIsoTimestamp(v.promoted_at) || toIsoTimestamp(v.created_at);
+          const localWins =
+            Number(v.version_number) > Number(activePg.rows[0].version_number) ||
+            (Number(v.version_number) === Number(activePg.rows[0].version_number) && localTs > remoteTs);
+          if (localWins) {
+            await pool.query(
+              `UPDATE pg_mind_weight_versions SET status = 'ARCHIVED' WHERE id = $1 AND status = 'ACTIVE'`,
+              [activePg.rows[0].id]
+            );
+          } else {
+            // Keep newer remote ACTIVE; push local version as ARCHIVED if missing
+            await pool.query(
+              `INSERT INTO pg_mind_weight_versions (
+                id, mind_id, version_number, parent_version_id, status,
+                weights_json, bounds_json, reward_score_at_save, last_stress_sim_id,
+                mgr003_cleared, mgr004_cleared, sha256_hash, change_reason,
+                promoted_by, created_at, promoted_at
+              ) VALUES ($1,$2,$3,$4,'ARCHIVED',$5::jsonb,$6::jsonb,$7,$8,$9,$10,$11,$12,$13,$14::timestamptz,$15::timestamptz)
+              ON CONFLICT (id) DO NOTHING`,
+              [
+                v.id,
+                v.mind_id,
+                Number(v.version_number),
+                v.parent_version_id ?? null,
+                toJsonText(v.weights_json, '{}'),
+                toJsonText(v.bounds_json, '{}'),
+                Number(v.reward_score_at_save ?? 0),
+                v.last_stress_sim_id ?? null,
+                Number(v.mgr003_cleared) === 1 || v.mgr003_cleared === true,
+                Number(v.mgr004_cleared) === 1 || v.mgr004_cleared === true,
+                String(v.sha256_hash),
+                String(v.change_reason),
+                v.promoted_by ?? null,
+                toIsoTimestamp(v.created_at),
+                toOptionalIsoTimestamp(v.promoted_at),
+              ]
+            );
+            counts.weightVersions += 1;
+            continue;
+          }
+        }
+      }
+
+      await pool.query(
+        `INSERT INTO pg_mind_weight_versions (
+          id, mind_id, version_number, parent_version_id, status,
+          weights_json, bounds_json, reward_score_at_save, last_stress_sim_id,
+          mgr003_cleared, mgr004_cleared, sha256_hash, change_reason,
+          promoted_by, created_at, promoted_at
+        ) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9,$10,$11,$12,$13,$14,$15::timestamptz,$16::timestamptz)
+        ON CONFLICT (id) DO UPDATE SET
+          status = EXCLUDED.status,
+          last_stress_sim_id = COALESCE(EXCLUDED.last_stress_sim_id, pg_mind_weight_versions.last_stress_sim_id),
+          mgr003_cleared = EXCLUDED.mgr003_cleared,
+          mgr004_cleared = EXCLUDED.mgr004_cleared,
+          change_reason = EXCLUDED.change_reason,
+          promoted_by = COALESCE(EXCLUDED.promoted_by, pg_mind_weight_versions.promoted_by),
+          promoted_at = COALESCE(EXCLUDED.promoted_at, pg_mind_weight_versions.promoted_at)
+          WHERE pg_mind_weight_versions.status != EXCLUDED.status
+             OR (EXCLUDED.promoted_at IS NOT NULL AND (pg_mind_weight_versions.promoted_at IS NULL OR EXCLUDED.promoted_at > pg_mind_weight_versions.promoted_at))`,
+        [
+          v.id,
+          v.mind_id,
+          Number(v.version_number),
+          v.parent_version_id ?? null,
+          String(v.status),
+          toJsonText(v.weights_json, '{}'),
+          toJsonText(v.bounds_json, '{}'),
+          Number(v.reward_score_at_save ?? 0),
+          v.last_stress_sim_id ?? null,
+          Number(v.mgr003_cleared) === 1 || v.mgr003_cleared === true,
+          Number(v.mgr004_cleared) === 1 || v.mgr004_cleared === true,
+          String(v.sha256_hash),
+          String(v.change_reason),
+          v.promoted_by ?? null,
+          toIsoTimestamp(v.created_at),
+          toOptionalIsoTimestamp(v.promoted_at),
+        ]
+      );
+      counts.weightVersions += 1;
+    }
+
+    const evalRows = targetDb
+      .prepare(`SELECT * FROM pg_mind_reward_evaluations ORDER BY created_at DESC LIMIT 1000`)
+      .all() as Array<Record<string, unknown>>;
+    for (const e of evalRows) {
+      await pool.query(
+        `INSERT INTO pg_mind_reward_evaluations (
+          id, mind_id, source_type, source_ref_id, weight_version_id, evaluation_mode,
+          reward_points, penalty_points, net_score, outcome_pnl, regime_label,
+          metrics_json, reason, created_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14::timestamptz)
+        ON CONFLICT (id) DO NOTHING`,
+        [
+          e.id,
+          e.mind_id,
+          e.source_type,
+          e.source_ref_id,
+          e.weight_version_id ?? null,
+          e.evaluation_mode ?? 'SHADOW',
+          Number(e.reward_points),
+          Number(e.penalty_points),
+          Number(e.net_score),
+          e.outcome_pnl !== null && e.outcome_pnl !== undefined ? Number(e.outcome_pnl) : null,
+          e.regime_label ?? null,
+          toJsonText(e.metrics_json, '{}'),
+          String(e.reason),
+          toIsoTimestamp(e.created_at),
+        ]
+      );
+      counts.rewardEvaluations += 1;
+    }
+
+    const cmpRows = targetDb
+      .prepare(`SELECT * FROM pg_mind_shadow_comparisons ORDER BY created_at DESC LIMIT 1000`)
+      .all() as Array<Record<string, unknown>>;
+    for (const c of cmpRows) {
+      await pool.query(
+        `INSERT INTO pg_mind_shadow_comparisons (
+          id, mind_id, cycle_or_trade_id, active_version_id, shadow_version_id,
+          active_decision, shadow_decision, diverged, active_confidence,
+          shadow_confidence, simulated_pnl_delta, details_json, created_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::timestamptz)
+        ON CONFLICT (id) DO NOTHING`,
+        [
+          c.id,
+          c.mind_id,
+          c.cycle_or_trade_id,
+          c.active_version_id,
+          c.shadow_version_id,
+          c.active_decision,
+          c.shadow_decision,
+          Number(c.diverged) === 1 || c.diverged === true,
+          c.active_confidence !== null && c.active_confidence !== undefined ? Number(c.active_confidence) : null,
+          c.shadow_confidence !== null && c.shadow_confidence !== undefined ? Number(c.shadow_confidence) : null,
+          c.simulated_pnl_delta !== null && c.simulated_pnl_delta !== undefined ? Number(c.simulated_pnl_delta) : null,
+          toJsonText(c.details_json, '{}'),
+          toIsoTimestamp(c.created_at),
+        ]
+      ).catch(() => {
+        // Skip if referenced weight versions were skipped due to version_number collision
+      });
+      counts.shadowComparisons += 1;
+    }
+
+    return { pushed: true, counts };
+  } catch {
+    return { pushed: false, counts };
+  }
+}
+
+export async function hydrateMindLearningFromPostgres(
+  poolOverride?: Pool | null,
+  sqliteDbOverride?: Database.Database
+): Promise<{
+  hydrated: boolean;
+  counts: {
+    stressSimulations: number;
+    weightVersions: number;
+    rewardEvaluations: number;
+    shadowComparisons: number;
+  };
+}> {
+  const counts = {
+    stressSimulations: 0,
+    weightVersions: 0,
+    rewardEvaluations: 0,
+    shadowComparisons: 0,
+  };
+  const targetDb = sqliteDbOverride ?? db;
+  ensureMindLearningSqliteSchemaOn(targetDb);
+
+  const pool = poolOverride !== undefined ? poolOverride : postgresPoolProvider ? await postgresPoolProvider() : null;
+  if (!pool) return { hydrated: false, counts };
+
+  try {
+    const [stressRes, versionsRes, evalRes, cmpRes] = await Promise.all([
+      pool.query(`SELECT * FROM pg_mind_stress_simulations ORDER BY created_at ASC`),
+      pool.query(`SELECT * FROM pg_mind_weight_versions ORDER BY mind_id ASC, version_number ASC`),
+      pool.query(`SELECT * FROM pg_mind_reward_evaluations ORDER BY created_at ASC`),
+      pool.query(`SELECT * FROM pg_mind_shadow_comparisons ORDER BY created_at ASC`),
+    ]);
+
+    const applyTx = targetDb.transaction(() => {
+      const insStress = targetDb.prepare(
+        `INSERT OR IGNORE INTO pg_mind_stress_simulations (
+          id, mind_id, candidate_version_id, scenario_code, scenario_label,
+          passed, worst_drawdown_pct, worst_loss_usd, risk_cap_breached,
+          cost_multiplier, details_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const r of stressRes.rows) {
+        const info = insStress.run(
+          String(r.id),
+          String(r.mind_id),
+          String(r.candidate_version_id),
+          String(r.scenario_code),
+          String(r.scenario_label),
+          Number(r.passed) === 1 || r.passed === true ? 1 : 0,
+          Number(r.worst_drawdown_pct),
+          Number(r.worst_loss_usd),
+          Number(r.risk_cap_breached) === 1 || r.risk_cap_breached === true ? 1 : 0,
+          Number(r.cost_multiplier ?? 3.0),
+          toJsonText(r.details_json, '{}'),
+          toIsoTimestamp(r.created_at)
+        );
+        counts.stressSimulations += info.changes;
+      }
+
+      const getVersionById = targetDb.prepare(`SELECT * FROM pg_mind_weight_versions WHERE id = ?`);
+      const getVersionByMindNum = targetDb.prepare(
+        `SELECT * FROM pg_mind_weight_versions WHERE mind_id = ? AND version_number = ? LIMIT 1`
+      );
+      const getActiveForMind = targetDb.prepare(
+        `SELECT * FROM pg_mind_weight_versions WHERE mind_id = ? AND status = 'ACTIVE' LIMIT 1`
+      );
+      const countEvalRef = targetDb.prepare(
+        `SELECT COUNT(*) AS cnt FROM pg_mind_reward_evaluations WHERE weight_version_id = ?`
+      );
+      const countCmpRef = targetDb.prepare(
+        `SELECT COUNT(*) AS cnt FROM pg_mind_shadow_comparisons WHERE active_version_id = ? OR shadow_version_id = ?`
+      );
+      const countChildRef = targetDb.prepare(
+        `SELECT COUNT(*) AS cnt FROM pg_mind_weight_versions WHERE parent_version_id = ?`
+      );
+      const hasStressId = targetDb.prepare(`SELECT 1 FROM pg_mind_stress_simulations WHERE id = ?`);
+
+      const insVersion = targetDb.prepare(
+        `INSERT INTO pg_mind_weight_versions (
+          id, mind_id, version_number, parent_version_id, status,
+          weights_json, bounds_json, reward_score_at_save, last_stress_sim_id,
+          mgr003_cleared, mgr004_cleared, sha256_hash, change_reason,
+          promoted_by, created_at, promoted_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+
+      for (const r of versionsRes.rows) {
+        const id = String(r.id);
+        const mindId = String(r.mind_id);
+        const versionNumber = Number(r.version_number);
+        const status = String(r.status) as MindWeightVersionStatus;
+        const createdAt = toIsoTimestamp(r.created_at);
+        const promotedAt = toOptionalIsoTimestamp(r.promoted_at);
+        const promotedBy = r.promoted_by ? String(r.promoted_by) : null;
+        const rawStressId = r.last_stress_sim_id ? String(r.last_stress_sim_id) : null;
+        const safeStressId = rawStressId && hasStressId.get(rawStressId) ? rawStressId : null;
+        const mgr003Cleared = Number(r.mgr003_cleared) === 1 || r.mgr003_cleared === true ? 1 : 0;
+        const mgr004Cleared = Number(r.mgr004_cleared) === 1 || r.mgr004_cleared === true ? 1 : 0;
+
+        const existingById = getVersionById.get(id) as Record<string, unknown> | undefined;
+        if (existingById) {
+          const localStamp = String(existingById.promoted_at || existingById.created_at || '');
+          const remoteStamp = promotedAt || createdAt;
+          const statusChanged = String(existingById.status) !== status;
+          if (remoteStamp > localStamp || (statusChanged && existingById.status === 'SHADOW')) {
+            if (status === 'ACTIVE') {
+              targetDb
+                .prepare(`UPDATE pg_mind_weight_versions SET status = 'ARCHIVED' WHERE mind_id = ? AND status = 'ACTIVE' AND id != ?`)
+                .run(mindId, id);
+            }
+            const info = targetDb
+              .prepare(
+                `UPDATE pg_mind_weight_versions
+                 SET status = ?,
+                     last_stress_sim_id = COALESCE(?, last_stress_sim_id),
+                     mgr003_cleared = ?,
+                     mgr004_cleared = ?,
+                     change_reason = ?,
+                     promoted_by = COALESCE(?, promoted_by),
+                     promoted_at = COALESCE(?, promoted_at)
+                 WHERE id = ?`
+              )
+              .run(
+                status,
+                safeStressId,
+                mgr003Cleared,
+                mgr004Cleared,
+                String(r.change_reason),
+                promotedBy,
+                promotedAt,
+                id
+              );
+            counts.weightVersions += info.changes;
+          }
+          continue;
+        }
+
+        const existingAtNum = getVersionByMindNum.get(mindId, versionNumber) as Record<string, unknown> | undefined;
+        if (existingAtNum) {
+          const localId = String(existingAtNum.id);
+          const isSeed =
+            Number(existingAtNum.version_number) === 1 &&
+            String(existingAtNum.promoted_by || '') === 'SYSTEM_BASELINE_SEED';
+          const refTotal =
+            (countEvalRef.get(localId) as { cnt: number }).cnt +
+            (countCmpRef.get(localId, localId) as { cnt: number }).cnt +
+            (countChildRef.get(localId) as { cnt: number }).cnt;
+          if (isSeed && refTotal === 0) {
+            targetDb.prepare(`DELETE FROM pg_mind_weight_versions WHERE id = ?`).run(localId);
+          } else {
+            // Preserve local version if already occupied by real data
+            continue;
+          }
+        }
+
+        let insertStatus = status;
+        if (status === 'ACTIVE') {
+          const currentActive = getActiveForMind.get(mindId) as Record<string, unknown> | undefined;
+          if (currentActive) {
+            const localIsSeed = String(currentActive.promoted_by || '') === 'SYSTEM_BASELINE_SEED';
+            const localActiveVer = Number(currentActive.version_number || 0);
+            const localStamp = String(currentActive.promoted_at || currentActive.created_at || '');
+            const remoteStamp = promotedAt || createdAt;
+            if (localIsSeed || versionNumber > localActiveVer || (versionNumber === localActiveVer && remoteStamp > localStamp)) {
+              targetDb
+                .prepare(`UPDATE pg_mind_weight_versions SET status = 'ARCHIVED' WHERE id = ?`)
+                .run(String(currentActive.id));
+            } else {
+              insertStatus = 'ARCHIVED';
+            }
+          }
+        }
+
+        const info = insVersion.run(
+          id,
+          mindId,
+          versionNumber,
+          r.parent_version_id ? String(r.parent_version_id) : null,
+          insertStatus,
+          toJsonText(r.weights_json, '{}'),
+          toJsonText(r.bounds_json, '{}'),
+          Number(r.reward_score_at_save ?? 0),
+          safeStressId,
+          mgr003Cleared,
+          mgr004Cleared,
+          String(r.sha256_hash),
+          String(r.change_reason),
+          promotedBy,
+          createdAt,
+          promotedAt
+        );
+        counts.weightVersions += info.changes;
+      }
+
+      const insEval = targetDb.prepare(
+        `INSERT OR IGNORE INTO pg_mind_reward_evaluations (
+          id, mind_id, source_type, source_ref_id, weight_version_id, evaluation_mode,
+          reward_points, penalty_points, net_score, outcome_pnl, regime_label,
+          metrics_json, reason, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const e of evalRes.rows) {
+        const info = insEval.run(
+          String(e.id),
+          String(e.mind_id),
+          String(e.source_type),
+          String(e.source_ref_id),
+          e.weight_version_id ? String(e.weight_version_id) : null,
+          String(e.evaluation_mode || 'SHADOW'),
+          Number(e.reward_points),
+          Number(e.penalty_points),
+          Number(e.net_score),
+          e.outcome_pnl !== null && e.outcome_pnl !== undefined ? Number(e.outcome_pnl) : null,
+          e.regime_label ? String(e.regime_label) : null,
+          toJsonText(e.metrics_json, '{}'),
+          String(e.reason),
+          toIsoTimestamp(e.created_at)
+        );
+        counts.rewardEvaluations += info.changes;
+      }
+
+      const hasVersionId = targetDb.prepare(`SELECT 1 FROM pg_mind_weight_versions WHERE id = ?`);
+      const insCmp = targetDb.prepare(
+        `INSERT OR IGNORE INTO pg_mind_shadow_comparisons (
+          id, mind_id, cycle_or_trade_id, active_version_id, shadow_version_id,
+          active_decision, shadow_decision, diverged, active_confidence,
+          shadow_confidence, simulated_pnl_delta, details_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const c of cmpRes.rows) {
+        const activeVerId = String(c.active_version_id);
+        const shadowVerId = String(c.shadow_version_id);
+        if (!hasVersionId.get(activeVerId) || !hasVersionId.get(shadowVerId)) {
+          continue;
+        }
+        const info = insCmp.run(
+          String(c.id),
+          String(c.mind_id),
+          String(c.cycle_or_trade_id),
+          activeVerId,
+          shadowVerId,
+          String(c.active_decision),
+          String(c.shadow_decision),
+          Number(c.diverged) === 1 || c.diverged === true ? 1 : 0,
+          c.active_confidence !== null && c.active_confidence !== undefined ? Number(c.active_confidence) : null,
+          c.shadow_confidence !== null && c.shadow_confidence !== undefined ? Number(c.shadow_confidence) : null,
+          c.simulated_pnl_delta !== null && c.simulated_pnl_delta !== undefined ? Number(c.simulated_pnl_delta) : null,
+          toJsonText(c.details_json, '{}'),
+          toIsoTimestamp(c.created_at)
+        );
+        counts.shadowComparisons += info.changes;
+      }
+    });
+
+    applyTx();
+
+    if (counts.weightVersions > 0 && mindCacheInvalidator) {
+      mindCacheInvalidator();
+    }
+
+    return { hydrated: true, counts };
+  } catch {
+    return { hydrated: false, counts };
+  }
 }

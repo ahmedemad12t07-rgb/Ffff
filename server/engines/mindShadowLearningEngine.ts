@@ -20,6 +20,7 @@ import {
   listStressSimulations,
   listWeightVersions,
   promoteWeightVersionTransactional,
+  registerMindCacheInvalidator,
   rollbackWeightVersionTransactional,
   updateWeightVersionStatus,
   type LearningMindId,
@@ -446,6 +447,8 @@ export function invalidateMindWeightsCache(): void {
   cachedActiveSnapshot = null;
   cachedShadowSnapshot = null;
 }
+
+registerMindCacheInvalidator(invalidateMindWeightsCache);
 
 export function getDefaultMindWeightsSnapshot(): MindWeightsSnapshot {
   const weightsByMind = {} as Record<LearningMindId, Record<string, number>>;
