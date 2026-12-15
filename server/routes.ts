@@ -328,9 +328,7 @@ export function registerApiRoutes(app: Express): void {
   // Lightweight public healthcheck (registered before Vite / SPA fallback)
   app.get('/api/health', (_req: Request, res: Response) => {
     res.status(200).json({
-      ok: true,
-      status: 'healthy',
-      system: 'SUPREME CEO V3.0',
+      status: 'ok',
       timestamp: new Date().toISOString(),
     });
   });

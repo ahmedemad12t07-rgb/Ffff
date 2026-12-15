@@ -29,9 +29,7 @@ async function startServer() {
   // Register GET /api/health directly on the Express app before any other routes, middleware, or SPA fallback
   app.get('/api/health', (_req, res) => {
     res.status(200).json({
-      ok: true,
-      status: 'healthy',
-      system: 'SUPREME CEO V3.0',
+      status: 'ok',
       timestamp: new Date().toISOString(),
     });
   });
