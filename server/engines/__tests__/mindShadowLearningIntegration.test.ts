@@ -1,0 +1,370 @@
+import http from 'node:http';
+import express from 'express';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { signSessionToken } from '../../auth.ts';
+import { db, initDatabase } from '../../db.ts';
+import { setOfflineBuildMode } from '../../offlineMode.ts';
+import { registerApiRoutes } from '../../routes.ts';
+import { approveEmergencyRecovery, ensureEmp011Database } from '../../../EMP_011/database/sqliteStore.ts';
+import { ensureEmp014Database } from '../../../EMP_014/repositories/sqliteEmp014Repo.ts';
+import { ensureEmp008Database } from '../../../EMP_008_NEWS/backend/db.ts';
+import * as connectivityProbe from '../connectivityProbeEngine.ts';
+import * as freeGoldFeed from '../freeGoldFeedEngine.ts';
+import { runMasterAutonomousCycle } from '../autonomousLoopEngine.ts';
+import { closeDemoTrade, ensureDemoAccountReady, openDemoTrade } from '../demoTradingEngine.ts';
+import {
+  ensureMindLearningBaselines,
+  getActiveMindWeights,
+  getFastActiveWeightsSnapshot,
+  invalidateMindWeightsCache,
+  promoteOrRollbackMindWeights,
+  runWorstCaseStressForCandidate,
+  updateShadowWeightsBounded,
+} from '../mindShadowLearningEngine.ts';
+import { evaluateUnifiedPreExecutionGate } from '../preExecutionGate.ts';
+import {
+  ensureMindLearningSqliteSchema,
+  listRewardEvaluations,
+  listShadowComparisons,
+} from '../../persistence/mindLearningPostgres.ts';
+
+const MARKET_OPEN_MS = Date.parse('2026-12-15T14:00:00.000Z');
+
+function buildTestQuote(nowMs: number): freeGoldFeed.LiveGoldQuote {
+  return {
+    symbol: 'XAUUSD',
+    bid: 3705.0,
+    ask: 3705.35,
+    mid: 3705.18,
+    spread: 0.35,
+    last: 3705.18,
+    open: 3700.0,
+    high: 3706.0,
+    low: 3699.0,
+    previousClose: 3698.0,
+    change: 7.18,
+    changePct: 0.19,
+    timestamp: new Date(nowMs - 4_000).toISOString(),
+    latencyMs: 18,
+    dataSource: 'Deriv WebSocket (frxXAUUSD)',
+    keySource: 'DERIV_PUBLIC_WS',
+    cached: false,
+    isLive: true,
+    isStoredFallback: false,
+    ageSeconds: 4,
+    staleReason: null,
+    dualSourceConfirmed: true,
+  };
+}
+
+function seedNeutralCandles(nowMs: number) {
+  db.prepare(`DELETE FROM market_data WHERE symbol = 'XAUUSD'`).run();
+  const ins = db.prepare(
+    `INSERT INTO market_data (
+       symbol, timeframe, ts, open, high, low, close, volume, spread, data_source, is_demo
+     ) VALUES ('XAUUSD', ?, ?, ?, ?, ?, ?, 100, 0.35, 'TestFeed', 1)`
+  );
+  const tx = db.transaction(() => {
+    for (const tf of ['M15', 'H1', 'H4']) {
+      const step = tf === 'M15' ? 15 * 60_000 : tf === 'H1' ? 60 * 60_000 : 4 * 60 * 60_000;
+      for (let i = 0; i < 65; i++) {
+        const ts = nowMs - (64 - i) * step;
+        const delta = i % 2 === 0 ? 1.2 : -1.2;
+        const open = 3705.0;
+        const close = Number((3705.0 + delta).toFixed(2));
+        ins.run(tf, ts, open, Math.max(open, close) + 2.0, Math.min(open, close) - 2.0, close);
+      }
+    }
+  });
+  tx();
+}
+
+function startApiServer() {
+  const app = express();
+  app.use(express.json({ limit: '2mb' }));
+  registerApiRoutes(app);
+  const server = http.createServer(app);
+  return new Promise<{ baseUrl: string; close: () => Promise<void> }>((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address() as { port: number };
+      resolve({
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        close: () => new Promise<void>((r) => server.close(() => r())),
+      });
+    });
+  });
+}
+
+function createSignedUserToken(roleId: 'VIEWER' | 'ANALYST' | 'AUDITOR' | 'SUPER ADMIN', idSuffix: string) {
+  const userId = `USR-LEARN-${roleId.replace(/\s+/g, '')}-${idSuffix}`;
+  const email = `${userId.toLowerCase()}@test.local`;
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT OR IGNORE INTO users (id, email, full_name, password_hash, role_id, status, created_at)
+     VALUES (?, ?, ?, 'TEST_HASH', ?, 'ACTIVE', ?)`
+  ).run(userId, email, `Test ${roleId}`, roleId, now);
+
+  const token = signSessionToken({
+    id: userId,
+    email,
+    full_name: `Test ${roleId}`,
+    role_id: roleId,
+    status: 'ACTIVE',
+  });
+  return { userId, token };
+}
+
+async function flushImmediate() {
+  await new Promise<void>((resolve) => setImmediate(() => resolve()));
+  await new Promise<void>((resolve) => setImmediate(() => resolve()));
+}
+
+describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance Sovereignty & API Routes', () => {
+  beforeAll(() => {
+    initDatabase();
+    ensureMindLearningSqliteSchema();
+    ensureEmp008Database();
+    ensureEmp011Database();
+    ensureEmp014Database();
+  });
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(MARKET_OPEN_MS));
+    invalidateMindWeightsCache();
+    ensureDemoAccountReady(10000);
+
+    db.prepare(`DELETE FROM positions WHERE account_id = 'ACC-PRIMARY'`).run();
+    db.prepare(
+      `DELETE FROM execution_reports WHERE order_id IN (SELECT id FROM orders WHERE account_id = 'ACC-PRIMARY')`
+    ).run();
+    db.prepare(`DELETE FROM orders WHERE account_id = 'ACC-PRIMARY'`).run();
+    db.prepare(`UPDATE risk_profiles SET halted = 0, halt_reason = NULL WHERE id = 'DEFAULT-RISK'`).run();
+    db.prepare(`DELETE FROM audit_findings`).run();
+    db.prepare(`DELETE FROM mgr4_findings`).run();
+    db.prepare(`DELETE FROM emp014_audit_findings`).run();
+    db.prepare(`DELETE FROM emp008_economic_calendar`).run();
+    db.prepare(`DELETE FROM mgr1_economic_events`).run();
+    approveEmergencyRecovery({
+      actorId: 'TEST-CLEAN',
+      actorRole: 'ADMIN',
+      reason: 'Reset test fixture',
+      verifiedConditions: ['CLEAN'],
+    });
+    setOfflineBuildMode(false, 'SYSTEM');
+
+    db.prepare(`DELETE FROM pg_mind_shadow_comparisons`).run();
+    db.prepare(`DELETE FROM pg_mind_reward_evaluations`).run();
+    db.prepare(`DELETE FROM pg_mind_weight_versions`).run();
+    db.prepare(`DELETE FROM pg_mind_stress_simulations`).run();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('serves active mind weights from fast memory cache and invalidates cleanly on promotion/rollback', () => {
+    const first = getFastActiveWeightsSnapshot(30_000);
+    expect(first.source).toBe('DB');
+    expect(first.versionsByMind['CEO-001']).toBe(1);
+
+    const second = getFastActiveWeightsSnapshot(30_000);
+    expect(second.source).toBe('CACHE');
+
+    const { version: v2 } = updateShadowWeightsBounded('CEO-001', {
+      proposedDeltas: { defensiveWaitBias: 0.03 },
+    });
+    const stress = runWorstCaseStressForCandidate('CEO-001', v2.id);
+    expect(stress.passed).toBe(true);
+    const promo = promoteOrRollbackMindWeights('CEO-001', v2.id, 'CACHE_TEST');
+    expect(promo.promoted).toBe(true);
+
+    // Cache should have been invalidated and reflect v2 immediately
+    const afterPromo = getFastActiveWeightsSnapshot(30_000);
+    expect(afterPromo.source).toBe('DB');
+    expect(afterPromo.versionsByMind['CEO-001']).toBe(2);
+  });
+
+  it('triggers non-blocking shadow evaluation & bounded update when closing a demo trade', async () => {
+    ensureMindLearningBaselines();
+    const quote = buildTestQuote(MARKET_OPEN_MS);
+    vi.spyOn(freeGoldFeed, 'fetchFreeLiveGoldQuote').mockResolvedValue(quote);
+
+    const { userId } = createSignedUserToken('SUPER ADMIN', 'CLOSE1');
+    const opened = await openDemoTrade({
+      userId,
+      userEmail: 'close@test.local',
+      userRole: 'SUPER ADMIN',
+      direction: 'BUY',
+      lots: 0.05,
+      prefetchedQuote: quote,
+    });
+
+    // Close on slightly profitable exit quote
+    const closeQuote: freeGoldFeed.LiveGoldQuote = {
+      ...quote,
+      bid: 3711.0,
+      ask: 3711.35,
+      mid: 3711.18,
+    };
+    vi.spyOn(freeGoldFeed, 'fetchFreeLiveGoldQuote').mockResolvedValue(closeQuote);
+
+    const closed = await closeDemoTrade({
+      positionId: opened.position.id,
+      userId,
+      userEmail: 'close@test.local',
+      userRole: 'SUPER ADMIN',
+    });
+    expect(closed.position.status).toBe('CLOSED');
+
+    await flushImmediate();
+
+    const evals = listRewardEvaluations(undefined, 20).filter((e) => e.sourceRefId === opened.position.id);
+    expect(evals).toHaveLength(6);
+    expect(evals.every((e) => e.sourceType === 'CLOSED_TRADE')).toBe(true);
+  });
+
+  it('keeps MGR-003 and MGR-004 sovereign over learned weights and records non-blocking shadow comparisons & WAIT counterfactuals', async () => {
+    ensureMindLearningBaselines();
+    seedNeutralCandles(MARKET_OPEN_MS);
+    const quote = buildTestQuote(MARKET_OPEN_MS);
+
+    // Promote MGR-001 v2 with looser confidence floor (50) — MGR-003 & MGR-004 MUST still block when halted
+    const { version: mgr1V2 } = updateShadowWeightsBounded('MGR-001', {
+      proposedDeltas: { confidenceFloor: -2 },
+    });
+    const stress = runWorstCaseStressForCandidate('MGR-001', mgr1V2.id);
+    expect(stress.passed).toBe(true);
+    expect(promoteOrRollbackMindWeights('MGR-001', mgr1V2.id).promoted).toBe(true);
+
+    // Verify Kill Switch blocks pre-execution gate even with promoted MGR-001 weights
+    db.prepare(`UPDATE risk_profiles SET halted = 1, halt_reason = 'SOVEREIGN_CHECK' WHERE id = 'DEFAULT-RISK'`).run();
+    const haltedGate = evaluateUnifiedPreExecutionGate({
+      direction: 'BUY',
+      signalConfidence: 85,
+      quote,
+      nowMs: MARKET_OPEN_MS,
+      requestedLots: 0.05,
+    });
+    expect(haltedGate.allowed).toBe(false);
+    expect(haltedGate.hardGovernanceBlocked).toBe(true);
+    expect(haltedGate.primaryBlockCode).toBe('MGR003_KILL_SWITCH_HALTED');
+    db.prepare(`UPDATE risk_profiles SET halted = 0, halt_reason = NULL WHERE id = 'DEFAULT-RISK'`).run();
+
+    // Run autonomous cycle with WAIT neutral market and confirm non-blocking telemetry runs after cycle finishes
+    vi.spyOn(freeGoldFeed, 'fetchFreeLiveGoldQuote').mockResolvedValue(quote);
+    vi.spyOn(freeGoldFeed, 'syncFreeGoldCandlesToDb').mockResolvedValue({
+      connected: true,
+      timeframe: 'M15',
+      candlesImported: 0,
+      latestPrice: quote.mid,
+      changePct: 0.19,
+      dataSource: 'TestMockFeed',
+      latencyMs: 4,
+    });
+    vi.spyOn(connectivityProbe, 'runFullConnectivityProbe').mockResolvedValue(
+      db.prepare(`SELECT * FROM connectivity_checks ORDER BY service_key ASC`).all() as any
+    );
+
+    const cycle = await runMasterAutonomousCycle('MANUAL_TRIGGER');
+    expect(cycle.status).toBe('COMPLETED');
+    expect(cycle.signal).toBe('WAIT');
+
+    await flushImmediate();
+
+    const comparisons = listShadowComparisons(undefined, 20).filter((c) => c.cycleOrTradeId === cycle.id);
+    expect(comparisons).toHaveLength(5);
+
+    const waitEvals = listRewardEvaluations(undefined, 20).filter((e) => e.sourceType === 'COUNTERFACTUAL_WAIT');
+    expect(waitEvals.length).toBeGreaterThanOrEqual(6);
+  });
+
+  it('enforces auth, mind allowlist, and role permissions on /api/learning monitoring and rollback routes', async () => {
+    ensureMindLearningBaselines();
+    // Promote CEO-001 to v2 so rollback has a valid parent v1
+    const { version: v2 } = updateShadowWeightsBounded('CEO-001', {
+      proposedDeltas: { defensiveWaitBias: 0.02 },
+    });
+    expect(runWorstCaseStressForCandidate('CEO-001', v2.id).passed).toBe(true);
+    expect(promoteOrRollbackMindWeights('CEO-001', v2.id).promoted).toBe(true);
+    expect(getActiveMindWeights('CEO-001').version.versionNumber).toBe(2);
+
+    const srv = await startApiServer();
+    try {
+      const viewer = createSignedUserToken('VIEWER', 'API1');
+      const analyst = createSignedUserToken('ANALYST', 'API1');
+      const auditor = createSignedUserToken('AUDITOR', 'API1');
+
+      // 1. Unauthenticated -> 401
+      const unauth = await fetch(`${srv.baseUrl}/api/learning/overview`);
+      expect(unauth.status).toBe(401);
+
+      // 2. Authenticated overview -> 200 with all 6 minds
+      const overviewRes = await fetch(`${srv.baseUrl}/api/learning/overview`, {
+        headers: { Authorization: `Bearer ${viewer.token}` },
+      });
+      expect(overviewRes.status).toBe(200);
+      const overviewJson = (await overviewRes.json()) as { allowedMinds: string[]; minds: any[] };
+      expect(overviewJson.allowedMinds).toHaveLength(6);
+      expect(overviewJson.minds).toHaveLength(6);
+
+      // 3. Disallowed mind query -> 400
+      const badMind = await fetch(`${srv.baseUrl}/api/learning/minds/MGR-003`, {
+        headers: { Authorization: `Bearer ${viewer.token}` },
+      });
+      expect(badMind.status).toBe(400);
+
+      // 4. VIEWER and ANALYST forbidden from manual rollback -> 403
+      const viewerRb = await fetch(`${srv.baseUrl}/api/learning/minds/CEO-001/rollback`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${viewer.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ reason: 'Unauthorized attempt' }),
+      });
+      expect(viewerRb.status).toBe(403);
+
+      const analystRb = await fetch(`${srv.baseUrl}/api/learning/minds/CEO-001/rollback`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${analyst.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ reason: 'Analyst unauthorized attempt' }),
+      });
+      expect(analystRb.status).toBe(403);
+
+      // 5. Missing reason -> 400
+      const emptyReasonRb = await fetch(`${srv.baseUrl}/api/learning/minds/CEO-001/rollback`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${auditor.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ reason: '   ' }),
+      });
+      expect(emptyReasonRb.status).toBe(400);
+
+      // 6. AUDITOR authorized manual rollback -> 200 & reverts CEO-001 v2 back to v1
+      const okRb = await fetch(`${srv.baseUrl}/api/learning/minds/CEO-001/rollback`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${auditor.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ reason: 'تراجع إداري وتدقيقي مخطط للاختبار' }),
+      });
+      expect(okRb.status).toBe(200);
+      const okJson = (await okRb.json()) as { action: string; rolledBack: boolean; version: { versionNumber: number } };
+      expect(okJson.action).toBe('ROLLED_BACK');
+      expect(okJson.rolledBack).toBe(true);
+      expect(okJson.version.versionNumber).toBe(1);
+      expect(getActiveMindWeights('CEO-001').version.versionNumber).toBe(1);
+    } finally {
+      await srv.close();
+    }
+  });
+});

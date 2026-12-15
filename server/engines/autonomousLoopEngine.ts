@@ -58,6 +58,13 @@ import {
   syncFreeGoldCandlesToDb,
   type LiveGoldQuote,
 } from './freeGoldFeedEngine.ts';
+import {
+  evaluateCounterfactualWaitCycles,
+  getFastActiveWeightsSnapshot,
+  getFastShadowWeightsSnapshot,
+  recordShadowComparison,
+  type LearningMindId,
+} from './mindShadowLearningEngine.ts';
 
 export const MASTER_LOOP_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 export const PRICE_MONITOR_INTERVAL_MS = 15 * 1000; // 15 seconds
@@ -247,6 +254,7 @@ export interface AutonomousSignalContext {
   emp010Session?: Emp010SessionEvaluation;
   emp009Macro?: ReturnType<typeof runSpecialistEmp009>;
   mgr2Regime?: ReturnType<typeof classifyMgr2MarketRegime>;
+  activeWeights?: Record<LearningMindId, Record<string, number>>;
 }
 
 function deriveAutonomousSignal(
@@ -353,9 +361,19 @@ function deriveAutonomousSignal(
     };
   }
 
+  const ceoW = context?.activeWeights?.['CEO-001'];
+  const mgr1W = context?.activeWeights?.['MGR-001'];
+  const mgr2W = context?.activeWeights?.['MGR-002'];
+  const mtfWeight = Math.max(0.65, Math.min(1.35, mgr1W?.mtfAlignmentWeight ?? 1.0));
+  const trendWeight = Math.max(0.7, Math.min(1.35, mgr2W?.trendRegimeBiasWeight ?? 1.0));
+  const macroWeightScale = Math.max(0.4, Math.min(1.8, (mgr1W?.macroWeightEmp009 ?? 0.25) / 0.25));
+  const confCeiling = Math.min(95, Math.max(82, mgr1W?.confidenceCeiling ?? 92));
+  const defensiveWaitAdj = ceoW ? round2((ceoW.defensiveWaitBias - 0.15) * -15) : 0;
+
   let envConfAdj =
     (context?.emp008Risk?.confidenceAdjustment ?? 0) +
-    (context?.emp010Session?.confidenceAdjustment ?? 0);
+    (context?.emp010Session?.confidenceAdjustment ?? 0) +
+    defensiveWaitAdj;
 
   if (context?.emp010Session) {
     reasons.push(`جلسة ${context.emp010Session.activeSession}`);
@@ -374,13 +392,14 @@ function deriveAutonomousSignal(
       };
     }
     if (context?.emp009Macro?.macroBias === 'BEARISH_HEADWIND_STRONG_USD') {
-      envConfAdj -= 6;
+      envConfAdj -= round2(6 * macroWeightScale);
       reasons.push('معاكسة ماكرو EMP-009 (قوة الدولار)');
     } else if (context?.emp009Macro?.macroBias === 'BULLISH_TAILWIND_SOFT_USD') {
-      envConfAdj += 3;
+      envConfAdj += round2(3 * macroWeightScale);
       reasons.push('دعم ماكرو EMP-009');
     }
-    const conf = Math.min(95, Math.max(45, baseConf + score * 5 + envConfAdj));
+    const weightedBonus = score * 5 * ((mtfWeight + trendWeight) / 2);
+    const conf = round2(Math.min(confCeiling, Math.max(45, baseConf + weightedBonus + envConfAdj)));
     return {
       signal: 'BUY',
       confidence: conf,
@@ -397,13 +416,14 @@ function deriveAutonomousSignal(
       };
     }
     if (context?.emp009Macro?.macroBias === 'BULLISH_TAILWIND_SOFT_USD') {
-      envConfAdj -= 6;
+      envConfAdj -= round2(6 * macroWeightScale);
       reasons.push('معاكسة ماكرو EMP-009 (ضعف الدولار)');
     } else if (context?.emp009Macro?.macroBias === 'BEARISH_HEADWIND_STRONG_USD') {
-      envConfAdj += 3;
+      envConfAdj += round2(3 * macroWeightScale);
       reasons.push('دعم ماكرو EMP-009');
     }
-    const conf = Math.min(95, Math.max(45, baseConf + Math.abs(score) * 5 + envConfAdj));
+    const weightedBonus = Math.abs(score) * 5 * ((mtfWeight + trendWeight) / 2);
+    const conf = round2(Math.min(confCeiling, Math.max(45, baseConf + weightedBonus + envConfAdj)));
     return {
       signal: 'SELL',
       confidence: conf,
@@ -413,7 +433,7 @@ function deriveAutonomousSignal(
 
   return {
     signal: 'WAIT',
-    confidence: Math.max(35, baseConf + envConfAdj),
+    confidence: round2(Math.max(35, baseConf + envConfAdj)),
     rationale: `حياد استراتيجي WAIT (${regime}) · الدرجة المركبة=${score} · ${reasons.join(' · ') || 'توازن نطاق سعري'}`,
   };
 }
@@ -445,6 +465,20 @@ export async function runMasterAutonomousCycle(
   let tradePositionId: string | null = null;
   let tradeSkipReason: string | null = null;
   let errorMessage: string | null = null;
+  let shadowLearningTaskPayload: {
+    cycleId: string;
+    finalSignal: 'BUY' | 'SELL' | 'WAIT';
+    rawSignal: 'BUY' | 'SELL' | 'WAIT';
+    activeConfidence: number;
+    shadowSignal: 'BUY' | 'SELL' | 'WAIT';
+    shadowConfidence: number;
+    marketPrice: number;
+    referencePriceBefore: number | null;
+    spreadUsd: number;
+    marketRegime: string | null;
+    hardGovernanceBlocked: boolean;
+    waitReason: string | null;
+  } | null = null;
 
   try {
     const nowMs = Date.now();
@@ -572,6 +606,8 @@ export async function runMasterAutonomousCycle(
       persistSnapshot: false,
     });
     const emp009Macro = runSpecialistEmp009();
+    const activeMindsSnap = getFastActiveWeightsSnapshot();
+    const shadowMindsSnap = getFastShadowWeightsSnapshot();
 
     const derived = deriveAutonomousSignal(m15Struct, h1Struct, h4Struct, mgr1Report, {
       emp006: emp006Snap,
@@ -579,6 +615,15 @@ export async function runMasterAutonomousCycle(
       emp010Session,
       emp009Macro,
       mgr2Regime: mgr2Preview,
+      activeWeights: activeMindsSnap.weightsByMind,
+    });
+    const shadowDerived = deriveAutonomousSignal(m15Struct, h1Struct, h4Struct, mgr1Report, {
+      emp006: emp006Snap,
+      emp008Risk,
+      emp010Session,
+      emp009Macro,
+      mgr2Regime: mgr2Preview,
+      activeWeights: shadowMindsSnap.weightsByMind,
     });
     const rawSignal = derived.signal;
 
@@ -1177,6 +1222,21 @@ export async function runMasterAutonomousCycle(
       detail: `تم تحديث ${syncNotes.join(' · ')} وجميع الوحدات الـ 20 وحفظ اللقطة الدائمة.`,
       completedAt: nowSync,
     });
+
+    shadowLearningTaskPayload = {
+      cycleId,
+      finalSignal: signal,
+      rawSignal,
+      activeConfidence: confidence,
+      shadowSignal: unifiedGate.hardGovernanceBlocked ? 'WAIT' : shadowDerived.signal,
+      shadowConfidence: round2(shadowDerived.confidence),
+      marketPrice: liveQuote.mid,
+      referencePriceBefore: m15Struct.lastPrice ?? null,
+      spreadUsd: liveQuote.spread,
+      marketRegime,
+      hardGovernanceBlocked: unifiedGate.hardGovernanceBlocked,
+      waitReason: tradeSkipReason ?? unifiedGate.primaryBlockReason,
+    };
   } catch (err) {
     status = 'FAILED';
     errorMessage = err instanceof Error ? err.message : String(err);
@@ -1231,6 +1291,86 @@ export async function runMasterAutonomousCycle(
   }
 
   schedulePostgresSnapshotSync(db);
+
+  if (shadowLearningTaskPayload) {
+    const task = shadowLearningTaskPayload;
+    setImmediate(() => {
+      try {
+        if (!db.open) return;
+        const trackedMinds: LearningMindId[] = ['CEO-001', 'MGR-001', 'MGR-002', 'EMP-006', 'EMP-007'];
+        for (const mindId of trackedMinds) {
+          recordShadowComparison({
+            mindId,
+            cycleOrTradeId: task.cycleId,
+            activeDecision: task.finalSignal,
+            shadowDecision: task.shadowSignal,
+            activeConfidence: task.activeConfidence,
+            shadowConfidence: task.shadowConfidence,
+            details: {
+              rawSignal: task.rawSignal,
+              marketPrice: task.marketPrice,
+              marketRegime: task.marketRegime,
+              hardGovernanceBlocked: task.hardGovernanceBlocked,
+            },
+          });
+        }
+
+        const prevWait = db
+          .prepare(
+            `SELECT id, market_price, market_regime, trade_skip_reason
+             FROM autonomous_cycles
+             WHERE id != ? AND signal = 'WAIT' AND market_price IS NOT NULL
+               AND NOT EXISTS (
+                 SELECT 1 FROM pg_mind_reward_evaluations
+                 WHERE source_type = 'COUNTERFACTUAL_WAIT' AND source_ref_id = autonomous_cycles.id
+               )
+             ORDER BY started_at DESC
+             LIMIT 1`
+          )
+          .get(task.cycleId) as
+          | { id: string; market_price: number; market_regime: string | null; trade_skip_reason: string | null }
+          | undefined;
+
+        if (prevWait) {
+          const reasonUpper = String(prevWait.trade_skip_reason || '').toUpperCase();
+          const prevGovBlocked =
+            reasonUpper.includes('MGR003') ||
+            reasonUpper.includes('MGR004') ||
+            reasonUpper.includes('EMP011') ||
+            reasonUpper.includes('EMP014') ||
+            reasonUpper.includes('EMP008') ||
+            reasonUpper.includes('EMP010') ||
+            reasonUpper.includes('KILL_SWITCH') ||
+            reasonUpper.includes('OFFLINE') ||
+            reasonUpper.includes('SPREAD');
+
+          evaluateCounterfactualWaitCycles({
+            cycleId: prevWait.id,
+            intendedDirection: task.rawSignal,
+            priceAtDecision: prevWait.market_price,
+            priceAfterHorizon: task.marketPrice,
+            spreadAtDecisionUsd: task.spreadUsd,
+            regimeLabel: prevWait.market_regime ?? task.marketRegime ?? undefined,
+            waitReason: prevWait.trade_skip_reason ?? undefined,
+            hardGovernanceBlocked: prevGovBlocked,
+          });
+        } else if (task.finalSignal === 'WAIT') {
+          evaluateCounterfactualWaitCycles({
+            cycleId: task.cycleId,
+            intendedDirection: task.rawSignal,
+            priceAtDecision: task.referencePriceBefore ?? task.marketPrice,
+            priceAfterHorizon: task.marketPrice,
+            spreadAtDecisionUsd: task.spreadUsd,
+            regimeLabel: task.marketRegime ?? undefined,
+            waitReason: task.waitReason ?? undefined,
+            hardGovernanceBlocked: task.hardGovernanceBlocked,
+          });
+        }
+      } catch {
+        // Non-blocking background shadow learning must never interrupt the 5m loop
+      }
+    });
+  }
 
   const saved = db.prepare(`SELECT * FROM autonomous_cycles WHERE id = ?`).get(cycleId) as AutonomousCycleRecord;
   return { ...saved, steps };

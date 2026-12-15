@@ -36,6 +36,7 @@ import {
   classifyMgr2MarketRegime,
   selectIntelligentStrategies,
 } from './strategyDirectorEngine.ts';
+import { getFastActiveWeightsSnapshot } from './mindShadowLearningEngine.ts';
 
 export interface Emp008ActiveNewsRisk {
   specialistId: 'EMP-008';
@@ -413,6 +414,12 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
   const blockReasons: Array<{ code: string; source: string; detail: string }> = [];
   const warnings: string[] = [];
 
+  // Read fast cached ACTIVE weights snapshot (with instant default fallback)
+  const activeMindsSnap = getFastActiveWeightsSnapshot();
+  const ceoWeights = activeMindsSnap.weightsByMind['CEO-001'];
+  const mgr1Weights = activeMindsSnap.weightsByMind['MGR-001'];
+  const emp7Weights = activeMindsSnap.weightsByMind['EMP-007'];
+
   // 1. Live quote freshness, weekend/rollover UTC market closure & spread sanity
   const quoteGuard = evaluateLiveQuoteForAutonomousTrade(input.quote, {
     maxSpreadUsd,
@@ -424,6 +431,15 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
       source: 'FREE_GOLD_FEED',
       detail: quoteGuard.detail,
     });
+  } else if (emp7Weights.maxSpreadToleranceRatio < 0.85) {
+    const learnedSpreadCap = round2(maxSpreadUsd * Math.max(0.45, Math.min(1.0, emp7Weights.maxSpreadToleranceRatio)));
+    if (input.quote.spread > learnedSpreadCap) {
+      blockReasons.push({
+        code: 'EMP007_LEARNED_SPREAD_FILTER',
+        source: 'EMP-007',
+        detail: `السبريد الحالي ($${input.quote.spread}) يتجاوز حد حساسية التنفيذ المتعلم لدى EMP-007 ($${learnedSpreadCap}).`,
+      });
+    }
   }
 
   // 2. MGR-002 + EMP-001/002/004/006 + EMP-009 market intelligence & strategy compatibility
@@ -547,13 +563,16 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
       warnings.push('MGR-002 في وضع البداية المنضبط (لا توجد نتائج Out-of-Sample كافية بعد — تطبيق انضباط النظام والسيولة).');
     }
 
+    const conflictScale = Math.max(0.4, Math.min(2.0, (ceoWeights.directorConflictPenaltyWeight ?? 0.25) / 0.25));
+    const macroScale = Math.max(0.4, Math.min(1.8, (mgr1Weights.macroWeightEmp009 ?? 0.25) / 0.25));
+
     if (mgr2Snapshot.priceAction.pattern === 'DOJI_INDECISION') {
       mgr2ConfidenceAdj -= 8;
       mgr2SizeMultiplier = Math.min(mgr2SizeMultiplier, 0.75);
       warnings.push('EMP-002: شمعة تردد DOJI تقلل الثقة وحجم المركز.');
     }
     if (mgr2Snapshot.mtf.conflictStatus === 'MINOR_PULLBACK_CONFLICT') {
-      mgr2ConfidenceAdj -= 10;
+      mgr2ConfidenceAdj -= round2(10 * conflictScale);
       mgr2SizeMultiplier = Math.min(mgr2SizeMultiplier, 0.75);
       warnings.push('MGR-001/MGR-002: تباين ثانوي بين الأطر الزمنية يخفض الثقة.');
     }
@@ -561,7 +580,7 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
       (input.direction === 'BUY' && emp009Macro.macroBias === 'BEARISH_HEADWIND_STRONG_USD') ||
       (input.direction === 'SELL' && emp009Macro.macroBias === 'BULLISH_TAILWIND_SOFT_USD')
     ) {
-      mgr2ConfidenceAdj -= 8;
+      mgr2ConfidenceAdj -= round2(8 * macroScale);
       warnings.push(`EMP-009: معاكسة ماكرو (${emp009Macro.macroBias}) تقلل الثقة.`);
     }
   }
@@ -708,13 +727,18 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
       blockReasons.push({ code: 'MGR003_POSITION_SIZING_REJECTED', source: 'MGR-003', detail: msg });
       finalLots = 0;
     } else {
+      const ceoDefensiveSizeMult =
+        typeof ceoWeights.riskAppetiteMultiplier === 'number' && ceoWeights.riskAppetiteMultiplier < 0.75
+          ? Math.max(0.4, ceoWeights.riskAppetiteMultiplier)
+          : 1.0;
       const combinedMultiplier = Math.max(
         0,
         Math.min(
           capProt.multiplier,
           emp010.sizeMultiplier,
           emp008.sizeMultiplier,
-          mgr2SizeMultiplier
+          mgr2SizeMultiplier,
+          ceoDefensiveSizeMult
         )
       );
       const boundedLots = Math.min(
@@ -837,25 +861,29 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
     }
   }
 
+  const newsCautionScale = Math.max(0.4, Math.min(1.8, (mgr1Weights.newsCautionWeight ?? 0.35) / 0.35));
+  const confCeiling = Math.min(95, Math.max(82, mgr1Weights.confidenceCeiling ?? 92));
+  const confFloor = Math.max(50, Math.min(68, mgr1Weights.confidenceFloor ?? 52));
+
   const adjustedConfidence = round2(
     Math.max(
       0,
       Math.min(
-        95,
+        confCeiling,
         input.signalConfidence +
           emp010.confidenceAdjustment +
-          emp008.confidenceAdjustment +
+          emp008.confidenceAdjustment * newsCautionScale +
           mgr2ConfidenceAdj
       )
     )
   );
 
-  // If confidence fell too low (< 52%) due to signal/session/news penalties, downgrade actionable signal
-  if ((input.direction === 'BUY' || input.direction === 'SELL') && adjustedConfidence < 52) {
+  // If confidence fell below MGR-001 learned/baseline floor due to signal/session/news penalties, downgrade actionable signal
+  if ((input.direction === 'BUY' || input.direction === 'SELL') && adjustedConfidence < confFloor) {
     blockReasons.push({
       code: 'LOW_ADJUSTED_CONFIDENCE_WAIT',
       source: 'UNIFIED_GATE',
-      detail: `انخفضت الثقة المعدّلة إلى ${adjustedConfidence}% بعد احتساب مخاطر الجلسة والأخبار والسوق — تحويل القرار إلى WAIT.`,
+      detail: `انخفضت الثقة المعدّلة إلى ${adjustedConfidence}% (أدنى من الحد ${confFloor}%) بعد احتساب مخاطر الجلسة والأخبار والسوق — تحويل القرار إلى WAIT.`,
     });
   }
 

@@ -20,6 +20,10 @@ import {
   evaluateUnifiedPreExecutionGate,
   type UnifiedPreExecutionGateResult,
 } from './preExecutionGate.ts';
+import {
+  evaluateClosedTradeForMinds,
+  updateShadowWeightsBounded,
+} from './mindShadowLearningEngine.ts';
 import { ensureEmp011Database, getActiveEmergencyHalt } from '../../EMP_011/database/sqliteStore.ts';
 
 export interface DemoAccountRow {
@@ -100,6 +104,56 @@ export interface AutoClosedDemoTrade {
   realizedPnl: number;
   stopLoss: number | null;
   takeProfit: number | null;
+}
+
+function schedulePostCloseShadowLearning(input: {
+  tradeId: string;
+  direction: 'BUY' | 'SELL';
+  openPrice: number;
+  closePrice: number;
+  stopLoss: number | null;
+  takeProfit: number | null;
+  realizedPnl: number;
+  spreadAtEntryUsd?: number | null;
+  closedReason: string;
+  openedAt?: string | null;
+  closedAt?: string | null;
+}): void {
+  setImmediate(() => {
+    try {
+      if (!db.open) return;
+      const holdMinutes =
+        input.openedAt && input.closedAt
+          ? Math.max(1, Math.round((Date.parse(input.closedAt) - Date.parse(input.openedAt)) / 60_000))
+          : 15;
+      const defaultSl = input.direction === 'BUY' ? input.openPrice - 5 : input.openPrice + 5;
+      const defaultTp = input.direction === 'BUY' ? input.openPrice + 10 : input.openPrice - 10;
+
+      const outcome = evaluateClosedTradeForMinds({
+        tradeId: input.tradeId,
+        direction: input.direction,
+        entryPrice: input.openPrice,
+        exitPrice: input.closePrice,
+        stopLoss: input.stopLoss ?? defaultSl,
+        takeProfit: input.takeProfit ?? defaultTp,
+        netPnl: input.realizedPnl,
+        spreadAtEntryUsd: input.spreadAtEntryUsd ?? 0.35,
+        holdMinutes,
+        closedReason: input.closedReason,
+        evaluationMode: 'ACTIVE',
+      });
+
+      for (const ev of outcome.evaluations) {
+        if (Math.abs(ev.netScore) >= 0.5) {
+          updateShadowWeightsBounded(ev.mindId, {
+            changeReason: `تحديث ظل تلقائي بعد إغلاق الصفقة ${input.tradeId} (${input.closedReason}, PnL: ${input.realizedPnl})`,
+          });
+        }
+      }
+    } catch {
+      // Non-blocking background shadow learning must never interrupt or fail trade closing
+    }
+  });
 }
 
 export function computeDefaultDemoSlTp(params: {
@@ -612,6 +666,9 @@ export function markToMarketOpenPositions(
     actorId: string;
     actorRole: string;
     priceSource: string;
+    openedAt: string;
+    closedAt: string | null;
+    spreadAtEntryUsd: number | null;
     trade: AutoClosedDemoTrade;
   }> = [];
 
@@ -710,6 +767,9 @@ export function markToMarketOpenPositions(
           actorId: resolvedActor.actorId,
           actorRole: resolvedActor.actorRole,
           priceSource: quote.dataSource,
+          openedAt: pos.opened_at,
+          closedAt: closed.position.closed_at,
+          spreadAtEntryUsd: pos.spread,
           trade: tradeSummary,
         });
         continue;
@@ -794,6 +854,19 @@ export function markToMarketOpenPositions(
         `${t.lots} Lots | دخول: $${t.openPrice} -> إغلاق: $${t.closePrice} | PnL: ${t.realizedPnl >= 0 ? '+' : ''}$${t.realizedPnl} | الرصيد: $${updatedAccount.balance}`,
         evt.actorId
       );
+      schedulePostCloseShadowLearning({
+        tradeId: t.id,
+        direction: t.direction,
+        openPrice: t.openPrice,
+        closePrice: t.closePrice,
+        stopLoss: t.stopLoss,
+        takeProfit: t.takeProfit,
+        realizedPnl: t.realizedPnl,
+        spreadAtEntryUsd: evt.spreadAtEntryUsd,
+        closedReason: t.closeStatus === 'CLOSED_TP' ? 'TP' : 'SL',
+        openedAt: evt.openedAt,
+        closedAt: evt.closedAt,
+      });
     }
     schedulePostgresSnapshotSync(db);
   }
@@ -1260,6 +1333,20 @@ export async function closeDemoTrade(params: {
   );
 
   schedulePostgresSnapshotSync(db);
+
+  schedulePostCloseShadowLearning({
+    tradeId: closedResult.position.id,
+    direction: closedResult.position.direction,
+    openPrice: closedResult.position.open_price,
+    closePrice: Number(closedResult.position.close_price ?? closePrice),
+    stopLoss: closedResult.position.stop_loss,
+    takeProfit: closedResult.position.take_profit,
+    realizedPnl: Number(closedResult.position.realized_pnl ?? 0),
+    spreadAtEntryUsd: closedResult.position.spread,
+    closedReason: 'MANUAL',
+    openedAt: closedResult.position.opened_at,
+    closedAt: closedResult.position.closed_at,
+  });
 
   return {
     position: closedResult.position,

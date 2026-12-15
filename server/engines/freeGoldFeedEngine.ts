@@ -682,25 +682,50 @@ function persistQuoteToDb(quote: LiveGoldQuote): void {
   try {
     const parsedTs = Date.parse(quote.timestamp);
     const epochMs = Number.isFinite(parsedTs) ? parsedTs : Date.now();
-    const bucketMs = Math.floor(epochMs / (15 * 60 * 1000)) * (15 * 60 * 1000);
-    db.prepare(
+    const price = round2(quote.mid);
+    const bidPrice = Number.isFinite(quote.bid) && quote.bid > 0 ? round2(quote.bid) : price;
+    const askPrice = Number.isFinite(quote.ask) && quote.ask >= bidPrice ? round2(quote.ask) : price;
+    const m15Open = quote.open !== null && Number.isFinite(quote.open) && quote.open > 0 ? round2(quote.open) : price;
+    // biquote.io supplies 24h day high/low rather than current intraday candle extremes
+    const isIntradayBarHighLow = quote.keySource === 'YAHOO_GC_F_FREE';
+    const rawBarHigh = isIntradayBarHighLow && quote.high !== null && Number.isFinite(quote.high) ? round2(quote.high) : price;
+    const rawBarLow = isIntradayBarHighLow && quote.low !== null && Number.isFinite(quote.low) ? round2(quote.low) : price;
+
+    const upsertBar = db.prepare(
       `INSERT INTO market_data (symbol, timeframe, ts, open, high, low, close, volume, spread, data_source, is_demo)
-       VALUES ('XAUUSD', 'M15', ?, ?, ?, ?, ?, 1, ?, ?, 0)
+       VALUES ('XAUUSD', ?, ?, ?, ?, ?, ?, 1, ?, ?, 0)
        ON CONFLICT(symbol, timeframe, ts, data_source) DO UPDATE SET
-         high = MAX(high, excluded.high),
-         low = MIN(low, excluded.low),
+         high = MAX(high, open, excluded.high, excluded.open, excluded.close),
+         low = MIN(low, open, excluded.low, excluded.open, excluded.close),
          close = excluded.close,
-         spread = excluded.spread,
+         spread = COALESCE(excluded.spread, spread),
          is_demo = 0`
-    ).run(
-      bucketMs,
-      quote.open ?? quote.mid,
-      Math.max(quote.high ?? quote.mid, quote.ask, quote.mid),
-      Math.min(quote.low ?? quote.mid, quote.bid, quote.mid),
-      quote.mid,
-      quote.spread,
-      quote.dataSource
     );
+
+    const targets: Array<{ tf: 'M5' | 'M15' | 'H1'; ms: number; openVal: number }> = [
+      { tf: 'M5', ms: 5 * 60 * 1000, openVal: price },
+      { tf: 'M15', ms: 15 * 60 * 1000, openVal: m15Open },
+      { tf: 'H1', ms: 60 * 60 * 1000, openVal: price },
+    ];
+
+    const tx = db.transaction(() => {
+      for (const t of targets) {
+        const bucketMs = Math.floor(epochMs / t.ms) * t.ms;
+        const barHigh = round2(Math.max(rawBarHigh, t.openVal, price, askPrice));
+        const barLow = round2(Math.min(rawBarLow, t.openVal, price, bidPrice));
+        upsertBar.run(
+          t.tf,
+          bucketMs,
+          t.openVal,
+          barHigh,
+          barLow,
+          price,
+          t.tf === 'M15' ? quote.spread : null,
+          quote.dataSource
+        );
+      }
+    });
+    tx();
 
     db.prepare(
       `INSERT INTO institution_settings (key, value_json, updated_by, updated_at)

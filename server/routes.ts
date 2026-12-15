@@ -66,6 +66,20 @@ import {
   runMasterAutonomousCycle,
   setFullAutoEnabled,
 } from './engines/autonomousLoopEngine.ts';
+import {
+  ALLOWED_LEARNING_MINDS,
+  getFastActiveWeightsSnapshot,
+  getMindLearningOverview,
+  rollbackMindWeights,
+  type LearningMindId,
+} from './engines/mindShadowLearningEngine.ts';
+import {
+  isAllowedLearningMind,
+  listRewardEvaluations,
+  listShadowComparisons,
+  listStressSimulations,
+  listWeightVersions,
+} from './persistence/mindLearningPostgres.ts';
 import { runFullConnectivityProbe } from './engines/connectivityProbeEngine.ts';
 import {
   calculatePositionSize,
@@ -6804,6 +6818,87 @@ export function registerApiRoutes(app: Express): void {
 
     res.json(closeResult!);
   });
+
+  // ==========================
+  // 22. 6-MIND SHADOW LEARNING MONITORING & GOVERNANCE ROLLBACK
+  // ==========================
+  app.get('/api/learning/overview', requireAuth, (req: Request, res: Response) => {
+    const rawMindId = typeof req.query.mindId === 'string' ? req.query.mindId.trim().toUpperCase() : '';
+    let targetMind: LearningMindId | undefined;
+    if (rawMindId) {
+      if (!isAllowedLearningMind(rawMindId)) {
+        res.status(400).json({
+          error_code: 'MIND_LEARNING_FORBIDDEN',
+          error: `العقل (${rawMindId}) غير مشمول بمسار التعلم الذاتي. العقول المعتمدة فقط: ${ALLOWED_LEARNING_MINDS.join(', ')}.`,
+        });
+        return;
+      }
+      targetMind = rawMindId;
+    }
+
+    const activeCache = getFastActiveWeightsSnapshot();
+    const minds = getMindLearningOverview(targetMind);
+    res.json({
+      allowedMinds: ALLOWED_LEARNING_MINDS,
+      activeCache: {
+        loadedAtMs: activeCache.loadedAtMs,
+        source: activeCache.source,
+        versionsByMind: activeCache.versionsByMind,
+      },
+      minds,
+    });
+  });
+
+  app.get('/api/learning/minds/:mindId', requireAuth, (req: Request, res: Response) => {
+    const rawMindId = String(req.params.mindId || '').trim().toUpperCase();
+    if (!isAllowedLearningMind(rawMindId)) {
+      res.status(400).json({
+        error_code: 'MIND_LEARNING_FORBIDDEN',
+        error: `العقل (${rawMindId}) غير مشمول بمسار التعلم الذاتي. العقول المعتمدة فقط: ${ALLOWED_LEARNING_MINDS.join(', ')}.`,
+      });
+      return;
+    }
+
+    const [mind] = getMindLearningOverview(rawMindId);
+    res.json({
+      mind,
+      versions: listWeightVersions(rawMindId, 30),
+      evaluations: listRewardEvaluations(rawMindId, 50),
+      stressSimulations: listStressSimulations(rawMindId, undefined, 30),
+      shadowComparisons: listShadowComparisons(rawMindId, 50),
+    });
+  });
+
+  app.post(
+    '/api/learning/minds/:mindId/rollback',
+    requireAuth,
+    requireRole(['SUPER ADMIN', 'CEO', 'RISK OFFICER', 'AUDITOR']),
+    (req: Request, res: Response) => {
+      const rawMindId = String(req.params.mindId || '').trim().toUpperCase();
+      if (!isAllowedLearningMind(rawMindId)) {
+        res.status(400).json({
+          error_code: 'MIND_LEARNING_FORBIDDEN',
+          error: `العقل (${rawMindId}) غير مشمول بمسار التعلم الذاتي ولا يقبل التراجع للأوزان.`,
+        });
+        return;
+      }
+
+      const rawReason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+      if (!rawReason) {
+        res.status(400).json({ error: 'سبب التراجع اليدوي (reason) مطلوب للتوثيق في سجل التدقيق.' });
+        return;
+      }
+
+      const cleanReason = rawReason.slice(0, 300);
+      const result = rollbackMindWeights(rawMindId, cleanReason, req.user!.id);
+      const [mind] = getMindLearningOverview(rawMindId);
+
+      res.json({
+        ...result,
+        mind,
+      });
+    }
+  );
 
   // Catch-all for unmatched /api/* routes so they return 404 JSON instead of falling through to index.html
   app.use('/api', (req: Request, res: Response) => {

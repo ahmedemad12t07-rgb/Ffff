@@ -463,15 +463,17 @@ export function importCsvCandles(timeframe: string, csvContent: string): number 
 }
 
 export function analyzeTimeframeStructure(timeframe: string) {
-  const bars = db
-    .prepare(
-      `SELECT ts, open, high, low, close, volume, spread, data_source, is_demo
-       FROM market_data
-       WHERE symbol = 'XAUUSD' AND timeframe = ?
-       ORDER BY ts ASC
-       LIMIT 240`
-    )
-    .all(timeframe) as CandleBar[];
+  const bars = (
+    db
+      .prepare(
+        `SELECT ts, open, high, low, close, volume, spread, data_source, is_demo
+         FROM market_data
+         WHERE symbol = 'XAUUSD' AND timeframe = ?
+         ORDER BY ts DESC
+         LIMIT 240`
+      )
+      .all(timeframe) as CandleBar[]
+  ).reverse();
 
   if (bars.length < 20) {
     return {

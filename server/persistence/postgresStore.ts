@@ -1,5 +1,9 @@
 import { Pool, type PoolConfig } from 'pg';
 import type Database from 'better-sqlite3';
+import {
+  ensureMindLearningPostgresSchema,
+  registerMindLearningPostgresPoolProvider,
+} from './mindLearningPostgres.ts';
 
 let pgPool: Pool | null = null;
 let pgInitAttempted = false;
@@ -83,6 +87,8 @@ export async function getPostgresPool(): Promise<Pool | null> {
 
   return pgPool;
 }
+
+registerMindLearningPostgresPoolProvider(getPostgresPool);
 
 async function ensurePostgresSchema(pool: Pool): Promise<void> {
   await pool.query(`
@@ -194,6 +200,8 @@ async function ensurePostgresSchema(pool: Pool): Promise<void> {
       updated_at TEXT NOT NULL
     );
   `);
+
+  await ensureMindLearningPostgresSchema(pool);
 }
 
 export async function syncUserToPostgres(user: {
