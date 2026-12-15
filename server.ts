@@ -16,23 +16,24 @@ import {
 import { hydrateFromPostgresOnDemand } from './server/persistence/postgresStore.ts';
 import { registerApiRoutes } from './server/routes.ts';
 
+const app = express();
+
+// Register GET /api/health at the top of the main server before any global middleware, 404 handler, or SPA fallback
+app.get('/api/health', (_req, res) => {
+  res.status(200).json({
+    status: 'ok',
+    timestamp: new Date().toISOString(),
+  });
+});
+
 async function startServer() {
   initDatabase();
   await hydrateFromPostgresOnDemand(db).catch((err) => {
     console.warn('[Persistence] PostgreSQL startup hydration skipped:', err instanceof Error ? err.message : err);
   });
 
-  const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '5mb' }));
-
-  // Register GET /api/health directly on the Express app before any other routes, middleware, or SPA fallback
-  app.get('/api/health', (_req, res) => {
-    res.status(200).json({
-      status: 'ok',
-      timestamp: new Date().toISOString(),
-    });
-  });
 
   registerApiRoutes(app);
 
