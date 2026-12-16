@@ -87,7 +87,7 @@ export function initDatabase(): void {
   try {
     db.exec(`
       DELETE FROM market_data WHERE rowid NOT IN (
-        SELECT MAX(rowid) FROM market_data GROUP BY symbol, timeframe, ts
+        SELECT MAX(rowid) FROM market_data GROUP BY symbol, timeframe, ts, data_source
       );
     `);
   } catch {}

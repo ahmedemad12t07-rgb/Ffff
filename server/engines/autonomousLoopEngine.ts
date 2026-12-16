@@ -59,14 +59,18 @@ import {
   type LiveGoldQuote,
 } from './freeGoldFeedEngine.ts';
 import {
+  ALLOWED_LEARNING_MINDS,
   evaluateAndPromoteEligibleShadowMinds,
   evaluateCounterfactualWaitCycles,
   getFastActiveWeightsSnapshot,
   getFastShadowWeightsSnapshot,
+  getShadowMindWeights,
   recordLearningHookFailure,
   recordShadowComparison,
+  updateShadowWeightsBounded,
   type LearningMindId,
 } from './mindShadowLearningEngine.ts';
+import { listRewardEvaluations } from '../persistence/mindLearningPostgres.ts';
 
 export const MASTER_LOOP_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 export const PRICE_MONITOR_INTERVAL_MS = 15 * 1000; // 15 seconds
@@ -611,6 +615,14 @@ export async function runMasterAutonomousCycle(
     const emp009Macro = runSpecialistEmp009();
     const activeMindsSnap = getFastActiveWeightsSnapshot();
     const shadowMindsSnap = getFastShadowWeightsSnapshot();
+    const shadowEmp006Snap = runSpecialistEmp006(
+      'M15',
+      undefined,
+      shadowMindsSnap.weightsByMind['EMP-006']
+    );
+    const shadowMgr2Preview = classifyMgr2MarketRegime('M15', {
+      weightsOverride: shadowMindsSnap.weightsByMind,
+    });
 
     const derived = deriveAutonomousSignal(m15Struct, h1Struct, h4Struct, mgr1Report, {
       emp006: emp006Snap,
@@ -621,11 +633,11 @@ export async function runMasterAutonomousCycle(
       activeWeights: activeMindsSnap.weightsByMind,
     });
     const shadowDerived = deriveAutonomousSignal(m15Struct, h1Struct, h4Struct, mgr1Report, {
-      emp006: emp006Snap,
+      emp006: shadowEmp006Snap,
       emp008Risk,
       emp010Session,
       emp009Macro,
-      mgr2Regime: mgr2Preview,
+      mgr2Regime: shadowMgr2Preview,
       activeWeights: shadowMindsSnap.weightsByMind,
     });
     const rawSignal = derived.signal;
@@ -1319,6 +1331,10 @@ export async function runMasterAutonomousCycle(
     nextCycleAt = new Date(Date.now() + MASTER_LOOP_INTERVAL_MS).toISOString();
   }
 
+  console.log(
+    `[AutonomousCycle] ${cycleId} | trigger=${triggerSource} | status=${status} | signal=${signal} (${confidence}%) | price=$${marketPrice ?? 'N/A'} | executed=${tradeExecuted ? 'YES' : 'NO'}${tradeSkipReason ? ` (${tradeSkipReason.slice(0, 60)})` : ''} | ${durationMs}ms`
+  );
+
   schedulePostgresSnapshotSync(db);
 
   if (shadowLearningTaskPayload) {
@@ -1403,7 +1419,7 @@ export async function runMasterAutonomousCycle(
             reasonUpper.includes('OFFLINE') ||
             reasonUpper.includes('SPREAD');
 
-          evaluateCounterfactualWaitCycles({
+          const waitEvaluations = evaluateCounterfactualWaitCycles({
             cycleId: prevWait.id,
             intendedDirection: prevRawSignal,
             priceAtDecision: prevWait.market_price,
@@ -1414,18 +1430,29 @@ export async function runMasterAutonomousCycle(
             waitReason: prevWait.trade_skip_reason ?? undefined,
             hardGovernanceBlocked: prevGovBlocked,
           });
-        } else if (task.finalSignal === 'WAIT') {
-          evaluateCounterfactualWaitCycles({
-            cycleId: task.cycleId,
-            intendedDirection: task.rawSignal,
-            priceAtDecision: task.referencePriceBefore ?? task.marketPrice,
-            priceAfterHorizon: task.marketPrice,
-            spreadAtDecisionUsd: task.spreadUsd,
-            atr14: task.atr14,
-            regimeLabel: task.marketRegime ?? undefined,
-            waitReason: task.waitReason ?? undefined,
-            hardGovernanceBlocked: task.hardGovernanceBlocked,
-          });
+
+          if (waitEvaluations.length > 0) {
+            for (const mindId of ALLOWED_LEARNING_MINDS) {
+              try {
+                const currentShadow = getShadowMindWeights(mindId);
+                const shadowEvals = listRewardEvaluations(mindId, 20, 'SHADOW');
+                const enoughTotal = shadowEvals.length >= 3;
+                const enoughSinceCandidate =
+                  !currentShadow.isShadowCandidate ||
+                  shadowEvals.filter((e) => e.createdAt > currentShadow.version.createdAt).length >= 3;
+                if (enoughTotal && enoughSinceCandidate) {
+                  updateShadowWeightsBounded(mindId, {
+                    evaluationMode: 'SHADOW',
+                    minEvaluationsRequired: 3,
+                    lookbackEvaluations: 8,
+                    changeReason: `تحديث ظل تلقائي منضبط بعد تقييم دورة الانتظار ${prevWait.id}`,
+                  });
+                }
+              } catch (err) {
+                recordLearningHookFailure(`autonomousLoopEngine.updateShadowWeightsBounded.${mindId}`, err);
+              }
+            }
+          }
         }
 
         try {

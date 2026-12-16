@@ -391,6 +391,17 @@ function mirrorToPostgresNonBlocking(task: (pool: Pool) => Promise<void>): void 
     });
 }
 
+export async function flushMindLearningMirrorQueue(timeoutMs = 3000): Promise<void> {
+  const safeTimeout = Math.max(100, timeoutMs);
+  await Promise.race([
+    mirrorWriteQueue.catch(() => undefined),
+    new Promise<void>((resolve) => {
+      const t = setTimeout(resolve, safeTimeout);
+      if (typeof t.unref === 'function') t.unref();
+    }),
+  ]);
+}
+
 async function resolvePgSafeStressSimId(
   pool: Pool,
   stressSimId: string | null | undefined,
@@ -442,6 +453,96 @@ async function resolvePgSafeStressSimId(
   }
 
   return null;
+}
+
+export async function ensureWeightVersionInPg(
+  pool: Pool,
+  versionId: string,
+  targetDb: Database.Database = db
+): Promise<string | null> {
+  if (!versionId) return null;
+
+  const byIdRes = await pool.query(
+    `SELECT id FROM pg_mind_weight_versions WHERE id = $1 LIMIT 1`,
+    [versionId]
+  );
+  if (byIdRes.rows.length > 0) {
+    return String(byIdRes.rows[0].id);
+  }
+
+  const localRow = targetDb
+    .prepare(`SELECT * FROM pg_mind_weight_versions WHERE id = ?`)
+    .get(versionId) as Record<string, unknown> | undefined;
+  if (!localRow) {
+    return null;
+  }
+
+  const mindId = String(localRow.mind_id);
+  const versionNumber = Number(localRow.version_number);
+
+  const byMindVerRes = await pool.query(
+    `SELECT id FROM pg_mind_weight_versions WHERE mind_id = $1 AND version_number = $2 LIMIT 1`,
+    [mindId, versionNumber]
+  );
+  if (byMindVerRes.rows.length > 0) {
+    return String(byMindVerRes.rows[0].id);
+  }
+
+  const rawStressId = localRow.last_stress_sim_id ? String(localRow.last_stress_sim_id) : null;
+  const safeStressId = await resolvePgSafeStressSimId(pool, rawStressId, targetDb);
+
+  let insertStatus = String(localRow.status);
+  if (insertStatus === 'ACTIVE') {
+    const activePg = await pool.query(
+      `SELECT id FROM pg_mind_weight_versions WHERE mind_id = $1 AND status = 'ACTIVE' LIMIT 1`,
+      [mindId]
+    );
+    if (activePg.rows.length > 0) {
+      insertStatus = 'ARCHIVED';
+    }
+  }
+
+  await pool.query(
+    `INSERT INTO pg_mind_weight_versions (
+      id, mind_id, version_number, parent_version_id, status,
+      weights_json, bounds_json, reward_score_at_save, last_stress_sim_id,
+      mgr003_cleared, mgr004_cleared, sha256_hash, change_reason,
+      promoted_by, created_at, promoted_at
+    ) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9,$10,$11,$12,$13,$14,$15::timestamptz,$16::timestamptz)
+    ON CONFLICT DO NOTHING`,
+    [
+      String(localRow.id),
+      mindId,
+      versionNumber,
+      localRow.parent_version_id ? String(localRow.parent_version_id) : null,
+      insertStatus,
+      toJsonText(localRow.weights_json, '{}'),
+      toJsonText(localRow.bounds_json, '{}'),
+      Number(localRow.reward_score_at_save ?? 0),
+      safeStressId,
+      Number(localRow.mgr003_cleared) === 1 || localRow.mgr003_cleared === true,
+      Number(localRow.mgr004_cleared) === 1 || localRow.mgr004_cleared === true,
+      String(localRow.sha256_hash),
+      String(localRow.change_reason),
+      localRow.promoted_by ? String(localRow.promoted_by) : null,
+      toIsoTimestamp(localRow.created_at),
+      toOptionalIsoTimestamp(localRow.promoted_at),
+    ]
+  );
+
+  const confirmById = await pool.query(
+    `SELECT id FROM pg_mind_weight_versions WHERE id = $1 LIMIT 1`,
+    [versionId]
+  );
+  if (confirmById.rows.length > 0) {
+    return String(confirmById.rows[0].id);
+  }
+
+  const confirmByMindVer = await pool.query(
+    `SELECT id FROM pg_mind_weight_versions WHERE mind_id = $1 AND version_number = $2 LIMIT 1`,
+    [mindId, versionNumber]
+  );
+  return confirmByMindVer.rows.length > 0 ? String(confirmByMindVer.rows[0].id) : null;
 }
 
 function parseJsonSafe<T>(raw: unknown, fallback: T): T {
@@ -593,9 +694,25 @@ export function insertRewardEvaluation(record: MindRewardEvaluationRecord): Mind
   return record;
 }
 
-export function listRewardEvaluations(mindId?: LearningMindId, limit = 50): MindRewardEvaluationRecord[] {
+export function listRewardEvaluations(
+  mindId?: LearningMindId,
+  limit = 50,
+  evaluationMode?: MindEvaluationMode
+): MindRewardEvaluationRecord[] {
   ensureMindLearningSqliteSchema();
   const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+  if (mindId && evaluationMode) {
+    assertLearningMindId(mindId);
+    const rows = db
+      .prepare(
+        `SELECT * FROM pg_mind_reward_evaluations
+         WHERE mind_id = ? AND evaluation_mode = ?
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT ?`
+      )
+      .all(mindId, evaluationMode, safeLimit);
+    return rows.map(mapRewardRow);
+  }
   if (mindId) {
     assertLearningMindId(mindId);
     const rows = db
@@ -606,6 +723,17 @@ export function listRewardEvaluations(mindId?: LearningMindId, limit = 50): Mind
          LIMIT ?`
       )
       .all(mindId, safeLimit);
+    return rows.map(mapRewardRow);
+  }
+  if (evaluationMode) {
+    const rows = db
+      .prepare(
+        `SELECT * FROM pg_mind_reward_evaluations
+         WHERE evaluation_mode = ?
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT ?`
+      )
+      .all(evaluationMode, safeLimit);
     return rows.map(mapRewardRow);
   }
   const rows = db
@@ -910,7 +1038,11 @@ export function promoteWeightVersionTransactional(params: {
 
   tx();
 
+  const candidateSnapshot = getWeightVersionById(params.candidateVersionId);
+
   mirrorToPostgresNonBlocking(async (pool) => {
+    const pgCandidateId =
+      (await ensureWeightVersionInPg(pool, params.candidateVersionId)) || params.candidateVersionId;
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
@@ -918,9 +1050,9 @@ export function promoteWeightVersionTransactional(params: {
         `UPDATE pg_mind_weight_versions
          SET status = 'ARCHIVED'
          WHERE mind_id = $1 AND status = 'ACTIVE' AND id != $2`,
-        [params.mindId, params.candidateVersionId]
+        [params.mindId, pgCandidateId]
       );
-      await client.query(
+      let promoRes = await client.query(
         `UPDATE pg_mind_weight_versions
          SET status = 'ACTIVE',
              mgr003_cleared = $1,
@@ -933,14 +1065,39 @@ export function promoteWeightVersionTransactional(params: {
           params.mgr004Cleared,
           params.promotedBy,
           params.promotedAt,
-          params.candidateVersionId,
+          pgCandidateId,
           params.mindId,
         ]
       );
+      if ((promoRes.rowCount ?? 0) === 0 && candidateSnapshot) {
+        promoRes = await client.query(
+          `UPDATE pg_mind_weight_versions
+           SET status = 'ACTIVE',
+               mgr003_cleared = $1,
+               mgr004_cleared = $2,
+               promoted_by = $3,
+               promoted_at = $4::timestamptz
+           WHERE mind_id = $5 AND version_number = $6`,
+          [
+            params.mgr003Cleared,
+            params.mgr004Cleared,
+            params.promotedBy,
+            params.promotedAt,
+            params.mindId,
+            candidateSnapshot.versionNumber,
+          ]
+        );
+      }
+      if ((promoRes.rowCount ?? 0) === 0) {
+        throw new Error(
+          `PG_PROMOTION_ZERO_ROWS: لم يتم تحديث أي سجل في PostgreSQL للترقية (${params.mindId} ${pgCandidateId}).`
+        );
+      }
       await client.query('COMMIT');
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
       recordLearningMirrorFailure(err);
+      console.warn('[MindLearningPostgres] Promotion mirror failed:', err instanceof Error ? err.message : err);
     } finally {
       client.release();
     }
@@ -964,6 +1121,9 @@ export function rollbackWeightVersionTransactional(params: {
   ensureMindLearningSqliteSchema();
   assertLearningMindId(params.mindId);
 
+  const currentLocal = getWeightVersionById(params.currentActiveVersionId);
+  const targetLocal = getWeightVersionById(params.targetVersionId);
+
   const tx = db.transaction(() => {
     db.prepare(
       `UPDATE pg_mind_weight_versions
@@ -984,32 +1144,67 @@ export function rollbackWeightVersionTransactional(params: {
   tx();
 
   mirrorToPostgresNonBlocking(async (pool) => {
+    const pgCurrentId =
+      (await ensureWeightVersionInPg(pool, params.currentActiveVersionId)) || params.currentActiveVersionId;
+    const pgTargetId =
+      (await ensureWeightVersionInPg(pool, params.targetVersionId)) || params.targetVersionId;
+    const rollbackNote = `${params.reason} [Rolled back by ${params.actorId} at ${params.nowIso}]`;
+
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      await client.query(
+      let rbRes = await client.query(
         `UPDATE pg_mind_weight_versions
          SET status = 'ROLLED_BACK',
              change_reason = $1
          WHERE id = $2 AND mind_id = $3`,
-        [
-          `${params.reason} [Rolled back by ${params.actorId} at ${params.nowIso}]`,
-          params.currentActiveVersionId,
-          params.mindId,
-        ]
+        [rollbackNote, pgCurrentId, params.mindId]
       );
+      if ((rbRes.rowCount ?? 0) === 0 && currentLocal) {
+        await client.query(
+          `UPDATE pg_mind_weight_versions
+           SET status = 'ROLLED_BACK',
+               change_reason = $1
+           WHERE mind_id = $2 AND version_number = $3`,
+          [rollbackNote, params.mindId, currentLocal.versionNumber]
+        );
+      }
+
       await client.query(
+        `UPDATE pg_mind_weight_versions
+         SET status = 'ARCHIVED'
+         WHERE mind_id = $1 AND status = 'ACTIVE' AND id != $2`,
+        [params.mindId, pgTargetId]
+      );
+
+      let restoreRes = await client.query(
         `UPDATE pg_mind_weight_versions
          SET status = 'ACTIVE',
              promoted_by = $1,
              promoted_at = $2::timestamptz
          WHERE id = $3 AND mind_id = $4`,
-        [params.actorId, params.nowIso, params.targetVersionId, params.mindId]
+        [params.actorId, params.nowIso, pgTargetId, params.mindId]
       );
+      if ((restoreRes.rowCount ?? 0) === 0 && targetLocal) {
+        restoreRes = await client.query(
+          `UPDATE pg_mind_weight_versions
+           SET status = 'ACTIVE',
+               promoted_by = $1,
+               promoted_at = $2::timestamptz
+           WHERE mind_id = $3 AND version_number = $4`,
+          [params.actorId, params.nowIso, params.mindId, targetLocal.versionNumber]
+        );
+      }
+      if ((restoreRes.rowCount ?? 0) === 0) {
+        throw new Error(
+          `PG_ROLLBACK_ZERO_ROWS: لم يتم العثور على الإصدار المستهدف للاستعادة في PostgreSQL (${params.mindId} ${pgTargetId}).`
+        );
+      }
       await client.query('COMMIT');
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
       recordLearningMirrorFailure(err);
+      console.warn('[MindLearningPostgres] Rollback mirror failed:', err instanceof Error ? err.message : err);
     } finally {
       client.release();
     }
@@ -1118,6 +1313,17 @@ export function insertShadowComparison(record: MindShadowComparisonRecord): Mind
   );
 
   mirrorToPostgresNonBlocking(async (pool) => {
+    const pgActiveVersionId = await ensureWeightVersionInPg(pool, record.activeVersionId);
+    const pgShadowVersionId = await ensureWeightVersionInPg(pool, record.shadowVersionId);
+    if (!pgActiveVersionId || !pgShadowVersionId) {
+      recordLearningMirrorFailure(
+        new Error(
+          `PG_SHADOW_CMP_VERSION_MISSING: تعذر مطابقة active(${record.activeVersionId}) أو shadow(${record.shadowVersionId}) في PostgreSQL.`
+        )
+      );
+      return;
+    }
+
     await pool.query(
       `INSERT INTO pg_mind_shadow_comparisons (
         id, mind_id, cycle_or_trade_id, active_version_id, shadow_version_id,
@@ -1129,8 +1335,8 @@ export function insertShadowComparison(record: MindShadowComparisonRecord): Mind
         record.id,
         record.mindId,
         record.cycleOrTradeId,
-        record.activeVersionId,
-        record.shadowVersionId,
+        pgActiveVersionId,
+        pgShadowVersionId,
         record.activeDecision,
         record.shadowDecision,
         record.diverged,
@@ -1275,6 +1481,7 @@ export async function pushMindLearningToPostgres(
     const versionRows = targetDb
       .prepare(`SELECT * FROM pg_mind_weight_versions ORDER BY mind_id ASC, version_number ASC`)
       .all() as Array<Record<string, unknown>>;
+    const localToPgVersionId = new Map<string, string>();
     for (const v of versionRows) {
       const rawStressId = v.last_stress_sim_id ? String(v.last_stress_sim_id) : null;
       const safeStressId =
@@ -1288,7 +1495,8 @@ export async function pushMindLearningToPostgres(
         [v.mind_id, Number(v.version_number)]
       );
       if (existingPgAtVersion.rows.length > 0 && String(existingPgAtVersion.rows[0].id) !== String(v.id)) {
-        // Different local/remote ID at same version_number: do not clash with existing PG version history
+        // Different local/remote ID at same version_number: map local ID -> remote ID for shadow comparisons
+        localToPgVersionId.set(String(v.id), String(existingPgAtVersion.rows[0].id));
         continue;
       }
 
@@ -1336,6 +1544,7 @@ export async function pushMindLearningToPostgres(
                 toOptionalIsoTimestamp(v.promoted_at),
               ]
             );
+            localToPgVersionId.set(String(v.id), String(v.id));
             counts.weightVersions += 1;
             continue;
           }
@@ -1378,6 +1587,7 @@ export async function pushMindLearningToPostgres(
           toOptionalIsoTimestamp(v.promoted_at),
         ]
       );
+      localToPgVersionId.set(String(v.id), String(v.id));
       counts.weightVersions += 1;
     }
 
@@ -1416,6 +1626,25 @@ export async function pushMindLearningToPostgres(
       .prepare(`SELECT * FROM pg_mind_shadow_comparisons ORDER BY created_at DESC LIMIT 1000`)
       .all() as Array<Record<string, unknown>>;
     for (const c of cmpRows) {
+      const rawActiveId = String(c.active_version_id);
+      const rawShadowId = String(c.shadow_version_id);
+      let pgActiveId = localToPgVersionId.get(rawActiveId) ?? null;
+      if (!pgActiveId) {
+        pgActiveId = await ensureWeightVersionInPg(pool, rawActiveId, targetDb);
+        if (pgActiveId) localToPgVersionId.set(rawActiveId, pgActiveId);
+      }
+      let pgShadowId = localToPgVersionId.get(rawShadowId) ?? null;
+      if (!pgShadowId) {
+        pgShadowId = await ensureWeightVersionInPg(pool, rawShadowId, targetDb);
+        if (pgShadowId) localToPgVersionId.set(rawShadowId, pgShadowId);
+      }
+      if (!pgActiveId || !pgShadowId) {
+        recordLearningMirrorFailure(
+          new Error(`PG_PUSH_CMP_VERSION_MISSING: ${rawActiveId} / ${rawShadowId}`)
+        );
+        continue;
+      }
+
       await pool.query(
         `INSERT INTO pg_mind_shadow_comparisons (
           id, mind_id, cycle_or_trade_id, active_version_id, shadow_version_id,
@@ -1427,8 +1656,8 @@ export async function pushMindLearningToPostgres(
           c.id,
           c.mind_id,
           c.cycle_or_trade_id,
-          c.active_version_id,
-          c.shadow_version_id,
+          pgActiveId,
+          pgShadowId,
           c.active_decision,
           c.shadow_decision,
           Number(c.diverged) === 1 || c.diverged === true,
@@ -1438,15 +1667,18 @@ export async function pushMindLearningToPostgres(
           toJsonText(c.details_json, '{}'),
           toIsoTimestamp(c.created_at),
         ]
-      ).catch(() => {
-        // Skip if referenced weight versions were skipped due to version_number collision
-      });
+      );
       counts.shadowComparisons += 1;
     }
+
+    console.log(
+      `[MindLearningPostgres] Synced to PG: versions=${counts.weightVersions}, stress=${counts.stressSimulations}, evals=${counts.rewardEvaluations}, comparisons=${counts.shadowComparisons}`
+    );
 
     return { pushed: true, counts };
   } catch (err) {
     recordLearningMirrorFailure(err);
+    console.warn('[MindLearningPostgres] Push sync error:', err instanceof Error ? err.message : err);
     return { pushed: false, counts };
   }
 }

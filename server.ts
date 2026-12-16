@@ -13,7 +13,10 @@ import {
   initAutonomousSystem,
   stopAutonomousSystem,
 } from './server/engines/autonomousLoopEngine.ts';
-import { hydrateFromPostgresOnDemand } from './server/persistence/postgresStore.ts';
+import {
+  flushPostgresSync,
+  hydrateFromPostgresOnDemand,
+} from './server/persistence/postgresStore.ts';
 import { registerApiRoutes } from './server/routes.ts';
 
 const app = express();
@@ -60,7 +63,7 @@ async function startServer() {
     });
   }
 
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
   let retriesLeft = 20;
 
   const listenWithRetry = () => {
@@ -97,7 +100,11 @@ async function startServer() {
 
   const shutdown = async () => {
     try {
+      console.log('[Server] Shutdown signal received, flushing PostgreSQL sync...');
       stopAutonomousSystem();
+      await flushPostgresSync(db, 4000).catch((err) => {
+        console.warn('[Server] PostgreSQL shutdown flush warning:', err instanceof Error ? err.message : err);
+      });
       if (vite) {
         await vite.close();
       }

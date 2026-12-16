@@ -406,9 +406,9 @@ const DEFAULT_EMP006_WEIGHTS = {
   stopHuntPenaltyWeight: 0.35,
 };
 
-function getActiveEmp006Weights() {
+function getActiveEmp006Weights(weightsOverride?: Record<string, number>) {
   try {
-    const raw = getFastActiveWeightsSnapshot().weightsByMind['EMP-006'] ?? {};
+    const raw = weightsOverride ?? getFastActiveWeightsSnapshot().weightsByMind['EMP-006'] ?? {};
     return {
       equalLevelTolerancePct: Number.isFinite(raw.equalLevelTolerancePct)
         ? Math.min(0.0025, Math.max(0.0005, Number(raw.equalLevelTolerancePct)))
@@ -428,8 +428,12 @@ function getActiveEmp006Weights() {
   }
 }
 
-export function runSpecialistEmp006(timeframe = 'M15', customBars?: CandleBar[]) {
-  const emp6 = getActiveEmp006Weights();
+export function runSpecialistEmp006(
+  timeframe = 'M15',
+  customBars?: CandleBar[],
+  weightsOverride?: Record<string, number>
+) {
+  const emp6 = getActiveEmp006Weights(weightsOverride);
   const bars = customBars ?? fetchBars(timeframe, 120);
   if (bars.length < 20) {
     return {

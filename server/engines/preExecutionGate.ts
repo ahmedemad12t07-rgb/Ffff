@@ -444,8 +444,13 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
   }
 
   // 2. MGR-002 + EMP-001/002/004/006 + EMP-009 market intelligence & strategy compatibility
-  const mgr2Snapshot = classifyMgr2MarketRegime(timeframe);
-  const strategySelection = selectIntelligentStrategies(timeframe);
+  const mgr2Snapshot = classifyMgr2MarketRegime(timeframe, {
+    weightsOverride: input.weightsOverride,
+  });
+  const strategySelection = selectIntelligentStrategies(timeframe, {
+    weightsOverride: input.weightsOverride,
+    persistTelemetry: !input.weightsOverride,
+  });
   const emp009Macro = runSpecialistEmp009();
 
   // 3. EMP-010 Trading Session, Liquidity & Spread Norm

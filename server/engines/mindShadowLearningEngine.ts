@@ -899,6 +899,8 @@ export function updateShadowWeightsBounded(
     proposedDeltas?: Record<string, number>;
     changeReason?: string;
     lookbackEvaluations?: number;
+    evaluationMode?: MindEvaluationMode | 'ALL';
+    minEvaluationsRequired?: number;
   }
 ): {
   version: MindWeightVersionRecord;
@@ -911,7 +913,21 @@ export function updateShadowWeightsBounded(
   const active = getActiveMindWeights(safeMind);
   const spec = MIND_WEIGHT_SPECS[safeMind];
 
-  const recentEvals = listRewardEvaluations(safeMind, Math.max(3, options?.lookbackEvaluations ?? 8));
+  const evalModeFilter =
+    options?.evaluationMode && options.evaluationMode !== 'ALL' ? options.evaluationMode : undefined;
+  const recentEvals = listRewardEvaluations(
+    safeMind,
+    Math.max(3, options?.lookbackEvaluations ?? 8),
+    evalModeFilter
+  );
+  const minReq = options?.minEvaluationsRequired ?? 0;
+  if (!options?.proposedDeltas && minReq > 0 && recentEvals.length < minReq) {
+    return {
+      version: currentShadow.version,
+      clampedDetails: [],
+    };
+  }
+
   const avgNetScore =
     recentEvals.length > 0
       ? recentEvals.reduce((acc, r) => acc + r.netScore, 0) / recentEvals.length
@@ -986,6 +1002,10 @@ export function updateShadowWeightsBounded(
   });
 
   cachedShadowSnapshot = null;
+
+  console.log(
+    `[MindLearning] SHADOW created: ${safeMind} v${saved.versionNumber} (${saved.id}) | avgScore=${round2(avgNetScore)} | mode=${evalModeFilter ?? 'ALL'} | delta=${clampedDetails.map((d) => `${d.key}:${d.oldValue}->${d.newValue}`).join(', ') || 'custom'}`
+  );
 
   return {
     version: saved,
@@ -1197,6 +1217,10 @@ export function runWorstCaseStressForCandidate(
         ? `${candidate.changeReason} | اجتاز اختبار أسوأ السيناريوهات (${lastSim?.scenarioCode})`
         : `${candidate.changeReason} | مرفوض في اختبار الضغط: ${failureReasons.join(' ; ')}`,
     }) || candidate;
+
+  console.log(
+    `[MindLearning] STRESS ${allPassed ? 'PASSED' : 'FAILED'}: ${safeMind} v${candidate.versionNumber} (${candidate.id}) | sims=${simulations.length}${allPassed ? '' : ` | reason=${failureReasons[0] ?? 'BREACH'}`}`
+  );
 
   return {
     passed: allPassed,
@@ -1447,6 +1471,9 @@ export function promoteOrRollbackMindWeights(
     `تم اعتماد الأوزان بعد استيفاء العينة واجتياز Stress Test وموافقة MGR-003/EMP-011 و MGR-004/EMP-014.`,
     actorId
   );
+  console.log(
+    `[MindLearning] PROMOTED: ${safeMind} -> v${promotedVersion.versionNumber} (${promotedVersion.id}) by ${actorId}`
+  );
 
   return {
     action: 'PROMOTED',
@@ -1624,6 +1651,9 @@ export function rollbackMindWeights(
     `تراجع فوري لأوزان ${safeMind} من v${currentActive.versionNumber} إلى v${restored.versionNumber}`,
     reason,
     actorId
+  );
+  console.warn(
+    `[MindLearning] ROLLBACK: ${safeMind} v${currentActive.versionNumber} -> v${restored.versionNumber} by ${actorId} | ${reason}`
   );
 
   return {

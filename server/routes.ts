@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import type { Express, Request, Response } from 'express';
+import type { Express, NextFunction, Request, Response } from 'express';
 import {
   addSystemEvent,
   appendAuditLog,
@@ -318,7 +318,51 @@ function getSettingValue<T>(key: string, fallback: T): T {
   }
 }
 
+function wrapRouteHandler(handler: unknown): unknown {
+  if (Array.isArray(handler)) {
+    return handler.map(wrapRouteHandler);
+  }
+  if (typeof handler !== 'function') {
+    return handler;
+  }
+  if (handler.length === 4) {
+    return handler;
+  }
+  return function wrappedAsyncRoute(
+    this: unknown,
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ) {
+    try {
+      const maybePromise = (handler as (...a: unknown[]) => unknown).call(this, req, res, next);
+      if (maybePromise && typeof (maybePromise as Promise<unknown>).then === 'function') {
+        (maybePromise as Promise<unknown>).catch(next);
+      }
+      return maybePromise;
+    } catch (err) {
+      next(err);
+    }
+  };
+}
+
+function installAsyncErrorForwarding(app: Express): void {
+  const verbs = ['get', 'post', 'put', 'patch', 'delete', 'all'] as const;
+  for (const verb of verbs) {
+    const orig = (app[verb] as (...args: unknown[]) => unknown).bind(app);
+    (app as unknown as Record<string, (...args: unknown[]) => unknown>)[verb] = (...args: unknown[]) => {
+      if (verb === 'get' && args.length < 2) {
+        return orig(...args);
+      }
+      const [routePath, ...handlers] = args;
+      return orig(routePath, ...handlers.map(wrapRouteHandler));
+    };
+  }
+}
+
 export function registerApiRoutes(app: Express): void {
+  installAsyncErrorForwarding(app);
+
   // Normalize unprefixed /emp002/* requests to /api/emp002/* before route dispatch and SPA fallback
   app.use((req, _res, next) => {
     if (req.url === '/emp002' || req.url.startsWith('/emp002/') || req.url.startsWith('/emp002?')) {
@@ -6935,6 +6979,24 @@ export function registerApiRoutes(app: Express): void {
       });
     }
   );
+
+  // Global Express 4 error middleware to prevent hanging requests on unhandled sync/async errors
+  app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+    const statusCandidate =
+      typeof (err as { status?: unknown })?.status === 'number'
+        ? (err as { status: number }).status
+        : typeof (err as { statusCode?: unknown })?.statusCode === 'number'
+          ? (err as { statusCode: number }).statusCode
+          : 500;
+    const status = statusCandidate >= 400 && statusCandidate < 600 ? statusCandidate : 500;
+    const message = err instanceof Error ? err.message : String(err || 'Unknown server error');
+    console.error(`[API Error] ${req.method} ${req.originalUrl} -> ${status}:`, message);
+    if (res.headersSent) return;
+    res.status(status).json({
+      error_code: status >= 500 ? 'INTERNAL_SERVER_ERROR' : 'API_REQUEST_ERROR',
+      error: status >= 500 ? 'حدث خطأ داخلي في الخادم أثناء معالجة الطلب.' : message,
+    });
+  });
 
   // Catch-all for unmatched /api/* routes so they return 404 JSON instead of falling through to index.html
   app.use('/api', (req: Request, res: Response) => {

@@ -19,9 +19,9 @@ const DEFAULT_EMP005_WEIGHTS = {
   costStressMultiplier: 1.5,
 };
 
-function getActiveEmp005Weights() {
+function getActiveEmp005Weights(weightsOverride?: Record<string, number>) {
   try {
-    const raw = getFastActiveWeightsSnapshot().weightsByMind['EMP-005'] ?? {};
+    const raw = weightsOverride ?? getFastActiveWeightsSnapshot().weightsByMind['EMP-005'] ?? {};
     return {
       fastMaPeriod: Number.isFinite(raw.fastMaPeriod)
         ? Math.min(35, Math.max(10, Math.round(Number(raw.fastMaPeriod))))
@@ -107,13 +107,16 @@ interface BacktestRow {
 // ==========================================
 // STR-12 & STR-17: Market Regime Classification + False Signal Filter
 // ==========================================
-export function classifyMgr2MarketRegime(timeframe = 'M15') {
+export function classifyMgr2MarketRegime(
+  timeframe = 'M15',
+  options?: { weightsOverride?: Partial<Record<string, Record<string, number>>> }
+) {
   const quality = validateMarketDataQuality(timeframe);
   const mtf = analyzeMultiTimeframeWithConflict();
   const emp001 = runSpecialistEmp001(timeframe);
   const emp002 = runSpecialistEmp002(timeframe);
   const emp004 = runSpecialistEmp004(timeframe);
-  const emp006 = runSpecialistEmp006(timeframe);
+  const emp006 = runSpecialistEmp006(timeframe, undefined, options?.weightsOverride?.['EMP-006']);
 
   const falseSignalFlags: string[] = [];
   if (!quality.available) {
@@ -1460,10 +1463,18 @@ export type StrategySelectionClass =
   | 'BEST ROBUST STRATEGY'
   | 'STRATEGY NOT SUITABLE';
 
-export function selectIntelligentStrategies(timeframe = 'M15') {
+export function selectIntelligentStrategies(
+  timeframe = 'M15',
+  options?: {
+    weightsOverride?: Partial<Record<string, Record<string, number>>>;
+    persistTelemetry?: boolean;
+  }
+) {
   const now = new Date().toISOString();
-  const emp5 = getActiveEmp005Weights();
-  const regimeSnapshot = classifyMgr2MarketRegime(timeframe);
+  const emp5 = getActiveEmp005Weights(options?.weightsOverride?.['EMP-005']);
+  const regimeSnapshot = classifyMgr2MarketRegime(timeframe, {
+    weightsOverride: options?.weightsOverride,
+  });
   const strategies = db.prepare(`SELECT * FROM strategies ORDER BY updated_at DESC`).all() as StrategyRow[];
 
   const ranked = strategies.map((s) => {
@@ -1586,13 +1597,16 @@ export function selectIntelligentStrategies(timeframe = 'M15') {
 
   const noEvidenceSelection = !bestCurrentMarketFit && !bestRobust;
 
-  db.prepare(`UPDATE mgr2_engines SET last_run_at = ?, last_output_summary = ?, updated_at = ? WHERE engine_id = 'STR-19'`).run(
-    now,
-    noEvidenceSelection
-      ? `لا اختيار حالياً: الأدلة غير كافية أو حالة السوق (${regimeSnapshot.regime})`
-      : `Fit=${bestCurrentMarketFit?.code ?? 'NONE'} | Robust=${bestRobust?.code ?? 'NONE'} | Hist=${bestHistorical?.code ?? 'NONE'}`,
-    now
-  );
+  const shouldPersistTelemetry = options?.persistTelemetry !== false && !options?.weightsOverride;
+  if (shouldPersistTelemetry) {
+    db.prepare(`UPDATE mgr2_engines SET last_run_at = ?, last_output_summary = ?, updated_at = ? WHERE engine_id = 'STR-19'`).run(
+      now,
+      noEvidenceSelection
+        ? `لا اختيار حالياً: الأدلة غير كافية أو حالة السوق (${regimeSnapshot.regime})`
+        : `Fit=${bestCurrentMarketFit?.code ?? 'NONE'} | Robust=${bestRobust?.code ?? 'NONE'} | Hist=${bestHistorical?.code ?? 'NONE'}`,
+      now
+    );
+  }
 
   return {
     timeframe,

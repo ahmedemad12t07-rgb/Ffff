@@ -10,13 +10,16 @@ import { ensureEmp014Database } from '../../../EMP_014/repositories/sqliteEmp014
 import { ensureEmp008Database } from '../../../EMP_008_NEWS/backend/db.ts';
 import * as connectivityProbe from '../connectivityProbeEngine.ts';
 import * as freeGoldFeed from '../freeGoldFeedEngine.ts';
+import * as postgresStore from '../../persistence/postgresStore.ts';
 import { runMasterAutonomousCycle } from '../autonomousLoopEngine.ts';
 import { closeDemoTrade, ensureDemoAccountReady, openDemoTrade } from '../demoTradingEngine.ts';
 import {
   ensureMindLearningBaselines,
   evaluateClosedTradeForMinds,
+  evaluateCounterfactualWaitCycles,
   getActiveMindWeights,
   getFastActiveWeightsSnapshot,
+  getShadowMindWeights,
   invalidateMindWeightsCache,
   MIN_EVALUATIONS_FOR_PROMOTION,
   MIN_SHADOW_COMPARISONS_FOR_PROMOTION,
@@ -26,6 +29,8 @@ import {
   updateShadowWeightsBounded,
   type LearningMindId,
 } from '../mindShadowLearningEngine.ts';
+import { runSpecialistEmp006 } from '../marketIntelligenceEngine.ts';
+import { selectIntelligentStrategies } from '../strategyDirectorEngine.ts';
 import { evaluateUnifiedPreExecutionGate } from '../preExecutionGate.ts';
 import {
   ensureMindLearningSqliteSchema,
@@ -305,17 +310,144 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
       db.prepare(`SELECT * FROM connectivity_checks ORDER BY service_key ASC`).all() as any
     );
 
-    const cycle = await runMasterAutonomousCycle('MANUAL_TRIGGER');
-    expect(cycle.status).toBe('COMPLETED');
-    expect(cycle.signal).toBe('WAIT');
+    const cycle1 = await runMasterAutonomousCycle('MANUAL_TRIGGER');
+    expect(cycle1.status).toBe('COMPLETED');
+    expect(cycle1.signal).toBe('WAIT');
 
     await flushImmediate();
 
-    const comparisons = listShadowComparisons(undefined, 20).filter((c) => c.cycleOrTradeId === cycle.id);
+    const comparisons = listShadowComparisons(undefined, 20).filter((c) => c.cycleOrTradeId === cycle1.id);
     expect(comparisons).toHaveLength(6);
 
-    const waitEvals = listRewardEvaluations(undefined, 20).filter((e) => e.sourceType === 'COUNTERFACTUAL_WAIT');
-    expect(waitEvals.length).toBeGreaterThanOrEqual(6);
+    // Cycle 1 MUST NOT be evaluated immediately during cycle 1
+    const immediateWaitEvals = listRewardEvaluations(undefined, 20).filter(
+      (e) => e.sourceType === 'COUNTERFACTUAL_WAIT' && e.sourceRefId === cycle1.id
+    );
+    expect(immediateWaitEvals).toHaveLength(0);
+
+    // Advance 5 minutes and run cycle 2 -> cycle 1 WAIT is now evaluated over real 5m horizon
+    vi.setSystemTime(new Date(MARKET_OPEN_MS + 5 * 60_000));
+    const quote2 = buildTestQuote(MARKET_OPEN_MS + 5 * 60_000);
+    vi.spyOn(freeGoldFeed, 'fetchFreeLiveGoldQuote').mockResolvedValue(quote2);
+    const cycle2 = await runMasterAutonomousCycle('MANUAL_TRIGGER');
+    expect(cycle2.status).toBe('COMPLETED');
+
+    await flushImmediate();
+
+    const waitEvals = listRewardEvaluations(undefined, 20).filter(
+      (e) => e.sourceType === 'COUNTERFACTUAL_WAIT' && e.sourceRefId === cycle1.id
+    );
+    expect(waitEvals).toHaveLength(6);
+  });
+
+  it('creates bounded SHADOW v2+ automatically after 3 real 5m WAIT evaluations and isolates EMP-005/EMP-006 weightsOverride', async () => {
+    ensureMindLearningBaselines();
+    seedNeutralCandles(MARKET_OPEN_MS);
+
+    vi.spyOn(connectivityProbe, 'runFullConnectivityProbe').mockResolvedValue(
+      db.prepare(`SELECT * FROM connectivity_checks ORDER BY service_key ASC`).all() as any
+    );
+
+    // Run 4 autonomous WAIT cycles separated by 5 minutes -> cycles 1,2,3 get evaluated (3 SHADOW evals >= 3)
+    for (let i = 0; i < 4; i++) {
+      const tsMs = MARKET_OPEN_MS + i * 5 * 60_000;
+      vi.setSystemTime(new Date(tsMs));
+      const q = buildTestQuote(tsMs);
+      vi.spyOn(freeGoldFeed, 'fetchFreeLiveGoldQuote').mockResolvedValue(q);
+      vi.spyOn(freeGoldFeed, 'syncFreeGoldCandlesToDb').mockResolvedValue({
+        connected: true,
+        timeframe: 'M15',
+        candlesImported: 0,
+        latestPrice: q.mid,
+        changePct: 0.19,
+        dataSource: 'TestMockFeed',
+        latencyMs: 4,
+      });
+      const cyc = await runMasterAutonomousCycle('MANUAL_TRIGGER');
+      expect(cyc.status).toBe('COMPLETED');
+      await flushImmediate();
+    }
+
+    // With 3 SHADOW WAIT evaluations completed & calm WAIT rewards (+0.8 >= 0.4), SHADOW v2 should be created while ACTIVE stays at v1
+    for (const mindId of ['CEO-001', 'MGR-001', 'MGR-002', 'EMP-006', 'EMP-007'] as LearningMindId[]) {
+      expect(getActiveMindWeights(mindId).version.versionNumber).toBe(1);
+      expect(getShadowMindWeights(mindId).version.versionNumber).toBeGreaterThanOrEqual(2);
+    }
+
+    // Verify isolated EMP-006 / EMP-005 override does not mutate DB or active snapshot
+    const beforeEmp6 = getActiveMindWeights('EMP-006').weights.breakoutCloseBufferUsd;
+    const nowTs = Date.now();
+    const synthBars = Array.from({ length: 30 }, (_, idx) => {
+      const isLast = idx === 29;
+      return {
+        ts: nowTs - (29 - idx) * 15 * 60_000,
+        open: isLast ? 2701.0 : 2700.0,
+        high: isLast ? 2702.6 : 2702.0,
+        low: isLast ? 2700.5 : 2699.0,
+        close: isLast ? 2702.45 : 2701.0,
+        volume: 500,
+        spread: 0.35,
+        data_source: 'TEST',
+        is_demo: 1,
+      };
+    });
+    const activeEmp6Run = runSpecialistEmp006('M15', synthBars);
+    const shadowEmp6Run = runSpecialistEmp006('M15', synthBars, { breakoutCloseBufferUsd: 0.6 });
+    expect(activeEmp6Run.sweepBehavior).toBe('BUY_SIDE_EXPANSION_BREAKOUT');
+    expect(shadowEmp6Run.sweepBehavior).toBe('CONSOLIDATION_INSIDE_RANGE');
+    expect(getActiveMindWeights('EMP-006').weights.breakoutCloseBufferUsd).toBe(beforeEmp6);
+
+    const str19Before = db.prepare(`SELECT last_run_at, last_output_summary FROM mgr2_engines WHERE engine_id = 'STR-19'`).get() as
+      | { last_run_at: string | null; last_output_summary: string | null }
+      | undefined;
+    selectIntelligentStrategies('M15', {
+      weightsOverride: { 'EMP-005': { minOosTrades: 35 }, 'EMP-006': { breakoutCloseBufferUsd: 0.6 } },
+      persistTelemetry: false,
+    });
+    const str19After = db.prepare(`SELECT last_run_at, last_output_summary FROM mgr2_engines WHERE engine_id = 'STR-19'`).get() as
+      | { last_run_at: string | null; last_output_summary: string | null }
+      | undefined;
+    expect(str19After).toEqual(str19Before);
+
+    // Ensure evaluationMode filter separates ACTIVE from SHADOW in updateShadowWeightsBounded
+    evaluateCounterfactualWaitCycles({
+      cycleId: 'CYC-FILTER-TEST',
+      intendedDirection: 'BUY',
+      priceAtDecision: 2700,
+      priceAfterHorizon: 2715,
+      evaluationMode: 'ACTIVE',
+      targetMinds: ['EMP-005'],
+    });
+    const shadowOnly = listRewardEvaluations('EMP-005', 20, 'SHADOW');
+    expect(shadowOnly.every((e) => e.evaluationMode === 'SHADOW')).toBe(true);
+  });
+
+  it('catches rejected async routes via Express global error middleware and returns structured 500 JSON', async () => {
+    const app = express();
+    app.use(express.json({ limit: '1mb' }));
+    registerApiRoutes(app);
+
+    // Trigger unhandled rejection on an actual unwrapped async route (/api/persistence/hydrate-from-cloud)
+    vi.spyOn(postgresStore, 'hydrateFromPostgresOnDemand').mockRejectedValue(
+      new Error('Simulated PostgreSQL socket reset during hydration')
+    );
+    const auditor = createSignedUserToken('AUDITOR', 'ERR500');
+
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const addr = server.address() as { port: number };
+      const res = await fetch(`http://127.0.0.1:${addr.port}/api/persistence/hydrate-from-cloud`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${auditor.token}` },
+      });
+      expect(res.status).toBe(500);
+      const body = (await res.json()) as { error_code: string; error: string };
+      expect(body.error_code).toBe('INTERNAL_SERVER_ERROR');
+      expect(body.error).toBeTruthy();
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
   });
 
   it('enforces auth, mind allowlist, and role permissions on /api/learning monitoring and rollback routes', async () => {

@@ -11,6 +11,7 @@ import {
   ensureMindLearningSqliteSchema,
   getLearningErrorDiagnostics,
   hydrateMindLearningFromPostgres,
+  insertShadowComparison,
   insertStressSimulation,
   insertWeightVersion,
   pushMindLearningToPostgres,
@@ -248,6 +249,44 @@ function createMockPool(state: MockPgState): Pool {
       return { rows: [] };
     }
 
+    if (/^SELECT id FROM pg_mind_weight_versions WHERE id = \$1 LIMIT 1/i.test(clean)) {
+      const [id] = params;
+      const found = state.pg_mind_weight_versions.find((r) => r.id === id);
+      return { rows: found ? [{ id: found.id }] : [] };
+    }
+
+    if (/^SELECT id FROM pg_mind_weight_versions WHERE mind_id = \$1 AND version_number = \$2 LIMIT 1/i.test(clean)) {
+      const [mindId, ver] = params;
+      const found = state.pg_mind_weight_versions.find(
+        (r) => r.mind_id === mindId && Number(r.version_number) === Number(ver)
+      );
+      return { rows: found ? [{ id: found.id }] : [] };
+    }
+
+    if (/^SELECT id FROM pg_mind_weight_versions WHERE mind_id = \$1 AND status = 'ACTIVE' LIMIT 1/i.test(clean)) {
+      const [mindId] = params;
+      const found = state.pg_mind_weight_versions.find(
+        (r) => r.mind_id === mindId && r.status === 'ACTIVE'
+      );
+      return { rows: found ? [{ id: found.id }] : [] };
+    }
+
+    if (/^SELECT id, status, promoted_by, promoted_at, created_at FROM pg_mind_weight_versions WHERE mind_id = \$1 AND version_number = \$2 LIMIT 1/i.test(clean)) {
+      const [mindId, ver] = params;
+      const found = state.pg_mind_weight_versions.find(
+        (r) => r.mind_id === mindId && Number(r.version_number) === Number(ver)
+      );
+      return { rows: found ? [found] : [] };
+    }
+
+    if (/^SELECT id, version_number, promoted_at, created_at FROM pg_mind_weight_versions WHERE mind_id = \$1 AND status = 'ACTIVE' AND id != \$2 LIMIT 1/i.test(clean)) {
+      const [mindId, exclId] = params;
+      const found = state.pg_mind_weight_versions.find(
+        (r) => r.mind_id === mindId && r.status === 'ACTIVE' && r.id !== exclId
+      );
+      return { rows: found ? [found] : [] };
+    }
+
     if (/^SELECT id FROM pg_mind_stress_simulations/i.test(clean)) {
       return { rows: state.pg_mind_stress_simulations.map((r) => ({ id: r.id })) };
     }
@@ -386,10 +425,41 @@ function createMockPool(state: MockPgState): Pool {
       return { rows: [] };
     }
 
+    if (/^INSERT INTO pg_mind_shadow_comparisons/i.test(clean)) {
+      const [
+        id, mind_id, cycle_or_trade_id, active_version_id, shadow_version_id,
+        active_decision, shadow_decision, diverged, active_confidence,
+        shadow_confidence, simulated_pnl_delta, details_json, created_at,
+      ] = params;
+      const hasActive = state.pg_mind_weight_versions.some((r) => r.id === active_version_id);
+      const hasShadow = state.pg_mind_weight_versions.some((r) => r.id === shadow_version_id);
+      if (!hasActive || !hasShadow) {
+        throw new Error(
+          'insert or update on table "pg_mind_shadow_comparisons" violates foreign key constraint "pg_mind_shadow_comparisons_active_version_id_fkey"'
+        );
+      }
+      if (!state.pg_mind_shadow_comparisons.some((r) => r.id === id)) {
+        state.pg_mind_shadow_comparisons.push({
+          id, mind_id, cycle_or_trade_id, active_version_id, shadow_version_id,
+          active_decision, shadow_decision, diverged, active_confidence,
+          shadow_confidence, simulated_pnl_delta,
+          details_json: typeof details_json === 'string' ? JSON.parse(details_json) : details_json,
+          created_at: new Date(String(created_at)),
+        });
+      }
+      return { rows: [] };
+    }
+
     return { rows: [] };
   };
 
-  return { query } as unknown as Pool;
+  return {
+    query,
+    connect: async () => ({
+      query,
+      release: () => {},
+    }),
+  } as unknown as Pool;
 }
 
 describe('PostgreSQL Hydration & Sync Layer', () => {
@@ -1023,6 +1093,77 @@ describe('PostgreSQL Hydration & Sync Layer', () => {
     } finally {
       registerMindLearningPostgresPoolProvider(async () => null);
     }
+  });
+
+  it('resolves active/shadow version IDs safely before inserting shadow comparisons to prevent FK errors', async () => {
+    const pgState = createEmptyMockState();
+    const mockPool = createMockPool(pgState);
+
+    // Pre-populate PG with an existing v1 row under a different remote ID
+    pgState.pg_mind_weight_versions.push({
+      id: 'MWV-CEO-001-V1-REMOTE',
+      mind_id: 'CEO-001',
+      version_number: 1,
+      parent_version_id: null,
+      status: 'ACTIVE',
+      weights_json: { defensiveWaitBias: 0.15 },
+      bounds_json: { defensiveWaitBias: { min: 0.05, max: 0.45, stepLimit: 0.03 } },
+      reward_score_at_save: 0,
+      last_stress_sim_id: null,
+      mgr003_cleared: true,
+      mgr004_cleared: true,
+      sha256_hash: 'remote-v1',
+      change_reason: 'Remote v1 seed',
+      promoted_by: 'SYSTEM_BASELINE_SEED',
+      created_at: new Date('2026-02-01T00:00:00.000Z'),
+      promoted_at: new Date('2026-02-01T00:00:00.000Z'),
+    });
+
+    // Local SQLite has v1 with local ID + shadow comparison referencing local ID
+    insertWeightVersion({
+      id: 'MWV-CEO-001-V1-LOCAL',
+      mindId: 'CEO-001',
+      versionNumber: 1,
+      parentVersionId: null,
+      status: 'ACTIVE',
+      weights: { defensiveWaitBias: 0.15 },
+      bounds: { defensiveWaitBias: { min: 0.05, max: 0.45, stepLimit: 0.03 } },
+      rewardScoreAtSave: 0,
+      lastStressSimId: null,
+      mgr003Cleared: true,
+      mgr004Cleared: true,
+      sha256Hash: 'local-v1',
+      changeReason: 'Local v1 seed',
+      promotedBy: 'SYSTEM_BASELINE_SEED',
+      createdAt: '2026-02-02T00:00:00.000Z',
+      promotedAt: '2026-02-02T00:00:00.000Z',
+    });
+
+    insertShadowComparison({
+      id: 'MSC-CEO-RECONCILE-1',
+      mindId: 'CEO-001',
+      cycleOrTradeId: 'CYC-REC-1',
+      activeVersionId: 'MWV-CEO-001-V1-LOCAL',
+      shadowVersionId: 'MWV-CEO-001-V1-LOCAL',
+      activeDecision: 'WAIT',
+      shadowDecision: 'WAIT',
+      diverged: false,
+      activeConfidence: 60,
+      shadowConfidence: 60,
+      simulatedPnlDelta: null,
+      details: {},
+      createdAt: '2026-02-02T00:05:00.000Z',
+    });
+
+    const failuresBefore = getLearningErrorDiagnostics().learningMirrorFailures;
+    const pushed = await pushMindLearningToPostgres(mockPool, db);
+    expect(pushed.pushed).toBe(true);
+    expect(getLearningErrorDiagnostics().learningMirrorFailures).toBe(failuresBefore);
+
+    const pgCmp = pgState.pg_mind_shadow_comparisons.find((c) => c.id === 'MSC-CEO-RECONCILE-1');
+    expect(pgCmp).toBeDefined();
+    expect(pgCmp?.active_version_id).toBe('MWV-CEO-001-V1-REMOTE');
+    expect(pgCmp?.shadow_version_id).toBe('MWV-CEO-001-V1-REMOTE');
   });
 });
 

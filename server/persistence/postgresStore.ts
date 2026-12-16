@@ -2,6 +2,7 @@ import { Pool, type PoolConfig } from 'pg';
 import type Database from 'better-sqlite3';
 import {
   ensureMindLearningPostgresSchema,
+  flushMindLearningMirrorQueue,
   hydrateMindLearningFromPostgres,
   pushMindLearningToPostgres,
   registerMindLearningPostgresPoolProvider,
@@ -12,6 +13,9 @@ let pgInitAttempted = false;
 let pgSchemaReady = false;
 let pgLastError: string | null = null;
 let snapshotTimer: NodeJS.Timeout | null = null;
+let lastScheduledSqliteDb: Database.Database | null = null;
+let activeSnapshotSyncPromise: Promise<boolean> | null = null;
+let pgConnectedLogged = false;
 
 function buildPostgresConfig(): PoolConfig | null {
   const databaseUrl = process.env.DATABASE_URL?.trim();
@@ -80,9 +84,15 @@ export async function getPostgresPool(): Promise<Pool | null> {
       await ensurePostgresSchema(pgPool);
       pgSchemaReady = true;
       pgLastError = null;
+      if (!pgConnectedLogged) {
+        pgConnectedLogged = true;
+        console.log('[PostgresStore] Connected and PostgreSQL schema verified.');
+      }
     } catch (err) {
       pgLastError = err instanceof Error ? err.message : String(err);
       pgSchemaReady = false;
+      pgConnectedLogged = false;
+      console.error('[PostgresStore] Connection/schema error:', pgLastError);
       return null;
     }
   }
@@ -882,12 +892,64 @@ export async function syncTradingReportToPostgres(rep: {
   }
 }
 
+function runSnapshotSyncTracked(sqliteDb: Database.Database): Promise<boolean> {
+  const promise = pushInstitutionSnapshotToPostgres(sqliteDb)
+    .then((ok) => {
+      if (!ok && pgLastError) {
+        console.warn('[PostgresStore] Snapshot sync finished with section error:', pgLastError);
+      }
+      return ok;
+    })
+    .catch((err) => {
+      pgLastError = err instanceof Error ? err.message : String(err);
+      console.error('[PostgresStore] Snapshot sync failed:', pgLastError);
+      return false;
+    })
+    .finally(() => {
+      if (activeSnapshotSyncPromise === promise) {
+        activeSnapshotSyncPromise = null;
+      }
+    });
+  activeSnapshotSyncPromise = promise;
+  return promise;
+}
+
 export function schedulePostgresSnapshotSync(sqliteDb: Database.Database): void {
   if (!isPostgresConfigured()) return;
+  lastScheduledSqliteDb = sqliteDb;
   if (snapshotTimer) clearTimeout(snapshotTimer);
   snapshotTimer = setTimeout(() => {
-    void pushInstitutionSnapshotToPostgres(sqliteDb);
+    snapshotTimer = null;
+    void runSnapshotSyncTracked(sqliteDb);
   }, 1500);
+}
+
+export async function flushPostgresSync(
+  sqliteDb?: Database.Database,
+  timeoutMs = 4000
+): Promise<void> {
+  const targetDb = sqliteDb ?? lastScheduledSqliteDb;
+  const tasks: Array<Promise<unknown>> = [];
+
+  if (snapshotTimer) {
+    clearTimeout(snapshotTimer);
+    snapshotTimer = null;
+    if (targetDb && isPostgresConfigured()) {
+      tasks.push(runSnapshotSyncTracked(targetDb));
+    }
+  } else if (activeSnapshotSyncPromise) {
+    tasks.push(activeSnapshotSyncPromise);
+  }
+
+  tasks.push(flushMindLearningMirrorQueue(Math.min(2500, Math.max(200, timeoutMs))));
+
+  await Promise.race([
+    Promise.allSettled(tasks),
+    new Promise<void>((resolve) => {
+      const t = setTimeout(resolve, Math.max(200, timeoutMs));
+      if (typeof t.unref === 'function') t.unref();
+    }),
+  ]);
 }
 
 export async function pushInstitutionSnapshotToPostgres(
@@ -901,6 +963,7 @@ export async function pushInstitutionSnapshotToPostgres(
   const recordSectionError = (err: unknown) => {
     hasAnyError = true;
     pgLastError = err instanceof Error ? err.message : String(err);
+    console.warn('[PostgresStore] Snapshot section error:', pgLastError);
   };
 
   try {
@@ -2418,6 +2481,12 @@ export async function hydrateFromPostgresOnDemand(
     }
   } catch (err) {
     pgLastError = err instanceof Error ? err.message : String(err);
+  }
+
+  if (anySectionSucceeded) {
+    console.log(
+      `[PostgresStore] Startup hydration completed: users=${restoredCounts.users}, cycles=${restoredCounts.autonomousCycles}, positions=${restoredCounts.positions}, mindVersions=${restoredCounts.mindWeightVersions}, mindEvals=${restoredCounts.mindRewardEvaluations}`
+    );
   }
 
   return { hydrated: anySectionSucceeded, restoredCounts };
