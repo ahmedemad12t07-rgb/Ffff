@@ -68,12 +68,14 @@ import {
 } from './engines/autonomousLoopEngine.ts';
 import {
   ALLOWED_LEARNING_MINDS,
+  evaluateAndPromoteEligibleShadowMinds,
   getFastActiveWeightsSnapshot,
   getMindLearningOverview,
   rollbackMindWeights,
   type LearningMindId,
 } from './engines/mindShadowLearningEngine.ts';
 import {
+  getLearningErrorDiagnostics,
   isAllowedLearningMind,
   listRewardEvaluations,
   listShadowComparisons,
@@ -6131,7 +6133,10 @@ export function registerApiRoutes(app: Express): void {
 
   app.get('/api/persistence/status', requireAuth, async (_req: Request, res: Response) => {
     const status = await getPersistenceStatus(db, getDatabaseFilePath());
-    res.json(status);
+    res.json({
+      ...status,
+      learningDiagnostics: getLearningErrorDiagnostics(),
+    });
   });
 
   app.post(
@@ -6843,6 +6848,7 @@ export function registerApiRoutes(app: Express): void {
         source: activeCache.source,
         versionsByMind: activeCache.versionsByMind,
       },
+      diagnostics: getLearningErrorDiagnostics(),
       minds,
     });
   });
@@ -6894,6 +6900,38 @@ export function registerApiRoutes(app: Express): void {
       res.json({
         ...result,
         mind,
+      });
+    }
+  );
+
+  app.post(
+    '/api/learning/evaluate-promotions',
+    requireAuth,
+    requireRole(['SUPER ADMIN', 'CEO', 'RISK OFFICER', 'AUDITOR']),
+    (req: Request, res: Response) => {
+      const summary = evaluateAndPromoteEligibleShadowMinds(req.user!.id);
+      appendAuditLog(
+        req.user!.id,
+        req.user!.role_id,
+        'MIND_PROMOTION_GATE_EVALUATE',
+        'MIND_LEARNING',
+        'BATCH',
+        {
+          evaluated: summary.evaluated,
+          promotedCount: summary.promotedCount,
+          results: summary.results.map((r) => ({
+            mindId: r.mindId,
+            candidateVersionNumber: r.candidateVersionNumber,
+            outcome: r.outcome,
+          })),
+        }
+      );
+
+      res.json({
+        evaluated: summary.evaluated,
+        promotedCount: summary.promotedCount,
+        evaluatedAt: summary.evaluatedAt,
+        results: summary.results,
       });
     }
   );

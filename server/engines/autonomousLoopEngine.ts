@@ -59,9 +59,11 @@ import {
   type LiveGoldQuote,
 } from './freeGoldFeedEngine.ts';
 import {
+  evaluateAndPromoteEligibleShadowMinds,
   evaluateCounterfactualWaitCycles,
   getFastActiveWeightsSnapshot,
   getFastShadowWeightsSnapshot,
+  recordLearningHookFailure,
   recordShadowComparison,
   type LearningMindId,
 } from './mindShadowLearningEngine.ts';
@@ -475,6 +477,7 @@ export async function runMasterAutonomousCycle(
     marketPrice: number;
     referencePriceBefore: number | null;
     spreadUsd: number;
+    atr14: number | null;
     marketRegime: string | null;
     hardGovernanceBlocked: boolean;
     waitReason: string | null;
@@ -644,6 +647,28 @@ export async function runMasterAutonomousCycle(
     signal = unifiedGate.finalSignal;
     confidence = round2(unifiedGate.adjustedConfidence);
     auditApprovalStatus = unifiedGate.auditApprovalStatus;
+
+    let shadowFinalSignal: 'BUY' | 'SELL' | 'WAIT' = unifiedGate.hardGovernanceBlocked ? 'WAIT' : shadowDerived.signal;
+    let shadowAdjustedConfidence = round2(shadowDerived.confidence);
+    try {
+      const shadowUnifiedGate: UnifiedPreExecutionGateResult = evaluateUnifiedPreExecutionGate({
+        direction: shadowDerived.signal,
+        signalConfidence: shadowDerived.confidence,
+        quote: liveQuote,
+        nowMs,
+        requestedLots: AUTO_DEFAULT_LOTS,
+        maxSpreadUsd,
+        timeframe: 'M15',
+        cycleId,
+        autonomousMode: true,
+        enforceRegimeAndSignals: true,
+        weightsOverride: shadowMindsSnap.weightsByMind,
+      });
+      shadowFinalSignal = shadowUnifiedGate.finalSignal;
+      shadowAdjustedConfidence = round2(shadowUnifiedGate.adjustedConfidence);
+    } catch (err) {
+      recordLearningHookFailure('autonomousLoopEngine.shadowUnifiedGate', err);
+    }
 
     if (rawSignal !== 'WAIT' && !unifiedGate.allowed && unifiedGate.primaryBlockCode) {
       tradeSkipReason = unifiedGate.primaryBlockReason;
@@ -1228,11 +1253,15 @@ export async function runMasterAutonomousCycle(
       finalSignal: signal,
       rawSignal,
       activeConfidence: confidence,
-      shadowSignal: unifiedGate.hardGovernanceBlocked ? 'WAIT' : shadowDerived.signal,
-      shadowConfidence: round2(shadowDerived.confidence),
+      shadowSignal: shadowFinalSignal,
+      shadowConfidence: shadowAdjustedConfidence,
       marketPrice: liveQuote.mid,
       referencePriceBefore: m15Struct.lastPrice ?? null,
       spreadUsd: liveQuote.spread,
+      atr14:
+        typeof mgr2Preview.indicators.atr14 === 'number' && Number.isFinite(mgr2Preview.indicators.atr14) && mgr2Preview.indicators.atr14 > 0
+          ? mgr2Preview.indicators.atr14
+          : null,
       marketRegime,
       hardGovernanceBlocked: unifiedGate.hardGovernanceBlocked,
       waitReason: tradeSkipReason ?? unifiedGate.primaryBlockReason,
@@ -1297,7 +1326,7 @@ export async function runMasterAutonomousCycle(
     setImmediate(() => {
       try {
         if (!db.open) return;
-        const trackedMinds: LearningMindId[] = ['CEO-001', 'MGR-001', 'MGR-002', 'EMP-006', 'EMP-007'];
+        const trackedMinds: LearningMindId[] = ['CEO-001', 'MGR-001', 'MGR-002', 'EMP-005', 'EMP-006', 'EMP-007'];
         for (const mindId of trackedMinds) {
           recordShadowComparison({
             mindId,
@@ -1310,6 +1339,7 @@ export async function runMasterAutonomousCycle(
               rawSignal: task.rawSignal,
               marketPrice: task.marketPrice,
               marketRegime: task.marketRegime,
+              atr14: task.atr14,
               hardGovernanceBlocked: task.hardGovernanceBlocked,
             },
           });
@@ -1317,7 +1347,7 @@ export async function runMasterAutonomousCycle(
 
         const prevWait = db
           .prepare(
-            `SELECT id, market_price, market_regime, trade_skip_reason
+            `SELECT id, market_price, market_regime, trade_skip_reason, steps_json
              FROM autonomous_cycles
              WHERE id != ? AND signal = 'WAIT' AND market_price IS NOT NULL
                AND NOT EXISTS (
@@ -1328,10 +1358,39 @@ export async function runMasterAutonomousCycle(
              LIMIT 1`
           )
           .get(task.cycleId) as
-          | { id: string; market_price: number; market_regime: string | null; trade_skip_reason: string | null }
+          | {
+              id: string;
+              market_price: number;
+              market_regime: string | null;
+              trade_skip_reason: string | null;
+              steps_json: string | null;
+            }
           | undefined;
 
         if (prevWait) {
+          let prevRawSignal: 'BUY' | 'SELL' | 'WAIT' = 'WAIT';
+          let prevAtr14: number | null = task.atr14;
+          const prevCmpRow = db
+            .prepare(`SELECT details_json FROM pg_mind_shadow_comparisons WHERE cycle_or_trade_id = ? LIMIT 1`)
+            .get(prevWait.id) as { details_json?: string | null } | undefined;
+          if (prevCmpRow?.details_json) {
+            try {
+              const parsed = JSON.parse(prevCmpRow.details_json) as { rawSignal?: string; atr14?: number | null };
+              if (parsed.rawSignal === 'BUY' || parsed.rawSignal === 'SELL' || parsed.rawSignal === 'WAIT') {
+                prevRawSignal = parsed.rawSignal;
+              }
+              if (typeof parsed.atr14 === 'number' && Number.isFinite(parsed.atr14) && parsed.atr14 > 0) {
+                prevAtr14 = parsed.atr14;
+              }
+            } catch {
+              // fallback to steps_json inspection below
+            }
+          }
+          if (prevRawSignal === 'WAIT' && prevWait.steps_json) {
+            if (prevWait.steps_json.includes('الإشارة BUY حُوِّلت إلى WAIT')) prevRawSignal = 'BUY';
+            else if (prevWait.steps_json.includes('الإشارة SELL حُوِّلت إلى WAIT')) prevRawSignal = 'SELL';
+          }
+
           const reasonUpper = String(prevWait.trade_skip_reason || '').toUpperCase();
           const prevGovBlocked =
             reasonUpper.includes('MGR003') ||
@@ -1346,10 +1405,11 @@ export async function runMasterAutonomousCycle(
 
           evaluateCounterfactualWaitCycles({
             cycleId: prevWait.id,
-            intendedDirection: task.rawSignal,
+            intendedDirection: prevRawSignal,
             priceAtDecision: prevWait.market_price,
             priceAfterHorizon: task.marketPrice,
             spreadAtDecisionUsd: task.spreadUsd,
+            atr14: prevAtr14,
             regimeLabel: prevWait.market_regime ?? task.marketRegime ?? undefined,
             waitReason: prevWait.trade_skip_reason ?? undefined,
             hardGovernanceBlocked: prevGovBlocked,
@@ -1361,13 +1421,20 @@ export async function runMasterAutonomousCycle(
             priceAtDecision: task.referencePriceBefore ?? task.marketPrice,
             priceAfterHorizon: task.marketPrice,
             spreadAtDecisionUsd: task.spreadUsd,
+            atr14: task.atr14,
             regimeLabel: task.marketRegime ?? undefined,
             waitReason: task.waitReason ?? undefined,
             hardGovernanceBlocked: task.hardGovernanceBlocked,
           });
         }
-      } catch {
-        // Non-blocking background shadow learning must never interrupt the 5m loop
+
+        try {
+          evaluateAndPromoteEligibleShadowMinds('AUTONOMOUS_PROMOTION_GATE');
+        } catch (err) {
+          recordLearningHookFailure('autonomousLoopEngine.evaluateAndPromoteEligibleShadowMinds', err);
+        }
+      } catch (err) {
+        recordLearningHookFailure('autonomousLoopEngine.shadowLearningSetImmediate', err);
       }
     });
   }

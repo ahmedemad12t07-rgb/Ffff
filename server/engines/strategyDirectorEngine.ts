@@ -9,6 +9,40 @@ import {
   runSpecialistEmp006,
   validateMarketDataQuality,
 } from './marketIntelligenceEngine.ts';
+import { getFastActiveWeightsSnapshot } from './mindShadowLearningEngine.ts';
+
+const DEFAULT_EMP005_WEIGHTS = {
+  fastMaPeriod: 20,
+  slowMaPeriod: 50,
+  minOosTrades: 20,
+  maxDrawdownPenaltyWeight: 0.4,
+  costStressMultiplier: 1.5,
+};
+
+function getActiveEmp005Weights() {
+  try {
+    const raw = getFastActiveWeightsSnapshot().weightsByMind['EMP-005'] ?? {};
+    return {
+      fastMaPeriod: Number.isFinite(raw.fastMaPeriod)
+        ? Math.min(35, Math.max(10, Math.round(Number(raw.fastMaPeriod))))
+        : DEFAULT_EMP005_WEIGHTS.fastMaPeriod,
+      slowMaPeriod: Number.isFinite(raw.slowMaPeriod)
+        ? Math.min(100, Math.max(35, Math.round(Number(raw.slowMaPeriod))))
+        : DEFAULT_EMP005_WEIGHTS.slowMaPeriod,
+      minOosTrades: Number.isFinite(raw.minOosTrades)
+        ? Math.min(45, Math.max(15, Math.round(Number(raw.minOosTrades))))
+        : DEFAULT_EMP005_WEIGHTS.minOosTrades,
+      maxDrawdownPenaltyWeight: Number.isFinite(raw.maxDrawdownPenaltyWeight)
+        ? Math.min(0.8, Math.max(0.2, Number(raw.maxDrawdownPenaltyWeight)))
+        : DEFAULT_EMP005_WEIGHTS.maxDrawdownPenaltyWeight,
+      costStressMultiplier: Number.isFinite(raw.costStressMultiplier)
+        ? Math.min(3.0, Math.max(1.25, Number(raw.costStressMultiplier)))
+        : DEFAULT_EMP005_WEIGHTS.costStressMultiplier,
+    };
+  } catch {
+    return DEFAULT_EMP005_WEIGHTS;
+  }
+}
 
 export type CompletionLadder = 'DESIGNED' | 'IMPLEMENTED' | 'CONNECTED' | 'TESTED' | 'APPROVED';
 export type Mgr2Regime =
@@ -320,6 +354,7 @@ export function computeStrategyPerformanceMetrics(strategyId: string) {
 // STR-07 & STR-15: Safe Anti-Overfitting Optimization & Validation
 // ==========================================
 export function validateStrategyAntiOverfit(strategyId: string, actorId: string, actorRole: string) {
+  const emp5 = getActiveEmp005Weights();
   const strategy = db.prepare(`SELECT * FROM strategies WHERE id = ?`).get(strategyId) as StrategyRow | undefined;
   if (!strategy) throw new Error('الاستراتيجية غير موجودة.');
 
@@ -337,6 +372,9 @@ export function validateStrategyAntiOverfit(strategyId: string, actorId: string,
   }
   if (hist && hist.total_trades < 5) {
     rejectionReasons.push(`عدد الصفقات في العينة (${hist.total_trades}) غير كافٍ إحصائياً.`);
+  }
+  if (oos && oos.total_trades < emp5.minOosTrades) {
+    rejectionReasons.push(`عدد صفقات خارج العينة (${oos.total_trades}) أقل من حد EMP-005 النشط (${emp5.minOosTrades}).`);
   }
 
   let overfittingRisk = 'NOT_EVALUATED';
@@ -427,12 +465,13 @@ export function validateStrategyAntiOverfit(strategyId: string, actorId: string,
 // STR-07: Safe Parameter Optimization (Tests candidates on OOS too, prevents curve-fitting)
 // ==========================================
 export function optimizeStrategySafely(strategyId: string, timeframe: string, allowDemoData: boolean, actorId: string, actorRole: string) {
+  const emp5 = getActiveEmp005Weights();
   const strategy = db.prepare(`SELECT * FROM strategies WHERE id = ?`).get(strategyId) as StrategyRow | undefined;
   if (!strategy) throw new Error('الاستراتيجية غير موجودة.');
 
   const candidates = [
     { fastMa: 12, slowMa: 34, atrMultSl: 1.4, rrRatio: 2.1 },
-    { fastMa: 20, slowMa: 50, atrMultSl: 1.5, rrRatio: 2.3 },
+    { fastMa: emp5.fastMaPeriod, slowMa: Math.max(emp5.fastMaPeriod + 12, emp5.slowMaPeriod), atrMultSl: 1.5, rrRatio: 2.3 },
     { fastMa: 25, slowMa: 65, atrMultSl: 1.8, rrRatio: 2.5 },
   ];
 
@@ -481,8 +520,12 @@ export function optimizeStrategySafely(strategyId: string, timeframe: string, al
     ) as BacktestRow;
 
     const overfitFlag = inBt.profit_factor >= 1.5 && oosBt.profit_factor < inBt.profit_factor * 0.55;
+    const ddPenalty = oosBt.max_drawdown * emp5.maxDrawdownPenaltyWeight * 0.125;
+    const oosSamplePenalty = oosBt.total_trades < emp5.minOosTrades ? 0.25 : 0;
     // Penalize overfit candidates heavily instead of picking highest in-sample profit!
-    const robustnessScore = overfitFlag ? -10 : Number((oosBt.profit_factor - oosBt.max_drawdown * 0.05).toFixed(2));
+    const robustnessScore = overfitFlag
+      ? -10
+      : Number((oosBt.profit_factor - ddPenalty - oosSamplePenalty).toFixed(2));
     evaluated.push({ params: cand, inSamplePf: inBt.profit_factor, oosPf: oosBt.profit_factor, robustnessScore, overfitFlag });
   }
 
@@ -987,14 +1030,16 @@ export function evaluateRealisticTradingCosts(
   const strategy = db.prepare(`SELECT * FROM strategies WHERE id = ?`).get(input.strategyId) as StrategyRow | undefined;
   if (!strategy) throw new Error('الاستراتيجية غير موجودة.');
 
+  const emp5 = getActiveEmp005Weights();
   const tf = input.timeframe || strategy.timeframe || 'M15';
   const accountType = input.accountType || 'CENT_DEMO';
   const brokerName = input.brokerName?.trim() || 'ESTIMATED_INSTITUTIONAL_BENCHMARK';
   const regimeSnapshot = classifyMgr2MarketRegime(tf);
 
-  // Market regime cost escalation: high volatility widens effective spread/slippage
-  const regimeCostMultiplier =
+  // Market regime + EMP-005 active costStressMultiplier escalation
+  const baseRegimeMultiplier =
     regimeSnapshot.regime === 'تقلب مرتفع' ? 1.45 : regimeSnapshot.regime === 'تقلب منخفض' ? 0.95 : 1.0;
+  const regimeCostMultiplier = Number((baseRegimeMultiplier * (emp5.costStressMultiplier / 1.5)).toFixed(2));
 
   const accountDefaults: Record<string, { spread: number; comm: number; slip: number; swap: number }> = {
     CENT_DEMO: { spread: 2.6, comm: 0, slip: 0.6, swap: 3.5 },
@@ -1254,12 +1299,14 @@ export function runAntiOverfittingRobustnessSuite(
     regimesTested: 2,
   };
 
-  // 5. Stress Testing (Spread 2.5x + Slippage 3x + Higher Swap)
+  // 5. Stress Testing scaled by EMP-005 active costStressMultiplier
+  const emp5 = getActiveEmp005Weights();
+  const stressFactor = emp5.costStressMultiplier / 1.5;
   const stressSim = simulateStrategyOnBars(bars, baseParams, {
     ...costOpts,
-    spreadPips: costOpts.spreadPips * 2.5,
-    slippagePips: costOpts.slippagePips * 3.0 + 0.5,
-    swapPerNight: 6.0,
+    spreadPips: Number((costOpts.spreadPips * 2.5 * stressFactor).toFixed(2)),
+    slippagePips: Number((costOpts.slippagePips * 3.0 * stressFactor + 0.5).toFixed(2)),
+    swapPerNight: Number((6.0 * stressFactor).toFixed(2)),
   });
 
   // 6. Monte Carlo Simulation (200 deterministic seeded paths resampling trade PnLs)
@@ -1330,10 +1377,12 @@ export function runAntiOverfittingRobustnessSuite(
 
   let robustnessScore = 0;
   if (oosSim.totalTrades > 0 && oosSim.profitFactor >= 1.05) robustnessScore += 30;
+  if (oosSim.totalTrades >= emp5.minOosTrades) robustnessScore += 5;
   robustnessScore += Math.round((wfPositiveWindows / 3) * 25);
   robustnessScore += Math.round((stableVariantsCount / sensitivityVariants.length) * 25);
   if (stressSim.profitFactor >= 1.0) robustnessScore += 20;
-  robustnessScore = Math.min(100, Math.max(0, robustnessScore));
+  const ddPenaltyPoints = Math.round(stressSim.maxDrawdown * emp5.maxDrawdownPenaltyWeight * 0.4);
+  robustnessScore = Math.min(100, Math.max(0, robustnessScore - ddPenaltyPoints));
 
   const id = `RBS-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
   const now = new Date().toISOString();
@@ -1413,6 +1462,7 @@ export type StrategySelectionClass =
 
 export function selectIntelligentStrategies(timeframe = 'M15') {
   const now = new Date().toISOString();
+  const emp5 = getActiveEmp005Weights();
   const regimeSnapshot = classifyMgr2MarketRegime(timeframe);
   const strategies = db.prepare(`SELECT * FROM strategies ORDER BY updated_at DESC`).all() as StrategyRow[];
 
@@ -1421,6 +1471,9 @@ export function selectIntelligentStrategies(timeframe = 'M15') {
     const proto = db.prepare(`SELECT * FROM mgr2_strategy_protocols WHERE strategy_id = ?`).get(s.id) as
       | { overfitting_risk: string; oos_verified: number; walk_forward_verified: number }
       | undefined;
+    const latestOos = db
+      .prepare(`SELECT total_trades, profit_factor, max_drawdown FROM backtests WHERE strategy_id = ? AND test_type = 'Out-of-Sample' ORDER BY created_at DESC LIMIT 1`)
+      .get(s.id) as { total_trades: number; profit_factor: number; max_drawdown: number } | undefined;
     const latestCost = db
       .prepare(`SELECT * FROM mgr2_cost_evaluations WHERE strategy_id = ? ORDER BY created_at DESC LIMIT 1`)
       .get(s.id) as { net_profit: number; gross_profit: number; turns_negative_after_costs: number; created_at: string } | undefined;
@@ -1435,18 +1488,29 @@ export function selectIntelligentStrategies(timeframe = 'M15') {
           (s.market_regime.toUpperCase().includes('RANG') && (regimeSnapshot.regime === 'حركة عرضية' || regimeSnapshot.regime === 'تقلب منخفض')) ||
           s.market_regime === regimeSnapshot.regime;
 
-    const sufficientTrades = metrics.totalTrades >= 5;
+    const minTotalTradesFloor = Math.max(5, Math.round(emp5.minOosTrades * 0.5));
+    const sufficientTrades = metrics.totalTrades >= minTotalTradesFloor;
+    const sufficientOosTrades = (latestOos?.total_trades ?? 0) >= emp5.minOosTrades;
     const hasOosEvidence = metrics.performanceStability === 'STABLE_ACROSS_OOS' || proto?.oos_verified === 1;
-    const turnsNegAfterCosts = latestCost?.turns_negative_after_costs === 1;
+    const stressedCostAmount = latestCost
+      ? Math.max(0, latestCost.gross_profit - latestCost.net_profit) * (emp5.costStressMultiplier / 1.5)
+      : 0;
+    const turnsNegativeUnderEmp5Stress = Boolean(
+      latestCost && latestCost.gross_profit > 0 && latestCost.gross_profit - stressedCostAmount <= 0
+    );
+    const turnsNegAfterCosts = latestCost?.turns_negative_after_costs === 1 || turnsNegativeUnderEmp5Stress;
     const overfitBlocked = proto?.overfitting_risk === 'HIGH_OVERFITTING_DETECTED';
 
-    // Evidence-weighted 10-criteria score (never based on historical profit alone!)
+    // Evidence-weighted 10-criteria score (incorporating active EMP-005 weights)
     let evidenceScore = 0;
     const reasons: string[] = [];
     if (!metrics.hasRuns || !sufficientTrades) {
-      reasons.push(`أدلة غير كافية (${metrics.totalTrades} صفقة منفذة فقط — يتطلب >= 5 صفقات).`);
+      reasons.push(`أدلة غير كافية (${metrics.totalTrades} صفقة منفذة فقط — يتطلب >= ${minTotalTradesFloor} وفق EMP-005).`);
     } else {
-      evidenceScore += 15;
+      evidenceScore += sufficientOosTrades ? 15 : 10;
+      if (!sufficientOosTrades && latestOos) {
+        reasons.push(`عدد صفقات خارج العينة (${latestOos.total_trades}) أقل من حد EMP-005 النشط (${emp5.minOosTrades}).`);
+      }
     }
     if (regimeFit) {
       evidenceScore += 15;
@@ -1456,12 +1520,18 @@ export function selectIntelligentStrategies(timeframe = 'M15') {
     if (metrics.performanceStability === 'STABLE_ACROSS_OOS') evidenceScore += 15;
     else reasons.push('لم يثبت استقرار خارج العينة (OOS) بعد.');
     if (!regimeSnapshot.hasFalseSignalWarning) evidenceScore += 10;
-    if ((metrics.maxDrawdown ?? 100) <= 10) evidenceScore += 10;
-    else reasons.push(`التراجع الأقصى مرتفع (${metrics.maxDrawdown ?? 'N/A'}%).`);
+    const maxAllowedDd = Number(Math.max(4, 12 - emp5.maxDrawdownPenaltyWeight * 5).toFixed(1));
+    if ((metrics.maxDrawdown ?? 100) <= maxAllowedDd) {
+      evidenceScore += 10;
+    } else {
+      const ddDeduction = Math.min(8, Math.round((metrics.maxDrawdown ?? 0) * emp5.maxDrawdownPenaltyWeight * 0.25));
+      evidenceScore = Math.max(0, evidenceScore - ddDeduction);
+      reasons.push(`التراجع الأقصى مرتفع (${metrics.maxDrawdown ?? 'N/A'}% مقابل حد ${maxAllowedDd}%).`);
+    }
     if ((metrics.profitFactor ?? 0) >= 1.2) evidenceScore += 10;
     if ((metrics.expectedValue ?? 0) > 0) evidenceScore += 10;
     if (latestCost && !turnsNegAfterCosts) evidenceScore += 10;
-    else if (turnsNegAfterCosts) reasons.push('خاسرة بعد احتساب التكاليف الحقيقية (NET <= 0).');
+    else if (turnsNegAfterCosts) reasons.push(`خاسرة بعد احتساب التكاليف ومضاعف ضغط EMP-005 (${emp5.costStressMultiplier}x).`);
     if (latestRobust && latestRobust.passed === 1) evidenceScore += 5;
 
     let classification: StrategySelectionClass = 'STRATEGY NOT SUITABLE';
@@ -1473,7 +1543,7 @@ export function selectIntelligentStrategies(timeframe = 'M15') {
       regimeSnapshot.regime === 'ظروف غير مناسبة للتداول'
     ) {
       classification = 'STRATEGY NOT SUITABLE';
-    } else if (latestRobust?.passed === 1 && hasOosEvidence && (metrics.maxDrawdown ?? 100) <= 10) {
+    } else if (latestRobust?.passed === 1 && hasOosEvidence && (metrics.maxDrawdown ?? 100) <= maxAllowedDd) {
       classification = regimeFit ? 'BEST CURRENT MARKET-FIT STRATEGY' : 'BEST ROBUST STRATEGY';
     } else if (regimeFit && hasOosEvidence) {
       classification = 'BEST CURRENT MARKET-FIT STRATEGY';

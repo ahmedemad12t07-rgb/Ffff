@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { appendAuditLog, db } from '../db.ts';
 import { evaluateSessionAndLiquidityConditions } from './emp010SessionEngine.ts';
 import { analyzeTimeframeStructure, type CandleBar } from './marketEngine.ts';
+import { getFastActiveWeightsSnapshot } from './mindShadowLearningEngine.ts';
 
 export type LifecycleStatus = 'NOT STARTED' | 'IN PROGRESS' | 'COMPLETED' | 'FAILED' | 'BLOCKED';
 export type MarketRegime =
@@ -398,7 +399,37 @@ export function runSpecialistEmp004(timeframe = 'M15', customBars?: CandleBar[])
 // ==========================================
 // EMP-006: Liquidity & Market Behavior Analyst (MGR1-ENG-05)
 // ==========================================
+const DEFAULT_EMP006_WEIGHTS = {
+  equalLevelTolerancePct: 0.0012,
+  sweepWickRatioMin: 1.3,
+  breakoutCloseBufferUsd: 0.4,
+  stopHuntPenaltyWeight: 0.35,
+};
+
+function getActiveEmp006Weights() {
+  try {
+    const raw = getFastActiveWeightsSnapshot().weightsByMind['EMP-006'] ?? {};
+    return {
+      equalLevelTolerancePct: Number.isFinite(raw.equalLevelTolerancePct)
+        ? Math.min(0.0025, Math.max(0.0005, Number(raw.equalLevelTolerancePct)))
+        : DEFAULT_EMP006_WEIGHTS.equalLevelTolerancePct,
+      sweepWickRatioMin: Number.isFinite(raw.sweepWickRatioMin)
+        ? Math.min(2.2, Math.max(1.1, Number(raw.sweepWickRatioMin)))
+        : DEFAULT_EMP006_WEIGHTS.sweepWickRatioMin,
+      breakoutCloseBufferUsd: Number.isFinite(raw.breakoutCloseBufferUsd)
+        ? Math.min(1.2, Math.max(0.15, Number(raw.breakoutCloseBufferUsd)))
+        : DEFAULT_EMP006_WEIGHTS.breakoutCloseBufferUsd,
+      stopHuntPenaltyWeight: Number.isFinite(raw.stopHuntPenaltyWeight)
+        ? Math.min(0.75, Math.max(0.15, Number(raw.stopHuntPenaltyWeight)))
+        : DEFAULT_EMP006_WEIGHTS.stopHuntPenaltyWeight,
+    };
+  } catch {
+    return DEFAULT_EMP006_WEIGHTS;
+  }
+}
+
 export function runSpecialistEmp006(timeframe = 'M15', customBars?: CandleBar[]) {
+  const emp6 = getActiveEmp006Weights();
   const bars = customBars ?? fetchBars(timeframe, 120);
   if (bars.length < 20) {
     return {
@@ -407,6 +438,7 @@ export function runSpecialistEmp006(timeframe = 'M15', customBars?: CandleBar[])
       buySidePools: [] as number[],
       sellSidePools: [] as number[],
       sweepBehavior: 'DATA UNAVAILABLE',
+      appliedWeights: emp6,
       liquiditySummary: 'لا تتوفر بيانات شموع كافية لتحديد السيولة.',
     };
   }
@@ -415,8 +447,8 @@ export function runSpecialistEmp006(timeframe = 'M15', customBars?: CandleBar[])
   const prevMaxHigh = Math.max(...recent.slice(0, -1).map((b) => b.high));
   const prevMinLow = Math.min(...recent.slice(0, -1).map((b) => b.low));
 
-  // Equal Highs / Equal Lows within 0.08% tolerance
-  const tolerance = last.close * 0.0008;
+  // Equal Highs / Equal Lows within active EMP-006 learned tolerance
+  const tolerance = last.close * emp6.equalLevelTolerancePct;
   const eqHighs: number[] = [];
   const eqLows: number[] = [];
   for (let i = 0; i < recent.length - 1; i++) {
@@ -430,14 +462,18 @@ export function runSpecialistEmp006(timeframe = 'M15', customBars?: CandleBar[])
     }
   }
 
+  const body = Math.max(0.05, Math.abs(last.close - last.open));
+  const upperWickRatio = Math.max(0, last.high - Math.max(last.open, last.close)) / body;
+  const lowerWickRatio = Math.max(0, Math.min(last.open, last.close) - last.low) / body;
+
   let sweepBehavior = 'CONSOLIDATION_INSIDE_RANGE';
-  if (last.high > prevMaxHigh && last.close < prevMaxHigh) {
+  if (last.high > prevMaxHigh && last.close < prevMaxHigh && upperWickRatio >= emp6.sweepWickRatioMin) {
     sweepBehavior = 'BUY_SIDE_LIQUIDITY_SWEEP_REJECTION';
-  } else if (last.low < prevMinLow && last.close > prevMinLow) {
+  } else if (last.low < prevMinLow && last.close > prevMinLow && lowerWickRatio >= emp6.sweepWickRatioMin) {
     sweepBehavior = 'SELL_SIDE_LIQUIDITY_SWEEP_RECLAIM';
-  } else if (last.close > prevMaxHigh) {
+  } else if (last.close > prevMaxHigh + emp6.breakoutCloseBufferUsd) {
     sweepBehavior = 'BUY_SIDE_EXPANSION_BREAKOUT';
-  } else if (last.close < prevMinLow) {
+  } else if (last.close < prevMinLow - emp6.breakoutCloseBufferUsd) {
     sweepBehavior = 'SELL_SIDE_EXPANSION_BREAKDOWN';
   }
 
@@ -447,6 +483,7 @@ export function runSpecialistEmp006(timeframe = 'M15', customBars?: CandleBar[])
     buySidePools: eqHighs.length > 0 ? eqHighs : [Number(prevMaxHigh.toFixed(2))],
     sellSidePools: eqLows.length > 0 ? eqLows : [Number(prevMinLow.toFixed(2))],
     sweepBehavior,
+    appliedWeights: emp6,
     liquiditySummary: `${sweepBehavior} | BSL=$${prevMaxHigh.toFixed(2)} | SSL=$${prevMinLow.toFixed(2)}`,
   };
 }

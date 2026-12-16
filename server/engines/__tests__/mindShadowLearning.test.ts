@@ -7,17 +7,26 @@ import {
   checkAndTriggerAutoRollback,
   computeWeightVersionHash,
   ensureMindLearningBaselines,
+  evaluateAndPromoteEligibleShadowMinds,
   evaluateClosedTradeForMinds,
   evaluateCounterfactualWaitCycles,
   getActiveMindWeights,
+  getLearningErrorDiagnostics,
   getMindLearningOverview,
   getShadowMindWeights,
+  MIN_EVALUATIONS_FOR_PROMOTION,
+  MIN_SHADOW_COMPARISONS_FOR_PROMOTION,
   promoteOrRollbackMindWeights,
+  recordLearningHookFailure,
+  recordLearningMirrorFailure,
   recordShadowComparison,
   rollbackMindWeights,
   runWorstCaseStressForCandidate,
   updateShadowWeightsBounded,
+  type LearningMindId,
 } from '../mindShadowLearningEngine.ts';
+import { runSpecialistEmp006 } from '../marketIntelligenceEngine.ts';
+import { selectIntelligentStrategies, validateStrategyAntiOverfit } from '../strategyDirectorEngine.ts';
 import {
   assertLearningMindId,
   ensureMindLearningSqliteSchema,
@@ -26,6 +35,36 @@ import {
   listStressSimulations,
   listWeightVersions,
 } from '../../persistence/mindLearningPostgres.ts';
+
+function seedPromotionSampleEvidence(mindId: LearningMindId, evalCount = MIN_EVALUATIONS_FOR_PROMOTION, cmpCount = MIN_SHADOW_COMPARISONS_FOR_PROMOTION) {
+  for (let i = 1; i <= evalCount; i++) {
+    evaluateClosedTradeForMinds({
+      tradeId: `SEED-TRD-${mindId}-${i}-${Date.now()}`,
+      direction: 'BUY',
+      entryPrice: 2700,
+      exitPrice: 2706,
+      stopLoss: 2696,
+      takeProfit: 2708,
+      netPnl: 25,
+      spreadAtEntryUsd: 0.35,
+      confidenceAtEntry: 76,
+      holdMinutes: 20,
+      closedReason: 'TP',
+      evaluationMode: 'SHADOW',
+      targetMinds: [mindId],
+    });
+  }
+  for (let i = 1; i <= cmpCount; i++) {
+    recordShadowComparison({
+      mindId,
+      cycleOrTradeId: `SEED-CMP-${mindId}-${i}-${Date.now()}`,
+      activeDecision: 'BUY',
+      shadowDecision: 'BUY',
+      activeConfidence: 74,
+      shadowConfidence: 76,
+    });
+  }
+}
 
 describe('6-Mind Shadow Learning & PostgreSQL/SQLite Mirror Engine', () => {
   beforeAll(() => {
@@ -228,7 +267,13 @@ describe('6-Mind Shadow Learning & PostgreSQL/SQLite Mirror Engine', () => {
     expect(mgr4Blocked.blockedBy).toContain('MGR-004/EMP-014');
     db.prepare(`DELETE FROM audit_findings WHERE id = 'AUD-CRIT-1'`).run();
 
-    // 5. Once both clear, promotion succeeds cleanly
+    // 5. Sample-size gate blocks promotion until >= 15 evaluations and >= 10 shadow comparisons
+    const sampleBlocked = promoteOrRollbackMindWeights('CEO-001', v3.id, 'TEST_PROMOTER');
+    expect(sampleBlocked.promoted).toBe(false);
+    expect(sampleBlocked.blockedBy).toContain('SAMPLE_SIZE_GATE');
+
+    // 6. Seed sufficient sample size -> promotion succeeds cleanly
+    seedPromotionSampleEvidence('CEO-001');
     const promoted = promoteOrRollbackMindWeights('CEO-001', v3.id, 'TEST_PROMOTER');
     expect(promoted.promoted).toBe(true);
     expect(promoted.action).toBe('PROMOTED');
@@ -243,6 +288,7 @@ describe('6-Mind Shadow Learning & PostgreSQL/SQLite Mirror Engine', () => {
     ensureMindLearningBaselines();
 
     // Promote v2 for MGR-002
+    seedPromotionSampleEvidence('MGR-002');
     const { version: v2 } = updateShadowWeightsBounded('MGR-002', {
       proposedDeltas: { whipsawFilterSensitivity: 0.05 },
     });
@@ -291,5 +337,109 @@ describe('6-Mind Shadow Learning & PostgreSQL/SQLite Mirror Engine', () => {
 
     // Extra safety assertion for direct checkAndTriggerAutoRollback call
     expect(checkAndTriggerAutoRollback('MGR-002').action).toBe('NO_OP');
+  });
+
+  it('evaluates & promotes eligible shadow minds in batch and applies live EMP-006 / EMP-005 active weights', () => {
+    ensureMindLearningBaselines();
+
+    // EMP-006 has shadow update AND sufficient sample evidence -> batch evaluator must stress + promote it
+    seedPromotionSampleEvidence('EMP-006');
+    const { version: emp6V2 } = updateShadowWeightsBounded('EMP-006', {
+      proposedDeltas: { breakoutCloseBufferUsd: 0.08, sweepWickRatioMin: 0.08 },
+    });
+    expect(emp6V2.status).toBe('SHADOW');
+
+    // EMP-005 has shadow update WITHOUT enough sample evidence -> skipped cleanly without mutation
+    const { version: emp5V2 } = updateShadowWeightsBounded('EMP-005', {
+      proposedDeltas: { minOosTrades: 2, costStressMultiplier: 0.15 },
+    });
+    expect(emp5V2.status).toBe('SHADOW');
+
+    const batch = evaluateAndPromoteEligibleShadowMinds('BATCH_TEST');
+    expect(batch.evaluated).toBe(1);
+    expect(batch.promotedCount).toBe(1);
+    expect(batch.results[0].mindId).toBe('EMP-006');
+    expect(batch.results[0].outcome).toBe('PROMOTED');
+    expect(getActiveMindWeights('EMP-006').version.versionNumber).toBe(2);
+    expect(getActiveMindWeights('EMP-005').version.versionNumber).toBe(1);
+
+    // Verify runSpecialistEmp006 uses promoted EMP-006 ACTIVE weights (breakoutCloseBufferUsd = 0.48)
+    const nowTs = Date.now();
+    const synthBars = Array.from({ length: 30 }, (_, i) => {
+      const base = 2700;
+      const isLast = i === 29;
+      return {
+        ts: nowTs - (29 - i) * 15 * 60_000,
+        open: isLast ? 2701.0 : base,
+        high: isLast ? 2702.6 : 2702.0,
+        low: isLast ? 2700.5 : 2699.0,
+        // Close at 2702.42: above prevMaxHigh (2702.0) by +0.42 (< 0.48 promoted breakoutCloseBufferUsd)
+        close: isLast ? 2702.42 : 2701.0,
+        volume: 500,
+        spread: 0.35,
+        data_source: 'TEST',
+        is_demo: 1,
+      };
+    });
+    const emp6Snap = runSpecialistEmp006('M15', synthBars);
+    expect(emp6Snap.appliedWeights.breakoutCloseBufferUsd).toBe(0.48);
+    expect(emp6Snap.sweepBehavior).toBe('CONSOLIDATION_INSIDE_RANGE');
+
+    // Seed EMP-005 evidence and promote EMP-005 -> verify validateStrategyAntiOverfit & selectIntelligentStrategies read it
+    seedPromotionSampleEvidence('EMP-005');
+    const batch2 = evaluateAndPromoteEligibleShadowMinds('BATCH_TEST_2');
+    expect(batch2.promotedCount).toBe(1);
+    expect(getActiveMindWeights('EMP-005').weights.minOosTrades).toBe(22);
+
+    const stratRow = db.prepare(`SELECT id FROM strategies LIMIT 1`).get() as { id: string } | undefined;
+    if (stratRow) {
+      const sel = selectIntelligentStrategies('M15');
+      expect(sel.rankedStrategies.length).toBeGreaterThan(0);
+      const val = validateStrategyAntiOverfit(stratRow.id, 'TEST_ACTOR', 'SUPER ADMIN');
+      expect(val.strategyId).toBe(stratRow.id);
+    }
+  });
+
+  it('normalizes counterfactual WAIT thresholds via ATR14 and tracks learning error diagnostics', () => {
+    ensureMindLearningBaselines();
+
+    // High ATR (12): missedOpportunityThresholdUsd = 0.9 * 12 = 10.8, calmThresholdUsd = 0.45 * 12 = 5.4
+    // A +6.0 move (-0.35 spread = +5.65) is within high-ATR noise, NOT penalized like static $5.0
+    const highAtrEval = evaluateCounterfactualWaitCycles({
+      cycleId: 'CYC-ATR-HIGH',
+      intendedDirection: 'BUY',
+      priceAtDecision: 2700,
+      priceAfterHorizon: 2706,
+      spreadAtDecisionUsd: 0.35,
+      atr14: 12,
+      targetMinds: ['CEO-001'],
+    });
+    expect(highAtrEval[0].penaltyPoints).toBe(0);
+    expect(highAtrEval[0].metrics.calmThresholdUsd).toBe(5.4);
+    expect(highAtrEval[0].metrics.missedOpportunityThresholdUsd).toBe(10.8);
+
+    // Low ATR (2): clamped safely at calmThresholdUsd=1.5 and missedOpportunityThresholdUsd=3.0
+    const lowAtrMissed = evaluateCounterfactualWaitCycles({
+      cycleId: 'CYC-ATR-LOW',
+      intendedDirection: 'BUY',
+      priceAtDecision: 2700,
+      priceAfterHorizon: 2704,
+      spreadAtDecisionUsd: 0.35,
+      atr14: 2,
+      targetMinds: ['CEO-001'],
+    });
+    expect(lowAtrMissed[0].metrics.calmThresholdUsd).toBe(1.5);
+    expect(lowAtrMissed[0].metrics.missedOpportunityThresholdUsd).toBe(3.0);
+    expect(lowAtrMissed[0].penaltyPoints).toBeGreaterThan(0);
+
+    // Learning diagnostics counters update cleanly on recorded mirror/hook failures
+    const before = getLearningErrorDiagnostics();
+    recordLearningMirrorFailure(new Error('Simulated PG timeout'));
+    recordLearningHookFailure('testHook', new Error('Simulated hook failure'));
+    const after = getLearningErrorDiagnostics();
+    expect(after.learningMirrorFailures).toBe(before.learningMirrorFailures + 1);
+    expect(after.learningHookFailures).toBe(before.learningHookFailures + 1);
+    expect(after.lastLearningError).toContain('Simulated hook failure');
+    expect(after.lastLearningErrorAt).toBeTruthy();
   });
 });

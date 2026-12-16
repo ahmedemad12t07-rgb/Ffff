@@ -107,6 +107,37 @@ let postgresPoolProvider: PostgresPoolProvider | null = null;
 let mindCacheInvalidator: (() => void) | null = null;
 let sqliteSchemaInitialized = false;
 
+let learningMirrorFailures = 0;
+let learningHookFailures = 0;
+let lastLearningError: string | null = null;
+let lastLearningErrorAt: string | null = null;
+
+export function recordLearningMirrorFailure(err: unknown): void {
+  learningMirrorFailures += 1;
+  lastLearningError = `POSTGRES_MIRROR: ${err instanceof Error ? err.message : String(err)}`;
+  lastLearningErrorAt = new Date().toISOString();
+}
+
+export function recordLearningHookFailure(context: string, err: unknown): void {
+  learningHookFailures += 1;
+  lastLearningError = `${context}: ${err instanceof Error ? err.message : String(err)}`;
+  lastLearningErrorAt = new Date().toISOString();
+}
+
+export function getLearningErrorDiagnostics(): {
+  learningMirrorFailures: number;
+  learningHookFailures: number;
+  lastLearningError: string | null;
+  lastLearningErrorAt: string | null;
+} {
+  return {
+    learningMirrorFailures,
+    learningHookFailures,
+    lastLearningError,
+    lastLearningErrorAt,
+  };
+}
+
 export function registerMindLearningPostgresPoolProvider(provider: PostgresPoolProvider): void {
   postgresPoolProvider = provider;
 }
@@ -320,8 +351,9 @@ function mirrorToPostgresNonBlocking(task: (pool: Pool) => Promise<void>): void 
       if (!pool) return;
       return task(pool);
     })
-    .catch(() => {
-      // Non-blocking mirror: SQLite remains the synchronous operational journal
+    .catch((err) => {
+      recordLearningMirrorFailure(err);
+      console.warn('[MindLearningPostgres] Non-blocking mirror error:', err instanceof Error ? err.message : err);
     });
 }
 
@@ -817,8 +849,9 @@ export function promoteWeightVersionTransactional(params: {
         ]
       );
       await client.query('COMMIT');
-    } catch {
+    } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
+      recordLearningMirrorFailure(err);
     } finally {
       client.release();
     }
@@ -885,8 +918,9 @@ export function rollbackWeightVersionTransactional(params: {
         [params.actorId, params.nowIso, params.targetVersionId, params.mindId]
       );
       await client.query('COMMIT');
-    } catch {
+    } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
+      recordLearningMirrorFailure(err);
     } finally {
       client.release();
     }
@@ -1046,6 +1080,24 @@ export function listShadowComparisons(mindId?: LearningMindId, limit = 50): Mind
     )
     .all(safeLimit);
   return rows.map(mapShadowComparisonRow);
+}
+
+export function countRewardEvaluationsForMind(mindId: LearningMindId): number {
+  ensureMindLearningSqliteSchema();
+  const safeMind = assertLearningMindId(mindId);
+  const row = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM pg_mind_reward_evaluations WHERE mind_id = ?`)
+    .get(safeMind) as { cnt: number };
+  return Number(row?.cnt || 0);
+}
+
+export function countShadowComparisonsForMind(mindId: LearningMindId): number {
+  ensureMindLearningSqliteSchema();
+  const safeMind = assertLearningMindId(mindId);
+  const row = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM pg_mind_shadow_comparisons WHERE mind_id = ?`)
+    .get(safeMind) as { cnt: number };
+  return Number(row?.cnt || 0);
 }
 
 function toIsoTimestamp(value: unknown, fallback = new Date().toISOString()): string {
@@ -1291,7 +1343,8 @@ export async function pushMindLearningToPostgres(
     }
 
     return { pushed: true, counts };
-  } catch {
+  } catch (err) {
+    recordLearningMirrorFailure(err);
     return { pushed: false, counts };
   }
 }
@@ -1556,7 +1609,8 @@ export async function hydrateMindLearningFromPostgres(
     }
 
     return { hydrated: true, counts };
-  } catch {
+  } catch (err) {
+    recordLearningMirrorFailure(err);
     return { hydrated: false, counts };
   }
 }

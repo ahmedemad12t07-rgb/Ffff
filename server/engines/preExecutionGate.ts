@@ -36,7 +36,7 @@ import {
   classifyMgr2MarketRegime,
   selectIntelligentStrategies,
 } from './strategyDirectorEngine.ts';
-import { getFastActiveWeightsSnapshot } from './mindShadowLearningEngine.ts';
+import { getFastActiveWeightsSnapshot, type LearningMindId } from './mindShadowLearningEngine.ts';
 
 export interface Emp008ActiveNewsRisk {
   specialistId: 'EMP-008';
@@ -67,6 +67,7 @@ export interface UnifiedGateInput {
   cycleId?: string;
   autonomousMode?: boolean;
   enforceRegimeAndSignals?: boolean;
+  weightsOverride?: Record<LearningMindId, Record<string, number>>;
 }
 
 export interface UnifiedPreExecutionGateResult {
@@ -414,11 +415,11 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
   const blockReasons: Array<{ code: string; source: string; detail: string }> = [];
   const warnings: string[] = [];
 
-  // Read fast cached ACTIVE weights snapshot (with instant default fallback)
-  const activeMindsSnap = getFastActiveWeightsSnapshot();
-  const ceoWeights = activeMindsSnap.weightsByMind['CEO-001'];
-  const mgr1Weights = activeMindsSnap.weightsByMind['MGR-001'];
-  const emp7Weights = activeMindsSnap.weightsByMind['EMP-007'];
+  // Read fast cached ACTIVE weights snapshot (with instant default fallback) unless caller supplies shadow weights
+  const weightsByMind = input.weightsOverride ?? getFastActiveWeightsSnapshot().weightsByMind;
+  const ceoWeights = weightsByMind['CEO-001'];
+  const mgr1Weights = weightsByMind['MGR-001'];
+  const emp7Weights = weightsByMind['EMP-007'];
 
   // 1. Live quote freshness, weekend/rollover UTC market closure & spread sanity
   const quoteGuard = evaluateLiveQuoteForAutonomousTrade(input.quote, {

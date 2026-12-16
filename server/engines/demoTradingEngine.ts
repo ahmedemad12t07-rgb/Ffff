@@ -22,6 +22,7 @@ import {
 } from './preExecutionGate.ts';
 import {
   evaluateClosedTradeForMinds,
+  recordLearningHookFailure,
   updateShadowWeightsBounded,
 } from './mindShadowLearningEngine.ts';
 import { ensureEmp011Database, getActiveEmergencyHalt } from '../../EMP_011/database/sqliteStore.ts';
@@ -150,8 +151,8 @@ function schedulePostCloseShadowLearning(input: {
           });
         }
       }
-    } catch {
-      // Non-blocking background shadow learning must never interrupt or fail trade closing
+    } catch (err) {
+      recordLearningHookFailure('demoTradingEngine.schedulePostCloseShadowLearning', err);
     }
   });
 }

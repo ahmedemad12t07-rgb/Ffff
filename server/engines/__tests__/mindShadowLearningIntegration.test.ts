@@ -14,12 +14,17 @@ import { runMasterAutonomousCycle } from '../autonomousLoopEngine.ts';
 import { closeDemoTrade, ensureDemoAccountReady, openDemoTrade } from '../demoTradingEngine.ts';
 import {
   ensureMindLearningBaselines,
+  evaluateClosedTradeForMinds,
   getActiveMindWeights,
   getFastActiveWeightsSnapshot,
   invalidateMindWeightsCache,
+  MIN_EVALUATIONS_FOR_PROMOTION,
+  MIN_SHADOW_COMPARISONS_FOR_PROMOTION,
   promoteOrRollbackMindWeights,
+  recordShadowComparison,
   runWorstCaseStressForCandidate,
   updateShadowWeightsBounded,
+  type LearningMindId,
 } from '../mindShadowLearningEngine.ts';
 import { evaluateUnifiedPreExecutionGate } from '../preExecutionGate.ts';
 import {
@@ -119,6 +124,36 @@ async function flushImmediate() {
   await new Promise<void>((resolve) => setImmediate(() => resolve()));
 }
 
+function seedPromotionSampleEvidence(mindId: LearningMindId) {
+  for (let i = 1; i <= MIN_EVALUATIONS_FOR_PROMOTION; i++) {
+    evaluateClosedTradeForMinds({
+      tradeId: `INT-TRD-${mindId}-${i}`,
+      direction: 'BUY',
+      entryPrice: 3700,
+      exitPrice: 3706,
+      stopLoss: 3696,
+      takeProfit: 3708,
+      netPnl: 25,
+      spreadAtEntryUsd: 0.35,
+      confidenceAtEntry: 75,
+      holdMinutes: 20,
+      closedReason: 'TP',
+      evaluationMode: 'SHADOW',
+      targetMinds: [mindId],
+    });
+  }
+  for (let i = 1; i <= MIN_SHADOW_COMPARISONS_FOR_PROMOTION; i++) {
+    recordShadowComparison({
+      mindId,
+      cycleOrTradeId: `INT-CMP-${mindId}-${i}`,
+      activeDecision: 'BUY',
+      shadowDecision: 'BUY',
+      activeConfidence: 74,
+      shadowConfidence: 76,
+    });
+  }
+}
+
 describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance Sovereignty & API Routes', () => {
   beforeAll(() => {
     initDatabase();
@@ -173,6 +208,7 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
     const second = getFastActiveWeightsSnapshot(30_000);
     expect(second.source).toBe('CACHE');
 
+    seedPromotionSampleEvidence('CEO-001');
     const { version: v2 } = updateShadowWeightsBounded('CEO-001', {
       proposedDeltas: { defensiveWaitBias: 0.03 },
     });
@@ -232,6 +268,7 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
     const quote = buildTestQuote(MARKET_OPEN_MS);
 
     // Promote MGR-001 v2 with looser confidence floor (50) — MGR-003 & MGR-004 MUST still block when halted
+    seedPromotionSampleEvidence('MGR-001');
     const { version: mgr1V2 } = updateShadowWeightsBounded('MGR-001', {
       proposedDeltas: { confidenceFloor: -2 },
     });
@@ -275,7 +312,7 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
     await flushImmediate();
 
     const comparisons = listShadowComparisons(undefined, 20).filter((c) => c.cycleOrTradeId === cycle.id);
-    expect(comparisons).toHaveLength(5);
+    expect(comparisons).toHaveLength(6);
 
     const waitEvals = listRewardEvaluations(undefined, 20).filter((e) => e.sourceType === 'COUNTERFACTUAL_WAIT');
     expect(waitEvals.length).toBeGreaterThanOrEqual(6);
@@ -283,6 +320,7 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
 
   it('enforces auth, mind allowlist, and role permissions on /api/learning monitoring and rollback routes', async () => {
     ensureMindLearningBaselines();
+    seedPromotionSampleEvidence('CEO-001');
     // Promote CEO-001 to v2 so rollback has a valid parent v1
     const { version: v2 } = updateShadowWeightsBounded('CEO-001', {
       proposedDeltas: { defensiveWaitBias: 0.02 },
@@ -301,14 +339,40 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
       const unauth = await fetch(`${srv.baseUrl}/api/learning/overview`);
       expect(unauth.status).toBe(401);
 
-      // 2. Authenticated overview -> 200 with all 6 minds
+      // 2. Authenticated overview -> 200 with all 6 minds and diagnostics
       const overviewRes = await fetch(`${srv.baseUrl}/api/learning/overview`, {
         headers: { Authorization: `Bearer ${viewer.token}` },
       });
       expect(overviewRes.status).toBe(200);
-      const overviewJson = (await overviewRes.json()) as { allowedMinds: string[]; minds: any[] };
+      const overviewJson = (await overviewRes.json()) as {
+        allowedMinds: string[];
+        minds: any[];
+        diagnostics: {
+          learningMirrorFailures: number;
+          learningHookFailures: number;
+          lastLearningError: string | null;
+          lastLearningErrorAt: string | null;
+        };
+      };
       expect(overviewJson.allowedMinds).toHaveLength(6);
       expect(overviewJson.minds).toHaveLength(6);
+      expect(typeof overviewJson.diagnostics.learningMirrorFailures).toBe('number');
+      expect(typeof overviewJson.diagnostics.learningHookFailures).toBe('number');
+
+      const persistRes = await fetch(`${srv.baseUrl}/api/persistence/status`, {
+        headers: { Authorization: `Bearer ${viewer.token}` },
+      });
+      expect(persistRes.status).toBe(200);
+      const persistJson = (await persistRes.json()) as {
+        learningDiagnostics: {
+          learningMirrorFailures: number;
+          learningHookFailures: number;
+          lastLearningError: string | null;
+          lastLearningErrorAt: string | null;
+        };
+      };
+      expect(typeof persistJson.learningDiagnostics.learningMirrorFailures).toBe('number');
+      expect(typeof persistJson.learningDiagnostics.learningHookFailures).toBe('number');
 
       // 3. Disallowed mind query -> 400
       const badMind = await fetch(`${srv.baseUrl}/api/learning/minds/MGR-003`, {
@@ -363,6 +427,31 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
       expect(okJson.rolledBack).toBe(true);
       expect(okJson.version.versionNumber).toBe(1);
       expect(getActiveMindWeights('CEO-001').version.versionNumber).toBe(1);
+
+      // 7. POST /api/learning/evaluate-promotions enforces role permissions & promotes eligible candidates
+      const viewerEval = await fetch(`${srv.baseUrl}/api/learning/evaluate-promotions`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${viewer.token}` },
+      });
+      expect(viewerEval.status).toBe(403);
+
+      updateShadowWeightsBounded('CEO-001', {
+        proposedDeltas: { defensiveWaitBias: 0.02 },
+      });
+      const auditorEval = await fetch(`${srv.baseUrl}/api/learning/evaluate-promotions`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${auditor.token}` },
+      });
+      expect(auditorEval.status).toBe(200);
+      const evalJson = (await auditorEval.json()) as {
+        evaluated: number;
+        promotedCount: number;
+        results: Array<{ mindId: string; outcome: string }>;
+      };
+      expect(evalJson.evaluated).toBe(1);
+      expect(evalJson.promotedCount).toBe(1);
+      expect(evalJson.results[0].mindId).toBe('CEO-001');
+      expect(evalJson.results[0].outcome).toBe('PROMOTED');
     } finally {
       await srv.close();
     }

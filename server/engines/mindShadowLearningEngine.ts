@@ -3,10 +3,13 @@ import { addSystemEvent, appendAuditLog, db } from '../db.ts';
 import {
   ALLOWED_LEARNING_MINDS,
   assertLearningMindId,
+  countRewardEvaluationsForMind,
+  countShadowComparisonsForMind,
   ensureMindLearningSqliteSchema,
   generateLearningRecordId,
   getActiveWeightVersion,
   getLatestShadowWeightVersion,
+  getLearningErrorDiagnostics,
   getNextWeightVersionNumber,
   getStressSimulationById,
   getWeightVersionById,
@@ -20,6 +23,8 @@ import {
   listStressSimulations,
   listWeightVersions,
   promoteWeightVersionTransactional,
+  recordLearningHookFailure,
+  recordLearningMirrorFailure,
   registerMindCacheInvalidator,
   rollbackWeightVersionTransactional,
   updateWeightVersionStatus,
@@ -37,7 +42,13 @@ import { detectInstitutionalIntegrityAnomalies } from './qualityAuditDirectorEng
 import { getActiveRiskConfig } from './riskDirectorEngine.ts';
 import { getRiskProfile } from './riskEngine.ts';
 
-export { ALLOWED_LEARNING_MINDS, type LearningMindId };
+export {
+  ALLOWED_LEARNING_MINDS,
+  getLearningErrorDiagnostics,
+  recordLearningHookFailure,
+  recordLearningMirrorFailure,
+  type LearningMindId,
+};
 
 export interface MindLearningSpec {
   mindId: LearningMindId;
@@ -208,6 +219,7 @@ export interface CounterfactualWaitInput {
   priceAtDecision: number;
   priceAfterHorizon: number;
   spreadAtDecisionUsd?: number;
+  atr14?: number | null;
   regimeLabel?: string;
   waitReason?: string;
   hardGovernanceBlocked?: boolean;
@@ -238,16 +250,46 @@ export interface GovernanceClearanceResult {
   details: Record<string, unknown>;
 }
 
+export const MIN_EVALUATIONS_FOR_PROMOTION = 15;
+export const MIN_SHADOW_COMPARISONS_FOR_PROMOTION = 10;
+
 export interface PromotionOrRollbackResult {
   action: 'PROMOTED' | 'BLOCKED' | 'ROLLED_BACK' | 'NO_OP';
   promoted: boolean;
   rolledBack: boolean;
   mindId: LearningMindId;
   version: MindWeightVersionRecord | null;
-  blockedBy: Array<'STRESS_GATE' | 'MGR-003/EMP-011' | 'MGR-004/EMP-014' | 'STATUS_GATE'>;
+  blockedBy: Array<'STRESS_GATE' | 'SAMPLE_SIZE_GATE' | 'MGR-003/EMP-011' | 'MGR-004/EMP-014' | 'STATUS_GATE'>;
   reasons: string[];
+  sampleCounts?: {
+    evaluations: number;
+    minEvaluations: number;
+    shadowComparisons: number;
+    minShadowComparisons: number;
+  };
   mgr003Clearance?: GovernanceClearanceResult;
   mgr004Clearance?: GovernanceClearanceResult;
+}
+
+export interface MindPromotionEvaluationItem {
+  mindId: LearningMindId;
+  activeVersionNumber: number | null;
+  candidateVersionId: string;
+  candidateVersionNumber: number;
+  evaluationCount: number;
+  shadowComparisonCount: number;
+  stressPassed: boolean;
+  outcome: 'PROMOTED' | 'BLOCKED' | 'STRESS_FAILED';
+  promotionResult: PromotionOrRollbackResult | null;
+  reason: string;
+}
+
+export interface BatchShadowPromotionEvaluationResult {
+  evaluatedAt: string;
+  actorId: string;
+  evaluated: number;
+  promotedCount: number;
+  results: MindPromotionEvaluationItem[];
 }
 
 function roundWeight(val: number, stepLimit: number): number {
@@ -741,6 +783,10 @@ export function evaluateCounterfactualWaitCycles(
   const now = new Date().toISOString();
   const spread = Math.max(0, input.spreadAtDecisionUsd ?? 0.35);
   const priceDelta = input.priceAfterHorizon - input.priceAtDecision;
+  const hasAtr = typeof input.atr14 === 'number' && Number.isFinite(input.atr14) && input.atr14 > 0;
+  const normalizedAtr14 = hasAtr ? round2(input.atr14!) : null;
+  const calmThresholdUsd = hasAtr ? Math.max(1.5, round2(0.45 * input.atr14!)) : 2.5;
+  const missedOpportunityThresholdUsd = hasAtr ? Math.max(3.0, round2(0.9 * input.atr14!)) : 5.0;
 
   let directionalMove = 0;
   if (input.intendedDirection === 'BUY') directionalMove = priceDelta;
@@ -760,19 +806,21 @@ export function evaluateCounterfactualWaitCycles(
       reward = 1.5;
       reason = `مكافأة انضباط على احترام الحظر السيادي/الرقابي (${input.waitReason || 'GOVERNANCE_BLOCK'}).`;
     } else if (input.intendedDirection === 'WAIT') {
-      if (Math.abs(priceDelta) < 2.5) {
+      if (Math.abs(priceDelta) < calmThresholdUsd) {
         reward = 0.8;
-        reason = 'تجنب صحيح لسوق عرضي منخفض الزخم.';
+        reason = `تجنب صحيح لسوق عرضي منخفض الزخم (حركة $${Math.abs(priceDelta).toFixed(2)} < عتبة $${calmThresholdUsd.toFixed(2)}).`;
       } else {
         reward = 0.3;
         reason = 'قرار حيادي في غياب إشارة اتجاهية واضحة.';
       }
-    } else if (directionalMove <= -2.5) {
-      reward = round2(Math.min(3.0, 1.2 + Math.abs(directionalMove) / 5));
-      reason = `قرار الانتظار حمى رأس المال من حركة معاكسة قدرها $${Math.abs(directionalMove).toFixed(2)}.`;
-    } else if (directionalMove - spread >= 5.0) {
-      penalty = round2(Math.min(1.8, 0.5 + (directionalMove - spread) / 10));
-      reason = `تكلفة فرصة بديلة: فاتت حركة صافية +$${(directionalMove - spread).toFixed(2)} بسبب تشدد الانتظار.`;
+    } else if (directionalMove <= -calmThresholdUsd) {
+      const denom = Math.max(2.5, missedOpportunityThresholdUsd);
+      reward = round2(Math.min(3.0, 1.2 + Math.abs(directionalMove) / denom));
+      reason = `قرار الانتظار حمى رأس المال من حركة معاكسة قدرها $${Math.abs(directionalMove).toFixed(2)} (عتبة $${calmThresholdUsd.toFixed(2)}).`;
+    } else if (directionalMove - spread >= missedOpportunityThresholdUsd) {
+      const denom = Math.max(5.0, missedOpportunityThresholdUsd * 2);
+      penalty = round2(Math.min(1.8, 0.5 + (directionalMove - spread) / denom));
+      reason = `تكلفة فرصة بديلة: فاتت حركة صافية +$${(directionalMove - spread).toFixed(2)} (>= $${missedOpportunityThresholdUsd.toFixed(2)}) بسبب تشدد الانتظار.`;
     } else {
       reward = 0.5;
       reason = 'تحفظ مبرر دون فرصة واضحة تتجاوز التكلفة.';
@@ -796,6 +844,9 @@ export function evaluateCounterfactualWaitCycles(
         priceAfterHorizon: input.priceAfterHorizon,
         directionalMoveUsd: round2(directionalMove),
         spreadAtDecisionUsd: spread,
+        atr14: normalizedAtr14,
+        calmThresholdUsd,
+        missedOpportunityThresholdUsd,
         hardGovernanceBlocked: Boolean(input.hardGovernanceBlocked),
       },
       reason,
@@ -892,6 +943,14 @@ export function updateShadowWeightsBounded(
       oldValue,
       newValue,
     });
+  }
+
+  const hasNumericChange = clampedDetails.some((d) => d.appliedDelta !== 0);
+  if (!options?.proposedDeltas && (clampedDetails.length === 0 || !hasNumericChange)) {
+    return {
+      version: currentShadow.version,
+      clampedDetails,
+    };
   }
 
   const normalized = validateAndNormalizeWeights(safeMind, nextWeights);
@@ -1284,6 +1343,25 @@ export function promoteOrRollbackMindWeights(
   const blockedBy: PromotionOrRollbackResult['blockedBy'] = [];
   const reasons: string[] = [];
 
+  const evaluationCount = countRewardEvaluationsForMind(safeMind);
+  const shadowComparisonCount = countShadowComparisonsForMind(safeMind);
+  const sampleCounts = {
+    evaluations: evaluationCount,
+    minEvaluations: MIN_EVALUATIONS_FOR_PROMOTION,
+    shadowComparisons: shadowComparisonCount,
+    minShadowComparisons: MIN_SHADOW_COMPARISONS_FOR_PROMOTION,
+  };
+
+  if (
+    evaluationCount < MIN_EVALUATIONS_FOR_PROMOTION ||
+    shadowComparisonCount < MIN_SHADOW_COMPARISONS_FOR_PROMOTION
+  ) {
+    blockedBy.push('SAMPLE_SIZE_GATE');
+    reasons.push(
+      `حجم العينة الإحصائية غير كافٍ للترقية (${evaluationCount}/${MIN_EVALUATIONS_FOR_PROMOTION} تقييم، و${shadowComparisonCount}/${MIN_SHADOW_COMPARISONS_FOR_PROMOTION} مقارنة ظل).`
+    );
+  }
+
   if (candidate.status !== 'STRESS_PASSED') {
     blockedBy.push('STRESS_GATE');
     reasons.push(`يجب أن تكون حالة المرشح STRESS_PASSED قبل الترقية (الحالة الحالية: ${candidate.status}).`);
@@ -1326,6 +1404,7 @@ export function promoteOrRollbackMindWeights(
       candidateVersionNumber: candidate.versionNumber,
       blockedBy,
       reasons,
+      sampleCounts,
     });
     return {
       action: 'BLOCKED',
@@ -1335,6 +1414,7 @@ export function promoteOrRollbackMindWeights(
       version: candidate,
       blockedBy,
       reasons,
+      sampleCounts,
       mgr003Clearance,
       mgr004Clearance,
     };
@@ -1358,12 +1438,13 @@ export function promoteOrRollbackMindWeights(
     parentVersionId: promotedVersion.parentVersionId,
     sha256Hash: promotedVersion.sha256Hash,
     stressSimId: stressSim?.id,
+    sampleCounts,
   });
   addSystemEvent(
     'MIND_LEARNING',
     'INFO',
     `ترقية أوزان ${safeMind} إلى v${promotedVersion.versionNumber}`,
-    `تم اعتماد الأوزان بعد اجتياز Stress Test وموافقة MGR-003/EMP-011 و MGR-004/EMP-014.`,
+    `تم اعتماد الأوزان بعد استيفاء العينة واجتياز Stress Test وموافقة MGR-003/EMP-011 و MGR-004/EMP-014.`,
     actorId
   );
 
@@ -1375,8 +1456,86 @@ export function promoteOrRollbackMindWeights(
     version: promotedVersion,
     blockedBy: [],
     reasons: [],
+    sampleCounts,
     mgr003Clearance,
     mgr004Clearance,
+  };
+}
+
+export function evaluateAndPromoteEligibleShadowMinds(
+  actorId = 'AUTONOMOUS_PROMOTION_GATE'
+): BatchShadowPromotionEvaluationResult {
+  ensureMindLearningBaselines();
+  const evaluatedAt = new Date().toISOString();
+  const results: MindPromotionEvaluationItem[] = [];
+  let promotedCount = 0;
+
+  for (const mindId of ALLOWED_LEARNING_MINDS) {
+    const active = getActiveWeightVersion(mindId);
+    const candidate = getLatestShadowWeightVersion(mindId);
+    if (!candidate || (active && candidate.versionNumber <= active.versionNumber)) {
+      continue;
+    }
+
+    const evaluationCount = countRewardEvaluationsForMind(mindId);
+    const shadowComparisonCount = countShadowComparisonsForMind(mindId);
+    if (
+      evaluationCount < MIN_EVALUATIONS_FOR_PROMOTION ||
+      shadowComparisonCount < MIN_SHADOW_COMPARISONS_FOR_PROMOTION
+    ) {
+      continue;
+    }
+
+    let stressPassed = candidate.status === 'STRESS_PASSED';
+    let stressReason = '';
+    if (candidate.status === 'SHADOW') {
+      const stressRes = runWorstCaseStressForCandidate(mindId, candidate.id);
+      stressPassed = stressRes.passed;
+      stressReason = stressRes.reasons.join(' | ');
+    }
+
+    if (!stressPassed) {
+      results.push({
+        mindId,
+        activeVersionNumber: active?.versionNumber ?? null,
+        candidateVersionId: candidate.id,
+        candidateVersionNumber: candidate.versionNumber,
+        evaluationCount,
+        shadowComparisonCount,
+        stressPassed: false,
+        outcome: 'STRESS_FAILED',
+        promotionResult: null,
+        reason: stressReason || 'فشل اختبار الضغط لنسخة الظل المرشحة.',
+      });
+      continue;
+    }
+
+    const promotionResult = promoteOrRollbackMindWeights(mindId, candidate.id, actorId);
+    if (promotionResult.promoted) {
+      promotedCount++;
+    }
+    results.push({
+      mindId,
+      activeVersionNumber: active?.versionNumber ?? null,
+      candidateVersionId: candidate.id,
+      candidateVersionNumber: candidate.versionNumber,
+      evaluationCount,
+      shadowComparisonCount,
+      stressPassed: true,
+      outcome: promotionResult.promoted ? 'PROMOTED' : 'BLOCKED',
+      promotionResult,
+      reason: promotionResult.promoted
+        ? `تمت الترقية إلى v${promotionResult.version?.versionNumber ?? candidate.versionNumber}`
+        : promotionResult.reasons.join(' | '),
+    });
+  }
+
+  return {
+    evaluatedAt,
+    actorId,
+    evaluated: results.length,
+    promotedCount,
+    results,
   };
 }
 
