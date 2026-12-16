@@ -1352,11 +1352,94 @@ export async function pushInstitutionSnapshotToPostgres(
     recordSectionError(err);
   }
 
-  // 9. market_data (batched 500 rows per roundtrip using UNNEST)
+  // 9. market_data (deduplicated on conflict target & batched 500 rows per roundtrip using UNNEST)
   try {
-    const candles = sqliteDb
+    const rawCandles = sqliteDb
       .prepare(`SELECT * FROM market_data ORDER BY ts DESC LIMIT 2500`)
       .all() as Array<Record<string, unknown>>;
+
+    type NormalizedMarketCandle = {
+      id: number;
+      symbol: string;
+      timeframe: string;
+      ts: number;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      volume: number;
+      spread: number | null;
+      data_source: string;
+      is_demo: number;
+    };
+
+    const dedupedCandlesMap = new Map<string, NormalizedMarketCandle>();
+    for (let idx = 0; idx < rawCandles.length; idx++) {
+      const r = rawCandles[idx];
+      const symbol = String(r.symbol ?? '');
+      const timeframe = String(r.timeframe ?? '');
+      const dataSource = String(r.data_source ?? '');
+      const rawTs = Number(r.ts);
+      const open = Number(r.open);
+      const high = Number(r.high);
+      const low = Number(r.low);
+      const close = Number(r.close);
+
+      if (
+        !symbol ||
+        !timeframe ||
+        !dataSource ||
+        !Number.isFinite(rawTs) ||
+        !Number.isFinite(open) ||
+        !Number.isFinite(high) ||
+        !Number.isFinite(low) ||
+        !Number.isFinite(close)
+      ) {
+        continue;
+      }
+
+      const ts = Math.trunc(rawTs);
+      const volumeRaw = Number(r.volume ?? 0);
+      const volume = Number.isFinite(volumeRaw) ? volumeRaw : 0;
+      const spread = toNullableNumber(r.spread);
+      const isDemo = toIntFlag(r.is_demo, 0);
+      const rowId = toNullableNumber(r.id) ?? idx;
+
+      const conflictKey = `${symbol}\u0000${timeframe}\u0000${ts}\u0000${dataSource}`;
+      const existing = dedupedCandlesMap.get(conflictKey);
+      if (!existing) {
+        dedupedCandlesMap.set(conflictKey, {
+          id: rowId,
+          symbol,
+          timeframe,
+          ts,
+          open,
+          high,
+          low,
+          close,
+          volume,
+          spread,
+          data_source: dataSource,
+          is_demo: isDemo,
+        });
+      } else {
+        const incomingIsNewer = rowId >= existing.id;
+        existing.high = Math.max(existing.high, high);
+        existing.low = Math.min(existing.low, low);
+        existing.volume = Math.max(existing.volume, volume);
+        if (incomingIsNewer) {
+          existing.id = rowId;
+          existing.open = open;
+          existing.close = close;
+          existing.spread = spread ?? existing.spread;
+          existing.is_demo = isDemo;
+        } else {
+          existing.spread = existing.spread ?? spread;
+        }
+      }
+    }
+
+    const candles = Array.from(dedupedCandlesMap.values());
     const CHUNK = 500;
     for (let i = 0; i < candles.length; i += CHUNK) {
       const slice = candles.slice(i, i + CHUNK);
@@ -1374,17 +1457,17 @@ export async function pushInstitutionSnapshotToPostgres(
            volume = GREATEST(pg_market_data.volume, EXCLUDED.volume),
            spread = COALESCE(EXCLUDED.spread, pg_market_data.spread)`,
         [
-          slice.map((r) => String(r.symbol)),
-          slice.map((r) => String(r.timeframe)),
-          slice.map((r) => Number(r.ts)),
-          slice.map((r) => Number(r.open)),
-          slice.map((r) => Number(r.high)),
-          slice.map((r) => Number(r.low)),
-          slice.map((r) => Number(r.close)),
-          slice.map((r) => Number(r.volume ?? 0)),
-          slice.map((r) => toNullableNumber(r.spread)),
-          slice.map((r) => String(r.data_source)),
-          slice.map((r) => toIntFlag(r.is_demo, 0)),
+          slice.map((r) => r.symbol),
+          slice.map((r) => r.timeframe),
+          slice.map((r) => r.ts),
+          slice.map((r) => r.open),
+          slice.map((r) => r.high),
+          slice.map((r) => r.low),
+          slice.map((r) => r.close),
+          slice.map((r) => r.volume),
+          slice.map((r) => r.spread),
+          slice.map((r) => r.data_source),
+          slice.map((r) => r.is_demo),
         ]
       );
     }

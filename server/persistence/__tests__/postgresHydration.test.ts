@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import Database from 'better-sqlite3';
 import type { Pool } from 'pg';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { db, initDatabase } from '../../db.ts';
@@ -216,7 +217,13 @@ function createMockPool(state: MockPgState): Pool {
 
     if (/^INSERT INTO pg_market_data/i.test(clean)) {
       const [syms, tfs, tss, opens, highs, lows, closes, vols, spreads, srcs, demos] = params as Array<unknown[]>;
+      const batchKeys = new Set<string>();
       for (let i = 0; i < syms.length; i++) {
+        const batchKey = `${syms[i]}|${tfs[i]}|${Number(tss[i])}|${srcs[i]}`;
+        if (batchKeys.has(batchKey)) {
+          throw new Error('ON CONFLICT DO UPDATE command cannot affect row a second time');
+        }
+        batchKeys.add(batchKey);
         const keyMatch = (r: Record<string, unknown>) =>
           r.symbol === syms[i] && r.timeframe === tfs[i] && Number(r.ts) === Number(tss[i]) && r.data_source === srcs[i];
         const existing = state.pg_market_data.find(keyMatch);
@@ -230,6 +237,8 @@ function createMockPool(state: MockPgState): Pool {
           existing.high = Math.max(Number(existing.high), Number(highs[i]));
           existing.low = Math.min(Number(existing.low), Number(lows[i]));
           existing.close = closes[i];
+          existing.volume = Math.max(Number(existing.volume ?? 0), Number(vols[i] ?? 0));
+          existing.spread = spreads[i] ?? existing.spread;
         }
       }
       return { rows: [] };
@@ -1164,6 +1173,63 @@ describe('PostgreSQL Hydration & Sync Layer', () => {
     expect(pgCmp).toBeDefined();
     expect(pgCmp?.active_version_id).toBe('MWV-CEO-001-V1-REMOTE');
     expect(pgCmp?.shadow_version_id).toBe('MWV-CEO-001-V1-REMOTE');
+  });
+
+  it('deduplicates and merges duplicate market_data conflict keys before UNNEST batch upsert to prevent ON CONFLICT second-affect errors', async () => {
+    const legacyDb = new Database(db.serialize());
+    try {
+      // Simulate a legacy SQLite market_data table without the 4-column UNIQUE constraint
+      legacyDb.exec(`
+        DROP TABLE IF EXISTS market_data;
+        CREATE TABLE market_data (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          symbol TEXT NOT NULL,
+          timeframe TEXT NOT NULL,
+          ts INTEGER NOT NULL,
+          open REAL NOT NULL,
+          high REAL NOT NULL,
+          low REAL NOT NULL,
+          close REAL NOT NULL,
+          volume REAL NOT NULL DEFAULT 0,
+          spread REAL,
+          data_source TEXT NOT NULL,
+          is_demo INTEGER NOT NULL DEFAULT 0
+        );
+      `);
+
+      const insertCandle = legacyDb.prepare(
+        `INSERT INTO market_data (symbol, timeframe, ts, open, high, low, close, volume, spread, data_source, is_demo)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      // Duplicate rows with exact same (symbol, timeframe, ts, data_source) + mixed float ts colliding after truncation
+      insertCandle.run('XAUUSD', 'M5', 1770000300, 2900.0, 2908.5, 2898.0, 2902.0, 12, 0.35, 'FREE_LIVE_FEED', 0);
+      insertCandle.run('XAUUSD', 'M5', 1770000300, 2900.5, 2905.0, 2896.2, 2904.4, 18, null, 'FREE_LIVE_FEED', 0);
+      insertCandle.run('XAUUSD', 'M5', 1770000300.4, 2901.0, 2906.0, 2899.0, 2907.1, 9, 0.25, 'FREE_LIVE_FEED', 0);
+      // Distinct data_source must remain separate
+      insertCandle.run('XAUUSD', 'M5', 1770000300, 2900.0, 2903.0, 2899.5, 2901.5, 5, 0.4, 'DERIV_WS', 0);
+
+      const pgState = createEmptyMockState();
+      const mockPool = createMockPool(pgState);
+
+      const pushed = await pushInstitutionSnapshotToPostgres(legacyDb, mockPool);
+      expect(pushed).toBe(true);
+      expect(pgState.pg_market_data).toHaveLength(2);
+
+      const mergedFree = pgState.pg_market_data.find(
+        (r) => r.symbol === 'XAUUSD' && r.timeframe === 'M5' && Number(r.ts) === 1770000300 && r.data_source === 'FREE_LIVE_FEED'
+      );
+      expect(mergedFree).toBeDefined();
+      expect(mergedFree?.high).toBe(2908.5);
+      expect(mergedFree?.low).toBe(2896.2);
+      expect(mergedFree?.volume).toBe(18);
+      expect(mergedFree?.close).toBe(2907.1);
+      expect(mergedFree?.spread).toBe(0.25);
+
+      const derivRow = pgState.pg_market_data.find((r) => r.data_source === 'DERIV_WS');
+      expect(derivRow).toBeDefined();
+    } finally {
+      legacyDb.close();
+    }
   });
 });
 
