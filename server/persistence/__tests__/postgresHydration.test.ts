@@ -9,8 +9,13 @@ import {
 } from '../../engines/mindShadowLearningEngine.ts';
 import {
   ensureMindLearningSqliteSchema,
+  getLearningErrorDiagnostics,
   hydrateMindLearningFromPostgres,
+  insertStressSimulation,
+  insertWeightVersion,
   pushMindLearningToPostgres,
+  registerMindLearningPostgresPoolProvider,
+  updateWeightVersionStatus,
 } from '../mindLearningPostgres.ts';
 import {
   getPersistenceStatus,
@@ -243,16 +248,114 @@ function createMockPool(state: MockPgState): Pool {
       return { rows: [] };
     }
 
-    if (/^INSERT INTO pg_mind_weight_versions/i.test(clean)) {
+    if (/^SELECT id FROM pg_mind_stress_simulations/i.test(clean)) {
+      return { rows: state.pg_mind_stress_simulations.map((r) => ({ id: r.id })) };
+    }
+
+    if (/^SELECT 1 FROM pg_mind_stress_simulations WHERE id = \$1 LIMIT 1/i.test(clean)) {
+      const [id] = params;
+      const found = state.pg_mind_stress_simulations.some((r) => r.id === id);
+      return { rows: found ? [{ '?column?': 1 }] : [] };
+    }
+
+    if (/^INSERT INTO pg_mind_stress_simulations/i.test(clean)) {
       const [
-        id, mind_id, version_number, parent_version_id, status, weights_json, bounds_json,
-        reward_score_at_save, last_stress_sim_id, mgr003_cleared, mgr004_cleared,
-        sha256_hash, change_reason, promoted_by, created_at, promoted_at,
+        id, mind_id, candidate_version_id, scenario_code, scenario_label,
+        passed, worst_drawdown_pct, worst_loss_usd, risk_cap_breached,
+        cost_multiplier, details_json, created_at,
       ] = params;
+      if (!state.pg_mind_stress_simulations.some((r) => r.id === id)) {
+        state.pg_mind_stress_simulations.push({
+          id,
+          mind_id,
+          candidate_version_id,
+          scenario_code,
+          scenario_label,
+          passed,
+          worst_drawdown_pct,
+          worst_loss_usd,
+          risk_cap_breached,
+          cost_multiplier,
+          details_json: typeof details_json === 'string' ? JSON.parse(details_json) : details_json,
+          created_at: new Date(String(created_at)),
+        });
+      }
+      return { rows: [] };
+    }
+
+    if (/^UPDATE pg_mind_weight_versions SET status = \$1, last_stress_sim_id = \$2/i.test(clean)) {
+      const [status, last_stress_sim_id, mgr003_cleared, mgr004_cleared, promoted_by, promoted_at, change_reason, id] = params;
+      if (
+        last_stress_sim_id !== null &&
+        last_stress_sim_id !== undefined &&
+        !state.pg_mind_stress_simulations.some((r) => r.id === last_stress_sim_id)
+      ) {
+        throw new Error(
+          'insert or update on table "pg_mind_weight_versions" violates foreign key constraint "pg_mind_weight_versions_last_stress_sim_id_fkey"'
+        );
+      }
+      const existing = state.pg_mind_weight_versions.find((r) => r.id === id);
+      if (existing) {
+        Object.assign(existing, {
+          status,
+          last_stress_sim_id,
+          mgr003_cleared,
+          mgr004_cleared,
+          promoted_by,
+          promoted_at: promoted_at ? new Date(String(promoted_at)) : null,
+          change_reason,
+        });
+      }
+      return { rows: [] };
+    }
+
+    if (/^INSERT INTO pg_mind_weight_versions/i.test(clean)) {
+      let id: unknown;
+      let mind_id: unknown;
+      let version_number: unknown;
+      let parent_version_id: unknown;
+      let status: unknown;
+      let weights_json: unknown;
+      let bounds_json: unknown;
+      let reward_score_at_save: unknown;
+      let last_stress_sim_id: unknown;
+      let mgr003_cleared: unknown;
+      let mgr004_cleared: unknown;
+      let sha256_hash: unknown;
+      let change_reason: unknown;
+      let promoted_by: unknown;
+      let created_at: unknown;
+      let promoted_at: unknown;
+
+      if (clean.includes("'ARCHIVED'") && params.length === 15) {
+        [
+          id, mind_id, version_number, parent_version_id, weights_json, bounds_json,
+          reward_score_at_save, last_stress_sim_id, mgr003_cleared, mgr004_cleared,
+          sha256_hash, change_reason, promoted_by, created_at, promoted_at,
+        ] = params;
+        status = 'ARCHIVED';
+      } else {
+        [
+          id, mind_id, version_number, parent_version_id, status, weights_json, bounds_json,
+          reward_score_at_save, last_stress_sim_id, mgr003_cleared, mgr004_cleared,
+          sha256_hash, change_reason, promoted_by, created_at, promoted_at,
+        ] = params;
+      }
+
+      if (
+        last_stress_sim_id !== null &&
+        last_stress_sim_id !== undefined &&
+        !state.pg_mind_stress_simulations.some((r) => r.id === last_stress_sim_id)
+      ) {
+        throw new Error(
+          'insert or update on table "pg_mind_weight_versions" violates foreign key constraint "pg_mind_weight_versions_last_stress_sim_id_fkey"'
+        );
+      }
+
       if (!state.pg_mind_weight_versions.some((r) => r.id === id)) {
         state.pg_mind_weight_versions.push({
           id, mind_id, version_number, parent_version_id,
-          status: clean.includes("'ARCHIVED'") ? 'ARCHIVED' : status,
+          status,
           weights_json: typeof weights_json === 'string' ? JSON.parse(weights_json) : weights_json,
           bounds_json: typeof bounds_json === 'string' ? JSON.parse(bounds_json) : bounds_json,
           reward_score_at_save, last_stress_sim_id, mgr003_cleared, mgr004_cleared,
@@ -762,4 +865,164 @@ describe('PostgreSQL Hydration & Sync Layer', () => {
     const mindPush = await pushMindLearningToPostgres(mockPool, db);
     expect(mindPush.pushed).toBe(true);
   });
+
+  it('prevents pg_mind_weight_versions_last_stress_sim_id_fkey violation by syncing valid simulations first and nullifying orphan stress IDs', async () => {
+    const pgState = createEmptyMockState();
+    const mockPool = createMockPool(pgState);
+
+    db.prepare(
+      `INSERT INTO pg_mind_stress_simulations (
+        id, mind_id, candidate_version_id, scenario_code, scenario_label,
+        passed, worst_drawdown_pct, worst_loss_usd, risk_cap_breached,
+        cost_multiplier, details_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      'STRESS-VALID-1',
+      'EMP-005',
+      'MWV-EMP5-VALID',
+      'FLASH_CRASH_3X_COST',
+      'Flash Crash 3x',
+      1,
+      4.2,
+      210,
+      0,
+      3.0,
+      '{}',
+      '2026-02-02T10:00:00.000Z'
+    );
+
+    db.prepare(
+      `INSERT INTO pg_mind_weight_versions (
+        id, mind_id, version_number, parent_version_id, status,
+        weights_json, bounds_json, reward_score_at_save, last_stress_sim_id,
+        mgr003_cleared, mgr004_cleared, sha256_hash, change_reason,
+        promoted_by, created_at, promoted_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      'MWV-EMP5-VALID',
+      'EMP-005',
+      90,
+      null,
+      'STRESS_PASSED',
+      JSON.stringify({ minOosTrades: 30 }),
+      JSON.stringify({ minOosTrades: { min: 15, max: 60, stepLimit: 5 } }),
+      8.5,
+      'STRESS-VALID-1',
+      1,
+      0,
+      'hash-valid',
+      'Passed stress test',
+      null,
+      '2026-02-02T10:01:00.000Z',
+      null
+    );
+
+    db.pragma('foreign_keys = OFF');
+    try {
+      db.prepare(
+        `INSERT INTO pg_mind_weight_versions (
+          id, mind_id, version_number, parent_version_id, status,
+          weights_json, bounds_json, reward_score_at_save, last_stress_sim_id,
+          mgr003_cleared, mgr004_cleared, sha256_hash, change_reason,
+          promoted_by, created_at, promoted_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        'MWV-EMP6-ORPHAN',
+        'EMP-006',
+        91,
+        null,
+        'SHADOW',
+        JSON.stringify({ equalLevelTolerancePct: 0.0008 }),
+        JSON.stringify({ equalLevelTolerancePct: { min: 0.0004, max: 0.0015, stepLimit: 0.0001 } }),
+        1.2,
+        'STRESS-ORPHAN-MISSING',
+        0,
+        0,
+        'hash-orphan',
+        'Orphan stress ref',
+        null,
+        '2026-02-02T10:02:00.000Z',
+        null
+      );
+    } finally {
+      db.pragma('foreign_keys = ON');
+    }
+
+    const pushed = await pushMindLearningToPostgres(mockPool, db);
+    expect(pushed.pushed).toBe(true);
+    expect(pushed.counts.stressSimulations).toBeGreaterThanOrEqual(1);
+    expect(pushed.counts.weightVersions).toBeGreaterThanOrEqual(2);
+
+    const validPgRow = pgState.pg_mind_weight_versions.find((r) => r.id === 'MWV-EMP5-VALID');
+    const orphanPgRow = pgState.pg_mind_weight_versions.find((r) => r.id === 'MWV-EMP6-ORPHAN');
+    expect(validPgRow?.last_stress_sim_id).toBe('STRESS-VALID-1');
+    expect(orphanPgRow?.last_stress_sim_id).toBeNull();
+  });
+
+  it('backfills stress simulation before updateWeightVersionStatus during non-blocking PostgreSQL mirroring', async () => {
+    const pgState = createEmptyMockState();
+    const mockPool = createMockPool(pgState);
+    const failuresBefore = getLearningErrorDiagnostics().learningMirrorFailures;
+
+    registerMindLearningPostgresPoolProvider(async () => mockPool);
+    try {
+      insertWeightVersion({
+        id: 'MWV-EMP7-MIRROR',
+        mindId: 'EMP-007',
+        versionNumber: 95,
+        parentVersionId: null,
+        status: 'SHADOW',
+        weights: { slBufferAtrMultiplier: 1.5 },
+        bounds: { slBufferAtrMultiplier: { min: 1.0, max: 2.5, stepLimit: 0.1 } },
+        rewardScoreAtSave: 2.0,
+        lastStressSimId: null,
+        mgr003Cleared: false,
+        mgr004Cleared: false,
+        sha256Hash: 'hash-mirror-1',
+        changeReason: 'Shadow mirror test',
+        promotedBy: null,
+        createdAt: '2026-02-02T11:00:00.000Z',
+        promotedAt: null,
+      });
+
+      insertStressSimulation({
+        id: 'STRESS-MIRROR-1',
+        mindId: 'EMP-007',
+        candidateVersionId: 'MWV-EMP7-MIRROR',
+        scenarioCode: 'FLASH_CRASH_3X_COST',
+        scenarioLabel: 'Flash Crash 3x',
+        passed: true,
+        worstDrawdownPct: 3.1,
+        worstLossUsd: 155,
+        riskCapBreached: false,
+        costMultiplier: 3.0,
+        details: {},
+        createdAt: '2026-02-02T11:01:00.000Z',
+      });
+
+      // Wait for queued non-blocking inserts to settle, then clear PG stress table
+      // to prove updateWeightVersionStatus still resolves/backfills without FK violation.
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      pgState.pg_mind_stress_simulations.length = 0;
+
+      updateWeightVersionStatus({
+        id: 'MWV-EMP7-MIRROR',
+        status: 'STRESS_PASSED',
+        lastStressSimId: 'STRESS-MIRROR-1',
+        mgr003Cleared: true,
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 35));
+
+      const failuresAfter = getLearningErrorDiagnostics().learningMirrorFailures;
+      expect(failuresAfter).toBe(failuresBefore);
+      expect(pgState.pg_mind_stress_simulations.some((r) => r.id === 'STRESS-MIRROR-1')).toBe(true);
+      const pgVer = pgState.pg_mind_weight_versions.find((r) => r.id === 'MWV-EMP7-MIRROR');
+      expect(pgVer?.status).toBe('STRESS_PASSED');
+      expect(pgVer?.last_stress_sim_id).toBe('STRESS-MIRROR-1');
+    } finally {
+      registerMindLearningPostgresPoolProvider(async () => null);
+    }
+  });
 });
+

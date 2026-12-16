@@ -210,7 +210,7 @@ export async function ensureMindLearningPostgresSchema(pool: Pool): Promise<void
       weights_json JSONB NOT NULL,
       bounds_json JSONB NOT NULL,
       reward_score_at_save DOUBLE PRECISION NOT NULL DEFAULT 0,
-      last_stress_sim_id TEXT REFERENCES pg_mind_stress_simulations(id),
+      last_stress_sim_id TEXT REFERENCES pg_mind_stress_simulations(id) ON DELETE SET NULL,
       mgr003_cleared BOOLEAN NOT NULL DEFAULT FALSE,
       mgr004_cleared BOOLEAN NOT NULL DEFAULT FALSE,
       sha256_hash TEXT NOT NULL,
@@ -243,6 +243,36 @@ export async function ensureMindLearningPostgresSchema(pool: Pool): Promise<void
     );
     CREATE INDEX IF NOT EXISTS idx_pg_mind_shadow_cmp_mind_ts
       ON pg_mind_shadow_comparisons(mind_id, created_at DESC);
+
+    DO $$
+    DECLARE
+      v_deltype "char";
+    BEGIN
+      UPDATE pg_mind_weight_versions w
+      SET last_stress_sim_id = NULL
+      WHERE w.last_stress_sim_id IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM pg_mind_stress_simulations s WHERE s.id = w.last_stress_sim_id
+        );
+
+      SELECT c.confdeltype INTO v_deltype
+      FROM pg_constraint c
+      WHERE c.conname = 'pg_mind_weight_versions_last_stress_sim_id_fkey'
+        AND c.conrelid = 'pg_mind_weight_versions'::regclass
+      LIMIT 1;
+
+      IF v_deltype IS NULL OR v_deltype <> 'n' THEN
+        IF v_deltype IS NOT NULL THEN
+          ALTER TABLE pg_mind_weight_versions
+            DROP CONSTRAINT pg_mind_weight_versions_last_stress_sim_id_fkey;
+        END IF;
+        ALTER TABLE pg_mind_weight_versions
+          ADD CONSTRAINT pg_mind_weight_versions_last_stress_sim_id_fkey
+          FOREIGN KEY (last_stress_sim_id)
+          REFERENCES pg_mind_stress_simulations(id)
+          ON DELETE SET NULL;
+      END IF;
+    END $$;
   `);
 }
 
@@ -292,7 +322,7 @@ const MIND_LEARNING_SQLITE_DDL = `
       weights_json TEXT NOT NULL,
       bounds_json TEXT NOT NULL,
       reward_score_at_save REAL NOT NULL DEFAULT 0,
-      last_stress_sim_id TEXT REFERENCES pg_mind_stress_simulations(id),
+      last_stress_sim_id TEXT REFERENCES pg_mind_stress_simulations(id) ON DELETE SET NULL,
       mgr003_cleared INTEGER NOT NULL DEFAULT 0,
       mgr004_cleared INTEGER NOT NULL DEFAULT 0,
       sha256_hash TEXT NOT NULL,
@@ -344,17 +374,74 @@ export function ensureMindLearningSqliteSchema(): void {
   ensureMindLearningSqliteSchemaOn(db);
 }
 
+let mirrorWriteQueue: Promise<void> = Promise.resolve();
+
 function mirrorToPostgresNonBlocking(task: (pool: Pool) => Promise<void>): void {
   if (!postgresPoolProvider) return;
-  void postgresPoolProvider()
-    .then((pool) => {
+  const provider = postgresPoolProvider;
+  mirrorWriteQueue = mirrorWriteQueue
+    .then(async () => {
+      const pool = await provider();
       if (!pool) return;
-      return task(pool);
+      await task(pool);
     })
     .catch((err) => {
       recordLearningMirrorFailure(err);
       console.warn('[MindLearningPostgres] Non-blocking mirror error:', err instanceof Error ? err.message : err);
     });
+}
+
+async function resolvePgSafeStressSimId(
+  pool: Pool,
+  stressSimId: string | null | undefined,
+  targetDb: Database.Database = db
+): Promise<string | null> {
+  if (!stressSimId) return null;
+  const checkExisting = await pool.query(
+    `SELECT 1 FROM pg_mind_stress_simulations WHERE id = $1 LIMIT 1`,
+    [stressSimId]
+  );
+  if (checkExisting.rows.length > 0) {
+    return stressSimId;
+  }
+
+  const localRow = targetDb
+    .prepare(`SELECT * FROM pg_mind_stress_simulations WHERE id = ?`)
+    .get(stressSimId) as Record<string, unknown> | undefined;
+
+  if (localRow) {
+    await pool.query(
+      `INSERT INTO pg_mind_stress_simulations (
+        id, mind_id, candidate_version_id, scenario_code, scenario_label,
+        passed, worst_drawdown_pct, worst_loss_usd, risk_cap_breached,
+        cost_multiplier, details_json, created_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::timestamptz)
+      ON CONFLICT (id) DO NOTHING`,
+      [
+        String(localRow.id),
+        String(localRow.mind_id),
+        String(localRow.candidate_version_id),
+        String(localRow.scenario_code),
+        String(localRow.scenario_label),
+        Number(localRow.passed) === 1 || localRow.passed === true,
+        Number(localRow.worst_drawdown_pct),
+        Number(localRow.worst_loss_usd),
+        Number(localRow.risk_cap_breached) === 1 || localRow.risk_cap_breached === true,
+        Number(localRow.cost_multiplier ?? 3.0),
+        toJsonText(localRow.details_json, '{}'),
+        toIsoTimestamp(localRow.created_at),
+      ]
+    );
+    const verifyInserted = await pool.query(
+      `SELECT 1 FROM pg_mind_stress_simulations WHERE id = $1 LIMIT 1`,
+      [stressSimId]
+    );
+    if (verifyInserted.rows.length > 0) {
+      return stressSimId;
+    }
+  }
+
+  return null;
 }
 
 function parseJsonSafe<T>(raw: unknown, fallback: T): T {
@@ -682,6 +769,7 @@ export function insertWeightVersion(record: MindWeightVersionRecord): MindWeight
   );
 
   mirrorToPostgresNonBlocking(async (pool) => {
+    const safeStressSimId = await resolvePgSafeStressSimId(pool, record.lastStressSimId);
     await pool.query(
       `INSERT INTO pg_mind_weight_versions (
         id, mind_id, version_number, parent_version_id, status,
@@ -699,7 +787,7 @@ export function insertWeightVersion(record: MindWeightVersionRecord): MindWeight
         weightsJson,
         boundsJson,
         record.rewardScoreAtSave,
-        record.lastStressSimId ?? null,
+        safeStressSimId,
         record.mgr003Cleared,
         record.mgr004Cleared,
         record.sha256Hash,
@@ -757,6 +845,7 @@ export function updateWeightVersionStatus(params: {
   );
 
   mirrorToPostgresNonBlocking(async (pool) => {
+    const safeStressSimId = await resolvePgSafeStressSimId(pool, nextStressId);
     await pool.query(
       `UPDATE pg_mind_weight_versions
        SET status = $1,
@@ -769,7 +858,7 @@ export function updateWeightVersionStatus(params: {
        WHERE id = $8`,
       [
         params.status,
-        nextStressId ?? null,
+        safeStressSimId,
         nextMgr003,
         nextMgr004,
         nextPromotedBy ?? null,
@@ -1177,10 +1266,23 @@ export async function pushMindLearningToPostgres(
       counts.stressSimulations += 1;
     }
 
+    const confirmedStressIds = new Set<string>();
+    const pgStressRes = await pool.query(`SELECT id FROM pg_mind_stress_simulations`);
+    for (const row of pgStressRes.rows) {
+      if (row.id) confirmedStressIds.add(String(row.id));
+    }
+
     const versionRows = targetDb
       .prepare(`SELECT * FROM pg_mind_weight_versions ORDER BY mind_id ASC, version_number ASC`)
       .all() as Array<Record<string, unknown>>;
     for (const v of versionRows) {
+      const rawStressId = v.last_stress_sim_id ? String(v.last_stress_sim_id) : null;
+      const safeStressId =
+        rawStressId && confirmedStressIds.has(rawStressId)
+          ? rawStressId
+          : await resolvePgSafeStressSimId(pool, rawStressId, targetDb);
+      if (safeStressId) confirmedStressIds.add(safeStressId);
+
       const existingPgAtVersion = await pool.query(
         `SELECT id, status, promoted_by, promoted_at, created_at FROM pg_mind_weight_versions WHERE mind_id = $1 AND version_number = $2 LIMIT 1`,
         [v.mind_id, Number(v.version_number)]
@@ -1224,7 +1326,7 @@ export async function pushMindLearningToPostgres(
                 toJsonText(v.weights_json, '{}'),
                 toJsonText(v.bounds_json, '{}'),
                 Number(v.reward_score_at_save ?? 0),
-                v.last_stress_sim_id ?? null,
+                safeStressId,
                 Number(v.mgr003_cleared) === 1 || v.mgr003_cleared === true,
                 Number(v.mgr004_cleared) === 1 || v.mgr004_cleared === true,
                 String(v.sha256_hash),
@@ -1266,7 +1368,7 @@ export async function pushMindLearningToPostgres(
           toJsonText(v.weights_json, '{}'),
           toJsonText(v.bounds_json, '{}'),
           Number(v.reward_score_at_save ?? 0),
-          v.last_stress_sim_id ?? null,
+          safeStressId,
           Number(v.mgr003_cleared) === 1 || v.mgr003_cleared === true,
           Number(v.mgr004_cleared) === 1 || v.mgr004_cleared === true,
           String(v.sha256_hash),
