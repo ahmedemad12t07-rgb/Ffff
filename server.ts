@@ -21,12 +21,39 @@ import { registerApiRoutes } from './server/routes.ts';
 
 const app = express();
 
-// Register GET /api/health at the top of the main server before any global middleware, 404 handler, or SPA fallback
+// Register GET /health and GET /api/health at the top of the main server before any global middleware, 404 handler, or SPA fallback
+app.get('/health', (_req, res) => {
+  try {
+    db.prepare('SELECT 1').get();
+    res.status(200).json({
+      status: 'healthy',
+      database: 'connected',
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err) {
+    res.status(500).json({
+      status: 'unhealthy',
+      database: 'disconnected',
+      timestamp: new Date().toISOString(),
+    });
+  }
+});
+
 app.get('/api/health', (_req, res) => {
-  res.status(200).json({
-    status: 'ok',
-    timestamp: new Date().toISOString(),
-  });
+  try {
+    db.prepare('SELECT 1').get();
+    res.status(200).json({
+      status: 'healthy',
+      database: 'connected',
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err) {
+    res.status(500).json({
+      status: 'unhealthy',
+      database: 'disconnected',
+      timestamp: new Date().toISOString(),
+    });
+  }
 });
 
 async function startServer() {
