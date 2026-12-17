@@ -332,7 +332,27 @@ function createMockPool(state: MockPgState): Pool {
     }
 
     if (/^UPDATE pg_mind_weight_versions SET status = \$1, last_stress_sim_id = \$2/i.test(clean)) {
-      const [status, last_stress_sim_id, mgr003_cleared, mgr004_cleared, promoted_by, promoted_at, change_reason, id] = params;
+      let status: unknown, last_stress_sim_id: unknown, mgr003_cleared: unknown, mgr004_cleared: unknown;
+      let promoted_by: unknown, promoted_at: unknown, holdout_until: unknown, statistical_report_json: unknown;
+      let verdict: unknown, change_reason: unknown, id: unknown;
+
+      if (params.length === 8) {
+        [status, last_stress_sim_id, mgr003_cleared, mgr004_cleared, promoted_by, promoted_at, change_reason, id] = params;
+      } else {
+        [
+          status,
+          last_stress_sim_id,
+          mgr003_cleared,
+          mgr004_cleared,
+          promoted_by,
+          promoted_at,
+          holdout_until,
+          statistical_report_json,
+          verdict,
+          change_reason,
+          id,
+        ] = params;
+      }
       if (
         last_stress_sim_id !== null &&
         last_stress_sim_id !== undefined &&
@@ -351,6 +371,9 @@ function createMockPool(state: MockPgState): Pool {
           mgr004_cleared,
           promoted_by,
           promoted_at: promoted_at ? new Date(String(promoted_at)) : null,
+          holdout_until: holdout_until ? new Date(String(holdout_until)) : null,
+          statistical_report_json: statistical_report_json ? JSON.parse(String(statistical_report_json)) : null,
+          verdict,
           change_reason,
         });
       }
@@ -412,6 +435,10 @@ function createMockPool(state: MockPgState): Pool {
           promoted_at: promoted_at ? new Date(String(promoted_at)) : null,
         });
       }
+      return { rows: [] };
+    }
+
+    if (/^INSERT INTO pg_mind_sync_outbox/i.test(clean) || /^UPDATE pg_mind_sync_outbox/i.test(clean) || /^SELECT .* FROM pg_mind_sync_outbox/i.test(clean) || /^INSERT INTO pg_mind_sync_state/i.test(clean)) {
       return { rows: [] };
     }
 

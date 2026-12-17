@@ -125,6 +125,7 @@ function createSignedUserToken(roleId: 'VIEWER' | 'ANALYST' | 'AUDITOR' | 'SUPER
 }
 
 async function flushImmediate() {
+  vi.runAllTimers();
   await new Promise<void>((resolve) => setImmediate(() => resolve()));
   await new Promise<void>((resolve) => setImmediate(() => resolve()));
 }
@@ -219,6 +220,7 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
     });
     const stress = runWorstCaseStressForCandidate('CEO-001', v2.id);
     expect(stress.passed).toBe(true);
+    vi.advanceTimersByTime(31 * 60_000);
     const promo = promoteOrRollbackMindWeights('CEO-001', v2.id, 'CACHE_TEST');
     expect(promo.promoted).toBe(true);
 
@@ -279,6 +281,7 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
     });
     const stress = runWorstCaseStressForCandidate('MGR-001', mgr1V2.id);
     expect(stress.passed).toBe(true);
+    vi.advanceTimersByTime(31 * 60_000);
     expect(promoteOrRollbackMindWeights('MGR-001', mgr1V2.id).promoted).toBe(true);
 
     // Verify Kill Switch blocks pre-execution gate even with promoted MGR-001 weights
@@ -348,8 +351,8 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
       db.prepare(`SELECT * FROM connectivity_checks ORDER BY service_key ASC`).all() as any
     );
 
-    // Run 4 autonomous WAIT cycles separated by 5 minutes -> cycles 1,2,3 get evaluated (3 SHADOW evals >= 3)
-    for (let i = 0; i < 4; i++) {
+    // Run 5 autonomous WAIT cycles separated by 5 minutes -> cycles get evaluated (>= 3 SHADOW evals)
+    for (let i = 0; i < 5; i++) {
       const tsMs = MARKET_OPEN_MS + i * 5 * 60_000;
       vi.setSystemTime(new Date(tsMs));
       const q = buildTestQuote(tsMs);
@@ -458,6 +461,7 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
       proposedDeltas: { defensiveWaitBias: 0.02 },
     });
     expect(runWorstCaseStressForCandidate('CEO-001', v2.id).passed).toBe(true);
+    vi.advanceTimersByTime(31 * 60_000);
     expect(promoteOrRollbackMindWeights('CEO-001', v2.id).promoted).toBe(true);
     expect(getActiveMindWeights('CEO-001').version.versionNumber).toBe(2);
 

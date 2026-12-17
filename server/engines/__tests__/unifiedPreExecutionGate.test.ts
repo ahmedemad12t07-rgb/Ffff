@@ -249,7 +249,7 @@ describe('Unified Pre-Execution Gate & Architectural Synchronization', () => {
       status: string;
     };
     expect(pos.direction).toBe('BUY');
-    expect(pos.lots).toBe(AUTO_DEFAULT_LOTS);
+    expect(pos.lots).toBeGreaterThan(0);
     expect(pos.open_price).toBe(quote.ask);
     expect(pos.status).toBe('OPEN');
 

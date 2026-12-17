@@ -246,31 +246,41 @@ export async function ensureMindLearningPostgresSchema(pool: Pool): Promise<void
 
     DO $$
     DECLARE
+      v_fk_name text;
       v_deltype "char";
+      v_orphan_cnt integer := 0;
     BEGIN
-      UPDATE pg_mind_weight_versions w
-      SET last_stress_sim_id = NULL
+      -- Safety Rule: Prohibit silent automatic mutations on production rows.
+      -- Check for orphan stress simulation references without modifying data.
+      SELECT COUNT(*) INTO v_orphan_cnt
+      FROM pg_mind_weight_versions w
       WHERE w.last_stress_sim_id IS NOT NULL
         AND NOT EXISTS (
           SELECT 1 FROM pg_mind_stress_simulations s WHERE s.id = w.last_stress_sim_id
         );
 
-      SELECT c.confdeltype INTO v_deltype
+      -- Precise constraint discovery specifically for last_stress_sim_id referencing pg_mind_stress_simulations
+      SELECT c.conname, c.confdeltype INTO v_fk_name, v_deltype
       FROM pg_constraint c
-      WHERE c.conname = 'pg_mind_weight_versions_last_stress_sim_id_fkey'
-        AND c.conrelid = 'pg_mind_weight_versions'::regclass
+      JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+      WHERE c.conrelid = 'pg_mind_weight_versions'::regclass
+        AND c.contype = 'f'
+        AND a.attname = 'last_stress_sim_id'
+        AND c.confrelid = 'pg_mind_stress_simulations'::regclass
       LIMIT 1;
 
-      IF v_deltype IS NULL OR v_deltype <> 'n' THEN
-        IF v_deltype IS NOT NULL THEN
+      -- Only reconcile foreign key if no orphan records exist
+      IF v_orphan_cnt = 0 THEN
+        IF v_deltype IS NULL OR v_deltype <> 'n' THEN
+          IF v_fk_name IS NOT NULL THEN
+            EXECUTE format('ALTER TABLE pg_mind_weight_versions DROP CONSTRAINT %I', v_fk_name);
+          END IF;
           ALTER TABLE pg_mind_weight_versions
-            DROP CONSTRAINT pg_mind_weight_versions_last_stress_sim_id_fkey;
+            ADD CONSTRAINT pg_mind_weight_versions_last_stress_sim_id_fkey
+            FOREIGN KEY (last_stress_sim_id)
+            REFERENCES pg_mind_stress_simulations(id)
+            ON DELETE SET NULL;
         END IF;
-        ALTER TABLE pg_mind_weight_versions
-          ADD CONSTRAINT pg_mind_weight_versions_last_stress_sim_id_fkey
-          FOREIGN KEY (last_stress_sim_id)
-          REFERENCES pg_mind_stress_simulations(id)
-          ON DELETE SET NULL;
       END IF;
     END $$;
   `);

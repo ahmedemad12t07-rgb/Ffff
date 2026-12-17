@@ -998,7 +998,7 @@ export function auditStrategyDataIntegrity(
         ? 'WARNING'
         : 'SUITABLE';
 
-  const id = `DQA-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+  const id = `DQA-${tf}-${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`;
   const details = {
     completenessPct: Math.min(100, Math.round((filteredBars.length / Math.max(1, minBars)) * 100)),
     medianRange: Number(medianRange.toFixed(2)),
