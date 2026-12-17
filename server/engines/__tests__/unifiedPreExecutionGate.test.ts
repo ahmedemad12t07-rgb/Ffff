@@ -59,7 +59,7 @@ function seedTrendCandles(
   const insert = db.prepare(
     `INSERT INTO market_data (
        symbol, timeframe, ts, open, high, low, close, volume, spread, data_source, is_demo
-     ) VALUES ('XAUUSD', ?, ?, ?, ?, ?, ?, ?, 0.35, 'TestMockFeed', 1)`
+     ) VALUES ('XAUUSD', ?, ?, ?, ?, ?, ?, ?, 0.35, 'Deriv WebSocket (frxXAUUSD)', 0)`
   );
 
   const timeframes: Array<{ tf: string; stepMs: number; count: number; stepPrice: number }> = [

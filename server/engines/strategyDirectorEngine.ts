@@ -1,5 +1,12 @@
 import { appendAuditLog, db } from '../db.ts';
-import { analyzeTimeframeStructure, type CandleBar } from './marketEngine.ts';
+import {
+  analyzeTimeframeStructure,
+  extractContiguousPrimarySourceBars,
+  fetchIsolatedMarketBars,
+  isDemoOrTestSource,
+  type CandleBar,
+  type MarketDataMode,
+} from './marketEngine.ts';
 import { runQuantitativeBacktest, simulateStrategyOnBars, type StrategyParams } from './backtestEngine.ts';
 import {
   analyzeMultiTimeframeWithConflict,
@@ -109,18 +116,25 @@ interface BacktestRow {
 // ==========================================
 export function classifyMgr2MarketRegime(
   timeframe = 'M15',
-  options?: { weightsOverride?: Partial<Record<string, Record<string, number>>> }
+  options?: { weightsOverride?: Partial<Record<string, Record<string, number>>>; mode?: MarketDataMode }
 ) {
-  const quality = validateMarketDataQuality(timeframe);
+  const mode = options?.mode ?? 'LIVE';
+  const quality = validateMarketDataQuality(timeframe, undefined, { mode });
   const mtf = analyzeMultiTimeframeWithConflict();
-  const emp001 = runSpecialistEmp001(timeframe);
-  const emp002 = runSpecialistEmp002(timeframe);
-  const emp004 = runSpecialistEmp004(timeframe);
-  const emp006 = runSpecialistEmp006(timeframe, undefined, options?.weightsOverride?.['EMP-006']);
+  const emp001 = runSpecialistEmp001(timeframe, undefined, { mode });
+  const emp002 = runSpecialistEmp002(timeframe, undefined, { mode });
+  const emp004 = runSpecialistEmp004(timeframe, undefined, { mode });
+  const emp006 = runSpecialistEmp006(timeframe, undefined, options?.weightsOverride?.['EMP-006'], { mode });
 
   const falseSignalFlags: string[] = [];
-  if (!quality.available) {
-    falseSignalFlags.push('DATA UNAVAILABLE — لا توجد بيانات كافية للتحليل الاستراتيجي.');
+  if (!quality.available || quality.status === 'DATA UNAVAILABLE') {
+    falseSignalFlags.push('DATA UNAVAILABLE — لا توجد بيانات LIVE صالحة وكافية للتحليل الاستراتيجي.');
+  }
+  if (emp004.atr14 === null) {
+    falseSignalFlags.push(`ATR14 غير متاح (${emp004.atrStatus}): ${emp004.atrGuardReason || 'تعذر التحقق من سلامة وتجانس السلسلة.'}`);
+  }
+  if (mtf.conflictStatus === 'INCOMPLETE_TIMEFRAMES' || mtf.conflictStatus === 'SOURCE_MISMATCH_CONFLICT') {
+    falseSignalFlags.push(mtf.conflictDetails);
   }
   if (mtf.conflictStatus === 'MAJOR_COUNTERTREND_CONFLICT') {
     falseSignalFlags.push(`تعارض حاد بين الإطار الرئيسي ${timeframe} (${mtf.m15Bias}) والإطار الأكبر H4 (${mtf.h4Bias}).`);
@@ -136,7 +150,13 @@ export function classifyMgr2MarketRegime(
   }
 
   let regime: Mgr2Regime = 'حركة عرضية';
-  if (!quality.available || mtf.conflictStatus === 'MAJOR_COUNTERTREND_CONFLICT') {
+  if (
+    !quality.available ||
+    emp004.atr14 === null ||
+    mtf.conflictStatus === 'MAJOR_COUNTERTREND_CONFLICT' ||
+    mtf.conflictStatus === 'SOURCE_MISMATCH_CONFLICT' ||
+    (mode === 'LIVE' && mtf.conflictStatus === 'INCOMPLETE_TIMEFRAMES')
+  ) {
     regime = 'ظروف غير مناسبة للتداول';
   } else if (emp004.volatilityClassification === 'HIGH VOLATILITY') {
     regime = 'تقلب مرتفع';
@@ -604,8 +624,8 @@ export function evaluateOpportunityProtocol(
   const rejectionReasons: string[] = [...regimeInfo.falseSignalFlags];
   const acceptanceReasons: string[] = [];
 
-  if (!struct.available) {
-    rejectionReasons.push('غياب شموع XAUUSD الكافية لهذا الإطار الزمني.');
+  if (!struct.available || !regimeInfo.quality.available) {
+    rejectionReasons.push(`DATA UNAVAILABLE: غياب شموع LIVE صالحة ومكتملة للإطار ${timeframe} أو H4/H1.`);
   } else {
     if (regimeInfo.regime === 'ظروف غير مناسبة للتداول') {
       rejectionReasons.push('تصنيف السوق الحالي هو: ظروف غير مناسبة للتداول.');
@@ -613,13 +633,19 @@ export function evaluateOpportunityProtocol(
     if (regimeInfo.mtf.m15Bias === 'NEUTRAL_RANGE' || regimeInfo.mtf.m15Bias === 'NEUTRAL') {
       rejectionReasons.push('لا يوجد اتجاه واضح على الإطار الرئيسي M15.');
     }
-    if (struct.isDemo) {
+    if (struct.isDemo || regimeInfo.quality.isDemo) {
       rejectionReasons.push('البيانات الحالية تجريبية DEMO ولا تصلح لاعتماد فرصة تداول حقيقية.');
+    }
+    if (struct.atr14 === null || regimeInfo.indicators.atr14 === null) {
+      rejectionReasons.push('مؤشر ATR14 غير متاح بسبب فساد البيانات أو خلط المصادر.');
+    }
+    if (!regimeInfo.mtf.sourceConsistent) {
+      rejectionReasons.push('عدم تجانس مصادر البيانات بين الإطارات H4/H1/M15.');
     }
   }
 
   const lastPrice = struct.lastPrice ?? null;
-  const atr = regimeInfo.indicators.atr14 ?? null;
+  const atr = struct.atr14 !== null && regimeInfo.indicators.atr14 !== null ? regimeInfo.indicators.atr14 : null;
   const bull = regimeInfo.mtf.m15Bias === 'BULLISH';
 
   const entryZone = lastPrice && atr ? `$${(lastPrice - atr * 0.2).toFixed(2)} – $${(lastPrice + atr * 0.2).toFixed(2)}` : 'DATA UNAVAILABLE';
@@ -636,8 +662,19 @@ export function evaluateOpportunityProtocol(
       : [];
   const rrRatio = targets.length > 0 ? 2.2 : null;
 
-  const qualified = rejectionReasons.length === 0 && struct.available && !struct.isDemo;
-  const verdict = qualified ? 'OPPORTUNITY_QUALIFIED' : 'NO TRADE – لا توجد فرصة معتمدة حالياً';
+  const qualified =
+    rejectionReasons.length === 0 &&
+    struct.available &&
+    !struct.isDemo &&
+    atr !== null &&
+    regimeInfo.quality.status === 'VERIFIED_LIVE' &&
+    regimeInfo.mtf.allAvailable &&
+    regimeInfo.mtf.sourceConsistent;
+  const verdict = qualified
+    ? 'OPPORTUNITY_QUALIFIED'
+    : !struct.available || !regimeInfo.quality.available
+      ? 'NO TRADE – DATA UNAVAILABLE'
+      : 'NO TRADE – لا توجد فرصة معتمدة حالياً';
 
   let confidence = 0;
   if (struct.available) {
@@ -841,33 +878,34 @@ const EXPECTED_TF_MINUTES: Record<string, number> = { M15: 15, H1: 60, H4: 240 }
 
 export function auditStrategyDataIntegrity(
   timeframe = 'M15',
-  opts?: { allowDemoData?: boolean; minBars?: number; customBars?: CandleBar[] }
+  opts?: { allowDemoData?: boolean; minBars?: number; customBars?: CandleBar[]; mode?: MarketDataMode }
 ) {
   const now = new Date().toISOString();
   const tf = timeframe.toUpperCase();
   const minBars = opts?.minBars ?? 40;
-  const allowDemo = opts?.allowDemoData ?? true;
+  const allowDemo = opts?.allowDemoData ?? false;
+  const effectiveMode: MarketDataMode = opts?.mode ?? (allowDemo ? 'ARCHIVE' : 'LIVE');
 
-  try {
-    db.prepare(`
-      DELETE FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = ? AND rowid NOT IN (
-        SELECT MAX(rowid) FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = ? GROUP BY ts
-      )
-    `).run(tf, tf);
-  } catch {}
-
-  const rawBars =
-    opts?.customBars ??
-    (db
+  let filteredBars: CandleBar[];
+  if (opts?.customBars) {
+    filteredBars = allowDemo ? opts.customBars : opts.customBars.filter((b) => !isDemoOrTestSource(b));
+  } else if (!allowDemo) {
+    // Strictly isolate LIVE operational audit from DEMO and CSV_HISTORICAL_UPLOAD without deleting any stored rows
+    const liveRaw = fetchIsolatedMarketBars(tf, 600, { mode: 'LIVE', consistentSourceOnly: false });
+    filteredBars = extractContiguousPrimarySourceBars(liveRaw).bars;
+  } else {
+    const rawBars = db
       .prepare(
         `SELECT ts, open, high, low, close, volume, spread, data_source, is_demo
          FROM market_data
          WHERE symbol = 'XAUUSD' AND timeframe = ?
          ORDER BY ts ASC`
       )
-      .all(tf) as CandleBar[]);
-
-  const filteredBars = allowDemo ? rawBars : rawBars.filter((b) => b.is_demo === 0);
+      .all(tf) as CandleBar[];
+    filteredBars = effectiveMode === 'DEMO'
+      ? rawBars.filter((b) => isDemoOrTestSource(b))
+      : extractContiguousPrimarySourceBars(rawBars).bars;
+  }
   const expectedIntervalMs = (EXPECTED_TF_MINUTES[tf] ?? 15) * 60_000;
 
   let outOfOrderCount = 0;
@@ -2315,7 +2353,13 @@ export function runMgr2AcceptanceSuite(actorId: string, actorRole: string) {
   }> = [];
 
   const existingM15Count = (
-    db.prepare(`SELECT COUNT(*) as cnt FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = 'M15'`).get() as { cnt: number }
+    db
+      .prepare(
+        `SELECT COUNT(*) as cnt FROM market_data
+         WHERE symbol = 'XAUUSD' AND timeframe = 'M15' AND is_demo = 0
+           AND data_source NOT IN ('DEMO SYNTHETIC DATASET', 'M2_UNIT_TEST_FIXTURE', 'UNIT_TEST_FIXTURE', 'CSV_HISTORICAL_UPLOAD')`
+      )
+      .get() as { cnt: number }
   ).cnt;
   const injectedFixture = existingM15Count < 90;
   const probeStratId = `STRAT-M2PROBE-${Date.now()}`;
@@ -2342,8 +2386,10 @@ export function runMgr2AcceptanceSuite(actorId: string, actorRole: string) {
       }
     }
 
+    const probeMode: MarketDataMode = injectedFixture ? 'DEMO' : 'LIVE';
+
     // 1. تحليل اتجاه الذهب
-    const trendProbe = analyzeTimeframeStructure('M15');
+    const trendProbe = analyzeTimeframeStructure('M15', { mode: probeMode });
     results.push({
       test_id: 'MGR2-TEST-001',
       title: 'قدرة المدير على تحليل اتجاه الذهب',
@@ -2355,7 +2401,7 @@ export function runMgr2AcceptanceSuite(actorId: string, actorRole: string) {
     });
 
     // 2. تصنيف حالة السوق
-    const regProbe = classifyMgr2MarketRegime('M15');
+    const regProbe = classifyMgr2MarketRegime('M15', { mode: probeMode });
     results.push({
       test_id: 'MGR2-TEST-002',
       title: 'قدرته على تصنيف حالة السوق',

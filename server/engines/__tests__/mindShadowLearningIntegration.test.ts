@@ -72,7 +72,7 @@ function seedNeutralCandles(nowMs: number) {
   const ins = db.prepare(
     `INSERT INTO market_data (
        symbol, timeframe, ts, open, high, low, close, volume, spread, data_source, is_demo
-     ) VALUES ('XAUUSD', ?, ?, ?, ?, ?, ?, 100, 0.35, 'TestFeed', 1)`
+     ) VALUES ('XAUUSD', ?, ?, ?, ?, ?, ?, 100, 0.35, 'Deriv WebSocket (frxXAUUSD)', 0)`
   );
   const tx = db.transaction(() => {
     for (const tf of ['M15', 'H1', 'H4']) {

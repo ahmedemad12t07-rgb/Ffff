@@ -274,11 +274,21 @@ function deriveAutonomousSignal(
   confidence: number;
   rationale: string;
 } {
-  if (!m15.available || typeof m15.lastPrice !== 'number') {
+  if (
+    !m15.available ||
+    m15.isDemo ||
+    m15.atr14 === null ||
+    !h1.available ||
+    h1.isDemo ||
+    !h4.available ||
+    h4.isDemo ||
+    typeof m15.lastPrice !== 'number' ||
+    context?.mgr2Regime?.mtf?.sourceConsistent === false
+  ) {
     return {
       signal: 'WAIT',
       confidence: 0,
-      rationale: 'شموع XAUUSD M15 غير مكتملة بعد لإصدار إشارة تداول موثوقة.',
+      rationale: 'DATA UNAVAILABLE — لا تتوفر بيانات LIVE صالحة ومتجانسة المصدر عبر H4/H1/M15 أو مؤشر ATR14 معلق؛ يُمنع إصدار إشارة تداول أو الرجوع إلى DEMO.',
     };
   }
 
@@ -542,13 +552,13 @@ export async function runMasterAutonomousCycle(
         liveQuote = stored;
       }
 
-      m15Sync = await syncFreeGoldCandlesToDb('M15', 180);
-      // Refresh M5, H1, H4, and D1 timeframes every 5-minute cycle without blocking primary M15 flow
+      m15Sync = await syncFreeGoldCandlesToDb('M15', 240);
+      // Refresh M5, H1, H4, and D1 timeframes every 5-minute cycle with full 240-bar window on H1/H4
       const extraTfSync = await Promise.allSettled([
         syncFreeGoldCandlesToDb('M5', 120),
-        syncFreeGoldCandlesToDb('H1', 120),
-        syncFreeGoldCandlesToDb('H4', 80),
-        syncFreeGoldCandlesToDb('D1', 60),
+        syncFreeGoldCandlesToDb('H1', 240),
+        syncFreeGoldCandlesToDb('H4', 240),
+        syncFreeGoldCandlesToDb('D1', 120),
       ]);
       syncedExtraTfCount = extraTfSync.filter((r) => r.status === 'fulfilled').length;
 

@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { addSystemEvent, appendAuditLog, createAlert, db } from '../db.ts';
+import { computeGuardedAtr14, fetchIsolatedMarketBars, type CandleBar } from './marketEngine.ts';
 import { getRiskProfile } from './riskEngine.ts';
 
 export type OfficialRiskDecision =
@@ -1079,39 +1080,44 @@ export function evaluateOpportunityCycle(input: OpportunityRiskInput, actorId: s
   const taskId = input.taskId || `RISK-TASK-${Date.now()}`;
   stepsTrace.push({ step: 1, title: 'استقبال الفرصة', status: 'DONE', detail: `Strategy=${strategyId}, TF=${timeframe}` });
 
-  // Step 2: Market Data Verification (including future-timestamp leak check & volatility!)
+  // Step 2: Market Data Verification (including future-timestamp leak check & guarded volatility!)
   const nowMs = Date.now();
-  const bars =
-    input.simulatedOverride?.bars ??
-    (db
-      .prepare(`SELECT ts, open, high, low, close, volume, spread FROM market_data WHERE timeframe = ? ORDER BY ts DESC LIMIT 80`)
-      .all(timeframe)
-      .reverse() as Array<{ ts: number; open: number; high: number; low: number; close: number; volume?: number; spread?: number | null }>);
+  const bars: CandleBar[] = input.simulatedOverride?.bars
+    ? input.simulatedOverride.bars.map((b) => ({
+        ts: b.ts,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+        volume: Number(b.volume ?? 0),
+        spread: b.spread ?? null,
+        data_source: 'SIMULATED_VERIFICATION_BARS',
+        is_demo: 1,
+      }))
+    : fetchIsolatedMarketBars(timeframe, 80, { mode: 'LIVE', consistentSourceOnly: true });
 
   const marketSource = input.simulatedOverride?.bars
     ? 'SIMULATED_VERIFICATION_BARS'
     : bars.length > 0
-      ? `SQLite market_data (${timeframe})`
+      ? `SQLite market_data LIVE (${bars[bars.length - 1].data_source})`
       : 'MARKET DATA UNAVAILABLE';
 
   const hasFutureLeak = bars.some((b) => b.ts > nowMs + 60_000);
   let atr14: number | null = null;
   let baselineAtr: number | null = null;
   let volatilityRatio: number | null = null;
-  if (bars.length >= 16) {
-    const trs: number[] = [];
-    for (let i = 1; i < bars.length; i++) {
-      const tr = Math.max(
-        bars[i].high - bars[i].low,
-        Math.abs(bars[i].high - bars[i - 1].close),
-        Math.abs(bars[i].low - bars[i - 1].close)
-      );
-      trs.push(tr);
-    }
-    const recent = trs.slice(-14);
-    const earlier = trs.slice(0, Math.max(1, trs.length - 14));
-    atr14 = Number((recent.reduce((s, x) => s + x, 0) / recent.length).toFixed(2));
-    baselineAtr = Number((earlier.reduce((s, x) => s + x, 0) / earlier.length).toFixed(2));
+  const guardedAtr = computeGuardedAtr14(bars, timeframe, {
+    period: 14,
+    allowDemo: Boolean(input.simulatedOverride?.bars),
+  });
+  if (guardedAtr.valid && guardedAtr.atr14 !== null && bars.length >= 16) {
+    atr14 = guardedAtr.atr14;
+    const earlierBars = bars.slice(0, Math.max(15, bars.length - 14));
+    const earlierAtr = computeGuardedAtr14(earlierBars, timeframe, {
+      period: Math.min(14, earlierBars.length - 1),
+      allowDemo: Boolean(input.simulatedOverride?.bars),
+    });
+    baselineAtr = earlierAtr.valid && earlierAtr.atr14 !== null ? earlierAtr.atr14 : atr14;
     volatilityRatio = baselineAtr > 0 ? Number((atr14 / baselineAtr).toFixed(2)) : 1;
   }
 

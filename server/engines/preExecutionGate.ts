@@ -497,6 +497,27 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
   const coldStartMode = !hasAnyBacktestRuns && !strategySelection.hasSufficientEvidenceForSelection;
 
   if (enforceRegimeAndSignals) {
+    if (
+      !mgr2Snapshot.quality.available ||
+      mgr2Snapshot.quality.isDemo ||
+      mgr2Snapshot.indicators.atr14 === null ||
+      mgr2Snapshot.indicators.status !== 'OK' ||
+      !mgr2Snapshot.mtf.allAvailable ||
+      !mgr2Snapshot.mtf.sourceConsistent
+    ) {
+      mgr2Allowed = false;
+      const msg =
+        mgr2Snapshot.indicators.atrGuardReason ||
+        mgr2Snapshot.mtf.conflictDetails ||
+        'DATA UNAVAILABLE: بيانات LIVE غير متوفرة أو غير متجانسة أو ATR14 غير صالح — يمنع إصدار إشارة تداول.';
+      mgr2Reasons.push(msg);
+      blockReasons.push({
+        code: 'MGR002_DATA_UNAVAILABLE',
+        source: 'MGR-002',
+        detail: msg,
+      });
+    }
+
     if (mgr2Snapshot.regime === 'ظروف غير مناسبة للتداول') {
       mgr2Allowed = false;
       mgr2Reasons.push(
@@ -510,6 +531,7 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
     }
 
     if (
+      mgr2Snapshot.indicators.atr14 !== null &&
       mgr2Snapshot.indicators.volatilityClassification === 'HIGH VOLATILITY' &&
       mgr2Snapshot.mtf.conflictStatus !== 'NO_CONFLICT'
     ) {
@@ -807,7 +829,7 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
   );
   const integrity = detectInstitutionalIntegrityAnomalies();
   const criticalIntegrityAnomalies = integrity.anomalies.filter((a) => a.severity === 'CRITICAL');
-  const mktIntegrity = auditStrategyDataIntegrity(timeframe);
+  const mktIntegrity = auditStrategyDataIntegrity(timeframe, { allowDemoData: false });
 
   const mgr4Reasons: string[] = [];
   let mgr4Allowed = true;

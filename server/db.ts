@@ -84,14 +84,6 @@ if (isAutoIsolatedTestDb) {
 }
 
 export function initDatabase(): void {
-  try {
-    db.exec(`
-      DELETE FROM market_data WHERE rowid NOT IN (
-        SELECT MAX(rowid) FROM market_data GROUP BY symbol, timeframe, ts
-      );
-    `);
-  } catch {}
-
   db.exec(`
     CREATE TABLE IF NOT EXISTS roles (
       id TEXT PRIMARY KEY,
@@ -315,7 +307,7 @@ export function initDatabase(): void {
       spread REAL,
       data_source TEXT NOT NULL,
       is_demo INTEGER NOT NULL DEFAULT 0,
-      UNIQUE(symbol, timeframe, ts)
+      UNIQUE(symbol, timeframe, ts, data_source)
     );
     CREATE INDEX IF NOT EXISTS idx_market_data_lookup ON market_data(symbol, timeframe, ts);
 

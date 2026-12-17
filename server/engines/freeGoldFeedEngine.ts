@@ -1193,6 +1193,23 @@ export async function syncFreeGoldCandlesToDb(
   try {
     const fetched = await fetchFreeGoldCandlesOnly(tf, safeCount);
     const candles = fetched.candles;
+    const dedupMap = new Map<number, FreeGoldCandle>();
+    for (const c of candles) {
+      if (
+        !Number.isFinite(c.ts) ||
+        c.ts <= 0 ||
+        ![c.open, c.high, c.low, c.close].every(Number.isFinite) ||
+        c.open <= 0 ||
+        c.high < c.low
+      ) {
+        continue;
+      }
+      dedupMap.set(Math.trunc(c.ts), { ...c, ts: Math.trunc(c.ts) });
+    }
+    const cleanCandles = Array.from(dedupMap.values()).sort((a, b) => a.ts - b.ts);
+    if (cleanCandles.length === 0) {
+      throw new Error(`لم تنتج مزامنة ${tf} أي شموع OHLC صالحة.`);
+    }
 
     // Also try to enrich/get live spot quote from biquote if source is Yahoo fallback
     let liveSpot: LiveGoldQuote | null = null;
@@ -1203,25 +1220,24 @@ export async function syncFreeGoldCandlesToDb(
     const insertBar = db.prepare(
       `INSERT INTO market_data (symbol, timeframe, ts, open, high, low, close, volume, spread, data_source, is_demo)
        VALUES ('XAUUSD', ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0)
-       ON CONFLICT(symbol, timeframe, ts) DO UPDATE SET
+       ON CONFLICT(symbol, timeframe, ts, data_source) DO UPDATE SET
          open = excluded.open,
          high = excluded.high,
          low = excluded.low,
          close = excluded.close,
          volume = excluded.volume,
-         data_source = excluded.data_source,
          is_demo = 0`
     );
 
     const tx = db.transaction(() => {
-      for (const c of candles) {
+      for (const c of cleanCandles) {
         insertBar.run(tf, c.ts, c.open, c.high, c.low, c.close, c.volume, fetched.dataSource);
       }
     });
     tx();
 
-    const latestBar = candles[candles.length - 1];
-    const firstBar = candles[0];
+    const latestBar = cleanCandles[cleanCandles.length - 1];
+    const firstBar = cleanCandles[0];
     const latestPrice = liveSpot?.mid ?? latestBar.close;
     const changePct =
       liveSpot?.changePct ??
@@ -1230,7 +1246,7 @@ export async function syncFreeGoldCandlesToDb(
     markFreeMarketConnectivityHealthy(
       fetched.latencyMs,
       fetched.dataSource,
-      `Synced ${candles.length} ${tf} candles via ${fetched.dataSource}`
+      `Synced ${cleanCandles.length} ${tf} candles via ${fetched.dataSource}`
     );
 
     const now = new Date().toISOString();
@@ -1241,7 +1257,7 @@ export async function syncFreeGoldCandlesToDb(
     return {
       connected: true,
       timeframe: tf,
-      candlesImported: candles.length,
+      candlesImported: cleanCandles.length,
       latestPrice,
       changePct,
       latencyMs: fetched.latencyMs,

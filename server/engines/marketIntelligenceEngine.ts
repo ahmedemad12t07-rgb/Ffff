@@ -1,7 +1,19 @@
 import crypto from 'node:crypto';
 import { appendAuditLog, db } from '../db.ts';
 import { evaluateSessionAndLiquidityConditions } from './emp010SessionEngine.ts';
-import { analyzeTimeframeStructure, type CandleBar } from './marketEngine.ts';
+import {
+  analyzeTimeframeStructure,
+  checkCandleSeriesFreshness,
+  computeGuardedAtr14,
+  extractContiguousPrimarySourceBars,
+  fetchIsolatedMarketBars,
+  getSourceFamily,
+  isCsvArchiveSource,
+  isDemoOrTestSource,
+  type AtrGuardStatus,
+  type CandleBar,
+  type MarketDataMode,
+} from './marketEngine.ts';
 import { getFastActiveWeightsSnapshot } from './mindShadowLearningEngine.ts';
 
 export type LifecycleStatus = 'NOT STARTED' | 'IN PROGRESS' | 'COMPLETED' | 'FAILED' | 'BLOCKED';
@@ -23,31 +35,42 @@ const EXPECTED_TF_MS: Record<string, number> = {
   D1: 24 * 60 * 60_000,
 };
 
-function fetchBars(timeframe: string, limit = 240): CandleBar[] {
-  return db
-    .prepare(
-      `SELECT ts, open, high, low, close, volume, spread, data_source, is_demo
-       FROM market_data
-       WHERE symbol = 'XAUUSD' AND timeframe = ?
-       ORDER BY ts DESC
-       LIMIT ?`
-    )
-    .all(timeframe, limit)
-    .reverse() as CandleBar[];
+function fetchBars(
+  timeframe: string,
+  limit = 240,
+  opts?: { mode?: MarketDataMode; consistentSourceOnly?: boolean }
+): CandleBar[] {
+  return fetchIsolatedMarketBars(timeframe, limit, {
+    mode: opts?.mode ?? 'LIVE',
+    consistentSourceOnly: opts?.consistentSourceOnly ?? true,
+  });
 }
 
 // ==========================================
 // MGR1-ENG-12 & MGR1-ENG-01: Data Quality & Validation Engine
 // ==========================================
-export function validateMarketDataQuality(timeframe: string, customBars?: CandleBar[]) {
-  const bars = customBars ?? fetchBars(timeframe, 240);
-  if (bars.length === 0) {
+export function validateMarketDataQuality(
+  timeframe: string,
+  customBars?: CandleBar[],
+  opts?: { mode?: MarketDataMode }
+) {
+  const mode = opts?.mode ?? 'LIVE';
+  const rawBars =
+    customBars ??
+    fetchBars(timeframe, 240, {
+      mode,
+      consistentSourceOnly: false,
+    });
+  if (rawBars.length === 0) {
     return {
       timeframe,
       available: false,
       status: 'DATA UNAVAILABLE' as const,
       source: 'MARKET DATA UNAVAILABLE',
       isDemo: false,
+      mixedSourcesDetected: false,
+      distinctSources: [] as string[],
+      atrStatus: 'INSUFFICIENT_DATA' as AtrGuardStatus,
       candlesCount: 0,
       latestTimestampUtc: null as string | null,
       ageMinutes: null as number | null,
@@ -56,9 +79,12 @@ export function validateMarketDataQuality(timeframe: string, customBars?: Candle
       missingGapCount: 0,
       abnormalValuesCount: 0,
       timezoneValid: false,
-      issues: [`لا توجد شموع XAUUSD متوفرة للإطار الزمني ${timeframe}.`],
+      issues: [`لا توجد شموع XAUUSD (${mode}) صالحة للإطار الزمني ${timeframe}.`],
     };
   }
+
+  const contiguous = extractContiguousPrimarySourceBars(rawBars);
+  const bars = customBars ? rawBars : contiguous.bars;
 
   const seenTs = new Set<number>();
   let duplicateCount = 0;
@@ -113,37 +139,49 @@ export function validateMarketDataQuality(timeframe: string, customBars?: Candle
   }
 
   const latestBar = bars[bars.length - 1];
-  const ageMinutes = Number(((Date.now() - latestBar.ts) / 60_000).toFixed(1));
-  const maxStaleMins = timeframe === 'M15' ? 120 : timeframe === 'H1' ? 240 : 720;
-  const isDemo = bars.some((b) => b.is_demo === 1);
+  const freshness = checkCandleSeriesFreshness(timeframe, latestBar.ts);
+  const ageMinutes = freshness.ageMinutes;
+  const isDemo = bars.some((b) => isDemoOrTestSource(b));
+  const isCsv = bars.some((b) => isCsvArchiveSource(b));
   const timezoneValid = Number.isFinite(latestBar.ts) && latestBar.ts > 946684800000; // > 2000-01-01 UTC
-  const isFresh = ageMinutes <= maxStaleMins;
+  const isFresh = isDemo || isCsv ? true : freshness.isFresh;
+
+  const atrCheck = computeGuardedAtr14(bars, timeframe, {
+    allowDemo: mode === 'DEMO' || Boolean(customBars),
+  });
 
   const issues: string[] = [];
   if (bars.length < 20) issues.push(`عدد الشموع (${bars.length}) أقل من الحد الأدنى المطلوب للتحليل (20).`);
   if (isDemo) issues.push('البيانات موسومة DEMO SYNTHETIC وليست تغذية سوق حية.');
+  if (contiguous.mixedSourcesDetected && !customBars) {
+    issues.push(`تم رصد أكثر من مصدر بيانات في النافذة (${contiguous.distinctSources.join(' | ')}) — تم عزل السلسلة للمصدر الأحدث فقط.`);
+  }
   if (!isFresh && !isDemo) issues.push(`البيانات متأخرة زمنياً (${ageMinutes} دقيقة منذ آخر شمعة).`);
   if (duplicateCount > 0) issues.push(`تم اكتشاف ${duplicateCount} شمعة مكررة الطابع الزمني.`);
   if (missingGapCount > 0) issues.push(`تم رصد ${missingGapCount} فجوة محتملة في تسلسل الشموع.`);
   if (abnormalValuesCount > 0) issues.push(`تم اكتشاف ${abnormalValuesCount} قيمة سعرية غير طبيعية أو شاذة.`);
+  if (!atrCheck.valid && atrCheck.reason) issues.push(atrCheck.reason);
 
   let status: 'VERIFIED_LIVE' | 'CSV_HISTORICAL' | 'DEMO_ONLY' | 'DEGRADED_QUALITY' | 'DATA UNAVAILABLE' = 'VERIFIED_LIVE';
-  if (bars.length < 20 || !timezoneValid) {
+  if (bars.length < 20 || !timezoneValid || (mode === 'LIVE' && !customBars && !isFresh)) {
     status = 'DATA UNAVAILABLE';
   } else if (isDemo) {
     status = 'DEMO_ONLY';
-  } else if (latestBar.data_source.includes('CSV')) {
+  } else if (isCsv) {
     status = 'CSV_HISTORICAL';
-  } else if (abnormalValuesCount > 2 || !isFresh) {
+  } else if (abnormalValuesCount > 2 || !atrCheck.valid) {
     status = 'DEGRADED_QUALITY';
   }
 
   return {
     timeframe,
-    available: bars.length >= 20 && timezoneValid,
+    available: status !== 'DATA UNAVAILABLE',
     status,
     source: latestBar.data_source,
     isDemo,
+    mixedSourcesDetected: contiguous.mixedSourcesDetected,
+    distinctSources: contiguous.distinctSources,
+    atrStatus: atrCheck.status,
     candlesCount: bars.length,
     latestTimestampUtc: new Date(latestBar.ts).toISOString(),
     ageMinutes,
@@ -159,9 +197,15 @@ export function validateMarketDataQuality(timeframe: string, customBars?: Candle
 // ==========================================
 // EMP-001: Market Structure Analyst (MGR1-ENG-03)
 // ==========================================
-export function runSpecialistEmp001(timeframe = 'M15', customBars?: CandleBar[]) {
-  const bars = customBars ?? fetchBars(timeframe, 240);
-  if (bars.length < 20) {
+export function runSpecialistEmp001(
+  timeframe = 'M15',
+  customBars?: CandleBar[],
+  opts?: { mode?: MarketDataMode }
+) {
+  const mode = opts?.mode ?? 'LIVE';
+  const bars = customBars ?? fetchBars(timeframe, 240, { mode, consistentSourceOnly: true });
+  const struct = customBars ? null : analyzeTimeframeStructure(timeframe, { mode });
+  if (bars.length < 20 || (struct && !struct.available)) {
     return {
       specialistId: 'EMP-001',
       status: 'DATA UNAVAILABLE',
@@ -172,8 +216,7 @@ export function runSpecialistEmp001(timeframe = 'M15', customBars?: CandleBar[])
       latestStructureEvent: 'NONE',
     };
   }
-  const struct = analyzeTimeframeStructure(timeframe);
-  const bosMarkers = customBars ? computeQuickBos(bars) : struct.bosMarkers;
+  const bosMarkers = customBars ? computeQuickBos(bars) : struct!.bosMarkers;
   const bosCount = bosMarkers.filter((m) => m.type === 'BOS').length;
   const chochCount = bosMarkers.filter((m) => m.type === 'CHOCH').length;
   const lastMarker = bosMarkers[bosMarkers.length - 1];
@@ -193,7 +236,7 @@ export function runSpecialistEmp001(timeframe = 'M15', customBars?: CandleBar[])
     status: 'OK',
     trendDirection: customBars
       ? lastClose > firstMid ? 'BULLISH' : lastClose < firstMid ? 'BEARISH' : 'NEUTRAL'
-      : struct.bias,
+      : struct!.bias,
     swingPattern,
     bosCount,
     chochCount,
@@ -225,8 +268,13 @@ function computeQuickBos(bars: CandleBar[]) {
 // ==========================================
 // EMP-002: Candlestick & Price Action Analyst (MGR1-ENG-04)
 // ==========================================
-export function runSpecialistEmp002(timeframe = 'M15', customBars?: CandleBar[]) {
-  const bars = customBars ?? fetchBars(timeframe, 60);
+export function runSpecialistEmp002(
+  timeframe = 'M15',
+  customBars?: CandleBar[],
+  opts?: { mode?: MarketDataMode }
+) {
+  const mode = opts?.mode ?? 'LIVE';
+  const bars = customBars ?? fetchBars(timeframe, 60, { mode, consistentSourceOnly: true });
   if (bars.length < 5) {
     return {
       specialistId: 'EMP-002',
@@ -276,9 +324,14 @@ export function runSpecialistEmp002(timeframe = 'M15', customBars?: CandleBar[])
 // ==========================================
 // EMP-003: Support & Resistance Analyst (MGR1-ENG-06)
 // ==========================================
-export function runSpecialistEmp003(timeframe = 'M15', customBars?: CandleBar[]) {
-  const struct = analyzeTimeframeStructure(timeframe);
-  if ((!customBars && !struct.available) || (customBars && customBars.length < 20)) {
+export function runSpecialistEmp003(
+  timeframe = 'M15',
+  customBars?: CandleBar[],
+  opts?: { mode?: MarketDataMode }
+) {
+  const mode = opts?.mode ?? 'LIVE';
+  const struct = customBars ? null : analyzeTimeframeStructure(timeframe, { mode });
+  if ((!customBars && !struct?.available) || (customBars && customBars.length < 20)) {
     return {
       specialistId: 'EMP-003',
       status: 'DATA UNAVAILABLE',
@@ -305,10 +358,10 @@ export function runSpecialistEmp003(timeframe = 'M15', customBars?: CandleBar[])
   return {
     specialistId: 'EMP-003',
     status: 'OK',
-    supportLevels: struct.supportLevels,
-    resistanceLevels: struct.resistanceLevels,
-    supplyZones: struct.supplyZones,
-    demandZones: struct.demandZones,
+    supportLevels: struct!.supportLevels,
+    resistanceLevels: struct!.resistanceLevels,
+    supplyZones: struct!.supplyZones,
+    demandZones: struct!.demandZones,
   };
 }
 
@@ -316,9 +369,20 @@ export function runSpecialistEmp003(timeframe = 'M15', customBars?: CandleBar[])
 // EMP-004: Technical Indicators & Volatility Analyst (MGR1-ENG-07)
 // Strictly multi-indicator (never relies on 1 indicator alone)
 // ==========================================
-export function runSpecialistEmp004(timeframe = 'M15', customBars?: CandleBar[]) {
-  const bars = customBars ?? fetchBars(timeframe, 240);
-  if (bars.length < 20) {
+export function runSpecialistEmp004(
+  timeframe = 'M15',
+  customBars?: CandleBar[],
+  opts?: { mode?: MarketDataMode }
+) {
+  const mode = opts?.mode ?? 'LIVE';
+  const bars = customBars ?? fetchBars(timeframe, 240, { mode, consistentSourceOnly: true });
+  const staleLive =
+    !customBars &&
+    mode === 'LIVE' &&
+    bars.length > 0 &&
+    !checkCandleSeriesFreshness(timeframe, bars[bars.length - 1].ts).isFresh;
+
+  if (bars.length < 20 || staleLive) {
     return {
       specialistId: 'EMP-004',
       status: 'DATA UNAVAILABLE',
@@ -327,6 +391,10 @@ export function runSpecialistEmp004(timeframe = 'M15', customBars?: CandleBar[])
       sma50: null as number | null,
       rsi14: null as number | null,
       atr14: null as number | null,
+      atrStatus: (staleLive ? 'STALE_DATA' : 'INSUFFICIENT_DATA') as AtrGuardStatus,
+      atrGuardReason: staleLive
+        ? `بيانات ${timeframe} الحية متأخرة زمنياً — ATR14 غير متاح.`
+        : `لا تتوفر شموع ${mode} كافية (${bars.length}/20) لحساب ATR14.`,
       bollingerWidthPct: null as number | null,
       volatilityClassification: 'UNKNOWN',
       compositeSignal: 'DATA UNAVAILABLE',
@@ -345,30 +413,34 @@ export function runSpecialistEmp004(timeframe = 'M15', customBars?: CandleBar[])
   const bbLower = Number((sma20 - 2 * stdDev).toFixed(2));
   const bollingerWidthPct = Number((((bbUpper - bbLower) / Math.max(sma20, 1)) * 100).toFixed(3));
 
-  // ATR14
-  const period = Math.min(14, bars.length - 1);
-  let trSum = 0;
+  // Guarded ATR14 — returns null and UNKNOWN volatility when data is corrupt, mixed, or gapped
+  const atrCheck = computeGuardedAtr14(bars, timeframe, {
+    period: 14,
+    allowDemo: mode === 'DEMO' || Boolean(customBars),
+  });
+
+  const rsiPeriod = Math.min(14, bars.length - 1);
   let gains = 0;
   let losses = 0;
-  for (let i = bars.length - period; i < bars.length; i++) {
-    const cur = bars[i];
-    const prev = bars[i - 1];
-    trSum += Math.max(cur.high - cur.low, Math.abs(cur.high - prev.close), Math.abs(cur.low - prev.close));
-    const diff = cur.close - prev.close;
+  for (let i = bars.length - rsiPeriod; i < bars.length; i++) {
+    const diff = bars[i].close - bars[i - 1].close;
     if (diff >= 0) gains += diff;
     else losses += Math.abs(diff);
   }
-  const atr14 = Number((trSum / period).toFixed(2));
+  const atr14 = atrCheck.valid ? atrCheck.atr14 : null;
   const rsi14 = Number((100 - 100 / (1 + (losses === 0 ? 100 : gains / losses))).toFixed(1));
   const lastClose = closes[closes.length - 1];
-  const relAtrPct = (atr14 / Math.max(lastClose, 1)) * 100;
 
-  const volatilityClassification =
-    relAtrPct > 0.45 || bollingerWidthPct > 1.4
-      ? 'HIGH VOLATILITY'
-      : relAtrPct < 0.14 && bollingerWidthPct < 0.35
-        ? 'LOW VOLATILITY'
-        : 'NORMAL VOLATILITY';
+  let volatilityClassification = 'UNKNOWN';
+  if (atr14 !== null) {
+    const relAtrPct = (atr14 / Math.max(lastClose, 1)) * 100;
+    volatilityClassification =
+      relAtrPct > 0.45 || bollingerWidthPct > 1.4
+        ? 'HIGH VOLATILITY'
+        : relAtrPct < 0.14 && bollingerWidthPct < 0.35
+          ? 'LOW VOLATILITY'
+          : 'NORMAL VOLATILITY';
+  }
 
   // Multi-indicator agreement (SMA alignment + Price vs SMA20 + RSI zone + Bollinger position)
   let bullVotes = 0;
@@ -379,17 +451,24 @@ export function runSpecialistEmp004(timeframe = 'M15', customBars?: CandleBar[])
   if (lastClose > bbUpper) bearVotes++; // stretched overbought caution
   if (lastClose < bbLower) bullVotes++; // stretched oversold bounce watch
 
-  const compositeSignal =
-    bullVotes >= 3 ? 'MULTI_INDICATOR_BULLISH' : bearVotes >= 3 ? 'MULTI_INDICATOR_BEARISH' : 'MULTI_INDICATOR_MIXED';
+  const compositeSignal = !atrCheck.valid
+    ? 'DATA_QUALITY_DEGRADED'
+    : bullVotes >= 3
+      ? 'MULTI_INDICATOR_BULLISH'
+      : bearVotes >= 3
+        ? 'MULTI_INDICATOR_BEARISH'
+        : 'MULTI_INDICATOR_MIXED';
 
   return {
     specialistId: 'EMP-004',
-    status: 'OK',
+    status: atrCheck.valid ? 'OK' : 'DEGRADED_QUALITY',
     multiIndicatorRule: 'ENFORCED_MIN_3_INDICATORS',
     sma20,
     sma50,
     rsi14,
     atr14,
+    atrStatus: atrCheck.status,
+    atrGuardReason: atrCheck.reason,
     bollingerWidthPct,
     volatilityClassification,
     compositeSignal,
@@ -431,10 +510,12 @@ function getActiveEmp006Weights(weightsOverride?: Record<string, number>) {
 export function runSpecialistEmp006(
   timeframe = 'M15',
   customBars?: CandleBar[],
-  weightsOverride?: Record<string, number>
+  weightsOverride?: Record<string, number>,
+  opts?: { mode?: MarketDataMode }
 ) {
   const emp6 = getActiveEmp006Weights(weightsOverride);
-  const bars = customBars ?? fetchBars(timeframe, 120);
+  const mode = opts?.mode ?? 'LIVE';
+  const bars = customBars ?? fetchBars(timeframe, 120, { mode, consistentSourceOnly: true });
   if (bars.length < 20) {
     return {
       specialistId: 'EMP-006',
@@ -612,14 +693,21 @@ export function analyzeMultiTimeframeWithConflict(override?: { h4Bias?: string; 
   const h1Bias = override?.h1Bias ?? (h1.available ? h1.bias : 'DATA UNAVAILABLE');
   const m15Bias = override?.m15Bias ?? (m15.available ? m15.bias : 'DATA UNAVAILABLE');
 
-  const allAvail = Boolean(override) || (h4.available && h1.available && m15.available);
+  const allAvail = Boolean(override) || (h4.available && h1.available && m15.available && !h4.isDemo && !h1.isDemo && !m15.isDemo);
+  const sourceFamilies = override
+    ? []
+    : Array.from(new Set([h4.dataSource, h1.dataSource, m15.dataSource].map((s) => getSourceFamily(s))));
+  const sourceConsistent = Boolean(override) || (allAvail && sourceFamilies.length === 1);
 
   let conflictStatus = 'NO_CONFLICT';
   let conflictDetails = 'الأطر الزمنية متوافقة في الاتجاه العام.';
 
   if (!allAvail) {
     conflictStatus = 'INCOMPLETE_TIMEFRAMES';
-    conflictDetails = 'أحد الأطر الزمنية المطلوبة (H4/H1/M15) غير متوفر — يمنع استنتاج التوافق.';
+    conflictDetails = 'أحد الأطر الزمنية الحية المطلوبة (H4/H1/M15) غير متوفر أو متأخر — يمنع استنتاج التوافق أو الرجوع إلى DEMO.';
+  } else if (!sourceConsistent) {
+    conflictStatus = 'SOURCE_MISMATCH_CONFLICT';
+    conflictDetails = `تباين مصادر البيانات بين الأطر الزمنية (H4=${h4.dataSource} | H1=${h1.dataSource} | M15=${m15.dataSource}) — يتطلب مصدر تسعير متجانساً.`;
   } else if (
     (h4Bias === 'BULLISH' && m15Bias === 'BEARISH') ||
     (h4Bias === 'BEARISH' && m15Bias === 'BULLISH')
@@ -639,6 +727,7 @@ export function analyzeMultiTimeframeWithConflict(override?: { h4Bias?: string; 
     h1Bias,
     m15Bias,
     allAvailable: allAvail,
+    sourceConsistent,
     conflictStatus,
     conflictDetails,
   };
@@ -668,11 +757,16 @@ export function classifyMarketRegime(params: {
   if (params.volatilityClass === 'HIGH VOLATILITY') secondaryFactors.push('HIGH VOLATILITY');
   if (params.volatilityClass === 'LOW VOLATILITY') secondaryFactors.push('LOW VOLATILITY');
   if (params.conflictStatus === 'MAJOR_COUNTERTREND_CONFLICT') secondaryFactors.push('TIMEFRAME_CONFLICT');
+  if (params.conflictStatus === 'SOURCE_MISMATCH_CONFLICT') secondaryFactors.push('SOURCE_MISMATCH');
 
   let primaryRegime: MarketRegime = 'RANGING';
   if (params.newsDrivenRisk && params.volatilityClass === 'HIGH VOLATILITY') {
     primaryRegime = 'NEWS-DRIVEN';
-  } else if (params.conflictStatus === 'MAJOR_COUNTERTREND_CONFLICT' || params.conflictStatus === 'INCOMPLETE_TIMEFRAMES') {
+  } else if (
+    params.conflictStatus === 'MAJOR_COUNTERTREND_CONFLICT' ||
+    params.conflictStatus === 'INCOMPLETE_TIMEFRAMES' ||
+    params.conflictStatus === 'SOURCE_MISMATCH_CONFLICT'
+  ) {
     primaryRegime = 'UNCERTAIN';
   } else if (params.m15Bias === 'BULLISH' && params.h4Bias !== 'BEARISH') {
     primaryRegime = 'TRENDING UP';
@@ -767,10 +861,20 @@ export function generateMgr1IntelligenceReport(actorId: string, actorRole: strin
       deductions.push('-10: عدم توفر بيانات الاقتصاد الكلي (DXY / US10Y)');
       missingInformation.push('بيانات الاقتصاد الكلي للذهب (DXY وعوائد US10Y)');
     }
-    if (emp004.volatilityClassification === 'HIGH VOLATILITY') {
+    if (emp004.atr14 === null) {
+      confidence -= 30;
+      deductions.push(`-30: تعليق مؤشر ATR14 (${emp004.atrStatus})`);
+      uncertaintyFactors.push(emp004.atrGuardReason || 'تعذر التحقق من تجانس مصادر ATR14.');
+      missingInformation.push('سلسلة شموع متجانسة المصدر صالحة لحساب ATR14');
+    } else if (emp004.volatilityClassification === 'HIGH VOLATILITY') {
       confidence -= 10;
       deductions.push('-10: تقلبات مرتفعة ATR14');
       uncertaintyFactors.push('اتساع التقلبات يرفع احتمالية الانزلاق والكسر الكاذب.');
+    }
+    if (!mtf.sourceConsistent && mtf.allAvailable) {
+      confidence -= 25;
+      deductions.push('-25: تباين مصدر التسعير بين الأطر H4/H1/M15');
+      uncertaintyFactors.push(mtf.conflictDetails);
     }
   }
   confidence = Math.max(0, Math.min(100, confidence));
@@ -805,7 +909,7 @@ export function generateMgr1IntelligenceReport(actorId: string, actorRole: strin
 
   // Strictly intelligence recommendation — NEVER buy/sell trade orders!
   let intelligenceRecommendation = 'NO_TRADE_DATA_UNAVAILABLE';
-  if (qM15.available) {
+  if (qM15.available && emp004.atr14 !== null && mtf.allAvailable && mtf.sourceConsistent) {
     if (qM15.isDemo) {
       intelligenceRecommendation = 'RESEARCH_ONLY_DEMO_DATASET — بيانات DEMO غير صالحة لقرار تداول حقيقي';
     } else if (mtf.conflictStatus === 'MAJOR_COUNTERTREND_CONFLICT') {

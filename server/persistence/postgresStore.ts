@@ -2303,7 +2303,7 @@ export async function hydrateFromPostgresOnDemand(
 
   // 9. market_data (deduplicated via UNIQUE(symbol, timeframe, ts, data_source))
   try {
-    const res = await pool.query(`SELECT * FROM pg_market_data ORDER BY ts DESC LIMIT 2500`);
+    const res = await pool.query(`SELECT * FROM pg_market_data ORDER BY ts DESC LIMIT 5000`);
     const insCandle = sqliteDb.prepare(
       `INSERT OR IGNORE INTO market_data (symbol, timeframe, ts, open, high, low, close, volume, spread, data_source, is_demo)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`

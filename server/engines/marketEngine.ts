@@ -3,8 +3,74 @@ import { createAlert, db } from '../db.ts';
 import { isOfflineBuildMode } from '../offlineMode.ts';
 import {
   fetchFreeLiveGoldQuote,
+  isGoldMarketClosedUtc,
   syncFreeGoldCandlesToDb,
 } from './freeGoldFeedEngine.ts';
+
+export type MarketDataMode = 'LIVE' | 'DEMO' | 'ARCHIVE';
+
+export type AtrGuardStatus =
+  | 'VALID'
+  | 'INSUFFICIENT_DATA'
+  | 'CORRUPT_OHLC'
+  | 'DEMO_DATA_REJECTED'
+  | 'DUPLICATE_TIMESTAMP'
+  | 'OUT_OF_ORDER_TIMESTAMPS'
+  | 'MIXED_DATA_SOURCES'
+  | 'TIME_CONTINUITY_GAP'
+  | 'ABNORMAL_PRICE_GAP'
+  | 'ABNORMAL_VOLATILITY_SPIKE'
+  | 'STALE_DATA';
+
+export interface AtrGuardResult {
+  atr14: number | null;
+  valid: boolean;
+  status: AtrGuardStatus;
+  reason: string | null;
+  dataSource: string | null;
+  period: number;
+}
+
+export const DEMO_SOURCE_NAMES = new Set([
+  'DEMO SYNTHETIC DATASET',
+  'M2_UNIT_TEST_FIXTURE',
+  'UNIT_TEST_FIXTURE',
+]);
+
+export const CSV_SOURCE_NAMES = new Set(['CSV_HISTORICAL_UPLOAD']);
+
+export const EXPECTED_TF_MS: Record<string, number> = {
+  M5: 5 * 60_000,
+  M15: 15 * 60_000,
+  M30: 30 * 60_000,
+  H1: 60 * 60_000,
+  H4: 4 * 60 * 60_000,
+  D1: 24 * 60 * 60_000,
+};
+
+export function isDemoOrTestSource(bar: Pick<CandleBar, 'data_source' | 'is_demo'>): boolean {
+  return (
+    bar.is_demo === 1 ||
+    DEMO_SOURCE_NAMES.has(bar.data_source) ||
+    bar.data_source.toUpperCase().includes('DEMO')
+  );
+}
+
+export function isCsvArchiveSource(bar: Pick<CandleBar, 'data_source'>): boolean {
+  return CSV_SOURCE_NAMES.has(bar.data_source) || bar.data_source.toUpperCase().includes('CSV');
+}
+
+export function getSourceFamily(dataSource: string): string {
+  const s = String(dataSource || '').trim();
+  if (!s) return 'UNKNOWN';
+  if (s.startsWith('Deriv')) return 'DERIV_SPOT';
+  if (s.includes('GC=F') || s.includes('Yahoo Finance')) return 'YAHOO_GCF';
+  if (s.includes('Twelve Data')) return 'TWELVEDATA_SPOT';
+  if (s.includes('biquote')) return 'BIQUOTE_SPOT';
+  if (s.toUpperCase().includes('CSV')) return 'CSV_ARCHIVE';
+  if (DEMO_SOURCE_NAMES.has(s) || s.toUpperCase().includes('DEMO')) return 'DEMO_SYNTHETIC';
+  return s;
+}
 
 export interface CandleBar {
   ts: number;
@@ -191,7 +257,7 @@ export async function syncRealGoldMarketFeed(timeframe = 'M15'): Promise<{
 
   // Primary: Deriv WebSocket (frxXAUUSD) -> Secondary Fallback: Yahoo Finance (GC=F) + biquote.io
   const [histRes, quoteRes] = await Promise.allSettled([
-    syncFreeGoldCandlesToDb(timeframe, 180),
+    syncFreeGoldCandlesToDb(timeframe, 240),
     fetchFreeLiveGoldQuote(true),
   ]);
 
@@ -462,39 +528,397 @@ export function importCsvCandles(timeframe: string, csvContent: string): number 
   return imported;
 }
 
-export function analyzeTimeframeStructure(timeframe: string) {
-  const bars = (
-    db
-      .prepare(
-        `SELECT ts, open, high, low, close, volume, spread, data_source, is_demo
-         FROM market_data
-         WHERE symbol = 'XAUUSD' AND timeframe = ?
-         ORDER BY ts DESC
-         LIMIT 240`
-      )
-      .all(timeframe) as CandleBar[]
-  ).reverse();
+export function extractContiguousPrimarySourceBars(bars: CandleBar[]): {
+  bars: CandleBar[];
+  primarySource: string;
+  mixedSourcesDetected: boolean;
+  distinctSources: string[];
+} {
+  if (bars.length === 0) {
+    return { bars: [], primarySource: 'MARKET DATA UNAVAILABLE', mixedSourcesDetected: false, distinctSources: [] };
+  }
+
+  const distinctSources = Array.from(new Set(bars.map((b) => b.data_source)));
+  const mixedSourcesDetected = distinctSources.length > 1;
+
+  // Prefer the newest bar's source when it has >= 20 contiguous trailing bars;
+  // otherwise select the freshest source with >= 20 bars so 1 orphaned fallback tick does not discard 200 primary candles.
+  const dedupAscending = (rows: CandleBar[]): CandleBar[] => {
+    const byTs = new Map<number, CandleBar>();
+    for (const r of rows) {
+      byTs.set(r.ts, r);
+    }
+    return Array.from(byTs.values()).sort((a, b) => a.ts - b.ts);
+  };
+
+  const countBySource = new Map<string, CandleBar[]>();
+  for (const b of bars) {
+    const arr = countBySource.get(b.data_source) ?? [];
+    arr.push(b);
+    countBySource.set(b.data_source, arr);
+  }
+
+  const latestSource = bars[bars.length - 1].data_source;
+  const trailingSameSource: CandleBar[] = [];
+  for (let i = bars.length - 1; i >= 0; i--) {
+    if (bars[i].data_source === latestSource && bars[i].is_demo === bars[bars.length - 1].is_demo) {
+      trailingSameSource.unshift(bars[i]);
+    } else {
+      break;
+    }
+  }
+
+  if (trailingSameSource.length >= 20 || !mixedSourcesDetected) {
+    return {
+      bars: dedupAscending(trailingSameSource),
+      primarySource: latestSource,
+      mixedSourcesDetected,
+      distinctSources,
+    };
+  }
+
+  // Find freshest source with >= 20 bars
+  let bestSource = latestSource;
+  let bestMaxTs = -1;
+  for (const [src, list] of countBySource.entries()) {
+    if (list.length >= 20) {
+      const maxTs = list[list.length - 1].ts;
+      if (maxTs > bestMaxTs) {
+        bestMaxTs = maxTs;
+        bestSource = src;
+      }
+    }
+  }
+
+  const chosen = dedupAscending(countBySource.get(bestSource) ?? trailingSameSource);
+  return {
+    bars: chosen,
+    primarySource: bestSource,
+    mixedSourcesDetected,
+    distinctSources,
+  };
+}
+
+export function fetchIsolatedMarketBars(
+  timeframe: string,
+  limit = 240,
+  opts?: { mode?: MarketDataMode; consistentSourceOnly?: boolean }
+): CandleBar[] {
+  const mode = opts?.mode ?? 'LIVE';
+  const tf = timeframe.toUpperCase();
+  const safeLimit = Math.max(1, Math.min(2000, Math.floor(limit)));
+
+  let rows: CandleBar[];
+  if (mode === 'LIVE') {
+    rows = (
+      db
+        .prepare(
+          `SELECT ts, open, high, low, close, volume, spread, data_source, is_demo
+           FROM market_data
+           WHERE symbol = 'XAUUSD'
+             AND timeframe = ?
+             AND is_demo = 0
+             AND data_source NOT IN ('DEMO SYNTHETIC DATASET', 'M2_UNIT_TEST_FIXTURE', 'UNIT_TEST_FIXTURE', 'CSV_HISTORICAL_UPLOAD')
+             AND UPPER(data_source) NOT LIKE '%DEMO%'
+             AND UPPER(data_source) NOT LIKE '%CSV%'
+           ORDER BY ts DESC
+           LIMIT ?`
+        )
+        .all(tf, safeLimit) as CandleBar[]
+    ).reverse();
+  } else if (mode === 'DEMO') {
+    rows = (
+      db
+        .prepare(
+          `SELECT ts, open, high, low, close, volume, spread, data_source, is_demo
+           FROM market_data
+           WHERE symbol = 'XAUUSD'
+             AND timeframe = ?
+             AND (is_demo = 1 OR data_source IN ('DEMO SYNTHETIC DATASET', 'M2_UNIT_TEST_FIXTURE', 'UNIT_TEST_FIXTURE'))
+           ORDER BY ts DESC
+           LIMIT ?`
+        )
+        .all(tf, safeLimit) as CandleBar[]
+    ).reverse();
+  } else {
+    rows = (
+      db
+        .prepare(
+          `SELECT ts, open, high, low, close, volume, spread, data_source, is_demo
+           FROM market_data
+           WHERE symbol = 'XAUUSD'
+             AND timeframe = ?
+             AND (data_source = 'CSV_HISTORICAL_UPLOAD' OR (is_demo = 0 AND data_source NOT IN ('DEMO SYNTHETIC DATASET', 'M2_UNIT_TEST_FIXTURE', 'UNIT_TEST_FIXTURE')))
+           ORDER BY ts DESC
+           LIMIT ?`
+        )
+        .all(tf, safeLimit) as CandleBar[]
+    ).reverse();
+  }
+
+  if (opts?.consistentSourceOnly === false) {
+    return rows;
+  }
+  return extractContiguousPrimarySourceBars(rows).bars;
+}
+
+export function checkCandleSeriesFreshness(
+  timeframe: string,
+  latestTs: number,
+  nowMs = Date.now()
+): { isFresh: boolean; ageMinutes: number; maxStaleMins: number; weekendAdjusted: boolean } {
+  const tf = timeframe.toUpperCase();
+  const maxStaleMins =
+    tf === 'M5' ? 90 : tf === 'M15' ? 180 : tf === 'M30' ? 240 : tf === 'H1' ? 360 : tf === 'H4' ? 720 : 2880;
+  const ageMinutes = Number(((nowMs - latestTs) / 60_000).toFixed(1));
+  if (!Number.isFinite(latestTs) || latestTs <= 0 || ageMinutes < -15) {
+    return { isFresh: false, ageMinutes, maxStaleMins, weekendAdjusted: false };
+  }
+  if (ageMinutes <= maxStaleMins) {
+    return { isFresh: true, ageMinutes, maxStaleMins, weekendAdjusted: false };
+  }
+  // Allow Friday close -> Sunday open weekend market closure without falsely invalidating closed-market candles
+  const marketClosedCheck = isGoldMarketClosedUtc(nowMs);
+  const latestDay = new Date(latestTs).getUTCDay();
+  const latestHour = new Date(latestTs).getUTCHours();
+  const closedOverWeekend =
+    (marketClosedCheck.closed || (latestDay === 5 && latestHour >= 19)) && ageMinutes <= 60 * 60;
+  if (closedOverWeekend) {
+    return { isFresh: true, ageMinutes, maxStaleMins, weekendAdjusted: true };
+  }
+  return { isFresh: false, ageMinutes, maxStaleMins, weekendAdjusted: false };
+}
+
+export function computeGuardedAtr14(
+  bars: CandleBar[],
+  timeframe = 'M15',
+  opts?: { period?: number; allowDemo?: boolean }
+): AtrGuardResult {
+  const period = Math.max(1, opts?.period ?? 14);
+  if (!Array.isArray(bars) || bars.length < period + 1) {
+    return {
+      atr14: null,
+      valid: false,
+      status: 'INSUFFICIENT_DATA',
+      reason: `عدد الشموع (${bars?.length ?? 0}) أقل من الحد الأدنى المطلوب لحساب ATR(${period}) (${period + 1}).`,
+      dataSource: bars?.[bars.length - 1]?.data_source ?? null,
+      period,
+    };
+  }
+
+  const tf = timeframe.toUpperCase();
+  const expectedStep = EXPECTED_TF_MS[tf] ?? 15 * 60_000;
+  const allowDemo = opts?.allowDemo ?? false;
+
+  // Compute baseline median bar range over up to last 60 valid bars for outlier comparison
+  const baselineRanges: number[] = [];
+  for (const b of bars.slice(-Math.min(60, bars.length))) {
+    if (
+      Number.isFinite(b.open) &&
+      Number.isFinite(b.high) &&
+      Number.isFinite(b.low) &&
+      Number.isFinite(b.close) &&
+      b.high >= b.low &&
+      b.low > 0
+    ) {
+      baselineRanges.push(b.high - b.low);
+    }
+  }
+  baselineRanges.sort((a, b) => a - b);
+  const rawMedian = baselineRanges.length > 0 ? baselineRanges[Math.floor(baselineRanges.length / 2)] : 2.0;
+  const latestCloseRef = bars[bars.length - 1]?.close || 3000;
+  const medianRange = Math.max(rawMedian, Math.max(0.5, latestCloseRef * 0.0005));
+
+  const windowBars = bars.slice(-(period + 1));
+
+  for (const b of windowBars) {
+    if (
+      !Number.isFinite(b.ts) ||
+      b.ts <= 0 ||
+      !Number.isFinite(b.open) ||
+      !Number.isFinite(b.high) ||
+      !Number.isFinite(b.low) ||
+      !Number.isFinite(b.close) ||
+      b.open <= 0 ||
+      b.high <= 0 ||
+      b.low <= 0 ||
+      b.close <= 0 ||
+      b.high < b.low ||
+      b.high < Math.max(b.open, b.close) ||
+      b.low > Math.min(b.open, b.close)
+    ) {
+      return {
+        atr14: null,
+        valid: false,
+        status: 'CORRUPT_OHLC',
+        reason: 'رصد قيم OHLC غير صالحة أو فاسدة داخل نافذة ATR14.',
+        dataSource: b.data_source ?? null,
+        period,
+      };
+    }
+
+    if (!allowDemo && isDemoOrTestSource(b)) {
+      return {
+        atr14: null,
+        valid: false,
+        status: 'DEMO_DATA_REJECTED',
+        reason: `رفض حساب ATR14 لاحتواء النافذة على شمعة تجريبية DEMO (${b.data_source}).`,
+        dataSource: b.data_source,
+        period,
+      };
+    }
+  }
+
+  const isHigherTf = tf === 'H4' || tf === 'D1';
+  const maxGapPct = isHigherTf ? 0.03 : 0.015;
+  const maxTrPct = isHigherTf ? 0.045 : 0.025;
+  const maxGapMult = isHigherTf ? 10 : 8;
+  const maxTrMult = isHigherTf ? 12 : 10;
+  const maxMissingTimeMs = tf === 'D1' ? 7 * 24 * 3600_000 : 72 * 3600_000;
+
+  let trSum = 0;
+  for (let i = 1; i < windowBars.length; i++) {
+    const prev = windowBars[i - 1];
+    const cur = windowBars[i];
+
+    if (cur.ts === prev.ts) {
+      return {
+        atr14: null,
+        valid: false,
+        status: 'DUPLICATE_TIMESTAMP',
+        reason: `طابع زمني مكرر داخل نافذة ATR14 (${cur.ts}).`,
+        dataSource: cur.data_source,
+        period,
+      };
+    }
+    if (cur.ts < prev.ts) {
+      return {
+        atr14: null,
+        valid: false,
+        status: 'OUT_OF_ORDER_TIMESTAMPS',
+        reason: 'تسلسل زمني معكوس داخل نافذة ATR14.',
+        dataSource: cur.data_source,
+        period,
+      };
+    }
+    if (cur.data_source !== prev.data_source || cur.is_demo !== prev.is_demo) {
+      return {
+        atr14: null,
+        valid: false,
+        status: 'MIXED_DATA_SOURCES',
+        reason: `رفض حساب ATR14 لوجود خلط مصادر داخل النافذة (${prev.data_source} -> ${cur.data_source}).`,
+        dataSource: cur.data_source,
+        period,
+      };
+    }
+
+    const deltaMs = cur.ts - prev.ts;
+    if (deltaMs > maxMissingTimeMs) {
+      return {
+        atr14: null,
+        valid: false,
+        status: 'TIME_CONTINUITY_GAP',
+        reason: `انقطاع زمني كبير (${Math.round(deltaMs / 3600_000)} ساعة) يمنع استمرار سلسلة ATR14 بشكل موثوق.`,
+        dataSource: cur.data_source,
+        period,
+      };
+    }
+
+    const openGap = Math.abs(cur.open - prev.close);
+    const maxAllowedGap = Math.max(medianRange * maxGapMult, prev.close * maxGapPct);
+    if (openGap > maxAllowedGap) {
+      return {
+        atr14: null,
+        valid: false,
+        status: 'ABNORMAL_PRICE_GAP',
+        reason: `رصد فجوة سعرية غير طبيعية ($${openGap.toFixed(2)}) تتجاوز الحد الفيزيائي للسلسلة (${expectedStep / 60_000}m).`,
+        dataSource: cur.data_source,
+        period,
+      };
+    }
+
+    const tr = Math.max(cur.high - cur.low, Math.abs(cur.high - prev.close), Math.abs(cur.low - prev.close));
+    const maxAllowedTr = Math.max(medianRange * maxTrMult, cur.close * maxTrPct);
+    if (tr > maxAllowedTr) {
+      return {
+        atr14: null,
+        valid: false,
+        status: 'ABNORMAL_VOLATILITY_SPIKE',
+        reason: `رصد True Range شاذ ($${tr.toFixed(2)}) يتجاوز عتبة السلامة — تعليق ATR14 لمنع قيمة مضللة.`,
+        dataSource: cur.data_source,
+        period,
+      };
+    }
+
+    trSum += tr;
+  }
+
+  return {
+    atr14: Number((trSum / period).toFixed(2)),
+    valid: true,
+    status: 'VALID',
+    reason: null,
+    dataSource: windowBars[windowBars.length - 1].data_source,
+    period,
+  };
+}
+
+export function analyzeTimeframeStructure(
+  timeframe: string,
+  opts?: { mode?: MarketDataMode; customBars?: CandleBar[]; allowStale?: boolean }
+) {
+  const mode = opts?.mode ?? 'LIVE';
+  const bars =
+    opts?.customBars ??
+    fetchIsolatedMarketBars(timeframe, 240, {
+      mode,
+      consistentSourceOnly: true,
+    });
+
+  const unavailableResult = (reasonStatus: AtrGuardStatus, sourceLabel = 'MARKET DATA UNAVAILABLE', isDemo = false) => ({
+    timeframe,
+    available: false,
+    status: 'DATA UNAVAILABLE' as const,
+    isDemo,
+    dataSource: sourceLabel,
+    bias: 'INSUFFICIENT_DATA',
+    structure: 'UNVERIFIED',
+    volatility: 'UNKNOWN',
+    liquidityStatus: 'UNVERIFIED',
+    atr14: null as number | null,
+    atrStatus: reasonStatus,
+    atrGuardReason:
+      reasonStatus === 'STALE_DATA'
+        ? `بيانات ${timeframe} الحية متأخرة زمنياً عن حد الحداثة المسموح.`
+        : `لا تتوفر بيانات ${mode} صالحة وكافية (${bars.length}/20) لإطار ${timeframe}.`,
+    rsi14: null as number | null,
+    sma20: null as number | null,
+    sma50: null as number | null,
+    supportLevels: [] as number[],
+    resistanceLevels: [] as number[],
+    supplyZones: [] as Array<{ top: number; bottom: number }>,
+    demandZones: [] as Array<{ top: number; bottom: number }>,
+    bosMarkers: [] as Array<{ ts: number; price: number; type: 'BOS' | 'CHOCH'; direction: 'BULL' | 'BEAR' }>,
+    lastPrice: undefined as number | undefined,
+    lastTs: undefined as number | undefined,
+  });
 
   if (bars.length < 20) {
-    return {
-      timeframe,
-      available: false,
-      isDemo: false,
-      dataSource: 'MARKET DATA UNAVAILABLE',
-      bias: 'INSUFFICIENT_DATA',
-      structure: 'UNVERIFIED',
-      volatility: 'UNKNOWN',
-      liquidityStatus: 'UNVERIFIED',
-      atr14: null,
-      rsi14: null,
-      sma20: null,
-      sma50: null,
-      supportLevels: [] as number[],
-      resistanceLevels: [] as number[],
-      supplyZones: [] as Array<{ top: number; bottom: number }>,
-      demandZones: [] as Array<{ top: number; bottom: number }>,
-      bosMarkers: [] as Array<{ ts: number; price: number; type: 'BOS' | 'CHOCH'; direction: 'BULL' | 'BEAR' }>,
-    };
+    return unavailableResult('INSUFFICIENT_DATA');
+  }
+
+  // Strict production guard: never accept DEMO rows when mode === 'LIVE' and never auto-fallback to DEMO
+  const isDemo = mode === 'DEMO' || bars.some((b) => isDemoOrTestSource(b));
+  if (mode === 'LIVE' && !opts?.customBars && isDemo) {
+    return unavailableResult('DEMO_DATA_REJECTED');
+  }
+
+  if (mode === 'LIVE' && !opts?.customBars && !opts?.allowStale) {
+    const latestTs = bars[bars.length - 1].ts;
+    const freshness = checkCandleSeriesFreshness(timeframe, latestTs);
+    if (!freshness.isFresh) {
+      return unavailableResult('STALE_DATA');
+    }
   }
 
   const closes = bars.map((b) => b.close);
@@ -507,21 +931,18 @@ export function analyzeTimeframeStructure(timeframe: string) {
   const sma20 = sma(20);
   const sma50 = sma(Math.min(50, closes.length));
 
-  // Real ATR(14)
-  let trSum = 0;
-  const atrPeriod = Math.min(14, bars.length - 1);
-  for (let i = bars.length - atrPeriod; i < bars.length; i++) {
-    const cur = bars[i];
-    const prevClose = bars[i - 1].close;
-    const tr = Math.max(cur.high - cur.low, Math.abs(cur.high - prevClose), Math.abs(cur.low - prevClose));
-    trSum += tr;
-  }
-  const atr14 = Number((trSum / atrPeriod).toFixed(2));
+  // Guarded ATR(14) — returns null when source mixing, discontinuities, or OHLC corruption are detected
+  const atrCheck = computeGuardedAtr14(bars, timeframe, {
+    period: 14,
+    allowDemo: mode === 'DEMO' || Boolean(opts?.customBars),
+  });
+  const atr14 = atrCheck.valid ? atrCheck.atr14 : null;
 
   // Real RSI(14)
+  const rsiPeriod = Math.min(14, bars.length - 1);
   let gains = 0;
   let losses = 0;
-  for (let i = bars.length - atrPeriod; i < bars.length; i++) {
+  for (let i = bars.length - rsiPeriod; i < bars.length; i++) {
     const diff = bars[i].close - bars[i - 1].close;
     if (diff >= 0) gains += diff;
     else losses += Math.abs(diff);
@@ -551,8 +972,14 @@ export function analyzeTimeframeStructure(timeframe: string) {
     .slice(-3)
     .map((s) => s.price);
 
-  const supplyZones = swingHighs.slice(-2).map((h) => ({ top: h.price, bottom: Number((h.price - atr14 * 0.45).toFixed(2)) }));
-  const demandZones = swingLows.slice(-2).map((l) => ({ top: Number((l.price + atr14 * 0.45).toFixed(2)), bottom: l.price }));
+  const supplyZones =
+    atr14 !== null
+      ? swingHighs.slice(-2).map((h) => ({ top: h.price, bottom: Number((h.price - atr14 * 0.45).toFixed(2)) }))
+      : [];
+  const demandZones =
+    atr14 !== null
+      ? swingLows.slice(-2).map((l) => ({ top: Number((l.price + atr14 * 0.45).toFixed(2)), bottom: l.price }))
+      : [];
 
   const bosMarkers: Array<{ ts: number; price: number; type: 'BOS' | 'CHOCH'; direction: 'BULL' | 'BEAR' }> = [];
   if (swingHighs.length >= 2) {
@@ -584,24 +1011,29 @@ export function analyzeTimeframeStructure(timeframe: string) {
           : 'NEUTRAL_RANGE'
       : 'NEUTRAL';
 
-  const relAtrPct = (atr14 / lastClose) * 100;
-  const volatility = relAtrPct > 0.45 ? 'HIGH_VOLATILITY' : relAtrPct < 0.15 ? 'LOW_VOLATILITY' : 'NORMAL_VOLATILITY';
+  let volatility = 'UNKNOWN';
+  if (atr14 !== null) {
+    const relAtrPct = (atr14 / lastClose) * 100;
+    volatility = relAtrPct > 0.45 ? 'HIGH_VOLATILITY' : relAtrPct < 0.15 ? 'LOW_VOLATILITY' : 'NORMAL_VOLATILITY';
+  }
 
   const recentHigh = Math.max(...bars.slice(-20).map((b) => b.high));
   const recentLow = Math.min(...bars.slice(-20).map((b) => b.low));
   const liquidityStatus =
-    Math.abs(lastClose - recentHigh) < atr14 * 0.5
-      ? 'NEAR_BUY_SIDE_LIQUIDITY'
-      : Math.abs(lastClose - recentLow) < atr14 * 0.5
-        ? 'NEAR_SELL_SIDE_LIQUIDITY'
-        : 'BALANCED_LIQUIDITY';
+    atr14 === null
+      ? 'UNVERIFIED'
+      : Math.abs(lastClose - recentHigh) < atr14 * 0.5
+        ? 'NEAR_BUY_SIDE_LIQUIDITY'
+        : Math.abs(lastClose - recentLow) < atr14 * 0.5
+          ? 'NEAR_SELL_SIDE_LIQUIDITY'
+          : 'BALANCED_LIQUIDITY';
 
-  const isDemo = bars.some((b) => b.is_demo === 1);
   const dataSource = bars[bars.length - 1].data_source;
 
   return {
     timeframe,
     available: true,
+    status: atrCheck.valid ? ('VERIFIED' as const) : ('DEGRADED_QUALITY' as const),
     isDemo,
     dataSource,
     bias,
@@ -609,6 +1041,8 @@ export function analyzeTimeframeStructure(timeframe: string) {
     volatility,
     liquidityStatus,
     atr14,
+    atrStatus: atrCheck.status,
+    atrGuardReason: atrCheck.reason,
     rsi14,
     sma20,
     sma50,

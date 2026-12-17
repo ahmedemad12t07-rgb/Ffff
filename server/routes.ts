@@ -44,9 +44,11 @@ import {
 } from './persistence/postgresStore.ts';
 import {
   analyzeTimeframeStructure,
+  fetchIsolatedMarketBars,
   generateExplicitDemoCandles,
   importCsvCandles,
   syncRealGoldMarketFeed,
+  type MarketDataMode,
 } from './engines/marketEngine.ts';
 import {
   fetchFreeGoldCandlesOnly,
@@ -1411,22 +1413,19 @@ export function registerApiRoutes(app: Express): void {
   // ==========================
   app.get('/api/market/candles', requireAuth, requirePermission('view_market'), (req: Request, res: Response) => {
     const timeframe = String(req.query.timeframe || 'M15');
-    const bars = db
-      .prepare(
-        `SELECT ts, open, high, low, close, volume, spread, data_source, is_demo
-         FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = ?
-         ORDER BY ts ASC LIMIT 240`
-      )
-      .all(timeframe);
+    const rawMode = String(req.query.mode || 'LIVE').toUpperCase();
+    const mode: MarketDataMode = rawMode === 'DEMO' || rawMode === 'ARCHIVE' ? rawMode : 'LIVE';
+    const bars = fetchIsolatedMarketBars(timeframe, 240, { mode, consistentSourceOnly: mode === 'LIVE' });
 
-    const structure = analyzeTimeframeStructure(timeframe);
-    const h4 = analyzeTimeframeStructure('H4');
-    const h1 = analyzeTimeframeStructure('H1');
-    const m15 = analyzeTimeframeStructure('M15');
+    const structure = analyzeTimeframeStructure(timeframe, { mode });
+    const h4 = analyzeTimeframeStructure('H4', { mode });
+    const h1 = analyzeTimeframeStructure('H1', { mode });
+    const m15 = analyzeTimeframeStructure('M15', { mode });
     const analyses = db.prepare(`SELECT * FROM market_analyses ORDER BY created_at DESC LIMIT 20`).all();
 
     res.json({
       timeframe,
+      mode,
       bars,
       structure,
       timeframes: { h4, h1, m15 },
@@ -3443,7 +3442,7 @@ export function registerApiRoutes(app: Express): void {
       minBars?: number;
     };
     const result = auditStrategyDataIntegrity(timeframe || 'M15', {
-      allowDemoData: allowDemoData ?? true,
+      allowDemoData: allowDemoData ?? false,
       minBars: minBars ?? 40,
     });
     res.json(result);
