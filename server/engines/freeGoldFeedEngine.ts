@@ -1203,12 +1203,13 @@ export async function syncFreeGoldCandlesToDb(
     const insertBar = db.prepare(
       `INSERT INTO market_data (symbol, timeframe, ts, open, high, low, close, volume, spread, data_source, is_demo)
        VALUES ('XAUUSD', ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0)
-       ON CONFLICT(symbol, timeframe, ts, data_source) DO UPDATE SET
+       ON CONFLICT(symbol, timeframe, ts) DO UPDATE SET
          open = excluded.open,
          high = excluded.high,
          low = excluded.low,
          close = excluded.close,
          volume = excluded.volume,
+         data_source = excluded.data_source,
          is_demo = 0`
     );
 

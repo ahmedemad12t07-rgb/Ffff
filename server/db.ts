@@ -87,7 +87,7 @@ export function initDatabase(): void {
   try {
     db.exec(`
       DELETE FROM market_data WHERE rowid NOT IN (
-        SELECT MAX(rowid) FROM market_data GROUP BY symbol, timeframe, ts, data_source
+        SELECT MAX(rowid) FROM market_data GROUP BY symbol, timeframe, ts
       );
     `);
   } catch {}
@@ -315,7 +315,7 @@ export function initDatabase(): void {
       spread REAL,
       data_source TEXT NOT NULL,
       is_demo INTEGER NOT NULL DEFAULT 0,
-      UNIQUE(symbol, timeframe, ts, data_source)
+      UNIQUE(symbol, timeframe, ts)
     );
     CREATE INDEX IF NOT EXISTS idx_market_data_lookup ON market_data(symbol, timeframe, ts);
 

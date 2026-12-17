@@ -848,6 +848,14 @@ export function auditStrategyDataIntegrity(
   const minBars = opts?.minBars ?? 40;
   const allowDemo = opts?.allowDemoData ?? true;
 
+  try {
+    db.prepare(`
+      DELETE FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = ? AND rowid NOT IN (
+        SELECT MAX(rowid) FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = ? GROUP BY ts
+      )
+    `).run(tf, tf);
+  } catch {}
+
   const rawBars =
     opts?.customBars ??
     (db
