@@ -2560,6 +2560,7 @@ export async function hydrateFromPostgresOnDemand(
       restoredCounts.mindWeightVersions = mindHydration.counts.weightVersions;
       restoredCounts.mindRewardEvaluations = mindHydration.counts.rewardEvaluations;
       restoredCounts.mindShadowComparisons = mindHydration.counts.shadowComparisons;
+      restoredCounts.mindLearningMemory = mindHydration.counts.learningMemory;
       anySectionSucceeded = true;
     }
   } catch (err) {

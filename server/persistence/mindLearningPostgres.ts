@@ -102,6 +102,36 @@ export interface MindShadowComparisonRecord {
   createdAt: string;
 }
 
+export interface MindSyncOutboxRecord {
+  id: string;
+  eventType: string;
+  aggregateId: string;
+  payloadJson: Record<string, unknown>;
+  status: 'PENDING' | 'PROCESSED' | 'FAILED' | 'DEAD_LETTER';
+  attempts: number;
+  errorMessage: string | null;
+  createdAt: string;
+  processedAt: string | null;
+}
+
+export interface MindLearningMemoryRecord {
+  id: string;
+  mindId: LearningMindId;
+  memoryType: string;
+  memoryKey: string;
+  memoryValue: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MindSyncStateRecord {
+  id: string;
+  stateKey: string;
+  lastSyncedAt: string;
+  syncMetadata: Record<string, unknown>;
+  updatedAt: string;
+}
+
 type PostgresPoolProvider = () => Promise<Pool | null>;
 let postgresPoolProvider: PostgresPoolProvider | null = null;
 let mindCacheInvalidator: (() => void) | null = null;
@@ -283,6 +313,42 @@ export async function ensureMindLearningPostgresSchema(pool: Pool): Promise<void
         END IF;
       END IF;
     END $$;
+
+    CREATE TABLE IF NOT EXISTS pg_mind_learning_memory (
+      id TEXT PRIMARY KEY,
+      mind_id TEXT NOT NULL CHECK (mind_id IN ('CEO-001','MGR-001','MGR-002','EMP-005','EMP-006','EMP-007')),
+      memory_type TEXT NOT NULL,
+      memory_key TEXT NOT NULL,
+      memory_value JSONB NOT NULL DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE(mind_id, memory_type, memory_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_mind_memory_lookup
+      ON pg_mind_learning_memory(mind_id, memory_type);
+
+    CREATE TABLE IF NOT EXISTS pg_mind_sync_outbox (
+      id TEXT PRIMARY KEY,
+      event_type TEXT NOT NULL,
+      aggregate_id TEXT NOT NULL,
+      payload_json JSONB NOT NULL,
+      status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'PROCESSED', 'FAILED', 'DEAD_LETTER')),
+      attempts INTEGER NOT NULL DEFAULT 0,
+      error_message TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      processed_at TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_mind_sync_outbox_pending
+      ON pg_mind_sync_outbox(status, created_at ASC)
+      WHERE status = 'PENDING';
+
+    CREATE TABLE IF NOT EXISTS pg_mind_sync_state (
+      id TEXT PRIMARY KEY,
+      state_key TEXT NOT NULL UNIQUE,
+      last_synced_at TIMESTAMPTZ NOT NULL,
+      sync_metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
   `);
 }
 
@@ -365,14 +431,53 @@ const MIND_LEARNING_SQLITE_DDL = `
     );
     CREATE INDEX IF NOT EXISTS idx_pg_mind_shadow_cmp_mind_ts
       ON pg_mind_shadow_comparisons(mind_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS pg_mind_learning_memory (
+      id TEXT PRIMARY KEY,
+      mind_id TEXT NOT NULL CHECK (mind_id IN ('CEO-001','MGR-001','MGR-002','EMP-005','EMP-006','EMP-007')),
+      memory_type TEXT NOT NULL,
+      memory_key TEXT NOT NULL,
+      memory_value TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(mind_id, memory_type, memory_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_mind_memory_lookup
+      ON pg_mind_learning_memory(mind_id, memory_type);
+
+    CREATE TABLE IF NOT EXISTS pg_mind_sync_outbox (
+      id TEXT PRIMARY KEY,
+      event_type TEXT NOT NULL,
+      aggregate_id TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'PROCESSED', 'FAILED', 'DEAD_LETTER')),
+      attempts INTEGER NOT NULL DEFAULT 0,
+      error_message TEXT,
+      created_at TEXT NOT NULL,
+      processed_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_mind_sync_outbox_pending
+      ON pg_mind_sync_outbox(status, created_at ASC);
+
+    CREATE TABLE IF NOT EXISTS pg_mind_sync_state (
+      id TEXT PRIMARY KEY,
+      state_key TEXT NOT NULL UNIQUE,
+      last_synced_at TEXT NOT NULL,
+      sync_metadata TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
 `;
 
 function ensureMindLearningSqliteSchemaOn(targetDb: Database.Database): void {
   if (targetDb === db && sqliteSchemaInitialized) {
     const row = targetDb
-      .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'pg_mind_weight_versions'`)
-      .get() as { name?: string } | undefined;
-    if (row?.name) return;
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM sqlite_master
+         WHERE type = 'table'
+           AND name IN ('pg_mind_weight_versions', 'pg_mind_learning_memory', 'pg_mind_sync_outbox', 'pg_mind_sync_state')`
+      )
+      .get() as { cnt?: number } | undefined;
+    if (Number(row?.cnt || 0) === 4) return;
   }
   targetDb.exec(MIND_LEARNING_SQLITE_DDL);
   if (targetDb === db) {
@@ -646,33 +751,622 @@ function mapShadowComparisonRow(row: any): MindShadowComparisonRecord {
   };
 }
 
+export function queueMindSyncOutbox(
+  eventType: string,
+  aggregateId: string,
+  payload: Record<string, unknown>,
+  targetDb: Database.Database = db
+): MindSyncOutboxRecord {
+  ensureMindLearningSqliteSchemaOn(targetDb);
+  const id = generateLearningRecordId('OUTBOX');
+  const createdAt = new Date().toISOString();
+  const payloadJson = JSON.stringify(payload);
+
+  targetDb
+    .prepare(
+      `INSERT INTO pg_mind_sync_outbox (
+        id, event_type, aggregate_id, payload_json, status, attempts, error_message, created_at, processed_at
+      ) VALUES (?, ?, ?, ?, 'PENDING', 0, NULL, ?, NULL)`
+    )
+    .run(id, eventType, aggregateId, payloadJson, createdAt);
+
+  return {
+    id,
+    eventType,
+    aggregateId,
+    payloadJson: payload,
+    status: 'PENDING',
+    attempts: 0,
+    errorMessage: null,
+    createdAt,
+    processedAt: null,
+  };
+}
+
+export function getMindSyncOutboxStats(targetDb: Database.Database = db): {
+  pending: number;
+  processed: number;
+  failed: number;
+} {
+  ensureMindLearningSqliteSchemaOn(targetDb);
+  const rows = targetDb
+    .prepare(`SELECT status, COUNT(*) as cnt FROM pg_mind_sync_outbox GROUP BY status`)
+    .all() as Array<{ status: string; cnt: number }>;
+  const stats = { pending: 0, processed: 0, failed: 0 };
+  for (const r of rows) {
+    if (r.status === 'PENDING') stats.pending = Number(r.cnt);
+    else if (r.status === 'PROCESSED') stats.processed = Number(r.cnt);
+    else if (r.status === 'FAILED' || r.status === 'DEAD_LETTER') stats.failed += Number(r.cnt);
+  }
+  return stats;
+}
+
+let outboxProcessingChain: Promise<void> = Promise.resolve();
+
+export async function processMindSyncOutbox(
+  pool: Pool,
+  targetDb: Database.Database = db,
+  batchSize = 50
+): Promise<{ processed: number; failed: number }> {
+  let result = { processed: 0, failed: 0 };
+  const runTask = async (): Promise<void> => {
+    result = await processMindSyncOutboxInternal(pool, targetDb, batchSize);
+  };
+  const next = outboxProcessingChain.then(runTask, runTask);
+  outboxProcessingChain = next.catch(() => undefined);
+  await next;
+  return result;
+}
+
+async function processMindSyncOutboxInternal(
+  pool: Pool,
+  targetDb: Database.Database,
+  batchSize: number
+): Promise<{ processed: number; failed: number }> {
+  ensureMindLearningSqliteSchemaOn(targetDb);
+  const rows = targetDb
+    .prepare(
+      `SELECT * FROM pg_mind_sync_outbox
+       WHERE status = 'PENDING'
+       ORDER BY created_at ASC, rowid ASC
+       LIMIT ?`
+    )
+    .all(batchSize) as Array<{
+    id: string;
+    event_type: string;
+    aggregate_id: string;
+    payload_json: string;
+    attempts: number;
+    created_at: string;
+  }>;
+
+  let processed = 0;
+  let failed = 0;
+
+  for (const row of rows) {
+    try {
+      const payload = parseJsonSafe<Record<string, unknown>>(row.payload_json, {});
+
+      if (row.event_type === 'MIND_WEIGHT_VERSION_SAVED') {
+        const safeStress = await resolvePgSafeStressSimId(pool, payload.lastStressSimId as string | null, targetDb);
+        let insertStatus = String(payload.status || 'SHADOW');
+        if (insertStatus === 'ACTIVE') {
+          const activePg = await pool.query(
+            `SELECT id FROM pg_mind_weight_versions WHERE mind_id = $1 AND status = 'ACTIVE' AND id != $2 LIMIT 1`,
+            [payload.mindId, payload.id]
+          );
+          if (activePg.rows.length > 0) {
+            insertStatus = 'ARCHIVED';
+          }
+        }
+        await pool.query(
+          `INSERT INTO pg_mind_weight_versions (
+            id, mind_id, version_number, parent_version_id, status, weights_json, bounds_json,
+            reward_score_at_save, last_stress_sim_id, mgr003_cleared, mgr004_cleared,
+            sha256_hash, change_reason, promoted_by, created_at, promoted_at
+          ) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9,$10,$11,$12,$13,$14,$15::timestamptz,$16::timestamptz)
+          ON CONFLICT DO NOTHING`,
+          [
+            payload.id,
+            payload.mindId,
+            payload.versionNumber,
+            payload.parentVersionId ?? null,
+            insertStatus,
+            toJsonText(payload.weights),
+            toJsonText(payload.bounds),
+            Number(payload.rewardScoreAtSave ?? 0),
+            safeStress,
+            Boolean(payload.mgr003Cleared),
+            Boolean(payload.mgr004Cleared),
+            String(payload.sha256Hash || ''),
+            String(payload.changeReason || ''),
+            payload.promotedBy ?? null,
+            toIsoTimestamp(payload.createdAt),
+            toOptionalIsoTimestamp(payload.promotedAt),
+          ]
+        );
+      } else if (row.event_type === 'MIND_WEIGHT_STATUS_UPDATED') {
+        const pgTargetId =
+          (await ensureWeightVersionInPg(pool, String(payload.id), targetDb)) || String(payload.id);
+        const safeStress = await resolvePgSafeStressSimId(pool, payload.lastStressSimId as string | null, targetDb);
+        const targetStatus = String(payload.status || '');
+        const preventRegressionGuard =
+          targetStatus === 'SHADOW' || targetStatus === 'STRESS_PASSED'
+            ? ` AND status NOT IN ('ACTIVE', 'ARCHIVED', 'ROLLED_BACK')`
+            : '';
+        await pool.query(
+          `UPDATE pg_mind_weight_versions
+           SET status = $1, last_stress_sim_id = COALESCE($2, last_stress_sim_id),
+               mgr003_cleared = COALESCE($3, mgr003_cleared),
+               mgr004_cleared = COALESCE($4, mgr004_cleared),
+               promoted_by = COALESCE($5, promoted_by),
+               promoted_at = COALESCE($6::timestamptz, promoted_at),
+               change_reason = COALESCE($7, change_reason)
+           WHERE id = $8${preventRegressionGuard}`,
+          [
+            payload.status,
+            safeStress,
+            payload.mgr003Cleared ?? null,
+            payload.mgr004Cleared ?? null,
+            payload.promotedBy ?? null,
+            toOptionalIsoTimestamp(payload.promotedAt),
+            payload.changeReason ?? null,
+            pgTargetId,
+          ]
+        );
+      } else if (row.event_type === 'MIND_WEIGHT_PROMOTED') {
+        const pgCandidateId =
+          (await ensureWeightVersionInPg(pool, String(payload.candidateVersionId), targetDb)) ||
+          String(payload.candidateVersionId);
+        const client = await pool.connect();
+        try {
+          await client.query('BEGIN');
+          await client.query(
+            `UPDATE pg_mind_weight_versions
+             SET status = 'ARCHIVED'
+             WHERE mind_id = $1 AND status = 'ACTIVE' AND id != $2`,
+            [payload.mindId, pgCandidateId]
+          );
+          let promoRes = await client.query(
+            `UPDATE pg_mind_weight_versions
+             SET status = 'ACTIVE',
+                 mgr003_cleared = $1,
+                 mgr004_cleared = $2,
+                 promoted_by = $3,
+                 promoted_at = $4::timestamptz
+             WHERE id = $5 AND mind_id = $6`,
+            [
+              Boolean(payload.mgr003Cleared),
+              Boolean(payload.mgr004Cleared),
+              payload.promotedBy ?? null,
+              toIsoTimestamp(payload.promotedAt),
+              pgCandidateId,
+              payload.mindId,
+            ]
+          );
+          if ((promoRes.rowCount ?? 0) === 0 && payload.candidateVersionNumber !== null && payload.candidateVersionNumber !== undefined) {
+            promoRes = await client.query(
+              `UPDATE pg_mind_weight_versions
+               SET status = 'ACTIVE',
+                   mgr003_cleared = $1,
+                   mgr004_cleared = $2,
+                   promoted_by = $3,
+                   promoted_at = $4::timestamptz
+               WHERE mind_id = $5 AND version_number = $6`,
+              [
+                Boolean(payload.mgr003Cleared),
+                Boolean(payload.mgr004Cleared),
+                payload.promotedBy ?? null,
+                toIsoTimestamp(payload.promotedAt),
+                payload.mindId,
+                Number(payload.candidateVersionNumber),
+              ]
+            );
+          }
+          if ((promoRes.rowCount ?? 0) === 0) {
+            throw new Error(
+              `PG_OUTBOX_PROMOTION_ZERO_ROWS: لم يتم العثور على الإصدار (${payload.mindId} ${pgCandidateId}) للترقية.`
+            );
+          }
+          await client.query('COMMIT');
+        } catch (promoErr) {
+          await client.query('ROLLBACK').catch(() => {});
+          throw promoErr;
+        } finally {
+          client.release();
+        }
+      } else if (row.event_type === 'MIND_WEIGHT_ROLLED_BACK') {
+        const pgCurrentId =
+          (await ensureWeightVersionInPg(pool, String(payload.currentActiveVersionId), targetDb)) ||
+          String(payload.currentActiveVersionId);
+        const pgTargetId =
+          (await ensureWeightVersionInPg(pool, String(payload.targetVersionId), targetDb)) ||
+          String(payload.targetVersionId);
+        const rollbackNote = `${String(payload.reason || '')} [Rolled back by ${String(payload.actorId || '')} at ${String(payload.nowIso || '')}]`;
+
+        const client = await pool.connect();
+        try {
+          await client.query('BEGIN');
+          const rbRes = await client.query(
+            `UPDATE pg_mind_weight_versions
+             SET status = 'ROLLED_BACK',
+                 change_reason = $1
+             WHERE id = $2 AND mind_id = $3`,
+            [rollbackNote, pgCurrentId, payload.mindId]
+          );
+          if ((rbRes.rowCount ?? 0) === 0 && payload.currentVersionNumber !== null && payload.currentVersionNumber !== undefined) {
+            await client.query(
+              `UPDATE pg_mind_weight_versions
+               SET status = 'ROLLED_BACK',
+                   change_reason = $1
+               WHERE mind_id = $2 AND version_number = $3`,
+              [rollbackNote, payload.mindId, Number(payload.currentVersionNumber)]
+            );
+          }
+
+          await client.query(
+            `UPDATE pg_mind_weight_versions
+             SET status = 'ARCHIVED'
+             WHERE mind_id = $1 AND status = 'ACTIVE' AND id != $2`,
+            [payload.mindId, pgTargetId]
+          );
+
+          let restoreRes = await client.query(
+            `UPDATE pg_mind_weight_versions
+             SET status = 'ACTIVE',
+                 promoted_by = $1,
+                 promoted_at = $2::timestamptz
+             WHERE id = $3 AND mind_id = $4`,
+            [payload.actorId ?? null, toIsoTimestamp(payload.nowIso), pgTargetId, payload.mindId]
+          );
+          if ((restoreRes.rowCount ?? 0) === 0 && payload.targetVersionNumber !== null && payload.targetVersionNumber !== undefined) {
+            restoreRes = await client.query(
+              `UPDATE pg_mind_weight_versions
+               SET status = 'ACTIVE',
+                   promoted_by = $1,
+                   promoted_at = $2::timestamptz
+               WHERE mind_id = $3 AND version_number = $4`,
+              [payload.actorId ?? null, toIsoTimestamp(payload.nowIso), payload.mindId, Number(payload.targetVersionNumber)]
+            );
+          }
+          if ((restoreRes.rowCount ?? 0) === 0) {
+            throw new Error(
+              `PG_OUTBOX_ROLLBACK_ZERO_ROWS: لم يتم العثور على الإصدار المستهدف (${payload.mindId} ${pgTargetId}) للاستعادة.`
+            );
+          }
+          await client.query('COMMIT');
+        } catch (rbErr) {
+          await client.query('ROLLBACK').catch(() => {});
+          throw rbErr;
+        } finally {
+          client.release();
+        }
+      } else if (row.event_type === 'MIND_STRESS_SIM_SAVED') {
+        await pool.query(
+          `INSERT INTO pg_mind_stress_simulations (
+            id, mind_id, candidate_version_id, scenario_code, scenario_label,
+            passed, worst_drawdown_pct, worst_loss_usd, risk_cap_breached,
+            cost_multiplier, details_json, created_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::timestamptz)
+          ON CONFLICT (id) DO NOTHING`,
+          [
+            payload.id,
+            payload.mindId,
+            payload.candidateVersionId,
+            payload.scenarioCode,
+            payload.scenarioLabel,
+            Boolean(payload.passed),
+            Number(payload.worstDrawdownPct || 0),
+            Number(payload.worstLossUsd || 0),
+            Boolean(payload.riskCapBreached),
+            Number(payload.costMultiplier || 3.0),
+            toJsonText(payload.details),
+            toIsoTimestamp(payload.createdAt),
+          ]
+        );
+      } else if (row.event_type === 'MIND_REWARD_EVAL_SAVED') {
+        await pool.query(
+          `INSERT INTO pg_mind_reward_evaluations (
+            id, mind_id, source_type, source_ref_id, weight_version_id, evaluation_mode,
+            reward_points, penalty_points, net_score, outcome_pnl, regime_label,
+            metrics_json, reason, created_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14::timestamptz)
+          ON CONFLICT (id) DO NOTHING`,
+          [
+            payload.id,
+            payload.mindId,
+            payload.sourceType,
+            payload.sourceRefId,
+            payload.weightVersionId ?? null,
+            payload.evaluationMode || 'SHADOW',
+            Number(payload.rewardPoints || 0),
+            Number(payload.penaltyPoints || 0),
+            Number(payload.netScore || 0),
+            payload.outcomePnl !== null && payload.outcomePnl !== undefined ? Number(payload.outcomePnl) : null,
+            payload.regimeLabel ?? null,
+            toJsonText(payload.metrics),
+            payload.reason || '',
+            toIsoTimestamp(payload.createdAt),
+          ]
+        );
+      } else if (row.event_type === 'MIND_SHADOW_CMP_SAVED') {
+        const pgActiveId = await ensureWeightVersionInPg(pool, String(payload.activeVersionId), targetDb);
+        const pgShadowId = await ensureWeightVersionInPg(pool, String(payload.shadowVersionId), targetDb);
+        if (!pgActiveId || !pgShadowId) {
+          throw new Error(
+            `PG_OUTBOX_SHADOW_CMP_VERSION_MISSING: تعذر مطابقة active(${String(payload.activeVersionId)}) أو shadow(${String(payload.shadowVersionId)}) في PostgreSQL.`
+          );
+        }
+        await pool.query(
+          `INSERT INTO pg_mind_shadow_comparisons (
+            id, mind_id, cycle_or_trade_id, active_version_id, shadow_version_id,
+            active_decision, shadow_decision, diverged, active_confidence,
+            shadow_confidence, simulated_pnl_delta, details_json, created_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::timestamptz)
+          ON CONFLICT (id) DO NOTHING`,
+          [
+            payload.id,
+            payload.mindId,
+            payload.cycleOrTradeId,
+            pgActiveId,
+            pgShadowId,
+            payload.activeDecision,
+            payload.shadowDecision,
+            Boolean(payload.diverged),
+            payload.activeConfidence ?? null,
+            payload.shadowConfidence ?? null,
+            payload.simulatedPnlDelta ?? null,
+            toJsonText(payload.details),
+            toIsoTimestamp(payload.createdAt),
+          ]
+        );
+      } else if (row.event_type === 'MIND_MEMORY_SAVED') {
+        await pool.query(
+          `INSERT INTO pg_mind_learning_memory (
+            id, mind_id, memory_type, memory_key, memory_value, created_at, updated_at
+          ) VALUES ($1,$2,$3,$4,$5::jsonb,$6::timestamptz,$7::timestamptz)
+          ON CONFLICT (mind_id, memory_type, memory_key) DO UPDATE SET
+            memory_value = EXCLUDED.memory_value,
+            updated_at = EXCLUDED.updated_at`,
+          [
+            payload.id,
+            payload.mindId,
+            payload.memoryType,
+            payload.memoryKey,
+            toJsonText(payload.memoryValue),
+            toIsoTimestamp(payload.createdAt),
+            toIsoTimestamp(payload.updatedAt),
+          ]
+        );
+      } else {
+        throw new Error(`UNKNOWN_OUTBOX_EVENT_TYPE: ${row.event_type}`);
+      }
+
+      // Mark local outbox as PROCESSED
+      const nowIso = new Date().toISOString();
+      targetDb
+        .prepare(
+          `UPDATE pg_mind_sync_outbox
+           SET status = 'PROCESSED', processed_at = ?, attempts = attempts + 1, error_message = NULL
+           WHERE id = ? AND status = 'PENDING'`
+        )
+        .run(nowIso, row.id);
+
+      // Mirror processed outbox record to PostgreSQL
+      await pool
+        .query(
+          `INSERT INTO pg_mind_sync_outbox (
+            id, event_type, aggregate_id, payload_json, status, attempts, error_message, created_at, processed_at
+          ) VALUES ($1,$2,$3,$4::jsonb,'PROCESSED',$5,NULL,$6::timestamptz,$7::timestamptz)
+          ON CONFLICT (id) DO UPDATE SET
+            status = 'PROCESSED',
+            processed_at = EXCLUDED.processed_at`,
+          [
+            row.id,
+            row.event_type,
+            row.aggregate_id,
+            row.payload_json,
+            row.attempts + 1,
+            toIsoTimestamp(row.created_at),
+            nowIso,
+          ]
+        )
+        .catch(() => undefined);
+
+      processed += 1;
+    } catch (err: unknown) {
+      failed += 1;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const newAttempts = row.attempts + 1;
+      const nextStatus = newAttempts >= 5 ? 'FAILED' : 'PENDING';
+      targetDb
+        .prepare(
+          `UPDATE pg_mind_sync_outbox
+           SET attempts = ?, error_message = ?, status = ?
+           WHERE id = ?`
+        )
+        .run(newAttempts, errMsg, nextStatus, row.id);
+    }
+  }
+
+  // Update sync watermark
+  if (processed > 0) {
+    const nowIso = new Date().toISOString();
+    targetDb
+      .prepare(
+        `INSERT INTO pg_mind_sync_state (id, state_key, last_synced_at, sync_metadata, updated_at)
+         VALUES (?, 'MIND_LEARNING_WATERMARK', ?, ?, ?)
+         ON CONFLICT(state_key) DO UPDATE SET
+           last_synced_at = excluded.last_synced_at,
+           sync_metadata = excluded.sync_metadata,
+           updated_at = excluded.updated_at`
+      )
+      .run('STATE-MIND-WATERMARK', nowIso, JSON.stringify({ processedCount: processed }), nowIso);
+
+    await pool
+      .query(
+        `INSERT INTO pg_mind_sync_state (id, state_key, last_synced_at, sync_metadata, updated_at)
+         VALUES ($1, 'MIND_LEARNING_WATERMARK', $2::timestamptz, $3::jsonb, $4::timestamptz)
+         ON CONFLICT (state_key) DO UPDATE SET
+           last_synced_at = EXCLUDED.last_synced_at,
+           sync_metadata = EXCLUDED.sync_metadata,
+           updated_at = EXCLUDED.updated_at`,
+        ['STATE-MIND-WATERMARK', nowIso, JSON.stringify({ processedCount: processed }), nowIso]
+      )
+      .catch(() => undefined);
+  }
+
+  return { processed, failed };
+}
+
+export function saveMindLearningMemory(
+  mindId: LearningMindId,
+  memoryType: string,
+  memoryKey: string,
+  memoryValue: Record<string, unknown>,
+  targetDb: Database.Database = db
+): MindLearningMemoryRecord {
+  ensureMindLearningSqliteSchemaOn(targetDb);
+  assertLearningMindId(mindId);
+  const id = `MEM-${mindId}-${memoryType}-${memoryKey}`.toUpperCase().replace(/[^A-Z0-9_-]/g, '_');
+  const now = new Date().toISOString();
+  const valueJson = JSON.stringify(memoryValue);
+
+  const rec: MindLearningMemoryRecord = {
+    id,
+    mindId,
+    memoryType,
+    memoryKey,
+    memoryValue,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  targetDb.transaction(() => {
+    targetDb
+      .prepare(
+        `INSERT INTO pg_mind_learning_memory (
+          id, mind_id, memory_type, memory_key, memory_value, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(mind_id, memory_type, memory_key) DO UPDATE SET
+          memory_value = excluded.memory_value,
+          updated_at = excluded.updated_at`
+      )
+      .run(id, mindId, memoryType, memoryKey, valueJson, now, now);
+
+    queueMindSyncOutbox('MIND_MEMORY_SAVED', id, rec as unknown as Record<string, unknown>, targetDb);
+  })();
+
+  mirrorToPostgresNonBlocking(async (pool) => {
+    await pool.query(
+      `INSERT INTO pg_mind_learning_memory (
+        id, mind_id, memory_type, memory_key, memory_value, created_at, updated_at
+      ) VALUES ($1,$2,$3,$4,$5::jsonb,$6::timestamptz,$7::timestamptz)
+      ON CONFLICT (mind_id, memory_type, memory_key) DO UPDATE SET
+        memory_value = EXCLUDED.memory_value,
+        updated_at = EXCLUDED.updated_at`,
+      [id, mindId, memoryType, memoryKey, valueJson, now, now]
+    );
+  });
+
+  return rec;
+}
+
+export function getMindLearningMemory(
+  mindId: LearningMindId,
+  memoryType: string,
+  memoryKey: string,
+  targetDb: Database.Database = db
+): MindLearningMemoryRecord | null {
+  ensureMindLearningSqliteSchemaOn(targetDb);
+  assertLearningMindId(mindId);
+  const row = targetDb
+    .prepare(
+      `SELECT * FROM pg_mind_learning_memory
+       WHERE mind_id = ? AND memory_type = ? AND memory_key = ?`
+    )
+    .get(mindId, memoryType, memoryKey) as Record<string, unknown> | undefined;
+
+  if (!row) return null;
+  return {
+    id: String(row.id),
+    mindId: assertLearningMindId(String(row.mind_id)),
+    memoryType: String(row.memory_type),
+    memoryKey: String(row.memory_key),
+    memoryValue: parseJsonSafe<Record<string, unknown>>(row.memory_value, {}),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+export function listMindLearningMemory(
+  mindId: LearningMindId,
+  memoryType?: string,
+  targetDb: Database.Database = db
+): MindLearningMemoryRecord[] {
+  ensureMindLearningSqliteSchemaOn(targetDb);
+  assertLearningMindId(mindId);
+  let rows: Array<Record<string, unknown>>;
+  if (memoryType) {
+    rows = targetDb
+      .prepare(
+        `SELECT * FROM pg_mind_learning_memory
+         WHERE mind_id = ? AND memory_type = ?
+         ORDER BY updated_at DESC`
+      )
+      .all(mindId, memoryType) as Array<Record<string, unknown>>;
+  } else {
+    rows = targetDb
+      .prepare(
+        `SELECT * FROM pg_mind_learning_memory
+         WHERE mind_id = ?
+         ORDER BY updated_at DESC`
+      )
+      .all(mindId) as Array<Record<string, unknown>>;
+  }
+
+  return rows.map((row) => ({
+    id: String(row.id),
+    mindId: assertLearningMindId(String(row.mind_id)),
+    memoryType: String(row.memory_type),
+    memoryKey: String(row.memory_key),
+    memoryValue: parseJsonSafe<Record<string, unknown>>(row.memory_value, {}),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  }));
+}
+
 export function insertRewardEvaluation(record: MindRewardEvaluationRecord): MindRewardEvaluationRecord {
   ensureMindLearningSqliteSchema();
   assertLearningMindId(record.mindId);
   const metricsJson = JSON.stringify(record.metrics ?? {});
 
-  db.prepare(
-    `INSERT INTO pg_mind_reward_evaluations (
-      id, mind_id, source_type, source_ref_id, weight_version_id, evaluation_mode,
-      reward_points, penalty_points, net_score, outcome_pnl, regime_label,
-      metrics_json, reason, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    record.id,
-    record.mindId,
-    record.sourceType,
-    record.sourceRefId,
-    record.weightVersionId ?? null,
-    record.evaluationMode,
-    record.rewardPoints,
-    record.penaltyPoints,
-    record.netScore,
-    record.outcomePnl ?? null,
-    record.regimeLabel ?? null,
-    metricsJson,
-    record.reason,
-    record.createdAt
-  );
+  db.transaction(() => {
+    db.prepare(
+      `INSERT INTO pg_mind_reward_evaluations (
+        id, mind_id, source_type, source_ref_id, weight_version_id, evaluation_mode,
+        reward_points, penalty_points, net_score, outcome_pnl, regime_label,
+        metrics_json, reason, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      record.id,
+      record.mindId,
+      record.sourceType,
+      record.sourceRefId,
+      record.weightVersionId ?? null,
+      record.evaluationMode,
+      record.rewardPoints,
+      record.penaltyPoints,
+      record.netScore,
+      record.outcomePnl ?? null,
+      record.regimeLabel ?? null,
+      metricsJson,
+      record.reason,
+      record.createdAt
+    );
+
+    queueMindSyncOutbox('MIND_REWARD_EVAL_SAVED', record.id, record as unknown as Record<string, unknown>);
+  })();
 
   mirrorToPostgresNonBlocking(async (pool) => {
     await pool.query(
@@ -779,26 +1473,30 @@ export function insertStressSimulation(record: MindStressSimulationRecord): Mind
   assertLearningMindId(record.mindId);
   const detailsJson = JSON.stringify(record.details ?? {});
 
-  db.prepare(
-    `INSERT INTO pg_mind_stress_simulations (
-      id, mind_id, candidate_version_id, scenario_code, scenario_label,
-      passed, worst_drawdown_pct, worst_loss_usd, risk_cap_breached,
-      cost_multiplier, details_json, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    record.id,
-    record.mindId,
-    record.candidateVersionId,
-    record.scenarioCode,
-    record.scenarioLabel,
-    record.passed ? 1 : 0,
-    record.worstDrawdownPct,
-    record.worstLossUsd,
-    record.riskCapBreached ? 1 : 0,
-    record.costMultiplier,
-    detailsJson,
-    record.createdAt
-  );
+  db.transaction(() => {
+    db.prepare(
+      `INSERT INTO pg_mind_stress_simulations (
+        id, mind_id, candidate_version_id, scenario_code, scenario_label,
+        passed, worst_drawdown_pct, worst_loss_usd, risk_cap_breached,
+        cost_multiplier, details_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      record.id,
+      record.mindId,
+      record.candidateVersionId,
+      record.scenarioCode,
+      record.scenarioLabel,
+      record.passed ? 1 : 0,
+      record.worstDrawdownPct,
+      record.worstLossUsd,
+      record.riskCapBreached ? 1 : 0,
+      record.costMultiplier,
+      detailsJson,
+      record.createdAt
+    );
+
+    queueMindSyncOutbox('MIND_STRESS_SIM_SAVED', record.id, record as unknown as Record<string, unknown>);
+  })();
 
   mirrorToPostgresNonBlocking(async (pool) => {
     await pool.query(
@@ -880,31 +1578,35 @@ export function insertWeightVersion(record: MindWeightVersionRecord): MindWeight
   const weightsJson = JSON.stringify(record.weights);
   const boundsJson = JSON.stringify(record.bounds);
 
-  db.prepare(
-    `INSERT INTO pg_mind_weight_versions (
-      id, mind_id, version_number, parent_version_id, status,
-      weights_json, bounds_json, reward_score_at_save, last_stress_sim_id,
-      mgr003_cleared, mgr004_cleared, sha256_hash, change_reason,
-      promoted_by, created_at, promoted_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    record.id,
-    record.mindId,
-    record.versionNumber,
-    record.parentVersionId ?? null,
-    record.status,
-    weightsJson,
-    boundsJson,
-    record.rewardScoreAtSave,
-    record.lastStressSimId ?? null,
-    record.mgr003Cleared ? 1 : 0,
-    record.mgr004Cleared ? 1 : 0,
-    record.sha256Hash,
-    record.changeReason,
-    record.promotedBy ?? null,
-    record.createdAt,
-    record.promotedAt ?? null
-  );
+  db.transaction(() => {
+    db.prepare(
+      `INSERT INTO pg_mind_weight_versions (
+        id, mind_id, version_number, parent_version_id, status,
+        weights_json, bounds_json, reward_score_at_save, last_stress_sim_id,
+        mgr003_cleared, mgr004_cleared, sha256_hash, change_reason,
+        promoted_by, created_at, promoted_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      record.id,
+      record.mindId,
+      record.versionNumber,
+      record.parentVersionId ?? null,
+      record.status,
+      weightsJson,
+      boundsJson,
+      record.rewardScoreAtSave,
+      record.lastStressSimId ?? null,
+      record.mgr003Cleared ? 1 : 0,
+      record.mgr004Cleared ? 1 : 0,
+      record.sha256Hash,
+      record.changeReason,
+      record.promotedBy ?? null,
+      record.createdAt,
+      record.promotedAt ?? null
+    );
+
+    queueMindSyncOutbox('MIND_WEIGHT_VERSION_SAVED', record.id, record as unknown as Record<string, unknown>);
+  })();
 
   mirrorToPostgresNonBlocking(async (pool) => {
     const safeStressSimId = await resolvePgSafeStressSimId(pool, record.lastStressSimId);
@@ -961,26 +1663,30 @@ export function updateWeightVersionStatus(params: {
   const nextPromotedAt = params.promotedAt !== undefined ? params.promotedAt : existing.promotedAt;
   const nextReason = params.changeReason !== undefined ? params.changeReason : existing.changeReason;
 
-  db.prepare(
-    `UPDATE pg_mind_weight_versions
-     SET status = ?,
-         last_stress_sim_id = ?,
-         mgr003_cleared = ?,
-         mgr004_cleared = ?,
-         promoted_by = ?,
-         promoted_at = ?,
-         change_reason = ?
-     WHERE id = ?`
-  ).run(
-    params.status,
-    nextStressId ?? null,
-    nextMgr003 ? 1 : 0,
-    nextMgr004 ? 1 : 0,
-    nextPromotedBy ?? null,
-    nextPromotedAt ?? null,
-    nextReason,
-    params.id
-  );
+  db.transaction(() => {
+    db.prepare(
+      `UPDATE pg_mind_weight_versions
+       SET status = ?,
+           last_stress_sim_id = ?,
+           mgr003_cleared = ?,
+           mgr004_cleared = ?,
+           promoted_by = ?,
+           promoted_at = ?,
+           change_reason = ?
+       WHERE id = ?`
+    ).run(
+      params.status,
+      nextStressId ?? null,
+      nextMgr003 ? 1 : 0,
+      nextMgr004 ? 1 : 0,
+      nextPromotedBy ?? null,
+      nextPromotedAt ?? null,
+      nextReason,
+      params.id
+    );
+
+    queueMindSyncOutbox('MIND_WEIGHT_STATUS_UPDATED', params.id, params as unknown as Record<string, unknown>);
+  })();
 
   mirrorToPostgresNonBlocking(async (pool) => {
     const safeStressSimId = await resolvePgSafeStressSimId(pool, nextStressId);
@@ -1021,6 +1727,8 @@ export function promoteWeightVersionTransactional(params: {
   ensureMindLearningSqliteSchema();
   assertLearningMindId(params.mindId);
 
+  const candidatePre = getWeightVersionById(params.candidateVersionId);
+
   const tx = db.transaction(() => {
     db.prepare(
       `UPDATE pg_mind_weight_versions
@@ -1044,6 +1752,11 @@ export function promoteWeightVersionTransactional(params: {
       params.candidateVersionId,
       params.mindId
     );
+
+    queueMindSyncOutbox('MIND_WEIGHT_PROMOTED', params.candidateVersionId, {
+      ...params,
+      candidateVersionNumber: candidatePre?.versionNumber ?? null,
+    });
   });
 
   tx();
@@ -1149,6 +1862,12 @@ export function rollbackWeightVersionTransactional(params: {
            promoted_at = ?
        WHERE id = ? AND mind_id = ?`
     ).run(params.actorId, params.nowIso, params.targetVersionId, params.mindId);
+
+    queueMindSyncOutbox('MIND_WEIGHT_ROLLED_BACK', params.targetVersionId, {
+      ...params,
+      currentVersionNumber: currentLocal?.versionNumber ?? null,
+      targetVersionNumber: targetLocal?.versionNumber ?? null,
+    });
   });
 
   tx();
@@ -1300,27 +2019,31 @@ export function insertShadowComparison(record: MindShadowComparisonRecord): Mind
   assertLearningMindId(record.mindId);
   const detailsJson = JSON.stringify(record.details ?? {});
 
-  db.prepare(
-    `INSERT INTO pg_mind_shadow_comparisons (
-      id, mind_id, cycle_or_trade_id, active_version_id, shadow_version_id,
-      active_decision, shadow_decision, diverged, active_confidence,
-      shadow_confidence, simulated_pnl_delta, details_json, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    record.id,
-    record.mindId,
-    record.cycleOrTradeId,
-    record.activeVersionId,
-    record.shadowVersionId,
-    record.activeDecision,
-    record.shadowDecision,
-    record.diverged ? 1 : 0,
-    record.activeConfidence ?? null,
-    record.shadowConfidence ?? null,
-    record.simulatedPnlDelta ?? null,
-    detailsJson,
-    record.createdAt
-  );
+  db.transaction(() => {
+    db.prepare(
+      `INSERT INTO pg_mind_shadow_comparisons (
+        id, mind_id, cycle_or_trade_id, active_version_id, shadow_version_id,
+        active_decision, shadow_decision, diverged, active_confidence,
+        shadow_confidence, simulated_pnl_delta, details_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      record.id,
+      record.mindId,
+      record.cycleOrTradeId,
+      record.activeVersionId,
+      record.shadowVersionId,
+      record.activeDecision,
+      record.shadowDecision,
+      record.diverged ? 1 : 0,
+      record.activeConfidence ?? null,
+      record.shadowConfidence ?? null,
+      record.simulatedPnlDelta ?? null,
+      detailsJson,
+      record.createdAt
+    );
+
+    queueMindSyncOutbox('MIND_SHADOW_CMP_SAVED', record.id, record as unknown as Record<string, unknown>);
+  })();
 
   mirrorToPostgresNonBlocking(async (pool) => {
     const pgActiveVersionId = await ensureWeightVersionInPg(pool, record.activeVersionId);
@@ -1438,6 +2161,7 @@ export async function pushMindLearningToPostgres(
     weightVersions: number;
     rewardEvaluations: number;
     shadowComparisons: number;
+    learningMemory: number;
   };
 }> {
   const counts = {
@@ -1445,6 +2169,7 @@ export async function pushMindLearningToPostgres(
     weightVersions: 0,
     rewardEvaluations: 0,
     shadowComparisons: 0,
+    learningMemory: 0,
   };
   const targetDb = sqliteDbOverride ?? db;
   ensureMindLearningSqliteSchemaOn(targetDb);
@@ -1681,8 +2406,42 @@ export async function pushMindLearningToPostgres(
       counts.shadowComparisons += 1;
     }
 
+    const memoryRows = targetDb
+      .prepare(`SELECT * FROM pg_mind_learning_memory ORDER BY updated_at ASC`)
+      .all() as Array<Record<string, unknown>>;
+    for (const m of memoryRows) {
+      await pool.query(
+        `INSERT INTO pg_mind_learning_memory (
+          id, mind_id, memory_type, memory_key, memory_value, created_at, updated_at
+        ) VALUES ($1,$2,$3,$4,$5::jsonb,$6::timestamptz,$7::timestamptz)
+        ON CONFLICT (mind_id, memory_type, memory_key) DO UPDATE SET
+          memory_value = EXCLUDED.memory_value,
+          updated_at = EXCLUDED.updated_at
+          WHERE pg_mind_learning_memory.updated_at < EXCLUDED.updated_at`,
+        [
+          m.id,
+          m.mind_id,
+          m.memory_type,
+          m.memory_key,
+          toJsonText(m.memory_value, '{}'),
+          toIsoTimestamp(m.created_at),
+          toIsoTimestamp(m.updated_at),
+        ]
+      );
+      counts.learningMemory += 1;
+    }
+
+    // Flush pending Outbox events during push (drain up to 10 batches)
+    for (let pass = 0; pass < 10; pass += 1) {
+      const outboxRes = await processMindSyncOutbox(pool, targetDb, 100).catch((outboxErr) => {
+        console.warn('[MindLearningPostgres] Outbox sync warning:', outboxErr);
+        return { processed: 0, failed: 1 };
+      });
+      if (outboxRes.processed === 0 || outboxRes.failed > 0) break;
+    }
+
     console.log(
-      `[MindLearningPostgres] Synced to PG: versions=${counts.weightVersions}, stress=${counts.stressSimulations}, evals=${counts.rewardEvaluations}, comparisons=${counts.shadowComparisons}`
+      `[MindLearningPostgres] Synced to PG: versions=${counts.weightVersions}, stress=${counts.stressSimulations}, evals=${counts.rewardEvaluations}, comparisons=${counts.shadowComparisons}, memory=${counts.learningMemory}`
     );
 
     return { pushed: true, counts };
@@ -1703,6 +2462,7 @@ export async function hydrateMindLearningFromPostgres(
     weightVersions: number;
     rewardEvaluations: number;
     shadowComparisons: number;
+    learningMemory: number;
   };
 }> {
   const counts = {
@@ -1710,6 +2470,7 @@ export async function hydrateMindLearningFromPostgres(
     weightVersions: 0,
     rewardEvaluations: 0,
     shadowComparisons: 0,
+    learningMemory: 0,
   };
   const targetDb = sqliteDbOverride ?? db;
   ensureMindLearningSqliteSchemaOn(targetDb);
@@ -1718,11 +2479,12 @@ export async function hydrateMindLearningFromPostgres(
   if (!pool) return { hydrated: false, counts };
 
   try {
-    const [stressRes, versionsRes, evalRes, cmpRes] = await Promise.all([
+    const [stressRes, versionsRes, evalRes, cmpRes, memoryRes] = await Promise.all([
       pool.query(`SELECT * FROM pg_mind_stress_simulations ORDER BY created_at ASC`),
       pool.query(`SELECT * FROM pg_mind_weight_versions ORDER BY mind_id ASC, version_number ASC`),
       pool.query(`SELECT * FROM pg_mind_reward_evaluations ORDER BY created_at ASC`),
       pool.query(`SELECT * FROM pg_mind_shadow_comparisons ORDER BY created_at ASC`),
+      pool.query(`SELECT * FROM pg_mind_learning_memory ORDER BY updated_at ASC`).catch(() => ({ rows: [] as any[] })),
     ]);
 
     const applyTx = targetDb.transaction(() => {
@@ -1943,6 +2705,28 @@ export async function hydrateMindLearningFromPostgres(
           toIsoTimestamp(c.created_at)
         );
         counts.shadowComparisons += info.changes;
+      }
+
+      const insMemory = targetDb.prepare(
+        `INSERT INTO pg_mind_learning_memory (
+          id, mind_id, memory_type, memory_key, memory_value, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(mind_id, memory_type, memory_key) DO UPDATE SET
+          memory_value = excluded.memory_value,
+          updated_at = excluded.updated_at
+          WHERE excluded.updated_at > pg_mind_learning_memory.updated_at`
+      );
+      for (const m of memoryRes.rows) {
+        const info = insMemory.run(
+          String(m.id),
+          String(m.mind_id),
+          String(m.memory_type),
+          String(m.memory_key),
+          toJsonText(m.memory_value, '{}'),
+          toIsoTimestamp(m.created_at),
+          toIsoTimestamp(m.updated_at)
+        );
+        counts.learningMemory += info.changes;
       }
     });
 

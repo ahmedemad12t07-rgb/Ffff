@@ -77,7 +77,9 @@ BEGIN
         -- 1.3 Assert No Orphan last_stress_sim_id References
         IF EXISTS (
             SELECT 1 FROM information_schema.columns 
-            WHERE table_name = 'pg_mind_weight_versions' AND column_name = 'last_stress_sim_id'
+            WHERE table_schema = current_schema()
+              AND table_name = 'pg_mind_weight_versions'
+              AND column_name = 'last_stress_sim_id'
         ) AND EXISTS (
             SELECT 1 FROM information_schema.tables 
             WHERE table_schema = current_schema() AND table_name = 'pg_mind_stress_simulations'
@@ -190,7 +192,26 @@ CREATE TABLE IF NOT EXISTS pg_mind_shadow_comparisons (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 2.2 Explicit Column Harmonization for pg_mind_weight_versions
+-- 2.2 Explicit Table Existence Verification & Column Harmonization for Core Tables
+DO $$
+DECLARE
+    v_tbl TEXT;
+BEGIN
+    FOREACH v_tbl IN ARRAY ARRAY[
+        'pg_mind_weight_versions',
+        'pg_mind_reward_evaluations',
+        'pg_mind_stress_simulations',
+        'pg_mind_shadow_comparisons'
+    ] LOOP
+        IF NOT EXISTS (
+            SELECT 1 FROM information_schema.tables
+            WHERE table_schema = current_schema() AND table_name = v_tbl
+        ) THEN
+            RAISE EXCEPTION 'MIGRATION_ABORTED: Required table % does not exist prior to ALTER TABLE harmonization.', v_tbl;
+        END IF;
+    END LOOP;
+END $$;
+
 ALTER TABLE pg_mind_weight_versions ADD COLUMN IF NOT EXISTS parent_version_id TEXT;
 ALTER TABLE pg_mind_weight_versions ADD COLUMN IF NOT EXISTS reward_score_at_save DOUBLE PRECISION NOT NULL DEFAULT 0;
 ALTER TABLE pg_mind_weight_versions ADD COLUMN IF NOT EXISTS last_stress_sim_id TEXT;
@@ -248,7 +269,9 @@ DECLARE
 BEGIN
     SELECT data_type INTO v_data_type
     FROM information_schema.columns
-    WHERE table_name = 'pg_mind_weight_versions' AND column_name = 'last_stress_sim_id';
+    WHERE table_schema = current_schema()
+      AND table_name = 'pg_mind_weight_versions'
+      AND column_name = 'last_stress_sim_id';
 
     IF v_data_type IS NULL THEN
         RAISE EXCEPTION 'MIGRATION_ABORTED: last_stress_sim_id column does not exist after harmonization.';
@@ -446,10 +469,52 @@ CREATE TABLE IF NOT EXISTS pg_mind_sync_state (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Verify existence and harmonize columns for operational tables in case partial tables pre-existed
+DO $$
+DECLARE
+    v_op_tbl TEXT;
+BEGIN
+    FOREACH v_op_tbl IN ARRAY ARRAY[
+        'pg_mind_learning_memory',
+        'pg_mind_sync_outbox',
+        'pg_mind_sync_state'
+    ] LOOP
+        IF NOT EXISTS (
+            SELECT 1 FROM information_schema.tables
+            WHERE table_schema = current_schema() AND table_name = v_op_tbl
+        ) THEN
+            RAISE EXCEPTION 'MIGRATION_ABORTED: Operational table % missing prior to ALTER TABLE harmonization.', v_op_tbl;
+        END IF;
+    END LOOP;
+END $$;
+
+ALTER TABLE pg_mind_learning_memory ADD COLUMN IF NOT EXISTS mind_id TEXT;
+ALTER TABLE pg_mind_learning_memory ADD COLUMN IF NOT EXISTS memory_type TEXT;
+ALTER TABLE pg_mind_learning_memory ADD COLUMN IF NOT EXISTS memory_key TEXT;
+ALTER TABLE pg_mind_learning_memory ADD COLUMN IF NOT EXISTS memory_value JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE pg_mind_learning_memory ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+ALTER TABLE pg_mind_learning_memory ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+ALTER TABLE pg_mind_sync_outbox ADD COLUMN IF NOT EXISTS event_type TEXT;
+ALTER TABLE pg_mind_sync_outbox ADD COLUMN IF NOT EXISTS aggregate_id TEXT;
+ALTER TABLE pg_mind_sync_outbox ADD COLUMN IF NOT EXISTS payload_json JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE pg_mind_sync_outbox ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'PENDING';
+ALTER TABLE pg_mind_sync_outbox ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE pg_mind_sync_outbox ADD COLUMN IF NOT EXISTS error_message TEXT;
+ALTER TABLE pg_mind_sync_outbox ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+ALTER TABLE pg_mind_sync_outbox ADD COLUMN IF NOT EXISTS processed_at TIMESTAMPTZ;
+
+ALTER TABLE pg_mind_sync_state ADD COLUMN IF NOT EXISTS state_key TEXT;
+ALTER TABLE pg_mind_sync_state ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+ALTER TABLE pg_mind_sync_state ADD COLUMN IF NOT EXISTS sync_metadata JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE pg_mind_sync_state ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
 -- ==============================================================================
 -- STAGE 5: INDEX CREATION & UNIQUE ACTIVE REINFORCEMENT
 -- Enforces partial unique constraint: at most ONE active version per mind.
 -- Stage 1 already verified zero duplicates, guaranteeing index creation will succeed.
+-- Note: CREATE UNIQUE INDEX (non-concurrent inside transaction) holds ShareLock,
+-- allowing concurrent SELECTs while blocking concurrent writes for the full-table scan duration.
 -- ==============================================================================
 CREATE UNIQUE INDEX IF NOT EXISTS idx_pg_mind_active_unique
     ON pg_mind_weight_versions(mind_id)
@@ -476,27 +541,49 @@ CREATE INDEX IF NOT EXISTS idx_pg_mind_memory_lookup
 
 -- ==============================================================================
 -- STAGE 6: FINAL POST-MIGRATION STRUCTURAL VERIFICATION & COMMIT
--- Verifies all structural invariants before committing the transaction.
+-- Verifies all 7 tables, required columns, and unique active index before commit.
 -- ==============================================================================
 DO $$
 DECLARE
     v_missing_elements TEXT := '';
+    v_req_tbl TEXT;
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'idx_pg_mind_active_unique') THEN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_indexes 
+        WHERE schemaname = current_schema() AND indexname = 'idx_pg_mind_active_unique'
+    ) THEN
         v_missing_elements := v_missing_elements || 'idx_pg_mind_active_unique ';
     END IF;
-    IF NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'pg_mind_learning_memory') THEN
-        v_missing_elements := v_missing_elements || 'pg_mind_learning_memory ';
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'pg_mind_sync_outbox') THEN
-        v_missing_elements := v_missing_elements || 'pg_mind_sync_outbox ';
+
+    FOREACH v_req_tbl IN ARRAY ARRAY[
+        'pg_mind_weight_versions',
+        'pg_mind_reward_evaluations',
+        'pg_mind_stress_simulations',
+        'pg_mind_shadow_comparisons',
+        'pg_mind_learning_memory',
+        'pg_mind_sync_outbox',
+        'pg_mind_sync_state'
+    ] LOOP
+        IF NOT EXISTS (
+            SELECT 1 FROM information_schema.tables 
+            WHERE table_schema = current_schema() AND table_name = v_req_tbl
+        ) THEN
+            v_missing_elements := v_missing_elements || v_req_tbl || ' ';
+        END IF;
+    END LOOP;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = 'pg_mind_weight_versions' AND column_name = 'last_stress_sim_id'
+    ) THEN
+        v_missing_elements := v_missing_elements || 'pg_mind_weight_versions.last_stress_sim_id ';
     END IF;
 
     IF length(v_missing_elements) > 0 THEN
         RAISE EXCEPTION 'MIGRATION_ABORTED: Final verification failed. Missing elements: %', v_missing_elements;
     END IF;
 
-    RAISE NOTICE '[STAGE 6 PASSED] All structural components verified. Ready to commit transaction.';
+    RAISE NOTICE '[STAGE 6 PASSED] All 7 tables, columns, constraints, and unique indexes verified. Ready to commit transaction.';
 END $$;
 
 COMMIT;

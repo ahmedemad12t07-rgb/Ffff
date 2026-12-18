@@ -7,28 +7,32 @@
 -- ==============================================================================
 
 -- ------------------------------------------------------------------------------
--- 1. TABLE EXISTENCE, VOLUMETRICS & DISK USAGE
+-- 1. TABLE EXISTENCE, VOLUMETRICS & DISK USAGE (ALL 7 TABLES)
 -- ------------------------------------------------------------------------------
 SELECT 
-    schemaname,
-    relname AS table_name,
-    n_live_tup AS estimated_live_rows,
-    pg_size_pretty(pg_total_relation_size(relid)) AS total_disk_size,
-    pg_size_pretty(pg_relation_size(relid)) AS data_disk_size,
-    pg_size_pretty(pg_indexes_size(relid)) AS index_disk_size
-FROM pg_stat_user_tables
-WHERE relname IN (
-    'pg_mind_weight_versions',
-    'pg_mind_reward_evaluations',
-    'pg_mind_stress_simulations',
-    'pg_mind_shadow_comparisons',
-    'pg_mind_learning_memory',
-    'pg_mind_sync_outbox',
-    'pg_mind_sync_state'
-)
-ORDER BY relname;
+    t.expected_table AS table_name,
+    (it.table_name IS NOT NULL) AS exists_in_current_schema,
+    COALESCE(st.n_live_tup, 0) AS estimated_live_rows,
+    CASE WHEN st.relid IS NOT NULL THEN pg_size_pretty(pg_total_relation_size(st.relid)) ELSE 'N/A' END AS total_disk_size,
+    CASE WHEN st.relid IS NOT NULL THEN pg_size_pretty(pg_relation_size(st.relid)) ELSE 'N/A' END AS data_disk_size,
+    CASE WHEN st.relid IS NOT NULL THEN pg_size_pretty(pg_indexes_size(st.relid)) ELSE 'N/A' END AS index_disk_size
+FROM (
+    VALUES 
+        ('pg_mind_weight_versions'),
+        ('pg_mind_reward_evaluations'),
+        ('pg_mind_stress_simulations'),
+        ('pg_mind_shadow_comparisons'),
+        ('pg_mind_learning_memory'),
+        ('pg_mind_sync_outbox'),
+        ('pg_mind_sync_state')
+) AS t(expected_table)
+LEFT JOIN information_schema.tables it 
+    ON it.table_schema = current_schema() AND it.table_name = t.expected_table
+LEFT JOIN pg_stat_user_tables st 
+    ON st.schemaname = current_schema() AND st.relname = t.expected_table
+ORDER BY t.expected_table;
 
--- Exact row counts (READ-ONLY)
+-- Exact row counts for core tables (READ-ONLY)
 SELECT 'pg_mind_weight_versions' AS table_name, COUNT(*) AS exact_row_count FROM pg_mind_weight_versions
 UNION ALL
 SELECT 'pg_mind_reward_evaluations', COUNT(*) FROM pg_mind_reward_evaluations
@@ -38,7 +42,7 @@ UNION ALL
 SELECT 'pg_mind_shadow_comparisons', COUNT(*) FROM pg_mind_shadow_comparisons;
 
 -- ------------------------------------------------------------------------------
--- 2. COLUMN INVENTORY & DATA TYPES ON PRE-EXISTING TABLES
+-- 2. COLUMN INVENTORY & DATA TYPES ACROSS ALL 7 TARGET TABLES
 -- ------------------------------------------------------------------------------
 SELECT 
     table_name,
@@ -48,11 +52,15 @@ SELECT
     is_nullable,
     column_default
 FROM information_schema.columns
-WHERE table_name IN (
+WHERE table_schema = current_schema()
+  AND table_name IN (
     'pg_mind_weight_versions',
     'pg_mind_reward_evaluations',
     'pg_mind_stress_simulations',
-    'pg_mind_shadow_comparisons'
+    'pg_mind_shadow_comparisons',
+    'pg_mind_learning_memory',
+    'pg_mind_sync_outbox',
+    'pg_mind_sync_state'
 )
 ORDER BY table_name, ordinal_position;
 
@@ -66,7 +74,8 @@ SELECT
     character_maximum_length,
     is_nullable
 FROM information_schema.columns
-WHERE table_name = 'pg_mind_weight_versions'
+WHERE table_schema = current_schema()
+  AND table_name = 'pg_mind_weight_versions'
   AND column_name = 'last_stress_sim_id';
 
 -- ------------------------------------------------------------------------------
@@ -77,8 +86,11 @@ SELECT
     pg_get_constraintdef(c.oid) AS constraint_definition,
     c.convalidated AS is_validated
 FROM pg_constraint c
+JOIN pg_class cls ON cls.oid = c.conrelid
+JOIN pg_namespace n ON n.oid = cls.relnamespace
 JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
-WHERE c.conrelid = 'pg_mind_weight_versions'::regclass
+WHERE n.nspname = current_schema()
+  AND cls.relname = 'pg_mind_weight_versions'
   AND c.contype = 'c'
   AND a.attname = 'status';
 
@@ -100,8 +112,11 @@ SELECT
     pg_get_constraintdef(c.oid) AS fk_definition,
     c.convalidated AS is_validated
 FROM pg_constraint c
+JOIN pg_class cls ON cls.oid = c.conrelid
+JOIN pg_namespace n ON n.oid = cls.relnamespace
 JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
-WHERE c.conrelid = 'pg_mind_weight_versions'::regclass
+WHERE n.nspname = current_schema()
+  AND cls.relname = 'pg_mind_weight_versions'
   AND c.contype = 'f'
   AND a.attname = 'last_stress_sim_id';
 
@@ -209,17 +224,21 @@ GROUP BY m.mind_id
 ORDER BY m.mind_id;
 
 -- ------------------------------------------------------------------------------
--- 11. INDEX INVENTORY & PARTIAL UNIQUE INDEX STATUS
+-- 11. INDEX INVENTORY & PARTIAL UNIQUE INDEX STATUS (ALL 7 TABLES)
 -- ------------------------------------------------------------------------------
 SELECT 
     tablename,
     indexname,
     indexdef
 FROM pg_indexes
-WHERE tablename IN (
+WHERE schemaname = current_schema()
+  AND tablename IN (
     'pg_mind_weight_versions',
     'pg_mind_reward_evaluations',
     'pg_mind_stress_simulations',
-    'pg_mind_shadow_comparisons'
+    'pg_mind_shadow_comparisons',
+    'pg_mind_learning_memory',
+    'pg_mind_sync_outbox',
+    'pg_mind_sync_state'
 )
 ORDER BY tablename, indexname;
