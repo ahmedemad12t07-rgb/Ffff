@@ -36,6 +36,9 @@ type PgTableName =
   | 'pg_mind_stress_simulations'
   | 'pg_mind_shadow_comparisons'
   | 'pg_mind_learning_memory'
+  | 'pg_mind_validation_runs'
+  | 'pg_mind_challenger_reviews'
+  | 'pg_mind_drift_events'
   | 'pg_mind_sync_outbox'
   | 'pg_mind_sync_state';
 
@@ -48,6 +51,7 @@ const ALLOWED_OUTBOX_STATUSES = new Set(['PENDING', 'PROCESSED', 'FAILED', 'DEAD
 const FULL_TABLE_COLUMNS: Record<PgTableName, string[]> = {
   pg_mind_weight_versions: [
     'id', 'mind_id', 'version_number', 'parent_version_id', 'status',
+    'lifecycle_state', 'validation_run_id', 'challenger_verdict', 'challenger_run_id', 'drift_state', 'provenance',
     'weights_json', 'bounds_json', 'reward_score_at_save', 'last_stress_sim_id',
     'mgr003_cleared', 'mgr004_cleared', 'sha256_hash', 'change_reason',
     'promoted_by', 'created_at', 'promoted_at',
@@ -55,20 +59,39 @@ const FULL_TABLE_COLUMNS: Record<PgTableName, string[]> = {
   pg_mind_reward_evaluations: [
     'id', 'mind_id', 'source_type', 'source_ref_id', 'weight_version_id',
     'evaluation_mode', 'reward_points', 'penalty_points', 'net_score',
-    'outcome_pnl', 'regime_label', 'metrics_json', 'reason', 'created_at',
+    'outcome_pnl', 'regime_label', 'metrics_json', 'component_scores_json',
+    'outcome_classification', 'causal_attribution_weight', 'reason', 'created_at',
   ],
   pg_mind_stress_simulations: [
     'id', 'mind_id', 'candidate_version_id', 'scenario_code', 'scenario_label',
     'passed', 'worst_drawdown_pct', 'worst_loss_usd', 'risk_cap_breached',
-    'cost_multiplier', 'details_json', 'created_at',
+    'cost_multiplier', 'provenance', 'details_json', 'created_at',
   ],
   pg_mind_shadow_comparisons: [
     'id', 'mind_id', 'cycle_or_trade_id', 'active_version_id', 'shadow_version_id',
     'active_decision', 'shadow_decision', 'diverged', 'active_confidence',
-    'shadow_confidence', 'simulated_pnl_delta', 'details_json', 'created_at',
+    'shadow_confidence', 'simulated_pnl_delta', 'provenance', 'counterfactual_details_json',
+    'details_json', 'created_at',
   ],
   pg_mind_learning_memory: [
-    'id', 'mind_id', 'memory_type', 'memory_key', 'memory_value', 'created_at', 'updated_at',
+    'id', 'mind_id', 'memory_type', 'memory_key', 'memory_value',
+    'memory_category', 'evidence_status', 'confidence', 'regime', 'session_name', 'error_class',
+    'source_decision_id', 'related_version_ids_json', 'evidence_ids_json', 'expires_at',
+    'conflict_flag', 'stale_flag', 'created_at', 'updated_at',
+  ],
+  pg_mind_validation_runs: [
+    'id', 'mind_id', 'candidate_version_id', 'baseline_version_id', 'passed', 'sample_size', 'paired_count',
+    'p_value', 'fdr_q_value', 'ci_low', 'ci_high', 'wilcoxon_stat', 'dsr', 'pbo', 'brier_score', 'ece',
+    'cost_stress_passed', 'reproducibility_hash', 'details_json', 'created_at',
+  ],
+  pg_mind_challenger_reviews: [
+    'id', 'mind_id', 'candidate_version_id', 'verdict', 'risk_flags_json',
+    'concentration_score', 'single_weight_sensitivity', 'cost_collapse_flag',
+    'temporal_instability_score', 'leakage_flags_json', 'details_json', 'created_at',
+  ],
+  pg_mind_drift_events: [
+    'id', 'mind_id', 'drift_state', 'psi_score', 'ks_stat', 'reward_drift_z',
+    'calibration_decay', 'data_quality_score', 'action_taken', 'details_json', 'created_at',
   ],
   pg_mind_sync_outbox: [
     'id', 'event_type', 'aggregate_id', 'payload_json', 'status', 'attempts',
@@ -100,6 +123,9 @@ function createStrictPgState(mode: 'legacy' | 'full'): StrictPgState {
         pg_mind_stress_simulations: [],
         pg_mind_shadow_comparisons: [],
         pg_mind_learning_memory: [],
+        pg_mind_validation_runs: [],
+        pg_mind_challenger_reviews: [],
+        pg_mind_drift_events: [],
         pg_mind_sync_outbox: [],
         pg_mind_sync_state: [],
       },
@@ -114,6 +140,9 @@ function createStrictPgState(mode: 'legacy' | 'full'): StrictPgState {
       pg_mind_stress_simulations: new Set(FULL_TABLE_COLUMNS.pg_mind_stress_simulations),
       pg_mind_shadow_comparisons: new Set(FULL_TABLE_COLUMNS.pg_mind_shadow_comparisons),
       pg_mind_learning_memory: new Set(FULL_TABLE_COLUMNS.pg_mind_learning_memory),
+      pg_mind_validation_runs: new Set(FULL_TABLE_COLUMNS.pg_mind_validation_runs),
+      pg_mind_challenger_reviews: new Set(FULL_TABLE_COLUMNS.pg_mind_challenger_reviews),
+      pg_mind_drift_events: new Set(FULL_TABLE_COLUMNS.pg_mind_drift_events),
       pg_mind_sync_outbox: new Set(FULL_TABLE_COLUMNS.pg_mind_sync_outbox),
       pg_mind_sync_state: new Set(FULL_TABLE_COLUMNS.pg_mind_sync_state),
     },
@@ -123,6 +152,9 @@ function createStrictPgState(mode: 'legacy' | 'full'): StrictPgState {
       pg_mind_stress_simulations: [],
       pg_mind_shadow_comparisons: [],
       pg_mind_learning_memory: [],
+      pg_mind_validation_runs: [],
+      pg_mind_challenger_reviews: [],
+      pg_mind_drift_events: [],
       pg_mind_sync_outbox: [],
       pg_mind_sync_state: [],
     },
@@ -259,13 +291,28 @@ function createStrictSchemaPostgresPool(state: StrictPgState): Pool {
       return { rows: [...state.rows.pg_mind_learning_memory] };
     }
 
+    if (/^SELECT \* FROM pg_mind_validation_runs/i.test(clean)) {
+      assertColumnsExist('pg_mind_validation_runs', FULL_TABLE_COLUMNS.pg_mind_validation_runs);
+      return { rows: [...state.rows.pg_mind_validation_runs] };
+    }
+
+    if (/^SELECT \* FROM pg_mind_challenger_reviews/i.test(clean)) {
+      assertColumnsExist('pg_mind_challenger_reviews', FULL_TABLE_COLUMNS.pg_mind_challenger_reviews);
+      return { rows: [...state.rows.pg_mind_challenger_reviews] };
+    }
+
+    if (/^SELECT \* FROM pg_mind_drift_events/i.test(clean)) {
+      assertColumnsExist('pg_mind_drift_events', FULL_TABLE_COLUMNS.pg_mind_drift_events);
+      return { rows: [...state.rows.pg_mind_drift_events] };
+    }
+
     // INSERT INTO pg_mind_stress_simulations
     if (/^INSERT INTO pg_mind_stress_simulations/i.test(clean)) {
       assertColumnsExist('pg_mind_stress_simulations', FULL_TABLE_COLUMNS.pg_mind_stress_simulations);
       const [
         id, mind_id, candidate_version_id, scenario_code, scenario_label,
         passed, worst_drawdown_pct, worst_loss_usd, risk_cap_breached,
-        cost_multiplier, details_json, created_at,
+        cost_multiplier, provenance, details_json, created_at,
       ] = params;
       if (!ALLOWED_MINDS.has(mind_id)) {
         throw new Error(`CHECK constraint failed on pg_mind_stress_simulations.mind_id (${mind_id})`);
@@ -276,6 +323,7 @@ function createStrictSchemaPostgresPool(state: StrictPgState): Pool {
           passed: Boolean(passed), worst_drawdown_pct: Number(worst_drawdown_pct),
           worst_loss_usd: Number(worst_loss_usd), risk_cap_breached: Boolean(risk_cap_breached),
           cost_multiplier: Number(cost_multiplier),
+          provenance: provenance ?? 'SYNTHETIC_SCENARIO',
           details_json: typeof details_json === 'string' ? JSON.parse(details_json) : details_json,
           created_at,
         });
@@ -291,6 +339,12 @@ function createStrictSchemaPostgresPool(state: StrictPgState): Pool {
       let version_number: number;
       let parent_version_id: string | null;
       let status: string;
+      let lifecycle_state: string;
+      let validation_run_id: string | null;
+      let challenger_verdict: string | null;
+      let challenger_run_id: string | null;
+      let drift_state: string;
+      let provenance: string;
       let weights_json: any;
       let bounds_json: any;
       let reward_score_at_save: number;
@@ -303,18 +357,33 @@ function createStrictSchemaPostgresPool(state: StrictPgState): Pool {
       let created_at: string;
       let promoted_at: string | null;
 
-      if (clean.includes("'ARCHIVED'") && params.length === 15) {
+      if (clean.includes("'ARCHIVED'") && params.length === 20) {
         [
-          id, mind_id, version_number, parent_version_id, weights_json, bounds_json,
-          reward_score_at_save, last_stress_sim_id, mgr003_cleared, mgr004_cleared,
-          sha256_hash, change_reason, promoted_by, created_at, promoted_at,
+          id, mind_id, version_number, parent_version_id,
+          validation_run_id, challenger_verdict, challenger_run_id, drift_state, provenance,
+          weights_json, bounds_json, reward_score_at_save, last_stress_sim_id,
+          mgr003_cleared, mgr004_cleared, sha256_hash, change_reason, promoted_by, created_at, promoted_at,
         ] = params;
         status = 'ARCHIVED';
-      } else {
+        lifecycle_state = 'ARCHIVED';
+      } else if (params.length === 16) {
         [
           id, mind_id, version_number, parent_version_id, status, weights_json, bounds_json,
           reward_score_at_save, last_stress_sim_id, mgr003_cleared, mgr004_cleared,
           sha256_hash, change_reason, promoted_by, created_at, promoted_at,
+        ] = params;
+        lifecycle_state = status;
+        validation_run_id = null;
+        challenger_verdict = null;
+        challenger_run_id = null;
+        drift_state = 'NORMAL';
+        provenance = 'SYSTEM_LEARNED';
+      } else {
+        [
+          id, mind_id, version_number, parent_version_id, status,
+          lifecycle_state, validation_run_id, challenger_verdict, challenger_run_id, drift_state, provenance,
+          weights_json, bounds_json, reward_score_at_save, last_stress_sim_id,
+          mgr003_cleared, mgr004_cleared, sha256_hash, change_reason, promoted_by, created_at, promoted_at,
         ] = params;
       }
 
@@ -353,6 +422,11 @@ function createStrictSchemaPostgresPool(state: StrictPgState): Pool {
             throw new Error('duplicate key value violates unique constraint "idx_pg_mind_active_unique"');
           }
           conflictById.status = status;
+          conflictById.lifecycle_state = lifecycle_state ?? conflictById.lifecycle_state;
+          conflictById.validation_run_id = validation_run_id ?? conflictById.validation_run_id;
+          conflictById.challenger_verdict = challenger_verdict ?? conflictById.challenger_verdict;
+          conflictById.challenger_run_id = challenger_run_id ?? conflictById.challenger_run_id;
+          conflictById.drift_state = drift_state ?? conflictById.drift_state;
           conflictById.last_stress_sim_id = last_stress_sim_id ?? conflictById.last_stress_sim_id;
           conflictById.mgr003_cleared = Boolean(mgr003_cleared);
           conflictById.mgr004_cleared = Boolean(mgr004_cleared);
@@ -369,6 +443,7 @@ function createStrictSchemaPostgresPool(state: StrictPgState): Pool {
 
       state.rows.pg_mind_weight_versions.push({
         id, mind_id, version_number: Number(version_number), parent_version_id, status,
+        lifecycle_state, validation_run_id, challenger_verdict, challenger_run_id, drift_state, provenance,
         weights_json: typeof weights_json === 'string' ? JSON.parse(weights_json) : weights_json,
         bounds_json: typeof bounds_json === 'string' ? JSON.parse(bounds_json) : bounds_json,
         reward_score_at_save: Number(reward_score_at_save),
@@ -386,22 +461,24 @@ function createStrictSchemaPostgresPool(state: StrictPgState): Pool {
       ]);
 
       // Promotion / rollback archive step
-      if (clean.includes("SET status = 'ARCHIVED' WHERE mind_id = $1 AND status = 'ACTIVE' AND id != $2")) {
+      if (clean.includes("SET status = 'ARCHIVED'") && clean.includes("AND status = 'ACTIVE' AND id != $2")) {
         let changed = 0;
         for (const r of state.rows.pg_mind_weight_versions) {
           if (r.mind_id === params[0] && r.status === 'ACTIVE' && r.id !== params[1]) {
             r.status = 'ARCHIVED';
+            r.lifecycle_state = 'ARCHIVED';
             changed += 1;
           }
         }
         return { rows: [], rowCount: changed };
       }
 
-      if (clean.includes("SET status = 'ARCHIVED' WHERE id = $1 AND status = 'ACTIVE'")) {
+      if (clean.includes("SET status = 'ARCHIVED'") && clean.includes("WHERE id = $1 AND status = 'ACTIVE'")) {
         let changed = 0;
         for (const r of state.rows.pg_mind_weight_versions) {
           if (r.id === params[0] && r.status === 'ACTIVE') {
             r.status = 'ARCHIVED';
+            r.lifecycle_state = 'ARCHIVED';
             changed += 1;
           }
         }
@@ -409,9 +486,9 @@ function createStrictSchemaPostgresPool(state: StrictPgState): Pool {
       }
 
       // Promotion activate step
-      if (clean.includes("SET status = 'ACTIVE', mgr003_cleared = $1")) {
-        const [m3, m4, promotedBy, promotedAt, idOrMind, mindOrVer] = params;
-        const byVer = clean.includes('WHERE mind_id = $5 AND version_number = $6');
+      if (clean.includes("SET status = 'ACTIVE'") && clean.includes('mgr003_cleared')) {
+        const [valRunId, chRunId, chVerdict, m3, m4, promotedBy, promotedAt, idOrMind, mindOrVer] = params;
+        const byVer = clean.includes('WHERE mind_id = $8 AND version_number = $9');
         const target = state.rows.pg_mind_weight_versions.find((r) =>
           byVer ? r.mind_id === idOrMind && Number(r.version_number) === Number(mindOrVer) : r.id === idOrMind && r.mind_id === mindOrVer
         );
@@ -420,6 +497,10 @@ function createStrictSchemaPostgresPool(state: StrictPgState): Pool {
           throw new Error('duplicate key value violates unique constraint "idx_pg_mind_active_unique"');
         }
         target.status = 'ACTIVE';
+        target.lifecycle_state = 'PROMOTED';
+        target.validation_run_id = valRunId ?? target.validation_run_id;
+        target.challenger_run_id = chRunId ?? target.challenger_run_id;
+        target.challenger_verdict = chVerdict ?? target.challenger_verdict;
         target.mgr003_cleared = Boolean(m3);
         target.mgr004_cleared = Boolean(m4);
         target.promoted_by = promotedBy;
@@ -436,12 +517,13 @@ function createStrictSchemaPostgresPool(state: StrictPgState): Pool {
         );
         if (!target) return { rows: [], rowCount: 0 };
         target.status = 'ROLLED_BACK';
+        target.lifecycle_state = 'ROLLED_BACK';
         target.change_reason = changeReason;
         return { rows: [], rowCount: 1 };
       }
 
       // Rollback restore ACTIVE
-      if (clean.includes("SET status = 'ACTIVE', promoted_by = $1")) {
+      if (clean.includes("SET status = 'ACTIVE'") && clean.includes('promoted_by = $1')) {
         const [actor, nowIso, a, b] = params;
         const byVer = clean.includes('version_number = $4');
         const target = state.rows.pg_mind_weight_versions.find((r) =>
@@ -452,13 +534,14 @@ function createStrictSchemaPostgresPool(state: StrictPgState): Pool {
           throw new Error('duplicate key value violates unique constraint "idx_pg_mind_active_unique"');
         }
         target.status = 'ACTIVE';
+        target.lifecycle_state = 'ACTIVE';
         target.promoted_by = actor;
         target.promoted_at = nowIso;
         return { rows: [], rowCount: 1 };
       }
 
       // updateWeightVersionStatus / MIND_WEIGHT_STATUS_UPDATED
-      const [status, lastStress, m3, m4, promotedBy, promotedAt, changeReason, id] = params;
+      const [status, lifecycleState, valRunId, chVerdict, chRunId, driftState, lastStress, m3, m4, promotedBy, promotedAt, changeReason, id] = params;
       if (!ALLOWED_STATUSES.has(status)) {
         throw new Error(`CHECK constraint failed on pg_mind_weight_versions.status (${status})`);
       }
@@ -475,6 +558,11 @@ function createStrictSchemaPostgresPool(state: StrictPgState): Pool {
         throw new Error('duplicate key value violates unique constraint "idx_pg_mind_active_unique"');
       }
       target.status = status;
+      target.lifecycle_state = lifecycleState ?? target.lifecycle_state;
+      target.validation_run_id = valRunId ?? target.validation_run_id;
+      target.challenger_verdict = chVerdict ?? target.challenger_verdict;
+      target.challenger_run_id = chRunId ?? target.challenger_run_id;
+      target.drift_state = driftState ?? target.drift_state;
       target.last_stress_sim_id = lastStress ?? target.last_stress_sim_id;
       if (m3 !== null && m3 !== undefined) target.mgr003_cleared = Boolean(m3);
       if (m4 !== null && m4 !== undefined) target.mgr004_cleared = Boolean(m4);
@@ -490,7 +578,8 @@ function createStrictSchemaPostgresPool(state: StrictPgState): Pool {
       const [
         id, mind_id, source_type, source_ref_id, weight_version_id, evaluation_mode,
         reward_points, penalty_points, net_score, outcome_pnl, regime_label,
-        metrics_json, reason, created_at,
+        metrics_json, component_scores_json, outcome_classification, causal_attribution_weight,
+        reason, created_at,
       ] = params;
       if (!ALLOWED_MINDS.has(mind_id)) throw new Error(`CHECK constraint mind_id (${mind_id})`);
       if (!ALLOWED_SOURCE_TYPES.has(source_type)) throw new Error(`CHECK constraint source_type (${source_type})`);
@@ -501,6 +590,9 @@ function createStrictSchemaPostgresPool(state: StrictPgState): Pool {
           reward_points: Number(reward_points), penalty_points: Number(penalty_points), net_score: Number(net_score),
           outcome_pnl, regime_label,
           metrics_json: typeof metrics_json === 'string' ? JSON.parse(metrics_json) : metrics_json,
+          component_scores_json: typeof component_scores_json === 'string' ? JSON.parse(component_scores_json) : (component_scores_json ?? {}),
+          outcome_classification: outcome_classification ?? null,
+          causal_attribution_weight: causal_attribution_weight ?? null,
           reason, created_at,
         });
       }
@@ -513,7 +605,8 @@ function createStrictSchemaPostgresPool(state: StrictPgState): Pool {
       const [
         id, mind_id, cycle_or_trade_id, active_version_id, shadow_version_id,
         active_decision, shadow_decision, diverged, active_confidence,
-        shadow_confidence, simulated_pnl_delta, details_json, created_at,
+        shadow_confidence, simulated_pnl_delta, provenance, counterfactual_details_json,
+        details_json, created_at,
       ] = params;
       if (!ALLOWED_MINDS.has(mind_id)) throw new Error(`CHECK constraint mind_id (${mind_id})`);
       if (
@@ -527,6 +620,8 @@ function createStrictSchemaPostgresPool(state: StrictPgState): Pool {
           id, mind_id, cycle_or_trade_id, active_version_id, shadow_version_id,
           active_decision, shadow_decision, diverged: Boolean(diverged), active_confidence,
           shadow_confidence, simulated_pnl_delta,
+          provenance: provenance ?? 'LIVE_CYCLE_SHADOW_COMPARE',
+          counterfactual_details_json: typeof counterfactual_details_json === 'string' ? JSON.parse(counterfactual_details_json) : (counterfactual_details_json ?? {}),
           details_json: typeof details_json === 'string' ? JSON.parse(details_json) : details_json,
           created_at,
         });
@@ -537,7 +632,12 @@ function createStrictSchemaPostgresPool(state: StrictPgState): Pool {
     // INSERT INTO pg_mind_learning_memory
     if (/^INSERT INTO pg_mind_learning_memory/i.test(clean)) {
       assertColumnsExist('pg_mind_learning_memory', FULL_TABLE_COLUMNS.pg_mind_learning_memory);
-      const [id, mind_id, memory_type, memory_key, memory_value, created_at, updated_at] = params;
+      const [
+        id, mind_id, memory_type, memory_key, memory_value,
+        memory_category, evidence_status, confidence, regime, session_name, error_class,
+        source_decision_id, related_version_ids_json, evidence_ids_json, expires_at,
+        conflict_flag, stale_flag, created_at, updated_at,
+      ] = params;
       if (!ALLOWED_MINDS.has(mind_id)) throw new Error(`CHECK constraint mind_id (${mind_id})`);
       const existing = state.rows.pg_mind_learning_memory.find(
         (r) => r.mind_id === mind_id && r.memory_type === memory_type && r.memory_key === memory_key
@@ -545,13 +645,93 @@ function createStrictSchemaPostgresPool(state: StrictPgState): Pool {
       if (existing) {
         if (!clean.includes('pg_mind_learning_memory.updated_at < EXCLUDED.updated_at') || existing.updated_at < updated_at) {
           existing.memory_value = typeof memory_value === 'string' ? JSON.parse(memory_value) : memory_value;
+          existing.memory_category = memory_category ?? existing.memory_category;
+          existing.evidence_status = evidence_status ?? existing.evidence_status;
+          existing.confidence = confidence ?? existing.confidence;
+          existing.conflict_flag = Boolean(conflict_flag);
+          existing.stale_flag = Boolean(stale_flag);
           existing.updated_at = updated_at;
         }
       } else {
         state.rows.pg_mind_learning_memory.push({
           id, mind_id, memory_type, memory_key,
           memory_value: typeof memory_value === 'string' ? JSON.parse(memory_value) : memory_value,
+          memory_category: memory_category ?? 'EPISODIC_DECISION',
+          evidence_status: evidence_status ?? 'HYPOTHESIS',
+          confidence: Number(confidence ?? 0.5),
+          regime: regime ?? null,
+          session_name: session_name ?? null,
+          error_class: error_class ?? null,
+          source_decision_id: source_decision_id ?? null,
+          related_version_ids_json: typeof related_version_ids_json === 'string' ? JSON.parse(related_version_ids_json) : (related_version_ids_json ?? []),
+          evidence_ids_json: typeof evidence_ids_json === 'string' ? JSON.parse(evidence_ids_json) : (evidence_ids_json ?? []),
+          expires_at: expires_at ?? null,
+          conflict_flag: Boolean(conflict_flag),
+          stale_flag: Boolean(stale_flag),
           created_at, updated_at,
+        });
+      }
+      return { rows: [], rowCount: 1 };
+    }
+
+    // INSERT INTO pg_mind_validation_runs
+    if (/^INSERT INTO pg_mind_validation_runs/i.test(clean)) {
+      assertColumnsExist('pg_mind_validation_runs', FULL_TABLE_COLUMNS.pg_mind_validation_runs);
+      const [
+        id, mind_id, candidate_version_id, baseline_version_id, passed, sample_size, paired_count,
+        p_value, fdr_q_value, ci_low, ci_high, wilcoxon_stat, dsr, pbo, brier_score, ece,
+        cost_stress_passed, reproducibility_hash, details_json, created_at,
+      ] = params;
+      if (!state.rows.pg_mind_validation_runs.some((r) => r.id === id)) {
+        state.rows.pg_mind_validation_runs.push({
+          id, mind_id, candidate_version_id, baseline_version_id, passed: Boolean(passed),
+          sample_size: Number(sample_size), paired_count: Number(paired_count),
+          p_value, fdr_q_value, ci_low, ci_high, wilcoxon_stat, dsr, pbo, brier_score, ece,
+          cost_stress_passed: Boolean(cost_stress_passed), reproducibility_hash,
+          details_json: typeof details_json === 'string' ? JSON.parse(details_json) : details_json,
+          created_at,
+        });
+      }
+      return { rows: [], rowCount: 1 };
+    }
+
+    // INSERT INTO pg_mind_challenger_reviews
+    if (/^INSERT INTO pg_mind_challenger_reviews/i.test(clean)) {
+      assertColumnsExist('pg_mind_challenger_reviews', FULL_TABLE_COLUMNS.pg_mind_challenger_reviews);
+      const [
+        id, mind_id, candidate_version_id, verdict, risk_flags_json,
+        concentration_score, single_weight_sensitivity, cost_collapse_flag,
+        temporal_instability_score, leakage_flags_json, details_json, created_at,
+      ] = params;
+      if (!state.rows.pg_mind_challenger_reviews.some((r) => r.id === id)) {
+        state.rows.pg_mind_challenger_reviews.push({
+          id, mind_id, candidate_version_id, verdict,
+          risk_flags_json: typeof risk_flags_json === 'string' ? JSON.parse(risk_flags_json) : risk_flags_json,
+          concentration_score: Number(concentration_score),
+          single_weight_sensitivity: Number(single_weight_sensitivity),
+          cost_collapse_flag: Boolean(cost_collapse_flag),
+          temporal_instability_score: Number(temporal_instability_score),
+          leakage_flags_json: typeof leakage_flags_json === 'string' ? JSON.parse(leakage_flags_json) : leakage_flags_json,
+          details_json: typeof details_json === 'string' ? JSON.parse(details_json) : details_json,
+          created_at,
+        });
+      }
+      return { rows: [], rowCount: 1 };
+    }
+
+    // INSERT INTO pg_mind_drift_events
+    if (/^INSERT INTO pg_mind_drift_events/i.test(clean)) {
+      assertColumnsExist('pg_mind_drift_events', FULL_TABLE_COLUMNS.pg_mind_drift_events);
+      const [
+        id, mind_id, drift_state, psi_score, ks_stat, reward_drift_z,
+        calibration_decay, data_quality_score, action_taken, details_json, created_at,
+      ] = params;
+      if (!state.rows.pg_mind_drift_events.some((r) => r.id === id)) {
+        state.rows.pg_mind_drift_events.push({
+          id, mind_id, drift_state, psi_score, ks_stat, reward_drift_z,
+          calibration_decay, data_quality_score, action_taken,
+          details_json: typeof details_json === 'string' ? JSON.parse(details_json) : details_json,
+          created_at,
         });
       }
       return { rows: [], rowCount: 1 };
@@ -725,6 +905,12 @@ describe('Isolated PostgreSQL & Outbox Execution Compatibility Suite', () => {
         versionNumber: 888,
         parentVersionId: null,
         status: 'ACTIVE',
+        lifecycleState: 'ACTIVE',
+        validationRunId: null,
+        challengerVerdict: null,
+        challengerRunId: null,
+        driftState: 'NORMAL',
+        provenance: 'SYSTEM_SEED',
         weights: { riskTolerance: 0.18 },
         bounds: { riskTolerance: { min: 0.05, max: 0.5, stepLimit: 0.02 } },
         rewardScoreAtSave: 1.8,
@@ -748,6 +934,12 @@ describe('Isolated PostgreSQL & Outbox Execution Compatibility Suite', () => {
         versionNumber: 889,
         parentVersionId: 'MWV-EMP-005-V888',
         status: 'SHADOW',
+        lifecycleState: 'SHADOW',
+        validationRunId: null,
+        challengerVerdict: null,
+        challengerRunId: null,
+        driftState: 'NORMAL',
+        provenance: 'SHADOW_UPDATE',
         weights: { riskTolerance: 0.2 },
         bounds: { riskTolerance: { min: 0.05, max: 0.5, stepLimit: 0.02 } },
         rewardScoreAtSave: 2.6,

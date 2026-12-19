@@ -1,8 +1,9 @@
-import crypto from 'crypto';
 import { addSystemEvent, appendAuditLog, db } from '../db.ts';
 import {
   ALLOWED_LEARNING_MINDS,
   assertLearningMindId,
+  countLifetimeRewardEvaluationsForMind,
+  countLifetimeShadowComparisonsForMind,
   countRewardEvaluationsForMind,
   countShadowComparisonsForMind,
   ensureMindLearningSqliteSchema,
@@ -10,17 +11,21 @@ import {
   getActiveWeightVersion,
   getLatestShadowWeightVersion,
   getLearningErrorDiagnostics,
-  getNextWeightVersionNumber,
   getStressSimulationById,
+  getValidationRunById,
   getWeightVersionById,
-  insertRewardEvaluation,
+  getNextWeightVersionNumber,
   insertShadowComparison,
   insertStressSimulation,
   insertWeightVersion,
   listActiveVersionEvaluationsForMind,
+  listChallengerReviews,
+  listDriftEvents,
+  listMindLearningMemory,
   listRewardEvaluations,
   listShadowComparisons,
   listStressSimulations,
+  listValidationRuns,
   listWeightVersions,
   promoteWeightVersionTransactional,
   recordLearningHookFailure,
@@ -29,10 +34,13 @@ import {
   rollbackWeightVersionTransactional,
   updateWeightVersionStatus,
   type LearningMindId,
+  type MindChallengerReviewRecord,
+  type MindDriftEventRecord,
   type MindEvaluationMode,
   type MindRewardEvaluationRecord,
   type MindShadowComparisonRecord,
   type MindStressSimulationRecord,
+  type MindValidationRunRecord,
   type MindWeightVersionRecord,
   type WeightBoundSpec,
 } from '../persistence/mindLearningPostgres.ts';
@@ -41,153 +49,85 @@ import { ensureEmp014Database, listAuditFindings } from '../../EMP_014/repositor
 import { detectInstitutionalIntegrityAnomalies } from './qualityAuditDirectorEngine.ts';
 import { getActiveRiskConfig } from './riskDirectorEngine.ts';
 import { getRiskProfile } from './riskEngine.ts';
+import {
+  MIND_WEIGHT_SPECS,
+  computeWeightVersionHash,
+  round2,
+  roundWeight,
+  validateAndNormalizeWeights,
+  type MindLearningSpec,
+  type MindWeightDefinition,
+} from './mindWeightSpecs.ts';
+import {
+  assertExplicitEvaluationMode,
+  backfillUnresolvedCounterfactualWaitsAndComparisons,
+  evaluateClosedTradeV2,
+  evaluateCounterfactualWaitV2,
+  scoreClosedTradeMultiDimensional,
+  type MindComponentScores,
+} from './mindRewardAndCounterfactualEngine.ts';
+import {
+  computeBenjaminiHochbergQValue,
+  computeBootstrapCI,
+  computeCalibrationBrierAndEce,
+  computePurgedDsrAndPbo,
+  computeWilcoxonSignedRank,
+  runCandidateStatisticalValidation,
+} from './learningStatisticalValidator.ts';
+import {
+  ALL_MIND_MEMORY_CATEGORIES,
+  detectAndFlagMemoryConflicts,
+  recordInstitutionalLesson,
+  retrieveContextualMindMemory,
+} from './mindMemoryService.ts';
+import {
+  MIND_LEARNING_PROFILES,
+  assertEmp005ZeroExecutionAuthority,
+  computeSpecializedAdaptiveDeltas,
+  getMindLearningProfileMetadata,
+} from './mindLearningProfiles.ts';
+import {
+  runHonestStressScenarioReplay,
+  type StressReplayTradeInput,
+} from './mindStressReplayEngine.ts';
+import {
+  computeMetaLearningMetrics,
+  evaluateMindDriftState,
+  runIndependentChallengerReview,
+} from './mindChallengerAndMetaEngine.ts';
 
 export {
+  ALL_MIND_MEMORY_CATEGORIES,
   ALLOWED_LEARNING_MINDS,
+  MIND_LEARNING_PROFILES,
+  MIND_WEIGHT_SPECS,
+  assertEmp005ZeroExecutionAuthority,
+  assertExplicitEvaluationMode,
+  backfillUnresolvedCounterfactualWaitsAndComparisons,
+  computeBenjaminiHochbergQValue,
+  computeBootstrapCI,
+  computeCalibrationBrierAndEce,
+  computeMetaLearningMetrics,
+  computePurgedDsrAndPbo,
+  computeWeightVersionHash,
+  computeWilcoxonSignedRank,
+  detectAndFlagMemoryConflicts,
+  evaluateMindDriftState,
   getLearningErrorDiagnostics,
+  getMindLearningProfileMetadata,
+  recordInstitutionalLesson,
   recordLearningHookFailure,
   recordLearningMirrorFailure,
+  retrieveContextualMindMemory,
+  roundWeight,
+  runCandidateStatisticalValidation,
+  runHonestStressScenarioReplay,
+  runIndependentChallengerReview,
+  scoreClosedTradeMultiDimensional,
   type LearningMindId,
-};
-
-export interface MindLearningSpec {
-  mindId: LearningMindId;
-  titleAr: string;
-  roleFocus: string;
-  defaultWeights: Record<string, number>;
-  bounds: Record<string, WeightBoundSpec>;
-  stressScenarios: Array<{
-    code: string;
-    label: string;
-  }>;
-}
-
-export const MIND_WEIGHT_SPECS: Record<LearningMindId, MindLearningSpec> = {
-  'CEO-001': {
-    mindId: 'CEO-001',
-    titleAr: 'القائد التنفيذي وتوزيع رأس المال (CEO-001)',
-    roleFocus: 'موازنة حساسية الانتظار والاتساق التنفيذي دون تجاوز سقوف المخاطر',
-    defaultWeights: {
-      regimeAlignmentWeight: 1.0,
-      defensiveWaitBias: 0.15,
-      directorConflictPenaltyWeight: 0.25,
-      riskAppetiteMultiplier: 0.85,
-    },
-    bounds: {
-      regimeAlignmentWeight: { min: 0.7, max: 1.4, stepLimit: 0.05 },
-      defensiveWaitBias: { min: 0.05, max: 0.45, stepLimit: 0.03 },
-      directorConflictPenaltyWeight: { min: 0.1, max: 0.5, stepLimit: 0.04 },
-      riskAppetiteMultiplier: { min: 0.4, max: 1.0, stepLimit: 0.05 },
-    },
-    stressScenarios: [
-      { code: 'FLASH_CRASH_25USD', label: 'انهيار سعري مفاجئ $25 + تتابع 4 خسائر' },
-      { code: 'REGIME_DECAY_CONFLICT', label: 'تضارب المدراء مع تآكل التوازن 3× تكاليف' },
-    ],
-  },
-  'MGR-001': {
-    mindId: 'MGR-001',
-    titleAr: 'مدير استخبارات السوق ودمج الإشارات (MGR-001)',
-    roleFocus: 'معايرة أوزان التوافق متعدد الأطر، الاقتصاد الكلي، والحذر الإخباري',
-    defaultWeights: {
-      mtfAlignmentWeight: 1.0,
-      macroWeightEmp009: 0.25,
-      newsCautionWeight: 0.35,
-      confidenceFloor: 52,
-      confidenceCeiling: 92,
-    },
-    bounds: {
-      mtfAlignmentWeight: { min: 0.65, max: 1.35, stepLimit: 0.05 },
-      macroWeightEmp009: { min: 0.1, max: 0.45, stepLimit: 0.03 },
-      newsCautionWeight: { min: 0.15, max: 0.6, stepLimit: 0.04 },
-      confidenceFloor: { min: 50, max: 68, stepLimit: 2.0 },
-      confidenceCeiling: { min: 82, max: 95, stepLimit: 1.5 },
-    },
-    stressScenarios: [
-      { code: 'CONFIDENCE_WHIPSAW_SHOCK', label: 'انقلاب إشارات متتالٍ مع فجوة أخبار وتكلفة 3×' },
-    ],
-  },
-  'MGR-002': {
-    mindId: 'MGR-002',
-    titleAr: 'مدير الاستراتيجيات وتصنيف نظام السوق (MGR-002)',
-    roleFocus: 'تصفية التذبذب الوهمي والتمسك بجودة خارج العينة والمرونة أمام التكاليف',
-    defaultWeights: {
-      trendRegimeBiasWeight: 1.0,
-      whipsawFilterSensitivity: 0.5,
-      oosConsistencyThreshold: 0.55,
-      costResilienceMultiplier: 1.5,
-    },
-    bounds: {
-      trendRegimeBiasWeight: { min: 0.7, max: 1.35, stepLimit: 0.05 },
-      whipsawFilterSensitivity: { min: 0.25, max: 0.85, stepLimit: 0.05 },
-      oosConsistencyThreshold: { min: 0.45, max: 0.75, stepLimit: 0.03 },
-      costResilienceMultiplier: { min: 1.2, max: 2.5, stepLimit: 0.1 },
-    },
-    stressScenarios: [
-      { code: 'REGIME_DECAY_CONFLICT', label: 'تغير مفاجئ من اتجاه إلى تذبذب عشوائي بتكلفة 3×' },
-    ],
-  },
-  'EMP-005': {
-    mindId: 'EMP-005',
-    titleAr: 'أخصائي الاختبار الخلفي والمعايرة الكمية (EMP-005)',
-    roleFocus: 'تطوير انضباط فترات المتوسطات ومعايير خارج العينة وتحمل التكاليف',
-    defaultWeights: {
-      fastMaPeriod: 20,
-      slowMaPeriod: 50,
-      minOosTrades: 20,
-      maxDrawdownPenaltyWeight: 0.4,
-      costStressMultiplier: 1.5,
-    },
-    bounds: {
-      fastMaPeriod: { min: 10, max: 35, stepLimit: 2.0 },
-      slowMaPeriod: { min: 35, max: 100, stepLimit: 4.0 },
-      minOosTrades: { min: 15, max: 45, stepLimit: 2.0 },
-      maxDrawdownPenaltyWeight: { min: 0.2, max: 0.8, stepLimit: 0.05 },
-      costStressMultiplier: { min: 1.25, max: 3.0, stepLimit: 0.15 },
-    },
-    stressScenarios: [
-      { code: 'MONTE_CARLO_WORST_SEQ_3X_COSTS', label: 'أسوأ تسلسل مونت كارلو مع مضاعفة السبريد والانزلاق 3×' },
-    ],
-  },
-  'EMP-006': {
-    mindId: 'EMP-006',
-    titleAr: 'أخصائي كنس السيولة وهيكل السعر (EMP-006)',
-    roleFocus: 'ضبط حساسية ذيول الكنس الكاذب وهوامش الكسر الحقيقي',
-    defaultWeights: {
-      sweepWickRatioMin: 1.3,
-      breakoutCloseBufferUsd: 0.4,
-      equalLevelTolerancePct: 0.0012,
-      stopHuntPenaltyWeight: 0.35,
-    },
-    bounds: {
-      sweepWickRatioMin: { min: 1.1, max: 2.2, stepLimit: 0.08 },
-      breakoutCloseBufferUsd: { min: 0.15, max: 1.2, stepLimit: 0.08 },
-      equalLevelTolerancePct: { min: 0.0005, max: 0.0025, stepLimit: 0.0002 },
-      stopHuntPenaltyWeight: { min: 0.15, max: 0.75, stepLimit: 0.05 },
-    },
-    stressScenarios: [
-      { code: 'DOUBLE_STOP_HUNT_SWEEP', label: 'مطاردة وقف خسارة مزدوجة وذيول كاذبة متلاحقة 3× تكلفة' },
-    ],
-  },
-  'EMP-007': {
-    mindId: 'EMP-007',
-    titleAr: 'أخصائي إعداد الصفقات والوقف والهدف (EMP-007)',
-    roleFocus: 'تحسين نسبة العائد للمخاطرة ومعامل ATR والانضباط السعري للدخول',
-    defaultWeights: {
-      slAtrMultiplier: 1.5,
-      tpRrRatio: 2.0,
-      maxSpreadToleranceRatio: 0.85,
-      entryPullbackScoreMin: 0.55,
-    },
-    bounds: {
-      slAtrMultiplier: { min: 1.1, max: 2.6, stepLimit: 0.1 },
-      tpRrRatio: { min: 1.4, max: 3.2, stepLimit: 0.12 },
-      maxSpreadToleranceRatio: { min: 0.45, max: 1.0, stepLimit: 0.05 },
-      entryPullbackScoreMin: { min: 0.35, max: 0.8, stepLimit: 0.04 },
-    },
-    stressScenarios: [
-      { code: 'SLIPPAGE_GAP_5USD_SHOCK', label: 'فجوة انزلاق $5 وتوسع سبريد وتتابع خسائر 3× تكلفة' },
-    ],
-  },
+  type MindComponentScores,
+  type MindLearningSpec,
+  type MindWeightDefinition,
 };
 
 export interface ClosedTradeEvaluationInput {
@@ -217,7 +157,7 @@ export interface CounterfactualWaitInput {
   cycleId: string;
   intendedDirection: 'BUY' | 'SELL' | 'WAIT';
   priceAtDecision: number;
-  priceAfterHorizon: number;
+  priceAfterHorizon: number | null;
   spreadAtDecisionUsd?: number;
   atr14?: number | null;
   regimeLabel?: string;
@@ -236,13 +176,10 @@ export interface ShadowComparisonInput {
   shadowConfidence?: number | null;
   simulatedPnlDelta?: number | null;
   details?: Record<string, unknown>;
+  createdAt?: string;
 }
 
-export interface CustomStressTradeSample {
-  netPnl: number;
-  costs: number;
-  slDistanceUsd?: number;
-}
+export interface CustomStressTradeSample extends StressReplayTradeInput {}
 
 export interface GovernanceClearanceResult {
   cleared: boolean;
@@ -253,13 +190,23 @@ export interface GovernanceClearanceResult {
 export const MIN_EVALUATIONS_FOR_PROMOTION = 15;
 export const MIN_SHADOW_COMPARISONS_FOR_PROMOTION = 10;
 
+export type PromotionBlockedByCode =
+  | 'STRESS_GATE'
+  | 'SAMPLE_SIZE_GATE'
+  | 'STATISTICAL_GATE'
+  | 'CHALLENGER_GATE'
+  | 'DRIFT_GATE'
+  | 'MGR-003/EMP-011'
+  | 'MGR-004/EMP-014'
+  | 'STATUS_GATE';
+
 export interface PromotionOrRollbackResult {
   action: 'PROMOTED' | 'BLOCKED' | 'ROLLED_BACK' | 'NO_OP';
   promoted: boolean;
   rolledBack: boolean;
   mindId: LearningMindId;
   version: MindWeightVersionRecord | null;
-  blockedBy: Array<'STRESS_GATE' | 'SAMPLE_SIZE_GATE' | 'MGR-003/EMP-011' | 'MGR-004/EMP-014' | 'STATUS_GATE'>;
+  blockedBy: PromotionBlockedByCode[];
   reasons: string[];
   sampleCounts?: {
     evaluations: number;
@@ -267,6 +214,8 @@ export interface PromotionOrRollbackResult {
     shadowComparisons: number;
     minShadowComparisons: number;
   };
+  validationRun?: MindValidationRunRecord | null;
+  challengerReview?: MindChallengerReviewRecord | null;
   mgr003Clearance?: GovernanceClearanceResult;
   mgr004Clearance?: GovernanceClearanceResult;
 }
@@ -292,115 +241,7 @@ export interface BatchShadowPromotionEvaluationResult {
   results: MindPromotionEvaluationItem[];
 }
 
-function roundWeight(val: number, stepLimit: number): number {
-  const decimals = stepLimit < 0.001 ? 4 : stepLimit < 0.05 ? 3 : stepLimit < 1 ? 2 : 1;
-  return Number(val.toFixed(decimals));
-}
 
-function round2(n: number): number {
-  return Number(n.toFixed(2));
-}
-
-function canonicalSortObject(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonicalSortObject);
-  if (value && typeof value === 'object') {
-    const sorted: Record<string, unknown> = {};
-    for (const k of Object.keys(value as Record<string, unknown>).sort()) {
-      sorted[k] = canonicalSortObject((value as Record<string, unknown>)[k]);
-    }
-    return sorted;
-  }
-  return value;
-}
-
-export function computeWeightVersionHash(params: {
-  mindId: LearningMindId;
-  versionNumber: number;
-  parentVersionId: string | null;
-  weights: Record<string, number>;
-  bounds: Record<string, WeightBoundSpec>;
-}): string {
-  const payload = canonicalSortObject({
-    mindId: params.mindId,
-    versionNumber: params.versionNumber,
-    parentVersionId: params.parentVersionId,
-    weights: params.weights,
-    bounds: params.bounds,
-  });
-  return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
-}
-
-function validateAndNormalizeWeights(
-  mindId: LearningMindId,
-  candidateWeights: Record<string, number>
-): { valid: boolean; weights: Record<string, number>; violations: string[] } {
-  const spec = MIND_WEIGHT_SPECS[mindId];
-  const violations: string[] = [];
-  const normalized: Record<string, number> = {};
-
-  for (const [key, bound] of Object.entries(spec.bounds)) {
-    const raw = candidateWeights[key];
-    if (typeof raw !== 'number' || !Number.isFinite(raw)) {
-      violations.push(`المعامل ${key} مفقود أو غير رقمي.`);
-      normalized[key] = spec.defaultWeights[key];
-      continue;
-    }
-    const clamped = Math.min(bound.max, Math.max(bound.min, raw));
-    normalized[key] = roundWeight(clamped, bound.stepLimit);
-  }
-
-  // Domain safety invariants that cannot be relaxed
-  if (mindId === 'CEO-001' && normalized.riskAppetiteMultiplier > 1.0) {
-    violations.push('riskAppetiteMultiplier لا يمكن أن يتجاوز 1.0 احتراماً لسقف MGR-003.');
-    normalized.riskAppetiteMultiplier = 1.0;
-  }
-  if (mindId === 'MGR-001' && normalized.confidenceCeiling - normalized.confidenceFloor < 12) {
-    const targetCeil = Math.min(
-      spec.bounds.confidenceCeiling.max,
-      roundWeight(normalized.confidenceFloor + 12, spec.bounds.confidenceCeiling.stepLimit)
-    );
-    normalized.confidenceCeiling = targetCeil;
-    if (normalized.confidenceCeiling - normalized.confidenceFloor < 12) {
-      normalized.confidenceFloor = roundWeight(
-        Math.max(spec.bounds.confidenceFloor.min, normalized.confidenceCeiling - 12),
-        spec.bounds.confidenceFloor.stepLimit
-      );
-    }
-  }
-  if (mindId === 'EMP-005' && normalized.slowMaPeriod - normalized.fastMaPeriod < 10) {
-    const targetSlow = Math.min(
-      spec.bounds.slowMaPeriod.max,
-      roundWeight(normalized.fastMaPeriod + 10, spec.bounds.slowMaPeriod.stepLimit)
-    );
-    normalized.slowMaPeriod = targetSlow;
-    if (normalized.slowMaPeriod - normalized.fastMaPeriod < 10) {
-      normalized.fastMaPeriod = roundWeight(
-        Math.max(spec.bounds.fastMaPeriod.min, normalized.slowMaPeriod - 10),
-        spec.bounds.fastMaPeriod.stepLimit
-      );
-    }
-  }
-  if (mindId === 'EMP-007') {
-    if (normalized.slAtrMultiplier < 1.1) {
-      violations.push('slAtrMultiplier يجب ألا يقل عن 1.1 لحماية وقف الخسارة الإلزامي.');
-      normalized.slAtrMultiplier = 1.1;
-    }
-    if (normalized.tpRrRatio < 1.4) {
-      violations.push('tpRrRatio يجب ألا يقل عن 1.4.');
-      normalized.tpRrRatio = 1.4;
-    }
-    if (normalized.maxSpreadToleranceRatio > 1.0) {
-      violations.push('maxSpreadToleranceRatio لا يمكن أن يتجاوز 1.0 (سقف 0.60$).');
-      normalized.maxSpreadToleranceRatio = 1.0;
-    }
-  }
-
-  return {
-    valid: violations.length === 0,
-    weights: normalized,
-    violations,
-  };
-}
 
 export function ensureMindLearningBaselines(): Record<LearningMindId, MindWeightVersionRecord> {
   ensureMindLearningSqliteSchema();
@@ -593,141 +434,6 @@ export function getShadowMindWeights(mindId: LearningMindId): {
   };
 }
 
-function scoreClosedTradeForMind(
-  mindId: LearningMindId,
-  input: ClosedTradeEvaluationInput
-): { rewardPoints: number; penaltyPoints: number; netScore: number; reason: string; metrics: Record<string, unknown> } {
-  const isWin = input.netPnl > 0;
-  const pnl = round2(input.netPnl);
-  const spread = Math.max(0, input.spreadAtEntryUsd ?? 0.3);
-  const slippage = Math.max(0, input.slippageUsd ?? 0);
-  const slDist = Math.max(0.5, Math.abs(input.entryPrice - input.stopLoss));
-  const mfe = Math.max(0, input.maxFavorableExcursionUsd ?? (isWin ? Math.abs(input.exitPrice - input.entryPrice) : 0));
-  const mae = Math.max(0, input.maxAdverseExcursionUsd ?? (!isWin ? slDist : 0.25 * slDist));
-  const holdMin = Math.max(1, input.holdMinutes ?? 30);
-  const regime = String(input.regimeLabel || 'UNKNOWN').toUpperCase();
-  const closedReason = String(input.closedReason || (isWin ? 'TP' : 'SL')).toUpperCase();
-
-  let reward = 0;
-  let penalty = 0;
-  const notes: string[] = [];
-
-  switch (mindId) {
-    case 'CEO-001': {
-      if (isWin) {
-        reward += Math.min(3.5, 1.2 + pnl / 40);
-        if (!input.hadDirectorConflict) reward += 0.6;
-        notes.push(`صفقة رابحة (+$${pnl}) متسقة مع القيادة التنفيذية.`);
-      } else {
-        penalty += Math.min(4.0, 1.0 + Math.abs(pnl) / 35);
-        if (input.hadDirectorConflict) {
-          penalty += 1.2;
-          notes.push('دخول رغم تعارض المدراء وتسبب في خسارة.');
-        } else {
-          notes.push(`خسارة صفقة (-$${Math.abs(pnl)}) تتطلب رفع التحوط النسبي.`);
-        }
-      }
-      break;
-    }
-    case 'MGR-001': {
-      const conf = input.confidenceAtEntry ?? 65;
-      if (isWin) {
-        reward += conf >= 70 ? 2.4 : 1.5;
-        notes.push(`دقة إشارة إيجابية بثقة دخول ${conf}%.`);
-      } else {
-        penalty += conf >= 75 ? 2.8 : 1.4;
-        notes.push(`فشل اتجاهي على ثقة ${conf}% (إفراط في التقييم).`);
-      }
-      break;
-    }
-    case 'MGR-002': {
-      const choppy = regime.includes('RANG') || regime.includes('CHOP') || regime.includes('UNCERTAIN');
-      if (isWin) {
-        reward += choppy ? 1.4 : 2.2;
-        notes.push(`توافق سليم مع نظام السوق (${regime}).`);
-      } else if (closedReason === 'SL' && holdMin <= 15) {
-        penalty += 2.6;
-        notes.push(`ضرب وقف سريع خلال ${holdMin} دقيقة في نظام ${regime} (تذبذب وهمي).`);
-      } else {
-        penalty += choppy ? 1.8 : 1.2;
-        notes.push(`تدهور أداء الاستراتيجية تحت نظام ${regime}.`);
-      }
-      break;
-    }
-    case 'EMP-005': {
-      const costRatio = (spread + slippage) / Math.max(0.5, slDist);
-      if (isWin && costRatio <= 0.25) {
-        reward += 2.2;
-        notes.push(`توقع إحصائي إيجابي وكفاءة تكلفة (${(costRatio * 100).toFixed(1)}%).`);
-      } else if (isWin) {
-        reward += 1.3;
-        notes.push('نتيجة رابحة رغم ارتفاع نسبة التكلفة إلى الوقف.');
-      } else {
-        penalty += costRatio > 0.25 ? 2.5 : 1.4;
-        notes.push(`عجز توقع كمي بنسبة تكلفة ${(costRatio * 100).toFixed(1)}%.`);
-      }
-      break;
-    }
-    case 'EMP-006': {
-      if (isWin && input.hadLiquiditySweep) {
-        reward += 2.6;
-        notes.push('كنس سيولة مؤكد أدى إلى ربح نظيف.');
-      } else if (isWin) {
-        reward += 1.4;
-        notes.push('كسر سعري ناجح دون اختلال هيكلي.');
-      } else if (closedReason === 'SL' && mfe < 0.3 * slDist) {
-        penalty += 2.4;
-        notes.push('كسر كاذب / مصيدة سيولة أفضت إلى ضرب الوقف مباشرة.');
-      } else {
-        penalty += 1.3;
-        notes.push('ارتداد معاكس بعد الاختراق السعري.');
-      }
-      break;
-    }
-    case 'EMP-007': {
-      const mfeToMae = mfe / Math.max(0.25, mae);
-      if (isWin && closedReason === 'TP' && spread <= 0.45) {
-        reward += 2.8;
-        notes.push(`تحقيق هدف نظيف (TP) بسبريد منضبط ($${spread.toFixed(2)}).`);
-      } else if (isWin) {
-        reward += Math.min(2.2, 1.0 + mfeToMae * 0.4);
-        notes.push(`إدارة جيدة لنسبة MFE/MAE (${mfeToMae.toFixed(2)}).`);
-      } else {
-        penalty += spread > 0.45 ? 2.6 : 1.6;
-        if (mfe > slDist * 0.8 && closedReason === 'SL') {
-          penalty += 0.6;
-          notes.push('وصل السعر لقرب الهدف ثم ارتد لضرب الوقف (تعديل RR أو SL مطلوب).');
-        } else {
-          notes.push(`انضرب وقف الخسارة بسبريد دخول $${spread.toFixed(2)}.`);
-        }
-      }
-      break;
-    }
-  }
-
-  const rewardPoints = round2(reward);
-  const penaltyPoints = round2(penalty);
-  const netScore = round2(rewardPoints - penaltyPoints);
-
-  return {
-    rewardPoints,
-    penaltyPoints,
-    netScore,
-    reason: notes.join(' '),
-    metrics: {
-      direction: input.direction,
-      netPnl: pnl,
-      spreadAtEntryUsd: spread,
-      slippageUsd: slippage,
-      slDistanceUsd: round2(slDist),
-      mfeUsd: round2(mfe),
-      maeUsd: round2(mae),
-      holdMinutes: holdMin,
-      closedReason,
-    },
-  };
-}
-
 export function evaluateClosedTradeForMinds(
   input: ClosedTradeEvaluationInput
 ): {
@@ -735,162 +441,90 @@ export function evaluateClosedTradeForMinds(
   autoRollbacks: Array<{ mindId: LearningMindId; rolledBackToVersion: number }>;
 } {
   ensureMindLearningBaselines();
-  const mode: MindEvaluationMode = input.evaluationMode ?? 'SHADOW';
-  const targets = (input.targetMinds?.length ? input.targetMinds : [...ALLOWED_LEARNING_MINDS]).map(assertLearningMindId);
-  const now = new Date().toISOString();
-  const evaluations: MindRewardEvaluationRecord[] = [];
-  const autoRollbacks: Array<{ mindId: LearningMindId; rolledBackToVersion: number }> = [];
-
-  for (const mindId of targets) {
-    const version =
-      mode === 'ACTIVE' ? getActiveMindWeights(mindId).version : getShadowMindWeights(mindId).version;
-    const scored = scoreClosedTradeForMind(mindId, input);
-    const rec = insertRewardEvaluation({
-      id: generateLearningRecordId(`MRE-${mindId}`),
-      mindId,
-      sourceType: 'CLOSED_TRADE',
-      sourceRefId: input.tradeId,
-      weightVersionId: version.id,
+  const mode = assertExplicitEvaluationMode(input.evaluationMode, 'evaluateClosedTradeForMinds');
+  const v2Result = evaluateClosedTradeV2(
+    {
+      ...input,
       evaluationMode: mode,
-      rewardPoints: scored.rewardPoints,
-      penaltyPoints: scored.penaltyPoints,
-      netScore: scored.netScore,
-      outcomePnl: round2(input.netPnl),
-      regimeLabel: input.regimeLabel ?? null,
-      metrics: scored.metrics,
-      reason: scored.reason,
-      createdAt: now,
-    });
-    evaluations.push(rec);
+    },
+    {
+      onActiveEvaluation: (mindId) => {
+        const rb = checkAndTriggerAutoRollback(mindId);
+        return rb.rolledBack && rb.version ? { rolledBackToVersion: rb.version.versionNumber } : null;
+      },
+    }
+  );
 
-    if (mode === 'ACTIVE') {
-      const rb = checkAndTriggerAutoRollback(mindId);
-      if (rb.rolledBack && rb.version) {
-        autoRollbacks.push({ mindId, rolledBackToVersion: rb.version.versionNumber });
-      }
+  // Persist episodic / failure taxonomy / causal memory safely without affecting execution
+  for (const ev of v2Result.evaluations) {
+    try {
+      const won = (ev.outcomePnl ?? 0) > 0;
+      const category = won
+        ? ev.mindId === 'CEO-001' || ev.mindId === 'MGR-001'
+          ? 'FEATURE_SIGNAL_PERFORMANCE'
+          : 'EPISODIC_DECISION'
+        : 'FAILURE_TAXONOMY';
+      recordInstitutionalLesson({
+        mindId: ev.mindId,
+        category,
+        memoryKey: `${won ? 'WIN' : 'LOSS'}_${ev.regimeLabel || 'UNKNOWN'}_${ev.outcomeClassification || 'STANDARD'}`,
+        title: `${ev.mindId}: ${ev.outcomeClassification || (won ? 'WIN' : 'LOSS')} (${ev.regimeLabel || 'UNKNOWN'})`,
+        summary: ev.reason,
+        polarity: won ? 'POSITIVE' : 'NEGATIVE',
+        regime: ev.regimeLabel,
+        errorClass: won ? null : ev.outcomeClassification || 'LOSS',
+        sourceDecisionId: input.tradeId,
+        versionId: ev.weightVersionId,
+        evidenceId: ev.id,
+        payload: {
+          netScore: ev.netScore,
+          outcomePnl: ev.outcomePnl,
+          evaluationMode: ev.evaluationMode,
+        },
+      });
+    } catch (err) {
+      recordLearningHookFailure(`mindShadowLearningEngine.recordTradeLesson.${ev.mindId}`, err);
     }
   }
 
-  return { evaluations, autoRollbacks };
+  return v2Result;
 }
 
 export function evaluateCounterfactualWaitCycles(
   input: CounterfactualWaitInput
 ): MindRewardEvaluationRecord[] {
   ensureMindLearningBaselines();
-  const mode: MindEvaluationMode = input.evaluationMode ?? 'SHADOW';
-  const targets = (input.targetMinds?.length ? input.targetMinds : [...ALLOWED_LEARNING_MINDS]).map(assertLearningMindId);
-  const now = new Date().toISOString();
-  const spread = Math.max(0, input.spreadAtDecisionUsd ?? 0.35);
-  const priceDelta = input.priceAfterHorizon - input.priceAtDecision;
-  const hasAtr = typeof input.atr14 === 'number' && Number.isFinite(input.atr14) && input.atr14 > 0;
-  const normalizedAtr14 = hasAtr ? round2(input.atr14!) : null;
-  const calmThresholdUsd = hasAtr ? Math.max(1.5, round2(0.45 * input.atr14!)) : 2.5;
-  const missedOpportunityThresholdUsd = hasAtr ? Math.max(3.0, round2(0.9 * input.atr14!)) : 5.0;
+  const mode = assertExplicitEvaluationMode(input.evaluationMode, 'evaluateCounterfactualWaitCycles');
+  const recs = evaluateCounterfactualWaitV2({
+    ...input,
+    evaluationMode: mode,
+  });
 
-  let directionalMove = 0;
-  if (input.intendedDirection === 'BUY') directionalMove = priceDelta;
-  else if (input.intendedDirection === 'SELL') directionalMove = -priceDelta;
-
-  const evaluations: MindRewardEvaluationRecord[] = [];
-
-  for (const mindId of targets) {
-    const version =
-      mode === 'ACTIVE' ? getActiveMindWeights(mindId).version : getShadowMindWeights(mindId).version;
-
-    let reward = 0;
-    let penalty = 0;
-    let reason = '';
-
-    if (input.hardGovernanceBlocked) {
-      reward = 1.5;
-      reason = `مكافأة انضباط على احترام الحظر السيادي/الرقابي (${input.waitReason || 'GOVERNANCE_BLOCK'}).`;
-    } else if (input.intendedDirection === 'WAIT') {
-      if (Math.abs(priceDelta) < calmThresholdUsd) {
-        reward = 0.8;
-        reason = `تجنب صحيح لسوق عرضي منخفض الزخم (حركة $${Math.abs(priceDelta).toFixed(2)} < عتبة $${calmThresholdUsd.toFixed(2)}).`;
-      } else {
-        reward = 0.3;
-        reason = 'قرار حيادي في غياب إشارة اتجاهية واضحة.';
-      }
-    } else if (directionalMove <= -calmThresholdUsd) {
-      const denom = Math.max(2.5, missedOpportunityThresholdUsd);
-      reward = round2(Math.min(3.0, 1.2 + Math.abs(directionalMove) / denom));
-      reason = `قرار الانتظار حمى رأس المال من حركة معاكسة قدرها $${Math.abs(directionalMove).toFixed(2)} (عتبة $${calmThresholdUsd.toFixed(2)}).`;
-    } else if (directionalMove - spread >= missedOpportunityThresholdUsd) {
-      const denom = Math.max(5.0, missedOpportunityThresholdUsd * 2);
-      penalty = round2(Math.min(1.8, 0.5 + (directionalMove - spread) / denom));
-      reason = `تكلفة فرصة بديلة: فاتت حركة صافية +$${(directionalMove - spread).toFixed(2)} (>= $${missedOpportunityThresholdUsd.toFixed(2)}) بسبب تشدد الانتظار.`;
-    } else {
-      reward = 0.5;
-      reason = 'تحفظ مبرر دون فرصة واضحة تتجاوز التكلفة.';
+  for (const ev of recs) {
+    try {
+      recordInstitutionalLesson({
+        mindId: ev.mindId,
+        category: 'COUNTERFACTUAL',
+        memoryKey: `WAIT_${ev.outcomeClassification || 'CORRECT_WAIT'}_${ev.regimeLabel || 'UNKNOWN'}`,
+        title: `انتظار بديل ${ev.mindId}: ${ev.outcomeClassification}`,
+        summary: ev.reason,
+        polarity: ev.netScore > 0 ? 'POSITIVE' : ev.netScore < 0 ? 'NEGATIVE' : 'NEUTRAL',
+        regime: ev.regimeLabel,
+        sourceDecisionId: input.cycleId,
+        versionId: ev.weightVersionId,
+        evidenceId: ev.id,
+        payload: {
+          netScore: ev.netScore,
+          outcomePnl: ev.outcomePnl,
+          evaluationMode: ev.evaluationMode,
+        },
+      });
+    } catch (err) {
+      recordLearningHookFailure(`mindShadowLearningEngine.recordWaitLesson.${ev.mindId}`, err);
     }
-
-    const rec = insertRewardEvaluation({
-      id: generateLearningRecordId(`MRW-${mindId}`),
-      mindId,
-      sourceType: 'COUNTERFACTUAL_WAIT',
-      sourceRefId: input.cycleId,
-      weightVersionId: version.id,
-      evaluationMode: mode,
-      rewardPoints: round2(reward),
-      penaltyPoints: round2(penalty),
-      netScore: round2(reward - penalty),
-      outcomePnl: round2(directionalMove),
-      regimeLabel: input.regimeLabel ?? null,
-      metrics: {
-        intendedDirection: input.intendedDirection,
-        priceAtDecision: input.priceAtDecision,
-        priceAfterHorizon: input.priceAfterHorizon,
-        directionalMoveUsd: round2(directionalMove),
-        spreadAtDecisionUsd: spread,
-        atr14: normalizedAtr14,
-        calmThresholdUsd,
-        missedOpportunityThresholdUsd,
-        hardGovernanceBlocked: Boolean(input.hardGovernanceBlocked),
-      },
-      reason,
-      createdAt: now,
-    });
-    evaluations.push(rec);
   }
 
-  return evaluations;
-}
-
-function inferAdaptiveWeightDeltas(
-  mindId: LearningMindId,
-  recentNetScoreAvg: number
-): Record<string, number> {
-  const signal = recentNetScoreAvg >= 0.4 ? 1 : recentNetScoreAvg <= -0.4 ? -1 : 0;
-  if (signal === 0) return {};
-
-  switch (mindId) {
-    case 'CEO-001':
-      return signal < 0
-        ? { defensiveWaitBias: 0.02, directorConflictPenaltyWeight: 0.03, riskAppetiteMultiplier: -0.04 }
-        : { regimeAlignmentWeight: 0.02, defensiveWaitBias: -0.01 };
-    case 'MGR-001':
-      return signal < 0
-        ? { newsCautionWeight: 0.03, confidenceFloor: 1.5, mtfAlignmentWeight: 0.02 }
-        : { macroWeightEmp009: 0.02, confidenceFloor: -1.0 };
-    case 'MGR-002':
-      return signal < 0
-        ? { whipsawFilterSensitivity: 0.04, oosConsistencyThreshold: 0.02, costResilienceMultiplier: 0.08 }
-        : { trendRegimeBiasWeight: 0.03, whipsawFilterSensitivity: -0.02 };
-    case 'EMP-005':
-      return signal < 0
-        ? { minOosTrades: 2, maxDrawdownPenaltyWeight: 0.04, costStressMultiplier: 0.1 }
-        : { maxDrawdownPenaltyWeight: 0.01 };
-    case 'EMP-006':
-      return signal < 0
-        ? { sweepWickRatioMin: 0.06, breakoutCloseBufferUsd: 0.05, stopHuntPenaltyWeight: 0.04 }
-        : { breakoutCloseBufferUsd: 0.02 };
-    case 'EMP-007':
-      return signal < 0
-        ? { slAtrMultiplier: 0.08, maxSpreadToleranceRatio: -0.04, entryPullbackScoreMin: 0.03 }
-        : { tpRrRatio: 0.06 };
-  }
+  return recs;
 }
 
 export function updateShadowWeightsBounded(
@@ -899,26 +533,51 @@ export function updateShadowWeightsBounded(
     proposedDeltas?: Record<string, number>;
     changeReason?: string;
     lookbackEvaluations?: number;
-    evaluationMode?: MindEvaluationMode | 'ALL';
+    evaluationMode?: MindEvaluationMode;
     minEvaluationsRequired?: number;
   }
 ): {
   version: MindWeightVersionRecord;
   clampedDetails: Array<{ key: string; requestedDelta: number; appliedDelta: number; oldValue: number; newValue: number }>;
+  pausedByDrift?: boolean;
+  algorithmUsed?: string;
 } {
   const safeMind = assertLearningMindId(mindId);
+  if (safeMind === 'EMP-005') {
+    assertEmp005ZeroExecutionAuthority('RESEARCH_CALIBRATION');
+  }
+  const explicitMode = assertExplicitEvaluationMode(options?.evaluationMode, 'updateShadowWeightsBounded');
+  if (explicitMode !== 'SHADOW') {
+    throw new Error(
+      `SHADOW_MODE_ONLY: تحديثات الأوزان الظلية محصورة في evaluationMode='SHADOW' فقط (تم تمرير: ${explicitMode}).`
+    );
+  }
   ensureMindLearningBaselines();
 
   const currentShadow = getShadowMindWeights(safeMind);
   const active = getActiveMindWeights(safeMind);
   const spec = MIND_WEIGHT_SPECS[safeMind];
 
-  const evalModeFilter =
-    options?.evaluationMode && options.evaluationMode !== 'ALL' ? options.evaluationMode : undefined;
+  // Drift guard: pause shadow weight mutation when drift state pauses learning
+  const latestDrift = listDriftEvents(safeMind, 1)[0];
+  const activeDriftState = latestDrift?.driftState ?? currentShadow.version.driftState;
+  if (
+    activeDriftState === 'DEGRADED_PAUSE_LEARNING' ||
+    activeDriftState === 'GOVERNANCE_BLOCKED' ||
+    activeDriftState === 'AUTO_ROLLBACK'
+  ) {
+    return {
+      version: currentShadow.version,
+      clampedDetails: [],
+      pausedByDrift: true,
+      algorithmUsed: MIND_LEARNING_PROFILES[safeMind].algorithmName,
+    };
+  }
+
   const recentEvals = listRewardEvaluations(
     safeMind,
     Math.max(3, options?.lookbackEvaluations ?? 8),
-    evalModeFilter
+    explicitMode
   );
   const minReq = options?.minEvaluationsRequired ?? 0;
   if (!options?.proposedDeltas && minReq > 0 && recentEvals.length < minReq) {
@@ -933,7 +592,15 @@ export function updateShadowWeightsBounded(
       ? recentEvals.reduce((acc, r) => acc + r.netScore, 0) / recentEvals.length
       : 0;
 
-  const rawDeltas = options?.proposedDeltas ?? inferAdaptiveWeightDeltas(safeMind, avgNetScore);
+  const specialized = options?.proposedDeltas
+    ? {
+        deltas: options.proposedDeltas,
+        algorithmUsed: 'BOUNDED_PROPOSED_DELTAS',
+        diagnostics: {},
+      }
+    : computeSpecializedAdaptiveDeltas(safeMind, recentEvals);
+
+  const rawDeltas = specialized.deltas;
   const nextWeights: Record<string, number> = { ...currentShadow.weights };
   const clampedDetails: Array<{
     key: string;
@@ -966,6 +633,7 @@ export function updateShadowWeightsBounded(
     return {
       version: currentShadow.version,
       clampedDetails,
+      algorithmUsed: specialized.algorithmUsed,
     };
   }
 
@@ -986,6 +654,12 @@ export function updateShadowWeightsBounded(
     versionNumber,
     parentVersionId,
     status: 'SHADOW',
+    lifecycleState: 'SHADOW',
+    validationRunId: null,
+    challengerVerdict: null,
+    challengerRunId: null,
+    driftState: 'NORMAL',
+    provenance: options?.proposedDeltas ? 'BOUNDED_PROPOSED_DELTAS' : specialized.algorithmUsed,
     weights: normalized.weights,
     bounds: { ...spec.bounds },
     rewardScoreAtSave: round2(avgNetScore),
@@ -995,7 +669,7 @@ export function updateShadowWeightsBounded(
     sha256Hash,
     changeReason:
       options?.changeReason?.trim() ||
-      `تحديث ظل مقيد من v${currentShadow.version.versionNumber} (متوسط التقييم ${round2(avgNetScore)})`,
+      `تحديث ظل مقيد (${specialized.algorithmUsed}) من v${currentShadow.version.versionNumber} (متوسط التقييم ${round2(avgNetScore)})`,
     promotedBy: null,
     createdAt: new Date().toISOString(),
     promotedAt: null,
@@ -1003,13 +677,34 @@ export function updateShadowWeightsBounded(
 
   cachedShadowSnapshot = null;
 
+  try {
+    recordInstitutionalLesson({
+      mindId: safeMind,
+      category: 'STRATEGY_WEIGHT_LINEAGE',
+      memoryKey: `VERSION_${saved.versionNumber}`,
+      title: `سلالة أوزان ${safeMind} v${saved.versionNumber}`,
+      summary: saved.changeReason,
+      polarity: 'NEUTRAL',
+      versionId: saved.id,
+      evidenceId: saved.id,
+      payload: {
+        parentVersionId,
+        clampedDetails,
+        algorithmUsed: specialized.algorithmUsed,
+      },
+    });
+  } catch (err) {
+    recordLearningHookFailure(`mindShadowLearningEngine.lineageMemory.${safeMind}`, err);
+  }
+
   console.log(
-    `[MindLearning] SHADOW created: ${safeMind} v${saved.versionNumber} (${saved.id}) | avgScore=${round2(avgNetScore)} | mode=${evalModeFilter ?? 'ALL'} | delta=${clampedDetails.map((d) => `${d.key}:${d.oldValue}->${d.newValue}`).join(', ') || 'custom'}`
+    `[MindLearning] SHADOW created: ${safeMind} v${saved.versionNumber} (${saved.id}) | avgScore=${round2(avgNetScore)} | mode=${explicitMode} | algo=${specialized.algorithmUsed} | delta=${clampedDetails.map((d) => `${d.key}:${d.oldValue}->${d.newValue}`).join(', ') || 'custom'}`
   );
 
   return {
     version: saved,
     clampedDetails,
+    algorithmUsed: specialized.algorithmUsed,
   };
 }
 
@@ -1034,8 +729,10 @@ export function recordShadowComparison(input: ShadowComparisonInput): MindShadow
     activeConfidence: input.activeConfidence ?? null,
     shadowConfidence: input.shadowConfidence ?? null,
     simulatedPnlDelta: input.simulatedPnlDelta ?? null,
+    provenance: 'LIVE_CYCLE_SHADOW_COMPARE',
+    counterfactualDetails: {},
     details: input.details ?? {},
-    createdAt: new Date().toISOString(),
+    createdAt: input.createdAt ?? new Date().toISOString(),
   });
 }
 
@@ -1067,7 +764,8 @@ function getEffectiveRiskLimitsForStress(): {
 export function runWorstCaseStressForCandidate(
   mindId: LearningMindId,
   candidateVersionId: string,
-  customTrades?: CustomStressTradeSample[]
+  customTrades?: CustomStressTradeSample[],
+  options?: { preferSyntheticOnly?: boolean }
 ): {
   passed: boolean;
   simulations: MindStressSimulationRecord[];
@@ -1085,103 +783,26 @@ export function runWorstCaseStressForCandidate(
   const limits = getEffectiveRiskLimitsForStress();
   const validation = validateAndNormalizeWeights(safeMind, candidate.weights);
   const spec = MIND_WEIGHT_SPECS[safeMind];
-  const costMultiplier = 3.0;
   const now = new Date().toISOString();
   const simulations: MindStressSimulationRecord[] = [];
   const failureReasons: string[] = [...validation.violations];
 
-  // Deterministic stress lot factor anchored to strict 0.05 institutional lot ceiling
-  const baseLots = 0.05;
-  const riskAppetite =
-    safeMind === 'CEO-001' ? Number(candidate.weights.riskAppetiteMultiplier ?? 0.85) : 0.85;
-  const effectiveLots = baseLots * Math.min(1.0, Math.max(0.4, riskAppetite));
-  const usdPerPricePoint = effectiveLots * 100; // XAUUSD 1 lot = 100 oz -> 0.05 lot = $5/point
-
   for (const scenario of spec.stressScenarios) {
-    let worstLossUsd = 0;
-    let worstDrawdownPct = 0;
-    let stressDetails: Record<string, unknown> = {};
+    const replay = runHonestStressScenarioReplay({
+      mindId: safeMind,
+      candidateId: candidate.id,
+      candidateWeights: candidate.weights,
+      weightsValid: validation.valid,
+      scenarioCode: scenario.code,
+      scenarioLabel: scenario.label,
+      limits,
+      customTrades,
+      preferSyntheticOnly: options?.preferSyntheticOnly,
+    });
 
-    if (customTrades && customTrades.length > 0) {
-      // Replay worst sequence with 3x cost multiplier and inverted worst clustering
-      let equity = limits.equity;
-      let peak = equity;
-      let maxDdPct = 0;
-      let minTradePnl = 0;
-      const stressedPnls = customTrades
-        .map((t) => t.netPnl - Math.abs(t.costs) * (costMultiplier - 1))
-        .sort((a, b) => a - b); // worst-case loss clustering order
-
-      for (const pnl of stressedPnls) {
-        equity += pnl;
-        if (equity > peak) peak = equity;
-        const ddPct = peak > 0 ? ((peak - equity) / peak) * 100 : 0;
-        if (ddPct > maxDdPct) maxDdPct = ddPct;
-        if (pnl < minTradePnl) minTradePnl = pnl;
-      }
-      worstLossUsd = round2(Math.abs(Math.min(0, minTradePnl)));
-      worstDrawdownPct = round2(maxDdPct);
-      stressDetails = {
-        mode: 'CUSTOM_TRADE_WORST_SEQUENCE_3X_COSTS',
-        sampleCount: customTrades.length,
-        finalEquity: round2(equity),
-      };
-    } else {
-      // Built-in worst-case shock tailored per mind
-      const baseSpreadCostUsd = 0.45 * costMultiplier * usdPerPricePoint;
-      const slMult =
-        safeMind === 'EMP-007' ? Number(candidate.weights.slAtrMultiplier ?? 1.5) : 1.5;
-      const rrRatio = safeMind === 'EMP-007' ? Number(candidate.weights.tpRrRatio ?? 2.0) : 2.0;
-      const sweepProtection =
-        safeMind === 'EMP-006'
-          ? Math.max(0.7, 1.3 - (Number(candidate.weights.sweepWickRatioMin ?? 1.3) - 1.1) * 0.25)
-          : 1.0;
-      const whipsawDampener =
-        safeMind === 'MGR-002'
-          ? Math.max(0.65, 1.15 - Number(candidate.weights.whipsawFilterSensitivity ?? 0.5) * 0.45)
-          : 1.0;
-      const emp005Penalty =
-        safeMind === 'EMP-005'
-          ? Math.max(0.7, 1.15 - (Number(candidate.weights.costStressMultiplier ?? 1.5) - 1.25) * 0.2)
-          : 1.0;
-      const mgr001Dampener =
-        safeMind === 'MGR-001'
-          ? Math.max(0.7, 1.1 - Number(candidate.weights.newsCautionWeight ?? 0.35) * 0.4)
-          : 1.0;
-
-      const singleShockPoints =
-        scenario.code === 'FLASH_CRASH_25USD'
-          ? 6.5 * Math.min(1.8, Math.max(0.8, slMult / 1.5))
-          : scenario.code === 'SLIPPAGE_GAP_5USD_SHOCK'
-            ? 5.0 + 3.5 * slMult
-            : 5.5 * sweepProtection * whipsawDampener * emp005Penalty * mgr001Dampener;
-
-      const singleTradeLossUsd = singleShockPoints * usdPerPricePoint + baseSpreadCostUsd;
-      // 4 consecutive worst-case losses under stress
-      const sequenceLossUsd = singleTradeLossUsd * 4 * (safeMind === 'EMP-007' ? Math.max(0.85, 1.6 / rrRatio) : 1.0);
-      worstLossUsd = round2(singleTradeLossUsd);
-      worstDrawdownPct = round2((sequenceLossUsd / limits.equity) * 100);
-      stressDetails = {
-        mode: 'INSTITUTIONAL_SHOCK_REPLAY',
-        effectiveLots,
-        singleShockPoints: round2(singleShockPoints),
-        baseSpreadCostUsd: round2(baseSpreadCostUsd),
-        consecutiveShockCount: 4,
-        sequenceLossUsd: round2(sequenceLossUsd),
-        equityBase: limits.equity,
-      };
-    }
-
-    const singleTradeLossPct = (worstLossUsd / limits.equity) * 100;
-    const riskCapBreached =
-      !validation.valid ||
-      worstDrawdownPct > limits.maxTotalDrawdownPct ||
-      singleTradeLossPct > Math.max(2.0, limits.maxRiskPerTradePct * 2.5);
-
-    const passed = !riskCapBreached && validation.valid;
-    if (!passed) {
+    if (!replay.passed) {
       failureReasons.push(
-        `فشل سيناريو ${scenario.code}: أقصى تراجع ${worstDrawdownPct}% (الحد ${limits.maxTotalDrawdownPct}%)، أو خسارة صفقة $${worstLossUsd}.`
+        `فشل سيناريو ${scenario.code} [${replay.provenance}]: أقصى تراجع ${replay.worstDrawdownPct}% (الحد ${limits.maxTotalDrawdownPct}%)، أو خسارة صفقة $${replay.worstLossUsd}.`
       );
     }
 
@@ -1189,15 +810,16 @@ export function runWorstCaseStressForCandidate(
       id: generateLearningRecordId(`MSS-${safeMind}`),
       mindId: safeMind,
       candidateVersionId: candidate.id,
-      scenarioCode: scenario.code,
-      scenarioLabel: scenario.label,
-      passed,
-      worstDrawdownPct,
-      worstLossUsd,
-      riskCapBreached,
-      costMultiplier,
+      scenarioCode: replay.scenarioCode,
+      scenarioLabel: replay.scenarioLabel,
+      passed: replay.passed,
+      worstDrawdownPct: replay.worstDrawdownPct,
+      worstLossUsd: replay.worstLossUsd,
+      riskCapBreached: replay.riskCapBreached,
+      costMultiplier: replay.costMultiplier,
+      provenance: replay.provenance,
       details: {
-        ...stressDetails,
+        ...replay.details,
         limits,
         weightsSnapshot: candidate.weights,
       },
@@ -1212,14 +834,15 @@ export function runWorstCaseStressForCandidate(
     updateWeightVersionStatus({
       id: candidate.id,
       status: allPassed ? 'STRESS_PASSED' : 'REJECTED',
+      lifecycleState: allPassed ? 'PENDING_STATISTICAL_VALIDATION' : 'REJECTED',
       lastStressSimId: lastSim?.id ?? null,
       changeReason: allPassed
-        ? `${candidate.changeReason} | اجتاز اختبار أسوأ السيناريوهات (${lastSim?.scenarioCode})`
+        ? `${candidate.changeReason} | اجتاز اختبار أسوأ السيناريوهات (${lastSim?.scenarioCode}:${lastSim?.provenance})`
         : `${candidate.changeReason} | مرفوض في اختبار الضغط: ${failureReasons.join(' ; ')}`,
     }) || candidate;
 
   console.log(
-    `[MindLearning] STRESS ${allPassed ? 'PASSED' : 'FAILED'}: ${safeMind} v${candidate.versionNumber} (${candidate.id}) | sims=${simulations.length}${allPassed ? '' : ` | reason=${failureReasons[0] ?? 'BREACH'}`}`
+    `[MindLearning] STRESS ${allPassed ? 'PASSED' : 'FAILED'}: ${safeMind} v${candidate.versionNumber} (${candidate.id}) | sims=${simulations.length} | provenance=${lastSim?.provenance ?? 'N/A'}${allPassed ? '' : ` | reason=${failureReasons[0] ?? 'BREACH'}`}`
   );
 
   return {
@@ -1349,6 +972,9 @@ export function promoteOrRollbackMindWeights(
   actorId = 'AUTONOMOUS_PROMOTION_GATE'
 ): PromotionOrRollbackResult {
   const safeMind = assertLearningMindId(mindId);
+  if (safeMind === 'EMP-005') {
+    assertEmp005ZeroExecutionAuthority('PROMOTE_RESEARCH_WEIGHTS');
+  }
   ensureMindLearningBaselines();
 
   const candidate = getWeightVersionById(candidateVersionId);
@@ -1364,11 +990,12 @@ export function promoteOrRollbackMindWeights(
     };
   }
 
-  const blockedBy: PromotionOrRollbackResult['blockedBy'] = [];
+  const blockedBy: PromotionBlockedByCode[] = [];
   const reasons: string[] = [];
 
-  const evaluationCount = countRewardEvaluationsForMind(safeMind);
-  const shadowComparisonCount = countShadowComparisonsForMind(safeMind);
+  // Candidate-scoped evidence ONLY (old history on previous versions NEVER qualifies a new candidate)
+  const evaluationCount = countRewardEvaluationsForMind(safeMind, candidate.id, 'SHADOW');
+  const shadowComparisonCount = countShadowComparisonsForMind(safeMind, candidate.id);
   const sampleCounts = {
     evaluations: evaluationCount,
     minEvaluations: MIN_EVALUATIONS_FOR_PROMOTION,
@@ -1382,7 +1009,7 @@ export function promoteOrRollbackMindWeights(
   ) {
     blockedBy.push('SAMPLE_SIZE_GATE');
     reasons.push(
-      `حجم العينة الإحصائية غير كافٍ للترقية (${evaluationCount}/${MIN_EVALUATIONS_FOR_PROMOTION} تقييم، و${shadowComparisonCount}/${MIN_SHADOW_COMPARISONS_FOR_PROMOTION} مقارنة ظل).`
+      `حجم عينة المرشح (${candidate.id}) غير كافٍ للترقية (${evaluationCount}/${MIN_EVALUATIONS_FOR_PROMOTION} تقييم، و${shadowComparisonCount}/${MIN_SHADOW_COMPARISONS_FOR_PROMOTION} مقارنة ظل خاصة بالمرشح).`
     );
   }
 
@@ -1395,6 +1022,62 @@ export function promoteOrRollbackMindWeights(
   if (!stressSim || !stressSim.passed) {
     if (!blockedBy.includes('STRESS_GATE')) blockedBy.push('STRESS_GATE');
     reasons.push('لا يوجد سجل اختبار ضغط ناجح مرتبط بهذا الإصدار.');
+  }
+
+  // Drift gate: block promotion if mind is in degraded/paused/rollback drift state
+  const latestDrift = listDriftEvents(safeMind, 1)[0];
+  const driftState = latestDrift?.driftState ?? candidate.driftState;
+  if (
+    driftState === 'DEGRADED_PAUSE_LEARNING' ||
+    driftState === 'AUTO_ROLLBACK' ||
+    driftState === 'GOVERNANCE_BLOCKED' ||
+    driftState === 'VALIDATION_REQUIRED'
+  ) {
+    blockedBy.push('DRIFT_GATE');
+    reasons.push(`بوابة الانجراف تمنع الترقية في الحالة (${driftState}).`);
+  }
+
+  // Scientific & Statistical Validation Gate (re-run if candidate has no run yet OR gained new evidence since last run)
+  let validationRun: MindValidationRunRecord | null = candidate.validationRunId
+    ? getValidationRunById(candidate.validationRunId)
+    : listValidationRuns(safeMind, candidate.id, 1)[0] ?? null;
+  const validationStale =
+    validationRun &&
+    (validationRun.sampleSize !== evaluationCount || validationRun.pairedCount !== shadowComparisonCount);
+  if ((!validationRun || validationStale) && candidate.status !== 'REJECTED') {
+    validationRun = runCandidateStatisticalValidation(safeMind, candidate.id, {
+      minSample: MIN_EVALUATIONS_FOR_PROMOTION,
+      minPaired: MIN_SHADOW_COMPARISONS_FOR_PROMOTION,
+      persistStatusTransition: false,
+    });
+  }
+  if (!validationRun || !validationRun.passed) {
+    blockedBy.push('STATISTICAL_GATE');
+    const valFails = Array.isArray(validationRun?.details?.failureReasons)
+      ? (validationRun!.details.failureReasons as string[])
+      : ['فشل أو غياب التحقق الإحصائي المستقل للمرشح.'];
+    reasons.push(...valFails);
+  }
+
+  // Independent Challenger Review Gate (re-run if missing or previously NEEDS_EVIDENCE before sample completed)
+  let challengerReview: MindChallengerReviewRecord | null =
+    listChallengerReviews(safeMind, candidate.id, 1)[0] ?? null;
+  const challengerStale =
+    challengerReview &&
+    (challengerReview.verdict === 'NEEDS_EVIDENCE' ||
+      Number(challengerReview.details?.evalsCount ?? -1) !== evaluationCount);
+  if ((!challengerReview || challengerStale) && validationRun?.passed && candidate.status !== 'REJECTED') {
+    challengerReview = runIndependentChallengerReview(safeMind, candidate.id, {
+      persistStatusTransition: false,
+    });
+  }
+  if (!challengerReview || challengerReview.verdict !== 'PASSED') {
+    blockedBy.push('CHALLENGER_GATE');
+    const chReasons =
+      challengerReview?.riskFlags?.length
+        ? challengerReview.riskFlags
+        : ['فشل أو غياب مراجعة Challenger المستقلة للمرشح.'];
+    reasons.push(...chReasons);
   }
 
   const mgr003Clearance = checkMgr003AndEmp011PromotionClearance(safeMind, candidate.weights, stressSim);
@@ -1429,6 +1112,8 @@ export function promoteOrRollbackMindWeights(
       blockedBy,
       reasons,
       sampleCounts,
+      validationRunId: validationRun?.id ?? null,
+      challengerRunId: challengerReview?.id ?? null,
     });
     return {
       action: 'BLOCKED',
@@ -1439,6 +1124,8 @@ export function promoteOrRollbackMindWeights(
       blockedBy,
       reasons,
       sampleCounts,
+      validationRun,
+      challengerReview,
       mgr003Clearance,
       mgr004Clearance,
     };
@@ -1448,6 +1135,9 @@ export function promoteOrRollbackMindWeights(
   const promotedVersion = promoteWeightVersionTransactional({
     mindId: safeMind,
     candidateVersionId: candidate.id,
+    validationRunId: validationRun?.id ?? null,
+    challengerRunId: challengerReview?.id ?? null,
+    challengerVerdict: challengerReview?.verdict ?? null,
     mgr003Cleared: true,
     mgr004Cleared: true,
     promotedBy: actorId,
@@ -1462,13 +1152,15 @@ export function promoteOrRollbackMindWeights(
     parentVersionId: promotedVersion.parentVersionId,
     sha256Hash: promotedVersion.sha256Hash,
     stressSimId: stressSim?.id,
+    validationRunId: validationRun?.id ?? null,
+    challengerRunId: challengerReview?.id ?? null,
     sampleCounts,
   });
   addSystemEvent(
     'MIND_LEARNING',
     'INFO',
     `ترقية أوزان ${safeMind} إلى v${promotedVersion.versionNumber}`,
-    `تم اعتماد الأوزان بعد استيفاء العينة واجتياز Stress Test وموافقة MGR-003/EMP-011 و MGR-004/EMP-014.`,
+    `تم اعتماد الأوزان بعد استيفاء عينة المرشح والتحقق الإحصائي ومراجعة Challenger واختبار الضغط وموافقة MGR-003/EMP-011 و MGR-004/EMP-014.`,
     actorId
   );
   console.log(
@@ -1484,6 +1176,8 @@ export function promoteOrRollbackMindWeights(
     blockedBy: [],
     reasons: [],
     sampleCounts,
+    validationRun,
+    challengerReview,
     mgr003Clearance,
     mgr004Clearance,
   };
@@ -1504,8 +1198,20 @@ export function evaluateAndPromoteEligibleShadowMinds(
       continue;
     }
 
-    const evaluationCount = countRewardEvaluationsForMind(mindId);
-    const shadowComparisonCount = countShadowComparisonsForMind(mindId);
+    // Pause check
+    const latestDrift = listDriftEvents(mindId, 1)[0];
+    const driftState = latestDrift?.driftState ?? candidate.driftState;
+    if (
+      driftState === 'DEGRADED_PAUSE_LEARNING' ||
+      driftState === 'AUTO_ROLLBACK' ||
+      driftState === 'GOVERNANCE_BLOCKED'
+    ) {
+      continue;
+    }
+
+    // Candidate-scoped evidence check ONLY
+    const evaluationCount = countRewardEvaluationsForMind(mindId, candidate.id, 'SHADOW');
+    const shadowComparisonCount = countShadowComparisonsForMind(mindId, candidate.id);
     if (
       evaluationCount < MIN_EVALUATIONS_FOR_PROMOTION ||
       shadowComparisonCount < MIN_SHADOW_COMPARISONS_FOR_PROMOTION
@@ -1728,18 +1434,46 @@ export function getMindLearningOverview(mindId?: LearningMindId) {
   return targets.map((id) => {
     const active = getActiveMindWeights(id);
     const shadow = getShadowMindWeights(id);
-    const versions = listWeightVersions(id, 10);
+    const versions = listWeightVersions(id, 15);
     const evaluations = listRewardEvaluations(id, 15);
     const stressSimulations = listStressSimulations(id, undefined, 10);
     const comparisons = listShadowComparisons(id, 10);
+    const validationRuns = listValidationRuns(id, shadow.isShadowCandidate ? shadow.version.id : undefined, 5);
+    const challengerReviews = listChallengerReviews(id, shadow.isShadowCandidate ? shadow.version.id : undefined, 5);
+    const driftEvents = listDriftEvents(id, 5);
+    const memoryRecords = listMindLearningMemory(id);
+
+    const candidateShadowEvaluationsCount = shadow.isShadowCandidate
+      ? countRewardEvaluationsForMind(id, shadow.version.id, 'SHADOW')
+      : 0;
+    const candidateShadowComparisonsCount = shadow.isShadowCandidate
+      ? countShadowComparisonsForMind(id, shadow.version.id)
+      : 0;
 
     return {
       mindId: id,
       titleAr: MIND_WEIGHT_SPECS[id].titleAr,
       roleFocus: MIND_WEIGHT_SPECS[id].roleFocus,
+      profile: MIND_LEARNING_PROFILES[id],
+      weightDefinitions: MIND_WEIGHT_SPECS[id].definitions,
       activeVersion: active.version,
       shadowVersion: shadow.isShadowCandidate ? shadow.version : null,
       versionsCount: versions.length,
+      candidateShadowEvaluationsCount,
+      candidateShadowComparisonsCount,
+      lifetimeEvaluationsCount: countLifetimeRewardEvaluationsForMind(id),
+      lifetimeShadowComparisonsCount: countLifetimeShadowComparisonsForMind(id),
+      latestValidationRun: validationRuns[0] ?? null,
+      latestChallengerReview: challengerReviews[0] ?? null,
+      latestDriftEvent: driftEvents[0] ?? null,
+      driftState: driftEvents[0]?.driftState ?? active.version.driftState ?? 'NORMAL',
+      memorySummary: {
+        totalRecords: memoryRecords.length,
+        confirmedCount: memoryRecords.filter((m) => m.evidenceStatus === 'CONFIRMED_LESSON').length,
+        hypothesisCount: memoryRecords.filter((m) => m.evidenceStatus !== 'CONFIRMED_LESSON').length,
+        conflictCount: memoryRecords.filter((m) => m.conflictFlag).length,
+        staleCount: memoryRecords.filter((m) => m.staleFlag).length,
+      },
       recentEvaluations: evaluations,
       recentStressSimulations: stressSimulations,
       recentShadowComparisons: comparisons,

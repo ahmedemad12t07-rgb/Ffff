@@ -22,9 +22,11 @@ import {
 } from './preExecutionGate.ts';
 import {
   evaluateClosedTradeForMinds,
+  getFastActiveWeightsSnapshot,
   recordLearningHookFailure,
   updateShadowWeightsBounded,
 } from './mindShadowLearningEngine.ts';
+import { runSpecialistEmp004 } from './marketIntelligenceEngine.ts';
 import { ensureEmp011Database, getActiveEmergencyHalt } from '../../EMP_011/database/sqliteStore.ts';
 
 export interface DemoAccountRow {
@@ -130,7 +132,7 @@ function schedulePostCloseShadowLearning(input: {
       const defaultSl = input.direction === 'BUY' ? input.openPrice - 5 : input.openPrice + 5;
       const defaultTp = input.direction === 'BUY' ? input.openPrice + 10 : input.openPrice - 10;
 
-      const outcome = evaluateClosedTradeForMinds({
+      const basePayload = {
         tradeId: input.tradeId,
         direction: input.direction,
         entryPrice: input.openPrice,
@@ -141,12 +143,24 @@ function schedulePostCloseShadowLearning(input: {
         spreadAtEntryUsd: input.spreadAtEntryUsd ?? 0.35,
         holdMinutes,
         closedReason: input.closedReason,
+      };
+
+      // 1. Evaluate ACTIVE version strictly in ACTIVE mode (monitoring & auto-rollback only)
+      evaluateClosedTradeForMinds({
+        ...basePayload,
         evaluationMode: 'ACTIVE',
       });
 
-      for (const ev of outcome.evaluations) {
+      // 2. Separately evaluate SHADOW candidate lineage in explicit SHADOW mode before bounded shadow updates
+      const shadowOutcome = evaluateClosedTradeForMinds({
+        ...basePayload,
+        evaluationMode: 'SHADOW',
+      });
+
+      for (const ev of shadowOutcome.evaluations) {
         if (Math.abs(ev.netScore) >= 0.5) {
           updateShadowWeightsBounded(ev.mindId, {
+            evaluationMode: 'SHADOW',
             changeReason: `تحديث ظل تلقائي بعد إغلاق الصفقة ${input.tradeId} (${input.closedReason}, PnL: ${input.realizedPnl})`,
           });
         }
@@ -165,13 +179,38 @@ export function computeDefaultDemoSlTp(params: {
   equity: number;
   maxRiskPerTradePct: number;
   spread?: number;
+  atr14?: number | null;
+  emp7WeightsOverride?: Record<string, number>;
 }): {
   defaultStopLoss: number;
   defaultTakeProfit: number;
   slDistance: number;
   tpDistance: number;
 } {
-  const nominalSlDistance = 5.0;
+  const emp7 = params.emp7WeightsOverride ?? getFastActiveWeightsSnapshot().weightsByMind['EMP-007'] ?? {};
+  const slAtrMultiplier = Number.isFinite(emp7.slAtrMultiplier)
+    ? Math.min(2.6, Math.max(1.1, Number(emp7.slAtrMultiplier)))
+    : 1.5;
+  const tpRrRatio = Number.isFinite(emp7.tpRrRatio)
+    ? Math.min(3.2, Math.max(1.4, Number(emp7.tpRrRatio)))
+    : 2.0;
+
+  let effectiveAtr =
+    typeof params.atr14 === 'number' && Number.isFinite(params.atr14) && params.atr14 > 0
+      ? params.atr14
+      : null;
+  if (effectiveAtr === null) {
+    try {
+      const m15 = runSpecialistEmp004('M15', undefined, { mode: 'LIVE' });
+      if (typeof m15.atr14 === 'number' && Number.isFinite(m15.atr14) && m15.atr14 > 0) {
+        effectiveAtr = m15.atr14;
+      }
+    } catch {
+      effectiveAtr = null;
+    }
+  }
+  const atrAnchor = effectiveAtr ?? 3.3333;
+  const nominalSlDistance = round2(Math.max(2.5, Math.min(18.0, atrAnchor * slAtrMultiplier)));
   const dollarPerPoint = Math.max(0.01, params.lots * params.contractSize);
   const maxRiskUsd = Math.max(25, params.equity * (Math.max(0.1, params.maxRiskPerTradePct) / 100));
   const minSafeDistance = Math.max(2.5, round2((params.spread ?? 0.35) * 5));
@@ -180,7 +219,7 @@ export function computeDefaultDemoSlTp(params: {
   if (dollarPerPoint * nominalSlDistance > maxRiskUsd) {
     slDistance = Math.min(nominalSlDistance, Math.max(minSafeDistance, round2(maxRiskUsd / dollarPerPoint)));
   }
-  const tpDistance = round2(slDistance * 2);
+  const tpDistance = round2(slDistance * tpRrRatio);
 
   if (params.direction === 'BUY') {
     return {

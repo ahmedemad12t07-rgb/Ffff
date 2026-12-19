@@ -71,6 +71,7 @@ import { Emp012Page } from './pages/Emp012Page';
 import { Emp013Page } from './pages/Emp013Page';
 import { Emp014Page } from './pages/Emp014Page';
 import { Emp015Page } from './pages/Emp015Page';
+import { LearningIntelligencePage } from './pages/LearningIntelligencePage';
 import { AlertsPage, ConnectivityPage, SettingsPage } from './pages/SettingsConnectivityAlertsPage';
 
 const NAV_ITEMS: Array<{ id: NavPageId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
@@ -96,6 +97,7 @@ const NAV_ITEMS: Array<{ id: NavPageId; label: string; icon: React.ComponentType
   { id: 'mgr3', label: 'مدير المخاطر MGR-003', icon: ShieldAlert },
   { id: 'mgr4', label: 'مدير التدقيق والجودة MGR-004', icon: ShieldCheck },
   { id: 'agents', label: 'العقول والوحدات', icon: Bot },
+  { id: 'learning-intelligence', label: 'تعلّم العقول الستة', icon: Brain },
   { id: 'market', label: 'استخبارات السوق', icon: CandlestickChart },
   { id: 'strategies', label: 'الاستراتيجيات والفرص', icon: Layers },
   { id: 'risk', label: 'إدارة المخاطر', icon: ShieldAlert },
@@ -390,6 +392,7 @@ export default function App() {
           {activePage === 'mgr3' && <Mgr3Page />}
           {activePage === 'mgr4' && <Mgr4Page />}
           {activePage === 'agents' && <AgentsPage />}
+          {activePage === 'learning-intelligence' && <LearningIntelligencePage userRole={user.role_id} />}
           {activePage === 'market' && <MarketPage />}
           {activePage === 'strategies' && <StrategiesPage />}
           {activePage === 'risk' && <RiskPage />}

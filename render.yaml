@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: supreme-gold-ai-institution
+    runtime: node
+    plan: starter
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DISABLE_HMR
+        value: "true"
+      - key: PGSSLMODE
+        value: require
+      - key: DATABASE_URL
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: TWELVE_DATA_API_KEY
+        sync: false
+      - key: INSTITUTIONAL_API_KEY
+        sync: false
+      - key: DERIV_API_TOKEN
+        sync: false
+      - key: EMP013_MT5_BRIDGE_HMAC_SECRET
+        sync: false

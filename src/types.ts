@@ -21,6 +21,7 @@ export type NavPageId =
   | 'mgr3'
   | 'mgr4'
   | 'agents'
+  | 'learning-intelligence'
   | 'market'
   | 'strategies'
   | 'risk'
@@ -341,3 +342,198 @@ export interface DemoTradingStateResponse {
     takeProfit: number | null;
   }>;
 }
+
+export type LearningMindId = 'CEO-001' | 'MGR-001' | 'MGR-002' | 'EMP-005' | 'EMP-006' | 'EMP-007';
+
+export interface MindWeightVersionUi {
+  id: string;
+  mindId: LearningMindId;
+  versionNumber: number;
+  parentVersionId: string | null;
+  status: string;
+  lifecycleState: string;
+  validationRunId: string | null;
+  challengerVerdict: string | null;
+  challengerRunId: string | null;
+  driftState: string;
+  provenance: string;
+  weights: Record<string, number>;
+  bounds: Record<string, { min: number; max: number; stepLimit: number }>;
+  rewardScoreAtSave: number;
+  lastStressSimId: string | null;
+  mgr003Cleared: boolean;
+  mgr004Cleared: boolean;
+  sha256Hash: string;
+  changeReason: string;
+  promotedBy: string | null;
+  createdAt: string;
+  promotedAt: string | null;
+}
+
+export interface MindValidationRunUi {
+  id: string;
+  mindId: LearningMindId;
+  candidateVersionId: string;
+  baselineVersionId: string | null;
+  passed: boolean;
+  sampleSize: number;
+  pairedCount: number;
+  pValue: number | null;
+  fdrQValue: number | null;
+  ciLow: number | null;
+  ciHigh: number | null;
+  wilcoxonStat: number | null;
+  dsr: number | null;
+  pbo: number | null;
+  brierScore: number | null;
+  ece: number | null;
+  costStressPassed: boolean;
+  reproducibilityHash: string;
+  details: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface MindChallengerReviewUi {
+  id: string;
+  mindId: LearningMindId;
+  candidateVersionId: string;
+  verdict: 'PASSED' | 'REJECTED' | 'NEEDS_EVIDENCE';
+  riskFlags: string[];
+  concentrationScore: number;
+  singleWeightSensitivity: number;
+  costCollapseFlag: boolean;
+  temporalInstabilityScore: number;
+  leakageFlags: string[];
+  details: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface MindDriftEventUi {
+  id: string;
+  mindId: LearningMindId;
+  driftState: string;
+  psiScore: number | null;
+  ksStat: number | null;
+  rewardDriftZ: number | null;
+  calibrationDecay: number | null;
+  dataQualityScore: number | null;
+  actionTaken: string;
+  details: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface MindStressSimulationUi {
+  id: string;
+  mindId: LearningMindId;
+  candidateVersionId: string;
+  scenarioCode: string;
+  scenarioLabel: string;
+  passed: boolean;
+  worstDrawdownPct: number;
+  worstLossUsd: number;
+  riskCapBreached: boolean;
+  costMultiplier: number;
+  provenance?: string;
+  details: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface MindLearningMemoryUi {
+  id: string;
+  mindId: LearningMindId;
+  memoryType: string;
+  memoryKey: string;
+  memoryCategory?: string;
+  evidenceStatus?: 'HYPOTHESIS' | 'CONFIRMED_LESSON';
+  confidence?: number;
+  regime?: string | null;
+  errorClass?: string | null;
+  conflictFlag?: boolean;
+  staleFlag?: boolean;
+  memoryValue: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MindProfileMetadataUi {
+  mindId: LearningMindId;
+  algorithmName: string;
+  algorithmFamily: string;
+  objective: string;
+  forbiddenActions: string[];
+  zeroExecutionAuthority: boolean;
+}
+
+export interface MindWeightDefinitionUi {
+  key: string;
+  bounds: { min: number; max: number; stepLimit: number };
+  defaultValue: number;
+  consumer: string;
+  rationale: string;
+}
+
+export interface LearningMindSummaryUi {
+  mindId: LearningMindId;
+  titleAr: string;
+  roleFocus: string;
+  profile: MindProfileMetadataUi;
+  weightDefinitions: Record<string, MindWeightDefinitionUi>;
+  activeVersion: MindWeightVersionUi;
+  shadowVersion: MindWeightVersionUi | null;
+  versionsCount: number;
+  candidateShadowEvaluationsCount: number;
+  candidateShadowComparisonsCount: number;
+  lifetimeEvaluationsCount: number;
+  lifetimeShadowComparisonsCount: number;
+  latestValidationRun: MindValidationRunUi | null;
+  latestChallengerReview: MindChallengerReviewUi | null;
+  latestDriftEvent: MindDriftEventUi | null;
+  driftState: string;
+  memorySummary: {
+    totalRecords: number;
+    confirmedCount: number;
+    hypothesisCount: number;
+    conflictCount: number;
+    staleCount: number;
+  };
+  recentStressSimulations: MindStressSimulationUi[];
+}
+
+export interface LearningOverviewResponse {
+  allowedMinds: LearningMindId[];
+  activeCache: {
+    loadedAtMs: number;
+    source: string;
+    versionsByMind: Record<string, number>;
+  };
+  diagnostics: {
+    learningMirrorFailures: number;
+    learningHookFailures: number;
+    lastLearningError: string | null;
+    lastLearningErrorAt: string | null;
+  };
+  metaLearning: {
+    computedAt: string;
+    aggregate: {
+      totalMinds: number;
+      avgFalsePromotionRate: number;
+      avgVersionStabilityScore: number;
+      pausedOrRolledBackMinds: number;
+      learningInstabilityScore: number;
+    };
+  };
+  minds: LearningMindSummaryUi[];
+}
+
+export interface LearningMindDetailResponse {
+  mind: LearningMindSummaryUi;
+  profile: MindProfileMetadataUi;
+  weightDefinitions: Record<string, MindWeightDefinitionUi>;
+  versions: MindWeightVersionUi[];
+  stressSimulations: MindStressSimulationUi[];
+  validationRuns: MindValidationRunUi[];
+  challengerReviews: MindChallengerReviewUi[];
+  driftEvents: MindDriftEventUi[];
+  memoryRecords: MindLearningMemoryUi[];
+}
+

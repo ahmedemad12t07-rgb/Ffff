@@ -16,10 +16,9 @@ import {
 import {
   flushPostgresSync,
   hydrateFromPostgresOnDemand,
-  getPostgresPool,
-  isPostgresConfigured,
 } from './server/persistence/postgresStore.ts';
-import { registerApiRoutes } from './server/routes.ts';
+import { requireAuth, requirePermission } from './server/auth.ts';
+import { mindStatusHandler, registerApiRoutes } from './server/routes.ts';
 
 const app = express();
 
@@ -58,119 +57,7 @@ app.get('/api/health', (_req, res) => {
   }
 });
 
-app.get('/api/mind/status', async (_req, res) => {
-  const minds = ['CEO-001', 'MGR-001', 'MGR-002', 'EMP-005', 'EMP-006', 'EMP-007'];
-  let dataSource = 'SQLITE';
-  let pgPool: any = null;
-
-  try {
-    if (isPostgresConfigured()) {
-      pgPool = await getPostgresPool();
-      if (pgPool) {
-        dataSource = 'POSTGRESQL';
-      }
-    }
-  } catch {
-    dataSource = 'SQLITE';
-  }
-
-  const results: Record<string, any> = {};
-
-  for (const mindId of minds) {
-    let activeVersion: string | null = null;
-    let latestShadowVersion: string | null = null;
-    let activeEvalsCount = 0;
-    let shadowEvalsCount = 0;
-    let comparisonsCount = 0;
-
-    try {
-      if (dataSource === 'POSTGRESQL' && pgPool) {
-        const activeRes = await pgPool.query(
-          `SELECT version_number FROM pg_mind_weight_versions WHERE mind_id = $1 AND status = 'ACTIVE' ORDER BY version_number DESC LIMIT 1`,
-          [mindId]
-        );
-        if (activeRes.rows.length > 0) activeVersion = `v${activeRes.rows[0].version_number}`;
-
-        const shadowRes = await pgPool.query(
-          `SELECT version_number FROM pg_mind_weight_versions WHERE mind_id = $1 AND status = 'SHADOW' ORDER BY version_number DESC LIMIT 1`,
-          [mindId]
-        );
-        if (shadowRes.rows.length > 0) latestShadowVersion = `v${shadowRes.rows[0].version_number}`;
-
-        const evalsRes = await pgPool.query(
-          `SELECT evaluation_mode, COUNT(*) as cnt FROM pg_mind_reward_evaluations WHERE mind_id = $1 GROUP BY evaluation_mode`,
-          [mindId]
-        );
-        for (const row of evalsRes.rows) {
-          const mode = String(row.evaluation_mode || '').toUpperCase();
-          const cnt = Number(row.cnt || 0);
-          if (mode === 'ACTIVE') activeEvalsCount = cnt;
-          else shadowEvalsCount += cnt;
-        }
-
-        const cmpRes = await pgPool.query(
-          `SELECT COUNT(*) as cnt FROM pg_mind_shadow_comparisons WHERE mind_id = $1`,
-          [mindId]
-        );
-        comparisonsCount = Number(cmpRes.rows[0]?.cnt || 0);
-      } else {
-        const activeRow = db.prepare(
-          `SELECT version_number FROM pg_mind_weight_versions WHERE mind_id = ? AND status = 'ACTIVE' ORDER BY version_number DESC LIMIT 1`
-        ).get(mindId) as { version_number?: number } | undefined;
-        if (activeRow?.version_number) activeVersion = `v${activeRow.version_number}`;
-
-        const shadowRow = db.prepare(
-          `SELECT version_number FROM pg_mind_weight_versions WHERE mind_id = ? AND status = 'SHADOW' ORDER BY version_number DESC LIMIT 1`
-        ).get(mindId) as { version_number?: number } | undefined;
-        if (shadowRow?.version_number) latestShadowVersion = `v${shadowRow.version_number}`;
-
-        const evalsRows = db.prepare(
-          `SELECT evaluation_mode, COUNT(*) as cnt FROM pg_mind_reward_evaluations WHERE mind_id = ? GROUP BY evaluation_mode`
-        ).all(mindId) as Array<{ evaluation_mode?: string; cnt: number }>;
-        for (const row of evalsRows) {
-          const mode = String(row.evaluation_mode || '').toUpperCase();
-          const cnt = Number(row.cnt || 0);
-          if (mode === 'ACTIVE') activeEvalsCount = cnt;
-          else shadowEvalsCount += cnt;
-        }
-
-        const cmpRow = db.prepare(
-          `SELECT COUNT(*) as cnt FROM pg_mind_shadow_comparisons WHERE mind_id = ?`
-        ).get(mindId) as { cnt: number } | undefined;
-        comparisonsCount = Number(cmpRow?.cnt || 0);
-      }
-    } catch {
-      // fallback
-    }
-
-    const totalEvals = activeEvalsCount + shadowEvalsCount;
-    const remainingEvals = Math.max(0, 15 - totalEvals);
-    const remainingComparisons = Math.max(0, 10 - comparisonsCount);
-    const conditionsMet = totalEvals >= 15 && comparisonsCount >= 10;
-
-    results[mindId] = {
-      activeVersion: activeVersion ?? 'v1 (Baseline)',
-      latestShadowVersion: latestShadowVersion ?? 'None',
-      activeEvaluationsCount: activeEvalsCount,
-      shadowEvaluationsCount: shadowEvalsCount,
-      totalEvaluationsCount: totalEvals,
-      shadowComparisonsCount: comparisonsCount,
-      thresholds: {
-        requiredEvaluations: 15,
-        requiredComparisons: 10,
-        remainingEvaluations: remainingEvals,
-        remainingComparisons,
-        conditionsMet,
-      },
-    };
-  }
-
-  res.status(200).json({
-    dataSource,
-    timestamp: new Date().toISOString(),
-    minds: results,
-  });
-});
+app.get('/api/mind/status', requireAuth, requirePermission('manage_memory'), mindStatusHandler);
 
 async function startServer() {
   initDatabase();

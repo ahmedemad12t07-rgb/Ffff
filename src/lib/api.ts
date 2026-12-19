@@ -198,3 +198,69 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
 
   return parseApiJson<T>(res, path);
 }
+
+export function fetchLearningOverview(mindId?: string) {
+  const qs = mindId ? `?mindId=${encodeURIComponent(mindId)}` : '';
+  return apiRequest<import('../types').LearningOverviewResponse>(`/api/learning/overview${qs}`);
+}
+
+export function fetchLearningMindDetail(mindId: string) {
+  return apiRequest<import('../types').LearningMindDetailResponse>(`/api/learning/minds/${encodeURIComponent(mindId)}`);
+}
+
+export function validateLearningMind(mindId: string, candidateVersionId?: string) {
+  return apiRequest<{ validationRun: import('../types').MindValidationRunUi; mind: import('../types').LearningMindSummaryUi }>(
+    `/api/learning/minds/${encodeURIComponent(mindId)}/validate`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ candidateVersionId }),
+    }
+  );
+}
+
+export function challengeLearningMind(mindId: string, candidateVersionId?: string) {
+  return apiRequest<{ challengerReview: import('../types').MindChallengerReviewUi; mind: import('../types').LearningMindSummaryUi }>(
+    `/api/learning/minds/${encodeURIComponent(mindId)}/challenge`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ candidateVersionId }),
+    }
+  );
+}
+
+export function runLearningDriftCheck(mindId?: string) {
+  return apiRequest<{ checkedAt: string; events: import('../types').MindDriftEventUi[] }>('/api/learning/drift-check', {
+    method: 'POST',
+    body: JSON.stringify(mindId ? { mindId } : {}),
+  });
+}
+
+export function fetchLearningMemory(params?: { mindId?: string; category?: string }) {
+  const sp = new URLSearchParams();
+  if (params?.mindId) sp.set('mindId', params.mindId);
+  if (params?.category && params.category !== 'ALL') sp.set('category', params.category);
+  const qs = sp.toString() ? `?${sp.toString()}` : '';
+  return apiRequest<{ categories: string[]; records: import('../types').MindLearningMemoryUi[] }>(
+    `/api/learning/memory${qs}`
+  );
+}
+
+export function rollbackLearningMind(mindId: string, reason: string) {
+  return apiRequest<{ action: string; rolledBack: boolean; reasons: string[] }>(
+    `/api/learning/minds/${encodeURIComponent(mindId)}/rollback`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }
+  );
+}
+
+export function evaluateLearningPromotions() {
+  return apiRequest<{ evaluated: number; promotedCount: number; evaluatedAt: string; results: Array<Record<string, unknown>> }>(
+    '/api/learning/evaluate-promotions',
+    {
+      method: 'POST',
+    }
+  );
+}
+

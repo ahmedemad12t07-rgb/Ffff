@@ -520,9 +520,13 @@ export function runSpecialistEmp006(
     return {
       specialistId: 'EMP-006',
       status: 'DATA UNAVAILABLE',
+      equalHighsDetected: 0,
+      equalLowsDetected: 0,
       buySidePools: [] as number[],
       sellSidePools: [] as number[],
       sweepBehavior: 'DATA UNAVAILABLE',
+      stopHuntRiskScore: 0,
+      stopHuntPenalty: 0,
       appliedWeights: emp6,
       liquiditySummary: 'لا تتوفر بيانات شموع كافية لتحديد السيولة.',
     };
@@ -562,12 +566,30 @@ export function runSpecialistEmp006(
     sweepBehavior = 'SELL_SIDE_EXPANSION_BREAKDOWN';
   }
 
+  const maxWickRatio = Math.max(upperWickRatio, lowerWickRatio);
+  const isSweepTrap =
+    sweepBehavior === 'BUY_SIDE_LIQUIDITY_SWEEP_REJECTION' ||
+    sweepBehavior === 'SELL_SIDE_LIQUIDITY_SWEEP_RECLAIM';
+  const wickTrapSeverity = isSweepTrap
+    ? Math.min(1, Math.max(0.45, maxWickRatio / 2.8))
+    : maxWickRatio >= 1.0
+      ? Math.min(0.65, (maxWickRatio - 0.8) / 3.0)
+      : 0;
+  const stopHuntRiskScore = Number(
+    Math.min(1, wickTrapSeverity * (0.55 + emp6.stopHuntPenaltyWeight)).toFixed(3)
+  );
+  const stopHuntPenalty = Number((wickTrapSeverity * emp6.stopHuntPenaltyWeight * 25).toFixed(2));
+
   return {
     specialistId: 'EMP-006',
     status: 'OK',
+    equalHighsDetected: eqHighs.length,
+    equalLowsDetected: eqLows.length,
     buySidePools: eqHighs.length > 0 ? eqHighs : [Number(prevMaxHigh.toFixed(2))],
     sellSidePools: eqLows.length > 0 ? eqLows : [Number(prevMinLow.toFixed(2))],
     sweepBehavior,
+    stopHuntRiskScore,
+    stopHuntPenalty,
     appliedWeights: emp6,
     liquiditySummary: `${sweepBehavior} | BSL=$${prevMaxHigh.toFixed(2)} | SSL=$${prevMinLow.toFixed(2)}`,
   };
@@ -789,9 +811,50 @@ export function classifyMarketRegime(params: {
 // ==========================================
 // MGR1-ENG-14: Full 18-Point Intelligence Report Generator
 // ==========================================
-export function generateMgr1IntelligenceReport(actorId: string, actorRole: string) {
+const DEFAULT_MGR001_WEIGHTS = {
+  mtfAlignmentWeight: 1.0,
+  macroWeightEmp009: 0.25,
+  newsCautionWeight: 0.35,
+  confidenceFloor: 52,
+  confidenceCeiling: 92,
+};
+
+export function getActiveMgr001Weights(weightsOverride?: Record<string, number>) {
+  try {
+    const raw = weightsOverride ?? getFastActiveWeightsSnapshot().weightsByMind['MGR-001'] ?? {};
+    return {
+      mtfAlignmentWeight: Number.isFinite(raw.mtfAlignmentWeight)
+        ? Math.min(1.35, Math.max(0.65, Number(raw.mtfAlignmentWeight)))
+        : DEFAULT_MGR001_WEIGHTS.mtfAlignmentWeight,
+      macroWeightEmp009: Number.isFinite(raw.macroWeightEmp009)
+        ? Math.min(0.45, Math.max(0.1, Number(raw.macroWeightEmp009)))
+        : DEFAULT_MGR001_WEIGHTS.macroWeightEmp009,
+      newsCautionWeight: Number.isFinite(raw.newsCautionWeight)
+        ? Math.min(0.6, Math.max(0.15, Number(raw.newsCautionWeight)))
+        : DEFAULT_MGR001_WEIGHTS.newsCautionWeight,
+      confidenceFloor: Number.isFinite(raw.confidenceFloor)
+        ? Math.min(68, Math.max(50, Number(raw.confidenceFloor)))
+        : DEFAULT_MGR001_WEIGHTS.confidenceFloor,
+      confidenceCeiling: Number.isFinite(raw.confidenceCeiling)
+        ? Math.min(95, Math.max(82, Number(raw.confidenceCeiling)))
+        : DEFAULT_MGR001_WEIGHTS.confidenceCeiling,
+    };
+  } catch {
+    return DEFAULT_MGR001_WEIGHTS;
+  }
+}
+
+export function generateMgr1IntelligenceReport(
+  actorId: string,
+  actorRole: string,
+  options?: {
+    weightsOverride?: Partial<Record<string, Record<string, number>>>;
+    persistReport?: boolean;
+  }
+) {
   const now = new Date().toISOString();
   const id = `M1RPT-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  const mgr1 = getActiveMgr001Weights(options?.weightsOverride?.['MGR-001']);
 
   const qM15 = validateMarketDataQuality('M15');
   const qH1 = validateMarketDataQuality('H1');
@@ -801,7 +864,7 @@ export function generateMgr1IntelligenceReport(actorId: string, actorRole: strin
   const emp002 = runSpecialistEmp002('M15');
   const emp003 = runSpecialistEmp003('M15');
   const emp004 = runSpecialistEmp004('M15');
-  const emp006 = runSpecialistEmp006('M15');
+  const emp006 = runSpecialistEmp006('M15', undefined, options?.weightsOverride?.['EMP-006']);
   const emp008 = runSpecialistEmp008();
   const emp009 = runSpecialistEmp009();
   const emp010 = runSpecialistEmp010(emp004.volatilityClassification);
@@ -816,11 +879,15 @@ export function generateMgr1IntelligenceReport(actorId: string, actorRole: strin
     conflictStatus: mtf.conflictStatus,
   });
 
-  // Uncertainty + Confidence Formula
+  // Uncertainty + Confidence Formula driven by MGR-001 & EMP-006 learned weights
   let confidence = 100;
   const deductions: string[] = [];
   const uncertaintyFactors: string[] = [];
   const missingInformation: string[] = [];
+
+  const mtfScale = mgr1.mtfAlignmentWeight;
+  const macroScale = mgr1.macroWeightEmp009 / 0.25;
+  const newsScale = mgr1.newsCautionWeight / 0.35;
 
   if (!qM15.available) {
     confidence = 0;
@@ -833,33 +900,60 @@ export function generateMgr1IntelligenceReport(actorId: string, actorRole: strin
       uncertaintyFactors.push('مصدر الأسعار الحالي DEMO SYNTHETIC ولا يمثل السوق الحقيقي.');
     }
     if (!qH4.available) {
-      confidence -= 20;
-      deductions.push('-20: غياب سياق H4 الأكبر');
+      const pen = Math.round(20 * mtfScale);
+      confidence -= pen;
+      deductions.push(`-${pen}: غياب سياق H4 الأكبر`);
       missingInformation.push('شموع XAUUSD لإطار H4');
     }
     if (!qH1.available) {
-      confidence -= 10;
-      deductions.push('-10: غياب تأكيد H1');
+      const pen = Math.round(10 * mtfScale);
+      confidence -= pen;
+      deductions.push(`-${pen}: غياب تأكيد H1`);
       missingInformation.push('شموع XAUUSD لإطار H1');
     }
     if (mtf.conflictStatus === 'MAJOR_COUNTERTREND_CONFLICT') {
-      confidence -= 25;
-      deductions.push('-25: تعارض حاد بين M15 وH4');
+      const pen = Math.round(25 * mtfScale);
+      confidence -= pen;
+      deductions.push(`-${pen}: تعارض حاد بين M15 وH4`);
       uncertaintyFactors.push(mtf.conflictDetails);
     } else if (mtf.conflictStatus === 'MINOR_PULLBACK_CONFLICT') {
-      confidence -= 10;
-      deductions.push('-10: تباين متوسط بين الأطر الزمنية');
+      const pen = Math.round(10 * mtfScale);
+      confidence -= pen;
+      deductions.push(`-${pen}: تباين متوسط بين الأطر الزمنية`);
       uncertaintyFactors.push(mtf.conflictDetails);
+    } else if (mtf.conflictStatus === 'NO_CONFLICT' && mtf.allAvailable) {
+      const bonus = Number(((mtfScale - 1.0) * 10).toFixed(1));
+      if (bonus !== 0) {
+        confidence += bonus;
+        deductions.push(`${bonus >= 0 ? '+' : ''}${bonus}: معايرة توافق الأطر MTF (${mtfScale})`);
+      }
     }
     if (!emp008.liveFeedConnected) {
-      confidence -= 10;
-      deductions.push('-10: عدم اتصال مصدر الأخبار الاقتصادية الحي');
+      const pen = Math.round(10 * newsScale);
+      confidence -= pen;
+      deductions.push(`-${pen}: عدم اتصال مصدر الأخبار الاقتصادية الحي (وزن ${mgr1.newsCautionWeight})`);
       missingInformation.push('تغذية الأخبار الاقتصادية الحية (Economic Calendar Feed)');
+    } else if (emp008.newsDrivenRisk) {
+      const pen = Math.round(8 * newsScale);
+      confidence -= pen;
+      deductions.push(`-${pen}: حذر أخبار عالية التأثير EMP-008`);
     }
     if (!emp009.liveFeedConnected && emp009.status === 'DATA UNAVAILABLE') {
-      confidence -= 10;
-      deductions.push('-10: عدم توفر بيانات الاقتصاد الكلي (DXY / US10Y)');
+      const pen = Math.round(10 * macroScale);
+      confidence -= pen;
+      deductions.push(`-${pen}: عدم توفر بيانات الاقتصاد الكلي DXY/US10Y (وزن ${mgr1.macroWeightEmp009})`);
       missingInformation.push('بيانات الاقتصاد الكلي للذهب (DXY وعوائد US10Y)');
+    } else if (emp009.macroBias !== 'NEUTRAL_MACRO' && emp009.macroBias !== 'UNKNOWN') {
+      const macroAligned =
+        (emp009.macroBias === 'BULLISH_TAILWIND_SOFT_USD' && mtf.m15Bias === 'BULLISH') ||
+        (emp009.macroBias === 'BEARISH_HEADWIND_STRONG_USD' && mtf.m15Bias === 'BEARISH');
+      const macroDelta = Number(((macroAligned ? 6 : -8) * macroScale).toFixed(1));
+      confidence += macroDelta;
+      deductions.push(`${macroDelta >= 0 ? '+' : ''}${macroDelta}: أثر الاقتصاد الكلي EMP-009 (${emp009.macroBias})`);
+    }
+    if (emp006.stopHuntPenalty > 0) {
+      confidence -= emp006.stopHuntPenalty;
+      deductions.push(`-${emp006.stopHuntPenalty}: عقوبة كنس السيولة ومصائد الوقف EMP-006`);
     }
     if (emp004.atr14 === null) {
       confidence -= 30;
@@ -876,8 +970,8 @@ export function generateMgr1IntelligenceReport(actorId: string, actorRole: strin
       deductions.push('-25: تباين مصدر التسعير بين الأطر H4/H1/M15');
       uncertaintyFactors.push(mtf.conflictDetails);
     }
+    confidence = Math.max(0, Math.min(mgr1.confidenceCeiling, Number(confidence.toFixed(2))));
   }
-  confidence = Math.max(0, Math.min(100, confidence));
 
   const scenarios = !qM15.available
     ? [{ name: 'DATA UNAVAILABLE', condition: 'توفير بيانات XAUUSD الحية أو CSV تاريخي قبل أي قراءة', probabilityNote: 'غير قابل للتقدير' }]
@@ -912,6 +1006,8 @@ export function generateMgr1IntelligenceReport(actorId: string, actorRole: strin
   if (qM15.available && emp004.atr14 !== null && mtf.allAvailable && mtf.sourceConsistent) {
     if (qM15.isDemo) {
       intelligenceRecommendation = 'RESEARCH_ONLY_DEMO_DATASET — بيانات DEMO غير صالحة لقرار تداول حقيقي';
+    } else if (confidence < mgr1.confidenceFloor) {
+      intelligenceRecommendation = `INTELLIGENCE_HOLD_BELOW_CONFIDENCE_FLOOR — الثقة (${confidence}%) أقل من حد MGR-001 (${mgr1.confidenceFloor}%)`;
     } else if (mtf.conflictStatus === 'MAJOR_COUNTERTREND_CONFLICT') {
       intelligenceRecommendation = 'INTELLIGENCE_HOLD_TIMEFRAME_CONFLICT — تعارض بين M15 وH4 يستوجب الانتظار';
     } else if (regime.primaryRegime === 'TRENDING UP') {
@@ -923,7 +1019,50 @@ export function generateMgr1IntelligenceReport(actorId: string, actorRole: strin
     }
   }
 
-  const confidenceMethodology = `الأساس 100 نقطة مع الخصم التراكمي للأدلة الناقصة والتعارضات: [${deductions.join(' | ') || 'لا توجد خصومات جودة'}] => النتيجة النهائية: ${confidence}/100`;
+  const confidenceMethodology = `الأساس 100 نقطة وفق أوزان MGR-001 [سقف=${mgr1.confidenceCeiling}، حد=${mgr1.confidenceFloor}]: [${deductions.join(' | ') || 'لا توجد خصومات جودة'}] => النتيجة النهائية: ${confidence}/100`;
+
+  const nonPersistedReport = {
+    id,
+    analysis_timestamp: now,
+    data_source: qM15.source,
+    data_quality_status: qM15.status,
+    data_quality_details_json: JSON.stringify({ m15: qM15, h1: qH1, h4: qH4 }),
+    h4_trend: `${mtf.h4Bias} (${qH4.available ? `${qH4.candlesCount} شمعة` : 'DATA UNAVAILABLE'})`,
+    h1_trend: `${mtf.h1Bias} (${qH1.available ? `${qH1.candlesCount} شمعة` : 'DATA UNAVAILABLE'})`,
+    m15_status: `${mtf.m15Bias} | ${emp002.pattern} | ${emp004.compositeSignal}`,
+    timeframe_conflict: `${mtf.conflictStatus}: ${mtf.conflictDetails}`,
+    market_structure: `${emp001.swingPattern} · ${emp001.latestStructureEvent}`,
+    support_resistance_json: JSON.stringify({
+      supports: emp003.supportLevels,
+      resistances: emp003.resistanceLevels,
+      supply: emp003.supplyZones,
+      demand: emp003.demandZones,
+    }),
+    liquidity_zones_json: JSON.stringify({
+      buySide: emp006.buySidePools,
+      sellSide: emp006.sellSidePools,
+      sweep: emp006.sweepBehavior,
+    }),
+    volatility_level: `${emp004.volatilityClassification} (ATR14=${emp004.atr14 ?? 'N/A'}, BB=${emp004.bollingerWidthPct ?? 'N/A'}%)`,
+    impactful_news: emp008.summary,
+    trading_session_status: emp010.marketCondition,
+    primary_regime: regime.primaryRegime,
+    secondary_factors_json: JSON.stringify(regime.secondaryFactors),
+    scenarios_json: JSON.stringify(scenarios),
+    supporting_evidence_json: JSON.stringify(supportingEvidence),
+    uncertainty_factors_json: JSON.stringify(uncertaintyFactors),
+    confidence_score: confidence,
+    confidence_methodology: confidenceMethodology,
+    missing_information_json: JSON.stringify(missingInformation),
+    intelligence_recommendation: intelligenceRecommendation,
+    sent_to_ceo: 0,
+    created_by: actorId,
+    created_at: now,
+  };
+
+  if (options?.persistReport === false) {
+    return nonPersistedReport;
+  }
 
   db.prepare(
     `INSERT INTO mgr1_intelligence_reports (
@@ -940,25 +1079,25 @@ export function generateMgr1IntelligenceReport(actorId: string, actorRole: strin
     now,
     qM15.source,
     qM15.status,
-    JSON.stringify({ m15: qM15, h1: qH1, h4: qH4 }),
-    `${mtf.h4Bias} (${qH4.available ? `${qH4.candlesCount} شمعة` : 'DATA UNAVAILABLE'})`,
-    `${mtf.h1Bias} (${qH1.available ? `${qH1.candlesCount} شمعة` : 'DATA UNAVAILABLE'})`,
-    `${mtf.m15Bias} | ${emp002.pattern} | ${emp004.compositeSignal}`,
-    `${mtf.conflictStatus}: ${mtf.conflictDetails}`,
-    `${emp001.swingPattern} · ${emp001.latestStructureEvent}`,
-    JSON.stringify({ supports: emp003.supportLevels, resistances: emp003.resistanceLevels, supply: emp003.supplyZones, demand: emp003.demandZones }),
-    JSON.stringify({ buySide: emp006.buySidePools, sellSide: emp006.sellSidePools, sweep: emp006.sweepBehavior }),
-    `${emp004.volatilityClassification} (ATR14=${emp004.atr14 ?? 'N/A'}, BB=${emp004.bollingerWidthPct ?? 'N/A'}%)`,
+    nonPersistedReport.data_quality_details_json,
+    nonPersistedReport.h4_trend,
+    nonPersistedReport.h1_trend,
+    nonPersistedReport.m15_status,
+    nonPersistedReport.timeframe_conflict,
+    nonPersistedReport.market_structure,
+    nonPersistedReport.support_resistance_json,
+    nonPersistedReport.liquidity_zones_json,
+    nonPersistedReport.volatility_level,
     emp008.summary,
     emp010.marketCondition,
     regime.primaryRegime,
-    JSON.stringify(regime.secondaryFactors),
-    JSON.stringify(scenarios),
-    JSON.stringify(supportingEvidence),
-    JSON.stringify(uncertaintyFactors),
+    nonPersistedReport.secondary_factors_json,
+    nonPersistedReport.scenarios_json,
+    nonPersistedReport.supporting_evidence_json,
+    nonPersistedReport.uncertainty_factors_json,
     confidence,
     confidenceMethodology,
-    JSON.stringify(missingInformation),
+    nonPersistedReport.missing_information_json,
     intelligenceRecommendation,
     actorId,
     now

@@ -22,6 +22,54 @@ export type MindWeightVersionStatus =
   | 'ROLLED_BACK'
   | 'REJECTED';
 
+export type MindLifecycleState =
+  | 'SHADOW'
+  | 'PENDING_STATISTICAL_VALIDATION'
+  | 'PENDING_CHALLENGER_REVIEW'
+  | 'PENDING_GOVERNANCE_APPROVAL'
+  | 'ELIGIBLE_FOR_PROMOTION'
+  | 'PROMOTED'
+  | 'ACTIVE'
+  | 'ARCHIVED'
+  | 'ROLLED_BACK'
+  | 'REJECTED';
+
+export type MindDriftState =
+  | 'NORMAL'
+  | 'DEGRADED'
+  | 'DEGRADED_PAUSE_LEARNING'
+  | 'VALIDATION_REQUIRED'
+  | 'AUTO_ROLLBACK'
+  | 'GOVERNANCE_BLOCKED';
+
+export type MindOutcomeClassification =
+  | 'GOOD_DECISION_WIN'
+  | 'GOOD_DECISION_UNLUCKY_LOSS'
+  | 'BAD_DECISION_LUCKY_WIN'
+  | 'BAD_DECISION_LOSS'
+  | 'MISSED_OPPORTUNITY'
+  | 'CORRECT_WAIT'
+  | 'UNJUSTIFIED_WAIT'
+  | 'UNRESOLVED'
+  | 'INSUFFICIENT_EVIDENCE';
+
+export type MindMemoryCategory =
+  | 'EPISODIC_DECISION'
+  | 'FAILURE_TAXONOMY'
+  | 'MARKET_REGIME'
+  | 'FEATURE_SIGNAL_PERFORMANCE'
+  | 'CAUSAL_LESSON'
+  | 'COUNTERFACTUAL'
+  | 'STRATEGY_WEIGHT_LINEAGE'
+  | 'GOVERNANCE_SAFETY';
+
+export type MindMemoryEvidenceStatus = 'HYPOTHESIS' | 'CONFIRMED_LESSON';
+
+export type MindStressProvenance =
+  | 'HISTORICAL_REPLAY'
+  | 'BLOCK_BOOTSTRAP_MC'
+  | 'SYNTHETIC_SCENARIO';
+
 export type MindRewardSourceType =
   | 'CLOSED_TRADE'
   | 'COUNTERFACTUAL_WAIT'
@@ -48,6 +96,9 @@ export interface MindRewardEvaluationRecord {
   outcomePnl: number | null;
   regimeLabel: string | null;
   metrics: Record<string, unknown>;
+  componentScores?: Record<string, number>;
+  outcomeClassification?: MindOutcomeClassification;
+  causalAttributionWeight?: number;
   reason: string;
   createdAt: string;
 }
@@ -63,6 +114,7 @@ export interface MindStressSimulationRecord {
   worstLossUsd: number;
   riskCapBreached: boolean;
   costMultiplier: number;
+  provenance?: MindStressProvenance;
   details: Record<string, unknown>;
   createdAt: string;
 }
@@ -73,6 +125,12 @@ export interface MindWeightVersionRecord {
   versionNumber: number;
   parentVersionId: string | null;
   status: MindWeightVersionStatus;
+  lifecycleState: MindLifecycleState;
+  validationRunId: string | null;
+  challengerVerdict: string | null;
+  challengerRunId: string | null;
+  driftState: MindDriftState;
+  provenance: string;
   weights: Record<string, number>;
   bounds: Record<string, WeightBoundSpec>;
   rewardScoreAtSave: number;
@@ -98,6 +156,8 @@ export interface MindShadowComparisonRecord {
   activeConfidence: number | null;
   shadowConfidence: number | null;
   simulatedPnlDelta: number | null;
+  provenance?: string;
+  counterfactualDetails?: Record<string, unknown>;
   details: Record<string, unknown>;
   createdAt: string;
 }
@@ -120,8 +180,72 @@ export interface MindLearningMemoryRecord {
   memoryType: string;
   memoryKey: string;
   memoryValue: Record<string, unknown>;
+  memoryCategory?: MindMemoryCategory;
+  evidenceStatus?: MindMemoryEvidenceStatus;
+  confidence?: number;
+  regime?: string | null;
+  sessionName?: string | null;
+  errorClass?: string | null;
+  sourceDecisionId?: string | null;
+  relatedVersionIds?: string[];
+  evidenceIds?: string[];
+  expiresAt?: string | null;
+  conflictFlag?: boolean;
+  staleFlag?: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface MindValidationRunRecord {
+  id: string;
+  mindId: LearningMindId;
+  candidateVersionId: string;
+  baselineVersionId: string | null;
+  passed: boolean;
+  sampleSize: number;
+  pairedCount: number;
+  pValue: number | null;
+  fdrQValue: number | null;
+  ciLow: number | null;
+  ciHigh: number | null;
+  wilcoxonStat: number | null;
+  dsr: number | null;
+  pbo: number | null;
+  brierScore: number | null;
+  ece: number | null;
+  costStressPassed: boolean;
+  reproducibilityHash: string;
+  details: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface MindChallengerReviewRecord {
+  id: string;
+  mindId: LearningMindId;
+  candidateVersionId: string;
+  verdict: 'PASSED' | 'REJECTED' | 'NEEDS_EVIDENCE';
+  riskFlags: string[];
+  concentrationScore: number;
+  singleWeightSensitivity: number;
+  costCollapseFlag: boolean;
+  temporalInstabilityScore: number;
+  leakageFlags: string[];
+  details: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface MindDriftEventRecord {
+  id: string;
+  mindId: LearningMindId;
+  driftState: MindDriftState;
+  psiScore: number | null;
+  ksStat: number | null;
+  rewardDriftZ: number | null;
+  calibrationDecay: number | null;
+  dataQualityScore: number | null;
+  actionTaken: string;
+  details: Record<string, unknown>;
+  createdAt: string;
 }
 
 export interface MindSyncStateRecord {
@@ -349,6 +473,94 @@ export async function ensureMindLearningPostgresSchema(pool: Pool): Promise<void
       sync_metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+
+    CREATE TABLE IF NOT EXISTS pg_mind_validation_runs (
+      id TEXT PRIMARY KEY,
+      mind_id TEXT NOT NULL CHECK (mind_id IN ('CEO-001','MGR-001','MGR-002','EMP-005','EMP-006','EMP-007')),
+      candidate_version_id TEXT NOT NULL,
+      baseline_version_id TEXT,
+      passed BOOLEAN NOT NULL,
+      sample_size INTEGER NOT NULL DEFAULT 0,
+      paired_count INTEGER NOT NULL DEFAULT 0,
+      p_value DOUBLE PRECISION,
+      fdr_q_value DOUBLE PRECISION,
+      ci_low DOUBLE PRECISION,
+      ci_high DOUBLE PRECISION,
+      wilcoxon_stat DOUBLE PRECISION,
+      dsr DOUBLE PRECISION,
+      pbo DOUBLE PRECISION,
+      brier_score DOUBLE PRECISION,
+      ece DOUBLE PRECISION,
+      cost_stress_passed BOOLEAN NOT NULL DEFAULT FALSE,
+      reproducibility_hash TEXT NOT NULL,
+      details_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_mind_val_cand
+      ON pg_mind_validation_runs(candidate_version_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS pg_mind_challenger_reviews (
+      id TEXT PRIMARY KEY,
+      mind_id TEXT NOT NULL CHECK (mind_id IN ('CEO-001','MGR-001','MGR-002','EMP-005','EMP-006','EMP-007')),
+      candidate_version_id TEXT NOT NULL,
+      verdict TEXT NOT NULL,
+      risk_flags_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+      concentration_score DOUBLE PRECISION NOT NULL DEFAULT 0,
+      single_weight_sensitivity DOUBLE PRECISION NOT NULL DEFAULT 0,
+      cost_collapse_flag BOOLEAN NOT NULL DEFAULT FALSE,
+      temporal_instability_score DOUBLE PRECISION NOT NULL DEFAULT 0,
+      leakage_flags_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+      details_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_mind_challenger_cand
+      ON pg_mind_challenger_reviews(candidate_version_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS pg_mind_drift_events (
+      id TEXT PRIMARY KEY,
+      mind_id TEXT NOT NULL CHECK (mind_id IN ('CEO-001','MGR-001','MGR-002','EMP-005','EMP-006','EMP-007')),
+      drift_state TEXT NOT NULL,
+      psi_score DOUBLE PRECISION,
+      ks_stat DOUBLE PRECISION,
+      reward_drift_z DOUBLE PRECISION,
+      calibration_decay DOUBLE PRECISION,
+      data_quality_score DOUBLE PRECISION,
+      action_taken TEXT NOT NULL,
+      details_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_mind_drift_mind
+      ON pg_mind_drift_events(mind_id, created_at DESC);
+
+    -- Additive non-destructive column extensions on existing PG tables
+    ALTER TABLE pg_mind_weight_versions ADD COLUMN IF NOT EXISTS lifecycle_state TEXT NOT NULL DEFAULT 'SHADOW';
+    ALTER TABLE pg_mind_weight_versions ADD COLUMN IF NOT EXISTS validation_run_id TEXT;
+    ALTER TABLE pg_mind_weight_versions ADD COLUMN IF NOT EXISTS challenger_verdict TEXT;
+    ALTER TABLE pg_mind_weight_versions ADD COLUMN IF NOT EXISTS challenger_run_id TEXT;
+    ALTER TABLE pg_mind_weight_versions ADD COLUMN IF NOT EXISTS drift_state TEXT NOT NULL DEFAULT 'NORMAL';
+    ALTER TABLE pg_mind_weight_versions ADD COLUMN IF NOT EXISTS provenance TEXT NOT NULL DEFAULT 'SYSTEM_LEARNED';
+
+    ALTER TABLE pg_mind_reward_evaluations ADD COLUMN IF NOT EXISTS component_scores_json JSONB DEFAULT '{}'::jsonb;
+    ALTER TABLE pg_mind_reward_evaluations ADD COLUMN IF NOT EXISTS outcome_classification TEXT;
+    ALTER TABLE pg_mind_reward_evaluations ADD COLUMN IF NOT EXISTS causal_attribution_weight DOUBLE PRECISION;
+
+    ALTER TABLE pg_mind_shadow_comparisons ADD COLUMN IF NOT EXISTS provenance TEXT NOT NULL DEFAULT 'LIVE_CYCLE_SHADOW_COMPARE';
+    ALTER TABLE pg_mind_shadow_comparisons ADD COLUMN IF NOT EXISTS counterfactual_details_json JSONB DEFAULT '{}'::jsonb;
+
+    ALTER TABLE pg_mind_stress_simulations ADD COLUMN IF NOT EXISTS provenance TEXT NOT NULL DEFAULT 'SYNTHETIC_SCENARIO';
+
+    ALTER TABLE pg_mind_learning_memory ADD COLUMN IF NOT EXISTS memory_category TEXT NOT NULL DEFAULT 'EPISODIC_DECISION';
+    ALTER TABLE pg_mind_learning_memory ADD COLUMN IF NOT EXISTS evidence_status TEXT NOT NULL DEFAULT 'HYPOTHESIS';
+    ALTER TABLE pg_mind_learning_memory ADD COLUMN IF NOT EXISTS confidence DOUBLE PRECISION DEFAULT 0.5;
+    ALTER TABLE pg_mind_learning_memory ADD COLUMN IF NOT EXISTS regime TEXT;
+    ALTER TABLE pg_mind_learning_memory ADD COLUMN IF NOT EXISTS session_name TEXT;
+    ALTER TABLE pg_mind_learning_memory ADD COLUMN IF NOT EXISTS error_class TEXT;
+    ALTER TABLE pg_mind_learning_memory ADD COLUMN IF NOT EXISTS source_decision_id TEXT;
+    ALTER TABLE pg_mind_learning_memory ADD COLUMN IF NOT EXISTS related_version_ids_json JSONB DEFAULT '[]'::jsonb;
+    ALTER TABLE pg_mind_learning_memory ADD COLUMN IF NOT EXISTS evidence_ids_json JSONB DEFAULT '[]'::jsonb;
+    ALTER TABLE pg_mind_learning_memory ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+    ALTER TABLE pg_mind_learning_memory ADD COLUMN IF NOT EXISTS conflict_flag BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE pg_mind_learning_memory ADD COLUMN IF NOT EXISTS stale_flag BOOLEAN NOT NULL DEFAULT FALSE;
   `);
 }
 
@@ -366,11 +578,16 @@ const MIND_LEARNING_SQLITE_DDL = `
       outcome_pnl REAL,
       regime_label TEXT,
       metrics_json TEXT NOT NULL,
+      component_scores_json TEXT DEFAULT '{}',
+      outcome_classification TEXT,
+      causal_attribution_weight REAL,
       reason TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_pg_mind_eval_mind_ts
       ON pg_mind_reward_evaluations(mind_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_pg_mind_eval_version_mode
+      ON pg_mind_reward_evaluations(mind_id, weight_version_id, evaluation_mode);
 
     CREATE TABLE IF NOT EXISTS pg_mind_stress_simulations (
       id TEXT PRIMARY KEY,
@@ -383,6 +600,7 @@ const MIND_LEARNING_SQLITE_DDL = `
       worst_loss_usd REAL NOT NULL,
       risk_cap_breached INTEGER NOT NULL,
       cost_multiplier REAL NOT NULL DEFAULT 3.0,
+      provenance TEXT NOT NULL DEFAULT 'SYNTHETIC_SCENARIO',
       details_json TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
@@ -395,6 +613,12 @@ const MIND_LEARNING_SQLITE_DDL = `
       version_number INTEGER NOT NULL,
       parent_version_id TEXT,
       status TEXT NOT NULL CHECK (status IN ('SHADOW','STRESS_PASSED','ACTIVE','ARCHIVED','ROLLED_BACK','REJECTED')),
+      lifecycle_state TEXT NOT NULL DEFAULT 'SHADOW',
+      validation_run_id TEXT,
+      challenger_verdict TEXT,
+      challenger_run_id TEXT,
+      drift_state TEXT NOT NULL DEFAULT 'NORMAL',
+      provenance TEXT NOT NULL DEFAULT 'SYSTEM_LEARNED',
       weights_json TEXT NOT NULL,
       bounds_json TEXT NOT NULL,
       reward_score_at_save REAL NOT NULL DEFAULT 0,
@@ -426,11 +650,15 @@ const MIND_LEARNING_SQLITE_DDL = `
       active_confidence REAL,
       shadow_confidence REAL,
       simulated_pnl_delta REAL,
+      provenance TEXT NOT NULL DEFAULT 'LIVE_CYCLE_SHADOW_COMPARE',
+      counterfactual_details_json TEXT DEFAULT '{}',
       details_json TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_pg_mind_shadow_cmp_mind_ts
       ON pg_mind_shadow_comparisons(mind_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_pg_mind_shadow_cmp_shadow_ver
+      ON pg_mind_shadow_comparisons(mind_id, shadow_version_id);
 
     CREATE TABLE IF NOT EXISTS pg_mind_learning_memory (
       id TEXT PRIMARY KEY,
@@ -438,12 +666,82 @@ const MIND_LEARNING_SQLITE_DDL = `
       memory_type TEXT NOT NULL,
       memory_key TEXT NOT NULL,
       memory_value TEXT NOT NULL,
+      memory_category TEXT NOT NULL DEFAULT 'EPISODIC_DECISION',
+      evidence_status TEXT NOT NULL DEFAULT 'HYPOTHESIS',
+      confidence REAL DEFAULT 0.5,
+      regime TEXT,
+      session_name TEXT,
+      error_class TEXT,
+      source_decision_id TEXT,
+      related_version_ids_json TEXT DEFAULT '[]',
+      evidence_ids_json TEXT DEFAULT '[]',
+      expires_at TEXT,
+      conflict_flag INTEGER NOT NULL DEFAULT 0,
+      stale_flag INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       UNIQUE(mind_id, memory_type, memory_key)
     );
     CREATE INDEX IF NOT EXISTS idx_pg_mind_memory_lookup
       ON pg_mind_learning_memory(mind_id, memory_type);
+
+    CREATE TABLE IF NOT EXISTS pg_mind_validation_runs (
+      id TEXT PRIMARY KEY,
+      mind_id TEXT NOT NULL CHECK (mind_id IN ('CEO-001','MGR-001','MGR-002','EMP-005','EMP-006','EMP-007')),
+      candidate_version_id TEXT NOT NULL,
+      baseline_version_id TEXT,
+      passed INTEGER NOT NULL,
+      sample_size INTEGER NOT NULL DEFAULT 0,
+      paired_count INTEGER NOT NULL DEFAULT 0,
+      p_value REAL,
+      fdr_q_value REAL,
+      ci_low REAL,
+      ci_high REAL,
+      wilcoxon_stat REAL,
+      dsr REAL,
+      pbo REAL,
+      brier_score REAL,
+      ece REAL,
+      cost_stress_passed INTEGER NOT NULL DEFAULT 0,
+      reproducibility_hash TEXT NOT NULL,
+      details_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_mind_val_cand
+      ON pg_mind_validation_runs(candidate_version_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS pg_mind_challenger_reviews (
+      id TEXT PRIMARY KEY,
+      mind_id TEXT NOT NULL CHECK (mind_id IN ('CEO-001','MGR-001','MGR-002','EMP-005','EMP-006','EMP-007')),
+      candidate_version_id TEXT NOT NULL,
+      verdict TEXT NOT NULL,
+      risk_flags_json TEXT NOT NULL DEFAULT '[]',
+      concentration_score REAL NOT NULL DEFAULT 0,
+      single_weight_sensitivity REAL NOT NULL DEFAULT 0,
+      cost_collapse_flag INTEGER NOT NULL DEFAULT 0,
+      temporal_instability_score REAL NOT NULL DEFAULT 0,
+      leakage_flags_json TEXT NOT NULL DEFAULT '[]',
+      details_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_mind_challenger_cand
+      ON pg_mind_challenger_reviews(candidate_version_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS pg_mind_drift_events (
+      id TEXT PRIMARY KEY,
+      mind_id TEXT NOT NULL CHECK (mind_id IN ('CEO-001','MGR-001','MGR-002','EMP-005','EMP-006','EMP-007')),
+      drift_state TEXT NOT NULL,
+      psi_score REAL,
+      ks_stat REAL,
+      reward_drift_z REAL,
+      calibration_decay REAL,
+      data_quality_score REAL,
+      action_taken TEXT NOT NULL,
+      details_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_mind_drift_mind
+      ON pg_mind_drift_events(mind_id, created_at DESC);
 
     CREATE TABLE IF NOT EXISTS pg_mind_sync_outbox (
       id TEXT PRIMARY KEY,
@@ -468,18 +766,70 @@ const MIND_LEARNING_SQLITE_DDL = `
     );
 `;
 
+function ensureSqliteColumn(
+  targetDb: Database.Database,
+  tableName: string,
+  columnName: string,
+  columnDefSql: string
+): void {
+  const cols = targetDb.prepare(`PRAGMA table_info(${tableName})`).all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === columnName)) {
+    targetDb.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${columnDefSql}`);
+  }
+}
+
+function ensureMindLearningAdditiveSqliteColumns(targetDb: Database.Database): void {
+  ensureSqliteColumn(targetDb, 'pg_mind_weight_versions', 'lifecycle_state', `TEXT NOT NULL DEFAULT 'SHADOW'`);
+  ensureSqliteColumn(targetDb, 'pg_mind_weight_versions', 'validation_run_id', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_weight_versions', 'challenger_verdict', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_weight_versions', 'challenger_run_id', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_weight_versions', 'drift_state', `TEXT NOT NULL DEFAULT 'NORMAL'`);
+  ensureSqliteColumn(targetDb, 'pg_mind_weight_versions', 'provenance', `TEXT NOT NULL DEFAULT 'SYSTEM_LEARNED'`);
+
+  ensureSqliteColumn(targetDb, 'pg_mind_reward_evaluations', 'component_scores_json', `TEXT DEFAULT '{}'`);
+  ensureSqliteColumn(targetDb, 'pg_mind_reward_evaluations', 'outcome_classification', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_reward_evaluations', 'causal_attribution_weight', `REAL`);
+
+  ensureSqliteColumn(targetDb, 'pg_mind_shadow_comparisons', 'provenance', `TEXT NOT NULL DEFAULT 'LIVE_CYCLE_SHADOW_COMPARE'`);
+  ensureSqliteColumn(targetDb, 'pg_mind_shadow_comparisons', 'counterfactual_details_json', `TEXT DEFAULT '{}'`);
+
+  ensureSqliteColumn(targetDb, 'pg_mind_stress_simulations', 'provenance', `TEXT NOT NULL DEFAULT 'SYNTHETIC_SCENARIO'`);
+
+  ensureSqliteColumn(targetDb, 'pg_mind_learning_memory', 'memory_category', `TEXT NOT NULL DEFAULT 'EPISODIC_DECISION'`);
+  ensureSqliteColumn(targetDb, 'pg_mind_learning_memory', 'evidence_status', `TEXT NOT NULL DEFAULT 'HYPOTHESIS'`);
+  ensureSqliteColumn(targetDb, 'pg_mind_learning_memory', 'confidence', `REAL DEFAULT 0.5`);
+  ensureSqliteColumn(targetDb, 'pg_mind_learning_memory', 'regime', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_learning_memory', 'session_name', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_learning_memory', 'error_class', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_learning_memory', 'source_decision_id', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_learning_memory', 'related_version_ids_json', `TEXT DEFAULT '[]'`);
+  ensureSqliteColumn(targetDb, 'pg_mind_learning_memory', 'evidence_ids_json', `TEXT DEFAULT '[]'`);
+  ensureSqliteColumn(targetDb, 'pg_mind_learning_memory', 'expires_at', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_learning_memory', 'conflict_flag', `INTEGER NOT NULL DEFAULT 0`);
+  ensureSqliteColumn(targetDb, 'pg_mind_learning_memory', 'stale_flag', `INTEGER NOT NULL DEFAULT 0`);
+}
+
 function ensureMindLearningSqliteSchemaOn(targetDb: Database.Database): void {
   if (targetDb === db && sqliteSchemaInitialized) {
     const row = targetDb
       .prepare(
         `SELECT COUNT(*) AS cnt FROM sqlite_master
          WHERE type = 'table'
-           AND name IN ('pg_mind_weight_versions', 'pg_mind_learning_memory', 'pg_mind_sync_outbox', 'pg_mind_sync_state')`
+           AND name IN (
+             'pg_mind_weight_versions',
+             'pg_mind_learning_memory',
+             'pg_mind_sync_outbox',
+             'pg_mind_sync_state',
+             'pg_mind_validation_runs',
+             'pg_mind_challenger_reviews',
+             'pg_mind_drift_events'
+           )`
       )
       .get() as { cnt?: number } | undefined;
-    if (Number(row?.cnt || 0) === 4) return;
+    if (Number(row?.cnt || 0) === 7) return;
   }
   targetDb.exec(MIND_LEARNING_SQLITE_DDL);
+  ensureMindLearningAdditiveSqliteColumns(targetDb);
   if (targetDb === db) {
     sqliteSchemaInitialized = true;
   }
@@ -540,8 +890,8 @@ async function resolvePgSafeStressSimId(
       `INSERT INTO pg_mind_stress_simulations (
         id, mind_id, candidate_version_id, scenario_code, scenario_label,
         passed, worst_drawdown_pct, worst_loss_usd, risk_cap_breached,
-        cost_multiplier, details_json, created_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::timestamptz)
+        cost_multiplier, provenance, details_json, created_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::timestamptz)
       ON CONFLICT (id) DO NOTHING`,
       [
         String(localRow.id),
@@ -554,6 +904,7 @@ async function resolvePgSafeStressSimId(
         Number(localRow.worst_loss_usd),
         Number(localRow.risk_cap_breached) === 1 || localRow.risk_cap_breached === true,
         Number(localRow.cost_multiplier ?? 3.0),
+        String(localRow.provenance ?? 'SYNTHETIC_SCENARIO'),
         toJsonText(localRow.details_json, '{}'),
         toIsoTimestamp(localRow.created_at),
       ]
@@ -685,6 +1036,14 @@ function mapRewardRow(row: any): MindRewardEvaluationRecord {
     outcomePnl: row.outcome_pnl !== null && row.outcome_pnl !== undefined ? Number(row.outcome_pnl) : null,
     regimeLabel: row.regime_label ? String(row.regime_label) : null,
     metrics: parseJsonSafe<Record<string, unknown>>(row.metrics_json, {}),
+    componentScores: parseJsonSafe<Record<string, number>>(row.component_scores_json, {}),
+    outcomeClassification: row.outcome_classification
+      ? (String(row.outcome_classification) as MindOutcomeClassification)
+      : undefined,
+    causalAttributionWeight:
+      row.causal_attribution_weight !== null && row.causal_attribution_weight !== undefined
+        ? Number(row.causal_attribution_weight)
+        : undefined,
     reason: String(row.reason),
     createdAt: String(row.created_at),
   };
@@ -702,18 +1061,35 @@ function mapStressRow(row: any): MindStressSimulationRecord {
     worstLossUsd: Number(row.worst_loss_usd),
     riskCapBreached: Boolean(Number(row.risk_cap_breached) === 1 || row.risk_cap_breached === true),
     costMultiplier: Number(row.cost_multiplier),
+    provenance: (row.provenance ? String(row.provenance) : 'SYNTHETIC_SCENARIO') as MindStressProvenance,
     details: parseJsonSafe<Record<string, unknown>>(row.details_json, {}),
     createdAt: String(row.created_at),
   };
 }
 
+function inferLifecycleFromStatus(status: MindWeightVersionStatus): MindLifecycleState {
+  if (status === 'ACTIVE') return 'ACTIVE';
+  if (status === 'ARCHIVED') return 'ARCHIVED';
+  if (status === 'ROLLED_BACK') return 'ROLLED_BACK';
+  if (status === 'REJECTED') return 'REJECTED';
+  if (status === 'STRESS_PASSED') return 'PENDING_GOVERNANCE_APPROVAL';
+  return 'SHADOW';
+}
+
 function mapWeightVersionRow(row: any): MindWeightVersionRecord {
+  const status = String(row.status) as MindWeightVersionStatus;
   return {
     id: String(row.id),
     mindId: assertLearningMindId(String(row.mind_id)),
     versionNumber: Number(row.version_number),
     parentVersionId: row.parent_version_id ? String(row.parent_version_id) : null,
-    status: String(row.status) as MindWeightVersionStatus,
+    status,
+    lifecycleState: (row.lifecycle_state ? String(row.lifecycle_state) : inferLifecycleFromStatus(status)) as MindLifecycleState,
+    validationRunId: row.validation_run_id ? String(row.validation_run_id) : null,
+    challengerVerdict: row.challenger_verdict ? String(row.challenger_verdict) : null,
+    challengerRunId: row.challenger_run_id ? String(row.challenger_run_id) : null,
+    driftState: (row.drift_state ? String(row.drift_state) : 'NORMAL') as MindDriftState,
+    provenance: row.provenance ? String(row.provenance) : 'SYSTEM_LEARNED',
     weights: parseJsonSafe<Record<string, number>>(row.weights_json, {}),
     bounds: parseJsonSafe<Record<string, WeightBoundSpec>>(row.bounds_json, {}),
     rewardScoreAtSave: Number(row.reward_score_at_save ?? 0),
@@ -746,6 +1122,8 @@ function mapShadowComparisonRow(row: any): MindShadowComparisonRecord {
       row.simulated_pnl_delta !== null && row.simulated_pnl_delta !== undefined
         ? Number(row.simulated_pnl_delta)
         : null,
+    provenance: row.provenance ? String(row.provenance) : 'LIVE_CYCLE_SHADOW_COMPARE',
+    counterfactualDetails: parseJsonSafe<Record<string, unknown>>(row.counterfactual_details_json, {}),
     details: parseJsonSafe<Record<string, unknown>>(row.details_json, {}),
     createdAt: String(row.created_at),
   };
@@ -861,10 +1239,12 @@ async function processMindSyncOutboxInternal(
         }
         await pool.query(
           `INSERT INTO pg_mind_weight_versions (
-            id, mind_id, version_number, parent_version_id, status, weights_json, bounds_json,
+            id, mind_id, version_number, parent_version_id, status,
+            lifecycle_state, validation_run_id, challenger_verdict, challenger_run_id, drift_state, provenance,
+            weights_json, bounds_json,
             reward_score_at_save, last_stress_sim_id, mgr003_cleared, mgr004_cleared,
             sha256_hash, change_reason, promoted_by, created_at, promoted_at
-          ) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9,$10,$11,$12,$13,$14,$15::timestamptz,$16::timestamptz)
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14,$15,$16,$17,$18,$19,$20,$21::timestamptz,$22::timestamptz)
           ON CONFLICT DO NOTHING`,
           [
             payload.id,
@@ -872,6 +1252,12 @@ async function processMindSyncOutboxInternal(
             payload.versionNumber,
             payload.parentVersionId ?? null,
             insertStatus,
+            payload.lifecycleState ?? inferLifecycleFromStatus(insertStatus as MindWeightVersionStatus),
+            payload.validationRunId ?? null,
+            payload.challengerVerdict ?? null,
+            payload.challengerRunId ?? null,
+            payload.driftState ?? 'NORMAL',
+            payload.provenance ?? 'SYSTEM_LEARNED',
             toJsonText(payload.weights),
             toJsonText(payload.bounds),
             Number(payload.rewardScoreAtSave ?? 0),
@@ -896,15 +1282,26 @@ async function processMindSyncOutboxInternal(
             : '';
         await pool.query(
           `UPDATE pg_mind_weight_versions
-           SET status = $1, last_stress_sim_id = COALESCE($2, last_stress_sim_id),
-               mgr003_cleared = COALESCE($3, mgr003_cleared),
-               mgr004_cleared = COALESCE($4, mgr004_cleared),
-               promoted_by = COALESCE($5, promoted_by),
-               promoted_at = COALESCE($6::timestamptz, promoted_at),
-               change_reason = COALESCE($7, change_reason)
-           WHERE id = $8${preventRegressionGuard}`,
+           SET status = $1,
+               lifecycle_state = COALESCE($2, lifecycle_state),
+               validation_run_id = COALESCE($3, validation_run_id),
+               challenger_verdict = COALESCE($4, challenger_verdict),
+               challenger_run_id = COALESCE($5, challenger_run_id),
+               drift_state = COALESCE($6, drift_state),
+               last_stress_sim_id = COALESCE($7, last_stress_sim_id),
+               mgr003_cleared = COALESCE($8, mgr003_cleared),
+               mgr004_cleared = COALESCE($9, mgr004_cleared),
+               promoted_by = COALESCE($10, promoted_by),
+               promoted_at = COALESCE($11::timestamptz, promoted_at),
+               change_reason = COALESCE($12, change_reason)
+           WHERE id = $13${preventRegressionGuard}`,
           [
             payload.status,
+            payload.lifecycleState ?? null,
+            payload.validationRunId ?? null,
+            payload.challengerVerdict ?? null,
+            payload.challengerRunId ?? null,
+            payload.driftState ?? null,
             safeStress,
             payload.mgr003Cleared ?? null,
             payload.mgr004Cleared ?? null,
@@ -923,19 +1320,27 @@ async function processMindSyncOutboxInternal(
           await client.query('BEGIN');
           await client.query(
             `UPDATE pg_mind_weight_versions
-             SET status = 'ARCHIVED'
+             SET status = 'ARCHIVED',
+                 lifecycle_state = 'ARCHIVED'
              WHERE mind_id = $1 AND status = 'ACTIVE' AND id != $2`,
             [payload.mindId, pgCandidateId]
           );
           let promoRes = await client.query(
             `UPDATE pg_mind_weight_versions
              SET status = 'ACTIVE',
-                 mgr003_cleared = $1,
-                 mgr004_cleared = $2,
-                 promoted_by = $3,
-                 promoted_at = $4::timestamptz
-             WHERE id = $5 AND mind_id = $6`,
+                 lifecycle_state = 'PROMOTED',
+                 validation_run_id = COALESCE($1, validation_run_id),
+                 challenger_run_id = COALESCE($2, challenger_run_id),
+                 challenger_verdict = COALESCE($3, challenger_verdict),
+                 mgr003_cleared = $4,
+                 mgr004_cleared = $5,
+                 promoted_by = $6,
+                 promoted_at = $7::timestamptz
+             WHERE id = $8 AND mind_id = $9`,
             [
+              payload.validationRunId ?? null,
+              payload.challengerRunId ?? null,
+              payload.challengerVerdict ?? null,
               Boolean(payload.mgr003Cleared),
               Boolean(payload.mgr004Cleared),
               payload.promotedBy ?? null,
@@ -948,12 +1353,19 @@ async function processMindSyncOutboxInternal(
             promoRes = await client.query(
               `UPDATE pg_mind_weight_versions
                SET status = 'ACTIVE',
-                   mgr003_cleared = $1,
-                   mgr004_cleared = $2,
-                   promoted_by = $3,
-                   promoted_at = $4::timestamptz
-               WHERE mind_id = $5 AND version_number = $6`,
+                   lifecycle_state = 'PROMOTED',
+                   validation_run_id = COALESCE($1, validation_run_id),
+                   challenger_run_id = COALESCE($2, challenger_run_id),
+                   challenger_verdict = COALESCE($3, challenger_verdict),
+                   mgr003_cleared = $4,
+                   mgr004_cleared = $5,
+                   promoted_by = $6,
+                   promoted_at = $7::timestamptz
+               WHERE mind_id = $8 AND version_number = $9`,
               [
+                payload.validationRunId ?? null,
+                payload.challengerRunId ?? null,
+                payload.challengerVerdict ?? null,
                 Boolean(payload.mgr003Cleared),
                 Boolean(payload.mgr004Cleared),
                 payload.promotedBy ?? null,
@@ -990,6 +1402,7 @@ async function processMindSyncOutboxInternal(
           const rbRes = await client.query(
             `UPDATE pg_mind_weight_versions
              SET status = 'ROLLED_BACK',
+                 lifecycle_state = 'ROLLED_BACK',
                  change_reason = $1
              WHERE id = $2 AND mind_id = $3`,
             [rollbackNote, pgCurrentId, payload.mindId]
@@ -998,6 +1411,7 @@ async function processMindSyncOutboxInternal(
             await client.query(
               `UPDATE pg_mind_weight_versions
                SET status = 'ROLLED_BACK',
+                   lifecycle_state = 'ROLLED_BACK',
                    change_reason = $1
                WHERE mind_id = $2 AND version_number = $3`,
               [rollbackNote, payload.mindId, Number(payload.currentVersionNumber)]
@@ -1006,7 +1420,8 @@ async function processMindSyncOutboxInternal(
 
           await client.query(
             `UPDATE pg_mind_weight_versions
-             SET status = 'ARCHIVED'
+             SET status = 'ARCHIVED',
+                 lifecycle_state = 'ARCHIVED'
              WHERE mind_id = $1 AND status = 'ACTIVE' AND id != $2`,
             [payload.mindId, pgTargetId]
           );
@@ -1014,6 +1429,7 @@ async function processMindSyncOutboxInternal(
           let restoreRes = await client.query(
             `UPDATE pg_mind_weight_versions
              SET status = 'ACTIVE',
+                 lifecycle_state = 'ACTIVE',
                  promoted_by = $1,
                  promoted_at = $2::timestamptz
              WHERE id = $3 AND mind_id = $4`,
@@ -1023,6 +1439,7 @@ async function processMindSyncOutboxInternal(
             restoreRes = await client.query(
               `UPDATE pg_mind_weight_versions
                SET status = 'ACTIVE',
+                   lifecycle_state = 'ACTIVE',
                    promoted_by = $1,
                    promoted_at = $2::timestamptz
                WHERE mind_id = $3 AND version_number = $4`,
@@ -1046,8 +1463,8 @@ async function processMindSyncOutboxInternal(
           `INSERT INTO pg_mind_stress_simulations (
             id, mind_id, candidate_version_id, scenario_code, scenario_label,
             passed, worst_drawdown_pct, worst_loss_usd, risk_cap_breached,
-            cost_multiplier, details_json, created_at
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::timestamptz)
+            cost_multiplier, provenance, details_json, created_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::timestamptz)
           ON CONFLICT (id) DO NOTHING`,
           [
             payload.id,
@@ -1060,6 +1477,7 @@ async function processMindSyncOutboxInternal(
             Number(payload.worstLossUsd || 0),
             Boolean(payload.riskCapBreached),
             Number(payload.costMultiplier || 3.0),
+            payload.provenance ?? 'SYNTHETIC_SCENARIO',
             toJsonText(payload.details),
             toIsoTimestamp(payload.createdAt),
           ]
@@ -1069,8 +1487,9 @@ async function processMindSyncOutboxInternal(
           `INSERT INTO pg_mind_reward_evaluations (
             id, mind_id, source_type, source_ref_id, weight_version_id, evaluation_mode,
             reward_points, penalty_points, net_score, outcome_pnl, regime_label,
-            metrics_json, reason, created_at
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14::timestamptz)
+            metrics_json, component_scores_json, outcome_classification, causal_attribution_weight,
+            reason, created_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14,$15,$16,$17::timestamptz)
           ON CONFLICT (id) DO NOTHING`,
           [
             payload.id,
@@ -1085,6 +1504,9 @@ async function processMindSyncOutboxInternal(
             payload.outcomePnl !== null && payload.outcomePnl !== undefined ? Number(payload.outcomePnl) : null,
             payload.regimeLabel ?? null,
             toJsonText(payload.metrics),
+            toJsonText(payload.componentScores ?? {}),
+            payload.outcomeClassification ?? null,
+            payload.causalAttributionWeight ?? null,
             payload.reason || '',
             toIsoTimestamp(payload.createdAt),
           ]
@@ -1101,8 +1523,8 @@ async function processMindSyncOutboxInternal(
           `INSERT INTO pg_mind_shadow_comparisons (
             id, mind_id, cycle_or_trade_id, active_version_id, shadow_version_id,
             active_decision, shadow_decision, diverged, active_confidence,
-            shadow_confidence, simulated_pnl_delta, details_json, created_at
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::timestamptz)
+            shadow_confidence, simulated_pnl_delta, provenance, counterfactual_details_json, details_json, created_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,$15::timestamptz)
           ON CONFLICT (id) DO NOTHING`,
           [
             payload.id,
@@ -1116,6 +1538,8 @@ async function processMindSyncOutboxInternal(
             payload.activeConfidence ?? null,
             payload.shadowConfidence ?? null,
             payload.simulatedPnlDelta ?? null,
+            payload.provenance ?? 'LIVE_CYCLE_SHADOW_COMPARE',
+            toJsonText(payload.counterfactualDetails ?? {}),
             toJsonText(payload.details),
             toIsoTimestamp(payload.createdAt),
           ]
@@ -1123,10 +1547,18 @@ async function processMindSyncOutboxInternal(
       } else if (row.event_type === 'MIND_MEMORY_SAVED') {
         await pool.query(
           `INSERT INTO pg_mind_learning_memory (
-            id, mind_id, memory_type, memory_key, memory_value, created_at, updated_at
-          ) VALUES ($1,$2,$3,$4,$5::jsonb,$6::timestamptz,$7::timestamptz)
+            id, mind_id, memory_type, memory_key, memory_value,
+            memory_category, evidence_status, confidence, regime, session_name, error_class,
+            source_decision_id, related_version_ids_json, evidence_ids_json, expires_at,
+            conflict_flag, stale_flag, created_at, updated_at
+          ) VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,$15::timestamptz,$16,$17,$18::timestamptz,$19::timestamptz)
           ON CONFLICT (mind_id, memory_type, memory_key) DO UPDATE SET
             memory_value = EXCLUDED.memory_value,
+            memory_category = EXCLUDED.memory_category,
+            evidence_status = EXCLUDED.evidence_status,
+            confidence = EXCLUDED.confidence,
+            conflict_flag = EXCLUDED.conflict_flag,
+            stale_flag = EXCLUDED.stale_flag,
             updated_at = EXCLUDED.updated_at`,
           [
             payload.id,
@@ -1134,8 +1566,95 @@ async function processMindSyncOutboxInternal(
             payload.memoryType,
             payload.memoryKey,
             toJsonText(payload.memoryValue),
+            payload.memoryCategory ?? 'EPISODIC_DECISION',
+            payload.evidenceStatus ?? 'HYPOTHESIS',
+            Number(payload.confidence ?? 0.5),
+            payload.regime ?? null,
+            payload.sessionName ?? null,
+            payload.errorClass ?? null,
+            payload.sourceDecisionId ?? null,
+            toJsonText(payload.relatedVersionIds ?? [], '[]'),
+            toJsonText(payload.evidenceIds ?? [], '[]'),
+            toOptionalIsoTimestamp(payload.expiresAt),
+            Boolean(payload.conflictFlag),
+            Boolean(payload.staleFlag),
             toIsoTimestamp(payload.createdAt),
             toIsoTimestamp(payload.updatedAt),
+          ]
+        );
+      } else if (row.event_type === 'MIND_VALIDATION_RUN_SAVED') {
+        await pool.query(
+          `INSERT INTO pg_mind_validation_runs (
+            id, mind_id, candidate_version_id, baseline_version_id, passed, sample_size, paired_count,
+            p_value, fdr_q_value, ci_low, ci_high, wilcoxon_stat, dsr, pbo, brier_score, ece,
+            cost_stress_passed, reproducibility_hash, details_json, created_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::jsonb,$20::timestamptz)
+          ON CONFLICT (id) DO NOTHING`,
+          [
+            payload.id,
+            payload.mindId,
+            payload.candidateVersionId,
+            payload.baselineVersionId ?? null,
+            Boolean(payload.passed),
+            Number(payload.sampleSize || 0),
+            Number(payload.pairedCount || 0),
+            payload.pValue ?? null,
+            payload.fdrQValue ?? null,
+            payload.ciLow ?? null,
+            payload.ciHigh ?? null,
+            payload.wilcoxonStat ?? null,
+            payload.dsr ?? null,
+            payload.pbo ?? null,
+            payload.brierScore ?? null,
+            payload.ece ?? null,
+            Boolean(payload.costStressPassed),
+            String(payload.reproducibilityHash || ''),
+            toJsonText(payload.details),
+            toIsoTimestamp(payload.createdAt),
+          ]
+        );
+      } else if (row.event_type === 'MIND_CHALLENGER_REVIEW_SAVED') {
+        await pool.query(
+          `INSERT INTO pg_mind_challenger_reviews (
+            id, mind_id, candidate_version_id, verdict, risk_flags_json,
+            concentration_score, single_weight_sensitivity, cost_collapse_flag,
+            temporal_instability_score, leakage_flags_json, details_json, created_at
+          ) VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12::timestamptz)
+          ON CONFLICT (id) DO NOTHING`,
+          [
+            payload.id,
+            payload.mindId,
+            payload.candidateVersionId,
+            payload.verdict,
+            toJsonText(payload.riskFlags ?? [], '[]'),
+            Number(payload.concentrationScore || 0),
+            Number(payload.singleWeightSensitivity || 0),
+            Boolean(payload.costCollapseFlag),
+            Number(payload.temporalInstabilityScore || 0),
+            toJsonText(payload.leakageFlags ?? [], '[]'),
+            toJsonText(payload.details),
+            toIsoTimestamp(payload.createdAt),
+          ]
+        );
+      } else if (row.event_type === 'MIND_DRIFT_EVENT_SAVED') {
+        await pool.query(
+          `INSERT INTO pg_mind_drift_events (
+            id, mind_id, drift_state, psi_score, ks_stat, reward_drift_z,
+            calibration_decay, data_quality_score, action_taken, details_json, created_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::timestamptz)
+          ON CONFLICT (id) DO NOTHING`,
+          [
+            payload.id,
+            payload.mindId,
+            payload.driftState,
+            payload.psiScore ?? null,
+            payload.ksStat ?? null,
+            payload.rewardDriftZ ?? null,
+            payload.calibrationDecay ?? null,
+            payload.dataQualityScore ?? null,
+            String(payload.actionTaken || ''),
+            toJsonText(payload.details),
+            toIsoTimestamp(payload.createdAt),
           ]
         );
       } else {
@@ -1224,13 +1743,34 @@ export function saveMindLearningMemory(
   memoryType: string,
   memoryKey: string,
   memoryValue: Record<string, unknown>,
-  targetDb: Database.Database = db
+  targetDb: Database.Database = db,
+  meta?: {
+    memoryCategory?: MindMemoryCategory;
+    evidenceStatus?: MindMemoryEvidenceStatus;
+    confidence?: number;
+    regime?: string | null;
+    sessionName?: string | null;
+    errorClass?: string | null;
+    sourceDecisionId?: string | null;
+    relatedVersionIds?: string[];
+    evidenceIds?: string[];
+    expiresAt?: string | null;
+    conflictFlag?: boolean;
+    staleFlag?: boolean;
+  }
 ): MindLearningMemoryRecord {
   ensureMindLearningSqliteSchemaOn(targetDb);
   assertLearningMindId(mindId);
   const id = `MEM-${mindId}-${memoryType}-${memoryKey}`.toUpperCase().replace(/[^A-Z0-9_-]/g, '_');
   const now = new Date().toISOString();
   const valueJson = JSON.stringify(memoryValue);
+  const memoryCategory = meta?.memoryCategory ?? 'EPISODIC_DECISION';
+  const evidenceStatus = meta?.evidenceStatus ?? 'HYPOTHESIS';
+  const confidence = typeof meta?.confidence === 'number' && Number.isFinite(meta.confidence)
+    ? Math.max(0, Math.min(1, meta.confidence))
+    : 0.5;
+  const relatedJson = JSON.stringify(meta?.relatedVersionIds ?? []);
+  const evidenceJson = JSON.stringify(meta?.evidenceIds ?? []);
 
   const rec: MindLearningMemoryRecord = {
     id,
@@ -1238,6 +1778,18 @@ export function saveMindLearningMemory(
     memoryType,
     memoryKey,
     memoryValue,
+    memoryCategory,
+    evidenceStatus,
+    confidence,
+    regime: meta?.regime ?? null,
+    sessionName: meta?.sessionName ?? null,
+    errorClass: meta?.errorClass ?? null,
+    sourceDecisionId: meta?.sourceDecisionId ?? null,
+    relatedVersionIds: meta?.relatedVersionIds ?? [],
+    evidenceIds: meta?.evidenceIds ?? [],
+    expiresAt: meta?.expiresAt ?? null,
+    conflictFlag: Boolean(meta?.conflictFlag),
+    staleFlag: Boolean(meta?.staleFlag),
     createdAt: now,
     updatedAt: now,
   };
@@ -1246,13 +1798,48 @@ export function saveMindLearningMemory(
     targetDb
       .prepare(
         `INSERT INTO pg_mind_learning_memory (
-          id, mind_id, memory_type, memory_key, memory_value, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+          id, mind_id, memory_type, memory_key, memory_value,
+          memory_category, evidence_status, confidence, regime, session_name, error_class,
+          source_decision_id, related_version_ids_json, evidence_ids_json, expires_at,
+          conflict_flag, stale_flag, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(mind_id, memory_type, memory_key) DO UPDATE SET
           memory_value = excluded.memory_value,
+          memory_category = excluded.memory_category,
+          evidence_status = excluded.evidence_status,
+          confidence = excluded.confidence,
+          regime = COALESCE(excluded.regime, pg_mind_learning_memory.regime),
+          session_name = COALESCE(excluded.session_name, pg_mind_learning_memory.session_name),
+          error_class = COALESCE(excluded.error_class, pg_mind_learning_memory.error_class),
+          source_decision_id = COALESCE(excluded.source_decision_id, pg_mind_learning_memory.source_decision_id),
+          related_version_ids_json = excluded.related_version_ids_json,
+          evidence_ids_json = excluded.evidence_ids_json,
+          expires_at = excluded.expires_at,
+          conflict_flag = excluded.conflict_flag,
+          stale_flag = excluded.stale_flag,
           updated_at = excluded.updated_at`
       )
-      .run(id, mindId, memoryType, memoryKey, valueJson, now, now);
+      .run(
+        id,
+        mindId,
+        memoryType,
+        memoryKey,
+        valueJson,
+        memoryCategory,
+        evidenceStatus,
+        confidence,
+        rec.regime,
+        rec.sessionName,
+        rec.errorClass,
+        rec.sourceDecisionId,
+        relatedJson,
+        evidenceJson,
+        rec.expiresAt,
+        rec.conflictFlag ? 1 : 0,
+        rec.staleFlag ? 1 : 0,
+        now,
+        now
+      );
 
     queueMindSyncOutbox('MIND_MEMORY_SAVED', id, rec as unknown as Record<string, unknown>, targetDb);
   })();
@@ -1260,16 +1847,66 @@ export function saveMindLearningMemory(
   mirrorToPostgresNonBlocking(async (pool) => {
     await pool.query(
       `INSERT INTO pg_mind_learning_memory (
-        id, mind_id, memory_type, memory_key, memory_value, created_at, updated_at
-      ) VALUES ($1,$2,$3,$4,$5::jsonb,$6::timestamptz,$7::timestamptz)
+        id, mind_id, memory_type, memory_key, memory_value,
+        memory_category, evidence_status, confidence, regime, session_name, error_class,
+        source_decision_id, related_version_ids_json, evidence_ids_json, expires_at,
+        conflict_flag, stale_flag, created_at, updated_at
+      ) VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,$15::timestamptz,$16,$17,$18::timestamptz,$19::timestamptz)
       ON CONFLICT (mind_id, memory_type, memory_key) DO UPDATE SET
         memory_value = EXCLUDED.memory_value,
+        memory_category = EXCLUDED.memory_category,
+        evidence_status = EXCLUDED.evidence_status,
+        confidence = EXCLUDED.confidence,
         updated_at = EXCLUDED.updated_at`,
-      [id, mindId, memoryType, memoryKey, valueJson, now, now]
+      [
+        id,
+        mindId,
+        memoryType,
+        memoryKey,
+        valueJson,
+        memoryCategory,
+        evidenceStatus,
+        confidence,
+        rec.regime,
+        rec.sessionName,
+        rec.errorClass,
+        rec.sourceDecisionId,
+        relatedJson,
+        evidenceJson,
+        rec.expiresAt,
+        Boolean(rec.conflictFlag),
+        Boolean(rec.staleFlag),
+        now,
+        now,
+      ]
     );
   });
 
   return rec;
+}
+
+function mapMemoryRow(row: Record<string, unknown>): MindLearningMemoryRecord {
+  return {
+    id: String(row.id),
+    mindId: assertLearningMindId(String(row.mind_id)),
+    memoryType: String(row.memory_type),
+    memoryKey: String(row.memory_key),
+    memoryValue: parseJsonSafe<Record<string, unknown>>(row.memory_value, {}),
+    memoryCategory: (row.memory_category ? String(row.memory_category) : 'EPISODIC_DECISION') as MindMemoryCategory,
+    evidenceStatus: (row.evidence_status ? String(row.evidence_status) : 'HYPOTHESIS') as MindMemoryEvidenceStatus,
+    confidence: row.confidence !== null && row.confidence !== undefined ? Number(row.confidence) : 0.5,
+    regime: row.regime ? String(row.regime) : null,
+    sessionName: row.session_name ? String(row.session_name) : null,
+    errorClass: row.error_class ? String(row.error_class) : null,
+    sourceDecisionId: row.source_decision_id ? String(row.source_decision_id) : null,
+    relatedVersionIds: parseJsonSafe<string[]>(row.related_version_ids_json, []),
+    evidenceIds: parseJsonSafe<string[]>(row.evidence_ids_json, []),
+    expiresAt: row.expires_at ? String(row.expires_at) : null,
+    conflictFlag: Boolean(Number(row.conflict_flag) === 1 || row.conflict_flag === true),
+    staleFlag: Boolean(Number(row.stale_flag) === 1 || row.stale_flag === true),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
 }
 
 export function getMindLearningMemory(
@@ -1288,15 +1925,7 @@ export function getMindLearningMemory(
     .get(mindId, memoryType, memoryKey) as Record<string, unknown> | undefined;
 
   if (!row) return null;
-  return {
-    id: String(row.id),
-    mindId: assertLearningMindId(String(row.mind_id)),
-    memoryType: String(row.memory_type),
-    memoryKey: String(row.memory_key),
-    memoryValue: parseJsonSafe<Record<string, unknown>>(row.memory_value, {}),
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at),
-  };
+  return mapMemoryRow(row);
 }
 
 export function listMindLearningMemory(
@@ -1311,10 +1940,10 @@ export function listMindLearningMemory(
     rows = targetDb
       .prepare(
         `SELECT * FROM pg_mind_learning_memory
-         WHERE mind_id = ? AND memory_type = ?
+         WHERE mind_id = ? AND (memory_type = ? OR memory_category = ?)
          ORDER BY updated_at DESC`
       )
-      .all(mindId, memoryType) as Array<Record<string, unknown>>;
+      .all(mindId, memoryType, memoryType) as Array<Record<string, unknown>>;
   } else {
     rows = targetDb
       .prepare(
@@ -1325,29 +1954,23 @@ export function listMindLearningMemory(
       .all(mindId) as Array<Record<string, unknown>>;
   }
 
-  return rows.map((row) => ({
-    id: String(row.id),
-    mindId: assertLearningMindId(String(row.mind_id)),
-    memoryType: String(row.memory_type),
-    memoryKey: String(row.memory_key),
-    memoryValue: parseJsonSafe<Record<string, unknown>>(row.memory_value, {}),
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at),
-  }));
+  return rows.map(mapMemoryRow);
 }
 
 export function insertRewardEvaluation(record: MindRewardEvaluationRecord): MindRewardEvaluationRecord {
   ensureMindLearningSqliteSchema();
   assertLearningMindId(record.mindId);
   const metricsJson = JSON.stringify(record.metrics ?? {});
+  const componentScoresJson = JSON.stringify(record.componentScores ?? {});
 
   db.transaction(() => {
     db.prepare(
       `INSERT INTO pg_mind_reward_evaluations (
         id, mind_id, source_type, source_ref_id, weight_version_id, evaluation_mode,
         reward_points, penalty_points, net_score, outcome_pnl, regime_label,
-        metrics_json, reason, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        metrics_json, component_scores_json, outcome_classification, causal_attribution_weight,
+        reason, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       record.id,
       record.mindId,
@@ -1361,6 +1984,9 @@ export function insertRewardEvaluation(record: MindRewardEvaluationRecord): Mind
       record.outcomePnl ?? null,
       record.regimeLabel ?? null,
       metricsJson,
+      componentScoresJson,
+      record.outcomeClassification ?? null,
+      record.causalAttributionWeight ?? null,
       record.reason,
       record.createdAt
     );
@@ -1373,8 +1999,9 @@ export function insertRewardEvaluation(record: MindRewardEvaluationRecord): Mind
       `INSERT INTO pg_mind_reward_evaluations (
         id, mind_id, source_type, source_ref_id, weight_version_id, evaluation_mode,
         reward_points, penalty_points, net_score, outcome_pnl, regime_label,
-        metrics_json, reason, created_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14::timestamptz)
+        metrics_json, component_scores_json, outcome_classification, causal_attribution_weight,
+        reason, created_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14,$15,$16,$17::timestamptz)
       ON CONFLICT (id) DO NOTHING`,
       [
         record.id,
@@ -1389,6 +2016,9 @@ export function insertRewardEvaluation(record: MindRewardEvaluationRecord): Mind
         record.outcomePnl ?? null,
         record.regimeLabel ?? null,
         metricsJson,
+        componentScoresJson,
+        record.outcomeClassification ?? null,
+        record.causalAttributionWeight ?? null,
         record.reason,
         record.createdAt,
       ]
@@ -1401,10 +2031,35 @@ export function insertRewardEvaluation(record: MindRewardEvaluationRecord): Mind
 export function listRewardEvaluations(
   mindId?: LearningMindId,
   limit = 50,
-  evaluationMode?: MindEvaluationMode
+  evaluationMode?: MindEvaluationMode,
+  candidateVersionId?: string
 ): MindRewardEvaluationRecord[] {
   ensureMindLearningSqliteSchema();
   const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+  if (mindId && candidateVersionId && evaluationMode) {
+    assertLearningMindId(mindId);
+    const rows = db
+      .prepare(
+        `SELECT * FROM pg_mind_reward_evaluations
+         WHERE mind_id = ? AND weight_version_id = ? AND evaluation_mode = ?
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT ?`
+      )
+      .all(mindId, candidateVersionId, evaluationMode, safeLimit);
+    return rows.map(mapRewardRow);
+  }
+  if (mindId && candidateVersionId) {
+    assertLearningMindId(mindId);
+    const rows = db
+      .prepare(
+        `SELECT * FROM pg_mind_reward_evaluations
+         WHERE mind_id = ? AND weight_version_id = ?
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT ?`
+      )
+      .all(mindId, candidateVersionId, safeLimit);
+    return rows.map(mapRewardRow);
+  }
   if (mindId && evaluationMode) {
     assertLearningMindId(mindId);
     const rows = db
@@ -1472,14 +2127,15 @@ export function insertStressSimulation(record: MindStressSimulationRecord): Mind
   ensureMindLearningSqliteSchema();
   assertLearningMindId(record.mindId);
   const detailsJson = JSON.stringify(record.details ?? {});
+  const provenance: MindStressProvenance = record.provenance ?? 'SYNTHETIC_SCENARIO';
 
   db.transaction(() => {
     db.prepare(
       `INSERT INTO pg_mind_stress_simulations (
         id, mind_id, candidate_version_id, scenario_code, scenario_label,
         passed, worst_drawdown_pct, worst_loss_usd, risk_cap_breached,
-        cost_multiplier, details_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        cost_multiplier, provenance, details_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       record.id,
       record.mindId,
@@ -1491,11 +2147,12 @@ export function insertStressSimulation(record: MindStressSimulationRecord): Mind
       record.worstLossUsd,
       record.riskCapBreached ? 1 : 0,
       record.costMultiplier,
+      provenance,
       detailsJson,
       record.createdAt
     );
 
-    queueMindSyncOutbox('MIND_STRESS_SIM_SAVED', record.id, record as unknown as Record<string, unknown>);
+    queueMindSyncOutbox('MIND_STRESS_SIM_SAVED', record.id, { ...record, provenance } as unknown as Record<string, unknown>);
   })();
 
   mirrorToPostgresNonBlocking(async (pool) => {
@@ -1503,8 +2160,8 @@ export function insertStressSimulation(record: MindStressSimulationRecord): Mind
       `INSERT INTO pg_mind_stress_simulations (
         id, mind_id, candidate_version_id, scenario_code, scenario_label,
         passed, worst_drawdown_pct, worst_loss_usd, risk_cap_breached,
-        cost_multiplier, details_json, created_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::timestamptz)
+        cost_multiplier, provenance, details_json, created_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::timestamptz)
       ON CONFLICT (id) DO NOTHING`,
       [
         record.id,
@@ -1517,13 +2174,14 @@ export function insertStressSimulation(record: MindStressSimulationRecord): Mind
         record.worstLossUsd,
         record.riskCapBreached,
         record.costMultiplier,
+        provenance,
         detailsJson,
         record.createdAt,
       ]
     );
   });
 
-  return record;
+  return { ...record, provenance };
 }
 
 export function getStressSimulationById(id: string): MindStressSimulationRecord | null {
@@ -1572,79 +2230,125 @@ export function listStressSimulations(
   return rows.map(mapStressRow);
 }
 
-export function insertWeightVersion(record: MindWeightVersionRecord): MindWeightVersionRecord {
+export function insertWeightVersion(
+  record: Omit<
+    MindWeightVersionRecord,
+    'lifecycleState' | 'validationRunId' | 'challengerVerdict' | 'challengerRunId' | 'driftState' | 'provenance'
+  > &
+    Partial<
+      Pick<
+        MindWeightVersionRecord,
+        'lifecycleState' | 'validationRunId' | 'challengerVerdict' | 'challengerRunId' | 'driftState' | 'provenance'
+      >
+    >
+): MindWeightVersionRecord {
   ensureMindLearningSqliteSchema();
   assertLearningMindId(record.mindId);
   const weightsJson = JSON.stringify(record.weights);
   const boundsJson = JSON.stringify(record.bounds);
+  const lifecycleState: MindLifecycleState = record.lifecycleState ?? inferLifecycleFromStatus(record.status);
+  const validationRunId = record.validationRunId ?? null;
+  const challengerVerdict = record.challengerVerdict ?? null;
+  const challengerRunId = record.challengerRunId ?? null;
+  const driftState: MindDriftState = record.driftState ?? 'NORMAL';
+  const provenance = record.provenance ?? 'SYSTEM_LEARNED';
+
+  const normalizedRecord: MindWeightVersionRecord = {
+    ...record,
+    lifecycleState,
+    validationRunId,
+    challengerVerdict,
+    challengerRunId,
+    driftState,
+    provenance,
+  };
 
   db.transaction(() => {
     db.prepare(
       `INSERT INTO pg_mind_weight_versions (
         id, mind_id, version_number, parent_version_id, status,
+        lifecycle_state, validation_run_id, challenger_verdict, challenger_run_id, drift_state, provenance,
         weights_json, bounds_json, reward_score_at_save, last_stress_sim_id,
         mgr003_cleared, mgr004_cleared, sha256_hash, change_reason,
         promoted_by, created_at, promoted_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
-      record.id,
-      record.mindId,
-      record.versionNumber,
-      record.parentVersionId ?? null,
-      record.status,
+      normalizedRecord.id,
+      normalizedRecord.mindId,
+      normalizedRecord.versionNumber,
+      normalizedRecord.parentVersionId ?? null,
+      normalizedRecord.status,
+      normalizedRecord.lifecycleState,
+      normalizedRecord.validationRunId,
+      normalizedRecord.challengerVerdict,
+      normalizedRecord.challengerRunId,
+      normalizedRecord.driftState,
+      normalizedRecord.provenance,
       weightsJson,
       boundsJson,
-      record.rewardScoreAtSave,
-      record.lastStressSimId ?? null,
-      record.mgr003Cleared ? 1 : 0,
-      record.mgr004Cleared ? 1 : 0,
-      record.sha256Hash,
-      record.changeReason,
-      record.promotedBy ?? null,
-      record.createdAt,
-      record.promotedAt ?? null
+      normalizedRecord.rewardScoreAtSave,
+      normalizedRecord.lastStressSimId ?? null,
+      normalizedRecord.mgr003Cleared ? 1 : 0,
+      normalizedRecord.mgr004Cleared ? 1 : 0,
+      normalizedRecord.sha256Hash,
+      normalizedRecord.changeReason,
+      normalizedRecord.promotedBy ?? null,
+      normalizedRecord.createdAt,
+      normalizedRecord.promotedAt ?? null
     );
 
-    queueMindSyncOutbox('MIND_WEIGHT_VERSION_SAVED', record.id, record as unknown as Record<string, unknown>);
+    queueMindSyncOutbox('MIND_WEIGHT_VERSION_SAVED', normalizedRecord.id, normalizedRecord as unknown as Record<string, unknown>);
   })();
 
   mirrorToPostgresNonBlocking(async (pool) => {
-    const safeStressSimId = await resolvePgSafeStressSimId(pool, record.lastStressSimId);
+    const safeStressSimId = await resolvePgSafeStressSimId(pool, normalizedRecord.lastStressSimId);
     await pool.query(
       `INSERT INTO pg_mind_weight_versions (
         id, mind_id, version_number, parent_version_id, status,
+        lifecycle_state, validation_run_id, challenger_verdict, challenger_run_id, drift_state, provenance,
         weights_json, bounds_json, reward_score_at_save, last_stress_sim_id,
         mgr003_cleared, mgr004_cleared, sha256_hash, change_reason,
         promoted_by, created_at, promoted_at
-      ) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9,$10,$11,$12,$13,$14,$15::timestamptz,$16::timestamptz)
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14,$15,$16,$17,$18,$19,$20,$21::timestamptz,$22::timestamptz)
       ON CONFLICT (id) DO NOTHING`,
       [
-        record.id,
-        record.mindId,
-        record.versionNumber,
-        record.parentVersionId ?? null,
-        record.status,
+        normalizedRecord.id,
+        normalizedRecord.mindId,
+        normalizedRecord.versionNumber,
+        normalizedRecord.parentVersionId ?? null,
+        normalizedRecord.status,
+        normalizedRecord.lifecycleState,
+        normalizedRecord.validationRunId,
+        normalizedRecord.challengerVerdict,
+        normalizedRecord.challengerRunId,
+        normalizedRecord.driftState,
+        normalizedRecord.provenance,
         weightsJson,
         boundsJson,
-        record.rewardScoreAtSave,
+        normalizedRecord.rewardScoreAtSave,
         safeStressSimId,
-        record.mgr003Cleared,
-        record.mgr004Cleared,
-        record.sha256Hash,
-        record.changeReason,
-        record.promotedBy ?? null,
-        record.createdAt,
-        record.promotedAt ?? null,
+        normalizedRecord.mgr003Cleared,
+        normalizedRecord.mgr004Cleared,
+        normalizedRecord.sha256Hash,
+        normalizedRecord.changeReason,
+        normalizedRecord.promotedBy ?? null,
+        normalizedRecord.createdAt,
+        normalizedRecord.promotedAt ?? null,
       ]
     );
   });
 
-  return record;
+  return normalizedRecord;
 }
 
 export function updateWeightVersionStatus(params: {
   id: string;
   status: MindWeightVersionStatus;
+  lifecycleState?: MindLifecycleState;
+  validationRunId?: string | null;
+  challengerVerdict?: string | null;
+  challengerRunId?: string | null;
+  driftState?: MindDriftState;
   lastStressSimId?: string | null;
   mgr003Cleared?: boolean;
   mgr004Cleared?: boolean;
@@ -1662,11 +2366,23 @@ export function updateWeightVersionStatus(params: {
   const nextPromotedBy = params.promotedBy !== undefined ? params.promotedBy : existing.promotedBy;
   const nextPromotedAt = params.promotedAt !== undefined ? params.promotedAt : existing.promotedAt;
   const nextReason = params.changeReason !== undefined ? params.changeReason : existing.changeReason;
+  const nextLifecycle = params.lifecycleState ?? inferLifecycleFromStatus(params.status);
+  const nextValId = params.validationRunId !== undefined ? params.validationRunId : existing.validationRunId;
+  const nextChallengerVerdict =
+    params.challengerVerdict !== undefined ? params.challengerVerdict : existing.challengerVerdict;
+  const nextChallengerRunId =
+    params.challengerRunId !== undefined ? params.challengerRunId : existing.challengerRunId;
+  const nextDriftState = params.driftState ?? existing.driftState;
 
   db.transaction(() => {
     db.prepare(
       `UPDATE pg_mind_weight_versions
        SET status = ?,
+           lifecycle_state = ?,
+           validation_run_id = ?,
+           challenger_verdict = ?,
+           challenger_run_id = ?,
+           drift_state = ?,
            last_stress_sim_id = ?,
            mgr003_cleared = ?,
            mgr004_cleared = ?,
@@ -1676,6 +2392,11 @@ export function updateWeightVersionStatus(params: {
        WHERE id = ?`
     ).run(
       params.status,
+      nextLifecycle,
+      nextValId ?? null,
+      nextChallengerVerdict ?? null,
+      nextChallengerRunId ?? null,
+      nextDriftState,
       nextStressId ?? null,
       nextMgr003 ? 1 : 0,
       nextMgr004 ? 1 : 0,
@@ -1685,7 +2406,14 @@ export function updateWeightVersionStatus(params: {
       params.id
     );
 
-    queueMindSyncOutbox('MIND_WEIGHT_STATUS_UPDATED', params.id, params as unknown as Record<string, unknown>);
+    queueMindSyncOutbox('MIND_WEIGHT_STATUS_UPDATED', params.id, {
+      ...params,
+      lifecycleState: nextLifecycle,
+      validationRunId: nextValId,
+      challengerVerdict: nextChallengerVerdict,
+      challengerRunId: nextChallengerRunId,
+      driftState: nextDriftState,
+    } as unknown as Record<string, unknown>);
   })();
 
   mirrorToPostgresNonBlocking(async (pool) => {
@@ -1693,15 +2421,25 @@ export function updateWeightVersionStatus(params: {
     await pool.query(
       `UPDATE pg_mind_weight_versions
        SET status = $1,
-           last_stress_sim_id = $2,
-           mgr003_cleared = $3,
-           mgr004_cleared = $4,
-           promoted_by = $5,
-           promoted_at = $6::timestamptz,
-           change_reason = $7
-       WHERE id = $8`,
+           lifecycle_state = $2,
+           validation_run_id = $3,
+           challenger_verdict = $4,
+           challenger_run_id = $5,
+           drift_state = $6,
+           last_stress_sim_id = $7,
+           mgr003_cleared = $8,
+           mgr004_cleared = $9,
+           promoted_by = $10,
+           promoted_at = $11::timestamptz,
+           change_reason = $12
+       WHERE id = $13`,
       [
         params.status,
+        nextLifecycle,
+        nextValId ?? null,
+        nextChallengerVerdict ?? null,
+        nextChallengerRunId ?? null,
+        nextDriftState,
         safeStressSimId,
         nextMgr003,
         nextMgr004,
@@ -1719,6 +2457,9 @@ export function updateWeightVersionStatus(params: {
 export function promoteWeightVersionTransactional(params: {
   mindId: LearningMindId;
   candidateVersionId: string;
+  validationRunId?: string | null;
+  challengerRunId?: string | null;
+  challengerVerdict?: string | null;
   mgr003Cleared: boolean;
   mgr004Cleared: boolean;
   promotedBy: string;
@@ -1732,19 +2473,27 @@ export function promoteWeightVersionTransactional(params: {
   const tx = db.transaction(() => {
     db.prepare(
       `UPDATE pg_mind_weight_versions
-       SET status = 'ARCHIVED'
+       SET status = 'ARCHIVED',
+           lifecycle_state = 'ARCHIVED'
        WHERE mind_id = ? AND status = 'ACTIVE' AND id != ?`
     ).run(params.mindId, params.candidateVersionId);
 
     db.prepare(
       `UPDATE pg_mind_weight_versions
        SET status = 'ACTIVE',
+           lifecycle_state = 'PROMOTED',
+           validation_run_id = COALESCE(?, validation_run_id),
+           challenger_run_id = COALESCE(?, challenger_run_id),
+           challenger_verdict = COALESCE(?, challenger_verdict),
            mgr003_cleared = ?,
            mgr004_cleared = ?,
            promoted_by = ?,
            promoted_at = ?
        WHERE id = ? AND mind_id = ?`
     ).run(
+      params.validationRunId ?? null,
+      params.challengerRunId ?? null,
+      params.challengerVerdict ?? null,
       params.mgr003Cleared ? 1 : 0,
       params.mgr004Cleared ? 1 : 0,
       params.promotedBy,
@@ -1771,19 +2520,27 @@ export function promoteWeightVersionTransactional(params: {
       await client.query('BEGIN');
       await client.query(
         `UPDATE pg_mind_weight_versions
-         SET status = 'ARCHIVED'
+         SET status = 'ARCHIVED',
+             lifecycle_state = 'ARCHIVED'
          WHERE mind_id = $1 AND status = 'ACTIVE' AND id != $2`,
         [params.mindId, pgCandidateId]
       );
       let promoRes = await client.query(
         `UPDATE pg_mind_weight_versions
          SET status = 'ACTIVE',
-             mgr003_cleared = $1,
-             mgr004_cleared = $2,
-             promoted_by = $3,
-             promoted_at = $4::timestamptz
-         WHERE id = $5 AND mind_id = $6`,
+             lifecycle_state = 'PROMOTED',
+             validation_run_id = COALESCE($1, validation_run_id),
+             challenger_run_id = COALESCE($2, challenger_run_id),
+             challenger_verdict = COALESCE($3, challenger_verdict),
+             mgr003_cleared = $4,
+             mgr004_cleared = $5,
+             promoted_by = $6,
+             promoted_at = $7::timestamptz
+         WHERE id = $8 AND mind_id = $9`,
         [
+          params.validationRunId ?? null,
+          params.challengerRunId ?? null,
+          params.challengerVerdict ?? null,
           params.mgr003Cleared,
           params.mgr004Cleared,
           params.promotedBy,
@@ -1796,12 +2553,19 @@ export function promoteWeightVersionTransactional(params: {
         promoRes = await client.query(
           `UPDATE pg_mind_weight_versions
            SET status = 'ACTIVE',
-               mgr003_cleared = $1,
-               mgr004_cleared = $2,
-               promoted_by = $3,
-               promoted_at = $4::timestamptz
-           WHERE mind_id = $5 AND version_number = $6`,
+               lifecycle_state = 'PROMOTED',
+               validation_run_id = COALESCE($1, validation_run_id),
+               challenger_run_id = COALESCE($2, challenger_run_id),
+               challenger_verdict = COALESCE($3, challenger_verdict),
+               mgr003_cleared = $4,
+               mgr004_cleared = $5,
+               promoted_by = $6,
+               promoted_at = $7::timestamptz
+           WHERE mind_id = $8 AND version_number = $9`,
           [
+            params.validationRunId ?? null,
+            params.challengerRunId ?? null,
+            params.challengerVerdict ?? null,
             params.mgr003Cleared,
             params.mgr004Cleared,
             params.promotedBy,
@@ -1851,6 +2615,7 @@ export function rollbackWeightVersionTransactional(params: {
     db.prepare(
       `UPDATE pg_mind_weight_versions
        SET status = 'ROLLED_BACK',
+           lifecycle_state = 'ROLLED_BACK',
            change_reason = ?
        WHERE id = ? AND mind_id = ?`
     ).run(`${params.reason} [Rolled back by ${params.actorId} at ${params.nowIso}]`, params.currentActiveVersionId, params.mindId);
@@ -1858,6 +2623,7 @@ export function rollbackWeightVersionTransactional(params: {
     db.prepare(
       `UPDATE pg_mind_weight_versions
        SET status = 'ACTIVE',
+           lifecycle_state = 'ACTIVE',
            promoted_by = ?,
            promoted_at = ?
        WHERE id = ? AND mind_id = ?`
@@ -1885,6 +2651,7 @@ export function rollbackWeightVersionTransactional(params: {
       let rbRes = await client.query(
         `UPDATE pg_mind_weight_versions
          SET status = 'ROLLED_BACK',
+             lifecycle_state = 'ROLLED_BACK',
              change_reason = $1
          WHERE id = $2 AND mind_id = $3`,
         [rollbackNote, pgCurrentId, params.mindId]
@@ -1893,6 +2660,7 @@ export function rollbackWeightVersionTransactional(params: {
         await client.query(
           `UPDATE pg_mind_weight_versions
            SET status = 'ROLLED_BACK',
+               lifecycle_state = 'ROLLED_BACK',
                change_reason = $1
            WHERE mind_id = $2 AND version_number = $3`,
           [rollbackNote, params.mindId, currentLocal.versionNumber]
@@ -1901,7 +2669,8 @@ export function rollbackWeightVersionTransactional(params: {
 
       await client.query(
         `UPDATE pg_mind_weight_versions
-         SET status = 'ARCHIVED'
+         SET status = 'ARCHIVED',
+             lifecycle_state = 'ARCHIVED'
          WHERE mind_id = $1 AND status = 'ACTIVE' AND id != $2`,
         [params.mindId, pgTargetId]
       );
@@ -1909,6 +2678,7 @@ export function rollbackWeightVersionTransactional(params: {
       let restoreRes = await client.query(
         `UPDATE pg_mind_weight_versions
          SET status = 'ACTIVE',
+             lifecycle_state = 'ACTIVE',
              promoted_by = $1,
              promoted_at = $2::timestamptz
          WHERE id = $3 AND mind_id = $4`,
@@ -1918,6 +2688,7 @@ export function rollbackWeightVersionTransactional(params: {
         restoreRes = await client.query(
           `UPDATE pg_mind_weight_versions
            SET status = 'ACTIVE',
+               lifecycle_state = 'ACTIVE',
                promoted_by = $1,
                promoted_at = $2::timestamptz
            WHERE mind_id = $3 AND version_number = $4`,
@@ -2018,14 +2789,17 @@ export function insertShadowComparison(record: MindShadowComparisonRecord): Mind
   ensureMindLearningSqliteSchema();
   assertLearningMindId(record.mindId);
   const detailsJson = JSON.stringify(record.details ?? {});
+  const counterfactualDetailsJson = JSON.stringify(record.counterfactualDetails ?? {});
+  const provenance = record.provenance ?? 'LIVE_CYCLE_SHADOW_COMPARE';
 
   db.transaction(() => {
     db.prepare(
       `INSERT INTO pg_mind_shadow_comparisons (
         id, mind_id, cycle_or_trade_id, active_version_id, shadow_version_id,
         active_decision, shadow_decision, diverged, active_confidence,
-        shadow_confidence, simulated_pnl_delta, details_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        shadow_confidence, simulated_pnl_delta, provenance, counterfactual_details_json,
+        details_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       record.id,
       record.mindId,
@@ -2038,11 +2812,13 @@ export function insertShadowComparison(record: MindShadowComparisonRecord): Mind
       record.activeConfidence ?? null,
       record.shadowConfidence ?? null,
       record.simulatedPnlDelta ?? null,
+      provenance,
+      counterfactualDetailsJson,
       detailsJson,
       record.createdAt
     );
 
-    queueMindSyncOutbox('MIND_SHADOW_CMP_SAVED', record.id, record as unknown as Record<string, unknown>);
+    queueMindSyncOutbox('MIND_SHADOW_CMP_SAVED', record.id, { ...record, provenance } as unknown as Record<string, unknown>);
   })();
 
   mirrorToPostgresNonBlocking(async (pool) => {
@@ -2061,8 +2837,9 @@ export function insertShadowComparison(record: MindShadowComparisonRecord): Mind
       `INSERT INTO pg_mind_shadow_comparisons (
         id, mind_id, cycle_or_trade_id, active_version_id, shadow_version_id,
         active_decision, shadow_decision, diverged, active_confidence,
-        shadow_confidence, simulated_pnl_delta, details_json, created_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::timestamptz)
+        shadow_confidence, simulated_pnl_delta, provenance, counterfactual_details_json,
+        details_json, created_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,$15::timestamptz)
       ON CONFLICT (id) DO NOTHING`,
       [
         record.id,
@@ -2076,18 +2853,65 @@ export function insertShadowComparison(record: MindShadowComparisonRecord): Mind
         record.activeConfidence ?? null,
         record.shadowConfidence ?? null,
         record.simulatedPnlDelta ?? null,
+        provenance,
+        counterfactualDetailsJson,
         detailsJson,
         record.createdAt,
       ]
     );
   });
 
-  return record;
+  return { ...record, provenance };
 }
 
-export function listShadowComparisons(mindId?: LearningMindId, limit = 50): MindShadowComparisonRecord[] {
+export function updateShadowComparisonCounterfactual(params: {
+  id: string;
+  simulatedPnlDelta: number | null;
+  counterfactualDetails: Record<string, unknown>;
+  provenance?: string;
+}): void {
+  ensureMindLearningSqliteSchema();
+  const detailsJson = JSON.stringify(params.counterfactualDetails ?? {});
+  const provenance = params.provenance ?? 'DETERMINISTIC_BAR_REPLAY';
+  db.prepare(
+    `UPDATE pg_mind_shadow_comparisons
+     SET simulated_pnl_delta = ?,
+         counterfactual_details_json = ?,
+         provenance = ?
+     WHERE id = ?`
+  ).run(params.simulatedPnlDelta, detailsJson, provenance, params.id);
+
+  mirrorToPostgresNonBlocking(async (pool) => {
+    await pool.query(
+      `UPDATE pg_mind_shadow_comparisons
+       SET simulated_pnl_delta = $1,
+           counterfactual_details_json = $2::jsonb,
+           provenance = $3
+       WHERE id = $4`,
+      [params.simulatedPnlDelta, detailsJson, provenance, params.id]
+    );
+  });
+}
+
+export function listShadowComparisons(
+  mindId?: LearningMindId,
+  limit = 50,
+  shadowVersionId?: string
+): MindShadowComparisonRecord[] {
   ensureMindLearningSqliteSchema();
   const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+  if (mindId && shadowVersionId) {
+    assertLearningMindId(mindId);
+    const rows = db
+      .prepare(
+        `SELECT * FROM pg_mind_shadow_comparisons
+         WHERE mind_id = ? AND shadow_version_id = ?
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT ?`
+      )
+      .all(mindId, shadowVersionId, safeLimit);
+    return rows.map(mapShadowComparisonRow);
+  }
   if (mindId) {
     assertLearningMindId(mindId);
     const rows = db
@@ -2110,22 +2934,372 @@ export function listShadowComparisons(mindId?: LearningMindId, limit = 50): Mind
   return rows.map(mapShadowComparisonRow);
 }
 
-export function countRewardEvaluationsForMind(mindId: LearningMindId): number {
+/**
+ * Candidate-specific evidence count: counts ONLY evaluations explicitly tagged with candidateVersionId
+ * and the requested evaluationMode (defaults to 'SHADOW'). Never satisfies new candidate gates with old history.
+ */
+export function countRewardEvaluationsForMind(
+  mindId: LearningMindId,
+  candidateVersionId: string,
+  evaluationMode: MindEvaluationMode = 'SHADOW'
+): number {
   ensureMindLearningSqliteSchema();
   const safeMind = assertLearningMindId(mindId);
+  if (!candidateVersionId || !candidateVersionId.trim()) return 0;
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM pg_mind_reward_evaluations
+       WHERE mind_id = ? AND weight_version_id = ? AND evaluation_mode = ?`
+    )
+    .get(safeMind, candidateVersionId, evaluationMode) as { cnt: number };
+  return Number(row?.cnt || 0);
+}
+
+/**
+ * Candidate-specific shadow comparison count: counts ONLY comparisons where shadow_version_id matches candidateVersionId.
+ */
+export function countShadowComparisonsForMind(
+  mindId: LearningMindId,
+  candidateVersionId: string
+): number {
+  ensureMindLearningSqliteSchema();
+  const safeMind = assertLearningMindId(mindId);
+  if (!candidateVersionId || !candidateVersionId.trim()) return 0;
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM pg_mind_shadow_comparisons
+       WHERE mind_id = ? AND shadow_version_id = ?`
+    )
+    .get(safeMind, candidateVersionId) as { cnt: number };
+  return Number(row?.cnt || 0);
+}
+
+export function countLifetimeRewardEvaluationsForMind(
+  mindId: LearningMindId,
+  evaluationMode?: MindEvaluationMode
+): number {
+  ensureMindLearningSqliteSchema();
+  const safeMind = assertLearningMindId(mindId);
+  if (evaluationMode) {
+    const row = db
+      .prepare(`SELECT COUNT(*) AS cnt FROM pg_mind_reward_evaluations WHERE mind_id = ? AND evaluation_mode = ?`)
+      .get(safeMind, evaluationMode) as { cnt: number };
+    return Number(row?.cnt || 0);
+  }
   const row = db
     .prepare(`SELECT COUNT(*) AS cnt FROM pg_mind_reward_evaluations WHERE mind_id = ?`)
     .get(safeMind) as { cnt: number };
   return Number(row?.cnt || 0);
 }
 
-export function countShadowComparisonsForMind(mindId: LearningMindId): number {
+export function countLifetimeShadowComparisonsForMind(mindId: LearningMindId): number {
   ensureMindLearningSqliteSchema();
   const safeMind = assertLearningMindId(mindId);
   const row = db
     .prepare(`SELECT COUNT(*) AS cnt FROM pg_mind_shadow_comparisons WHERE mind_id = ?`)
     .get(safeMind) as { cnt: number };
   return Number(row?.cnt || 0);
+}
+
+export function insertValidationRun(record: MindValidationRunRecord): MindValidationRunRecord {
+  ensureMindLearningSqliteSchema();
+  assertLearningMindId(record.mindId);
+  const detailsJson = JSON.stringify(record.details ?? {});
+  db.transaction(() => {
+    db.prepare(
+      `INSERT INTO pg_mind_validation_runs (
+        id, mind_id, candidate_version_id, baseline_version_id, passed, sample_size, paired_count,
+        p_value, fdr_q_value, ci_low, ci_high, wilcoxon_stat, dsr, pbo, brier_score, ece,
+        cost_stress_passed, reproducibility_hash, details_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      record.id,
+      record.mindId,
+      record.candidateVersionId,
+      record.baselineVersionId ?? null,
+      record.passed ? 1 : 0,
+      record.sampleSize,
+      record.pairedCount,
+      record.pValue ?? null,
+      record.fdrQValue ?? null,
+      record.ciLow ?? null,
+      record.ciHigh ?? null,
+      record.wilcoxonStat ?? null,
+      record.dsr ?? null,
+      record.pbo ?? null,
+      record.brierScore ?? null,
+      record.ece ?? null,
+      record.costStressPassed ? 1 : 0,
+      record.reproducibilityHash,
+      detailsJson,
+      record.createdAt
+    );
+
+    queueMindSyncOutbox('MIND_VALIDATION_RUN_SAVED', record.id, record as unknown as Record<string, unknown>);
+  })();
+
+  mirrorToPostgresNonBlocking(async (pool) => {
+    await pool.query(
+      `INSERT INTO pg_mind_validation_runs (
+        id, mind_id, candidate_version_id, baseline_version_id, passed, sample_size, paired_count,
+        p_value, fdr_q_value, ci_low, ci_high, wilcoxon_stat, dsr, pbo, brier_score, ece,
+        cost_stress_passed, reproducibility_hash, details_json, created_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::jsonb,$20::timestamptz)
+      ON CONFLICT (id) DO NOTHING`,
+      [
+        record.id,
+        record.mindId,
+        record.candidateVersionId,
+        record.baselineVersionId ?? null,
+        record.passed,
+        record.sampleSize,
+        record.pairedCount,
+        record.pValue ?? null,
+        record.fdrQValue ?? null,
+        record.ciLow ?? null,
+        record.ciHigh ?? null,
+        record.wilcoxonStat ?? null,
+        record.dsr ?? null,
+        record.pbo ?? null,
+        record.brierScore ?? null,
+        record.ece ?? null,
+        record.costStressPassed,
+        record.reproducibilityHash,
+        detailsJson,
+        record.createdAt,
+      ]
+    );
+  });
+
+  return record;
+}
+
+export function getValidationRunById(id: string): MindValidationRunRecord | null {
+  ensureMindLearningSqliteSchema();
+  const r = db.prepare(`SELECT * FROM pg_mind_validation_runs WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+  if (!r) return null;
+  return {
+    id: String(r.id),
+    mindId: assertLearningMindId(String(r.mind_id)),
+    candidateVersionId: String(r.candidate_version_id),
+    baselineVersionId: r.baseline_version_id ? String(r.baseline_version_id) : null,
+    passed: Boolean(Number(r.passed) === 1 || r.passed === true),
+    sampleSize: Number(r.sample_size || 0),
+    pairedCount: Number(r.paired_count || 0),
+    pValue: r.p_value !== null && r.p_value !== undefined ? Number(r.p_value) : null,
+    fdrQValue: r.fdr_q_value !== null && r.fdr_q_value !== undefined ? Number(r.fdr_q_value) : null,
+    ciLow: r.ci_low !== null && r.ci_low !== undefined ? Number(r.ci_low) : null,
+    ciHigh: r.ci_high !== null && r.ci_high !== undefined ? Number(r.ci_high) : null,
+    wilcoxonStat: r.wilcoxon_stat !== null && r.wilcoxon_stat !== undefined ? Number(r.wilcoxon_stat) : null,
+    dsr: r.dsr !== null && r.dsr !== undefined ? Number(r.dsr) : null,
+    pbo: r.pbo !== null && r.pbo !== undefined ? Number(r.pbo) : null,
+    brierScore: r.brier_score !== null && r.brier_score !== undefined ? Number(r.brier_score) : null,
+    ece: r.ece !== null && r.ece !== undefined ? Number(r.ece) : null,
+    costStressPassed: Boolean(Number(r.cost_stress_passed) === 1 || r.cost_stress_passed === true),
+    reproducibilityHash: String(r.reproducibility_hash),
+    details: parseJsonSafe<Record<string, unknown>>(r.details_json, {}),
+    createdAt: String(r.created_at),
+  };
+}
+
+export function listValidationRuns(mindId?: LearningMindId, candidateVersionId?: string, limit = 30): MindValidationRunRecord[] {
+  ensureMindLearningSqliteSchema();
+  const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+  let rows: Array<Record<string, unknown>>;
+  if (candidateVersionId) {
+    rows = db.prepare(`SELECT * FROM pg_mind_validation_runs WHERE candidate_version_id = ? ORDER BY created_at DESC LIMIT ?`).all(candidateVersionId, safeLimit) as Array<Record<string, unknown>>;
+  } else if (mindId) {
+    assertLearningMindId(mindId);
+    rows = db.prepare(`SELECT * FROM pg_mind_validation_runs WHERE mind_id = ? ORDER BY created_at DESC LIMIT ?`).all(mindId, safeLimit) as Array<Record<string, unknown>>;
+  } else {
+    rows = db.prepare(`SELECT * FROM pg_mind_validation_runs ORDER BY created_at DESC LIMIT ?`).all(safeLimit) as Array<Record<string, unknown>>;
+  }
+  return rows.map((r) => ({
+    id: String(r.id),
+    mindId: assertLearningMindId(String(r.mind_id)),
+    candidateVersionId: String(r.candidate_version_id),
+    baselineVersionId: r.baseline_version_id ? String(r.baseline_version_id) : null,
+    passed: Boolean(Number(r.passed) === 1 || r.passed === true),
+    sampleSize: Number(r.sample_size || 0),
+    pairedCount: Number(r.paired_count || 0),
+    pValue: r.p_value !== null && r.p_value !== undefined ? Number(r.p_value) : null,
+    fdrQValue: r.fdr_q_value !== null && r.fdr_q_value !== undefined ? Number(r.fdr_q_value) : null,
+    ciLow: r.ci_low !== null && r.ci_low !== undefined ? Number(r.ci_low) : null,
+    ciHigh: r.ci_high !== null && r.ci_high !== undefined ? Number(r.ci_high) : null,
+    wilcoxonStat: r.wilcoxon_stat !== null && r.wilcoxon_stat !== undefined ? Number(r.wilcoxon_stat) : null,
+    dsr: r.dsr !== null && r.dsr !== undefined ? Number(r.dsr) : null,
+    pbo: r.pbo !== null && r.pbo !== undefined ? Number(r.pbo) : null,
+    brierScore: r.brier_score !== null && r.brier_score !== undefined ? Number(r.brier_score) : null,
+    ece: r.ece !== null && r.ece !== undefined ? Number(r.ece) : null,
+    costStressPassed: Boolean(Number(r.cost_stress_passed) === 1 || r.cost_stress_passed === true),
+    reproducibilityHash: String(r.reproducibility_hash),
+    details: parseJsonSafe<Record<string, unknown>>(r.details_json, {}),
+    createdAt: String(r.created_at),
+  }));
+}
+
+export function insertChallengerReview(record: MindChallengerReviewRecord): MindChallengerReviewRecord {
+  ensureMindLearningSqliteSchema();
+  assertLearningMindId(record.mindId);
+  const riskFlagsJson = JSON.stringify(record.riskFlags ?? []);
+  const leakageFlagsJson = JSON.stringify(record.leakageFlags ?? []);
+  const detailsJson = JSON.stringify(record.details ?? {});
+
+  db.transaction(() => {
+    db.prepare(
+      `INSERT INTO pg_mind_challenger_reviews (
+        id, mind_id, candidate_version_id, verdict, risk_flags_json,
+        concentration_score, single_weight_sensitivity, cost_collapse_flag,
+        temporal_instability_score, leakage_flags_json, details_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      record.id,
+      record.mindId,
+      record.candidateVersionId,
+      record.verdict,
+      riskFlagsJson,
+      record.concentrationScore,
+      record.singleWeightSensitivity,
+      record.costCollapseFlag ? 1 : 0,
+      record.temporalInstabilityScore,
+      leakageFlagsJson,
+      detailsJson,
+      record.createdAt
+    );
+
+    queueMindSyncOutbox('MIND_CHALLENGER_REVIEW_SAVED', record.id, record as unknown as Record<string, unknown>);
+  })();
+
+  mirrorToPostgresNonBlocking(async (pool) => {
+    await pool.query(
+      `INSERT INTO pg_mind_challenger_reviews (
+        id, mind_id, candidate_version_id, verdict, risk_flags_json,
+        concentration_score, single_weight_sensitivity, cost_collapse_flag,
+        temporal_instability_score, leakage_flags_json, details_json, created_at
+      ) VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12::timestamptz)
+      ON CONFLICT (id) DO NOTHING`,
+      [
+        record.id,
+        record.mindId,
+        record.candidateVersionId,
+        record.verdict,
+        riskFlagsJson,
+        record.concentrationScore,
+        record.singleWeightSensitivity,
+        record.costCollapseFlag,
+        record.temporalInstabilityScore,
+        leakageFlagsJson,
+        detailsJson,
+        record.createdAt,
+      ]
+    );
+  });
+
+  return record;
+}
+
+export function listChallengerReviews(mindId?: LearningMindId, candidateVersionId?: string, limit = 30): MindChallengerReviewRecord[] {
+  ensureMindLearningSqliteSchema();
+  const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+  let rows: Array<Record<string, unknown>>;
+  if (candidateVersionId) {
+    rows = db.prepare(`SELECT * FROM pg_mind_challenger_reviews WHERE candidate_version_id = ? ORDER BY created_at DESC LIMIT ?`).all(candidateVersionId, safeLimit) as Array<Record<string, unknown>>;
+  } else if (mindId) {
+    assertLearningMindId(mindId);
+    rows = db.prepare(`SELECT * FROM pg_mind_challenger_reviews WHERE mind_id = ? ORDER BY created_at DESC LIMIT ?`).all(mindId, safeLimit) as Array<Record<string, unknown>>;
+  } else {
+    rows = db.prepare(`SELECT * FROM pg_mind_challenger_reviews ORDER BY created_at DESC LIMIT ?`).all(safeLimit) as Array<Record<string, unknown>>;
+  }
+  return rows.map((r) => ({
+    id: String(r.id),
+    mindId: assertLearningMindId(String(r.mind_id)),
+    candidateVersionId: String(r.candidate_version_id),
+    verdict: String(r.verdict) as MindChallengerReviewRecord['verdict'],
+    riskFlags: parseJsonSafe<string[]>(r.risk_flags_json, []),
+    concentrationScore: Number(r.concentration_score || 0),
+    singleWeightSensitivity: Number(r.single_weight_sensitivity || 0),
+    costCollapseFlag: Boolean(Number(r.cost_collapse_flag) === 1 || r.cost_collapse_flag === true),
+    temporalInstabilityScore: Number(r.temporal_instability_score || 0),
+    leakageFlags: parseJsonSafe<string[]>(r.leakage_flags_json, []),
+    details: parseJsonSafe<Record<string, unknown>>(r.details_json, {}),
+    createdAt: String(r.created_at),
+  }));
+}
+
+export function insertDriftEvent(record: MindDriftEventRecord): MindDriftEventRecord {
+  ensureMindLearningSqliteSchema();
+  assertLearningMindId(record.mindId);
+  const detailsJson = JSON.stringify(record.details ?? {});
+  db.transaction(() => {
+    db.prepare(
+      `INSERT INTO pg_mind_drift_events (
+        id, mind_id, drift_state, psi_score, ks_stat, reward_drift_z,
+        calibration_decay, data_quality_score, action_taken, details_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      record.id,
+      record.mindId,
+      record.driftState,
+      record.psiScore ?? null,
+      record.ksStat ?? null,
+      record.rewardDriftZ ?? null,
+      record.calibrationDecay ?? null,
+      record.dataQualityScore ?? null,
+      record.actionTaken,
+      detailsJson,
+      record.createdAt
+    );
+
+    queueMindSyncOutbox('MIND_DRIFT_EVENT_SAVED', record.id, record as unknown as Record<string, unknown>);
+  })();
+
+  mirrorToPostgresNonBlocking(async (pool) => {
+    await pool.query(
+      `INSERT INTO pg_mind_drift_events (
+        id, mind_id, drift_state, psi_score, ks_stat, reward_drift_z,
+        calibration_decay, data_quality_score, action_taken, details_json, created_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::timestamptz)
+      ON CONFLICT (id) DO NOTHING`,
+      [
+        record.id,
+        record.mindId,
+        record.driftState,
+        record.psiScore ?? null,
+        record.ksStat ?? null,
+        record.rewardDriftZ ?? null,
+        record.calibrationDecay ?? null,
+        record.dataQualityScore ?? null,
+        record.actionTaken,
+        detailsJson,
+        record.createdAt,
+      ]
+    );
+  });
+
+  return record;
+}
+
+export function listDriftEvents(mindId?: LearningMindId, limit = 30): MindDriftEventRecord[] {
+  ensureMindLearningSqliteSchema();
+  const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+  const rows = mindId
+    ? (db.prepare(`SELECT * FROM pg_mind_drift_events WHERE mind_id = ? ORDER BY created_at DESC LIMIT ?`).all(assertLearningMindId(mindId), safeLimit) as Array<Record<string, unknown>>)
+    : (db.prepare(`SELECT * FROM pg_mind_drift_events ORDER BY created_at DESC LIMIT ?`).all(safeLimit) as Array<Record<string, unknown>>);
+  return rows.map((r) => ({
+    id: String(r.id),
+    mindId: assertLearningMindId(String(r.mind_id)),
+    driftState: String(r.drift_state) as MindDriftState,
+    psiScore: r.psi_score !== null && r.psi_score !== undefined ? Number(r.psi_score) : null,
+    ksStat: r.ks_stat !== null && r.ks_stat !== undefined ? Number(r.ks_stat) : null,
+    rewardDriftZ: r.reward_drift_z !== null && r.reward_drift_z !== undefined ? Number(r.reward_drift_z) : null,
+    calibrationDecay: r.calibration_decay !== null && r.calibration_decay !== undefined ? Number(r.calibration_decay) : null,
+    dataQualityScore: r.data_quality_score !== null && r.data_quality_score !== undefined ? Number(r.data_quality_score) : null,
+    actionTaken: String(r.action_taken),
+    details: parseJsonSafe<Record<string, unknown>>(r.details_json, {}),
+    createdAt: String(r.created_at),
+  }));
 }
 
 function toIsoTimestamp(value: unknown, fallback = new Date().toISOString()): string {
@@ -2186,8 +3360,8 @@ export async function pushMindLearningToPostgres(
         `INSERT INTO pg_mind_stress_simulations (
           id, mind_id, candidate_version_id, scenario_code, scenario_label,
           passed, worst_drawdown_pct, worst_loss_usd, risk_cap_breached,
-          cost_multiplier, details_json, created_at
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::timestamptz)
+          cost_multiplier, provenance, details_json, created_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::timestamptz)
         ON CONFLICT (id) DO NOTHING`,
         [
           r.id,
@@ -2200,6 +3374,7 @@ export async function pushMindLearningToPostgres(
           Number(r.worst_loss_usd),
           Number(r.risk_cap_breached) === 1 || r.risk_cap_breached === true,
           Number(r.cost_multiplier ?? 3.0),
+          r.provenance ?? 'SYNTHETIC_SCENARIO',
           toJsonText(r.details_json, '{}'),
           toIsoTimestamp(r.created_at),
         ]
@@ -2230,7 +3405,6 @@ export async function pushMindLearningToPostgres(
         [v.mind_id, Number(v.version_number)]
       );
       if (existingPgAtVersion.rows.length > 0 && String(existingPgAtVersion.rows[0].id) !== String(v.id)) {
-        // Different local/remote ID at same version_number: map local ID -> remote ID for shadow comparisons
         localToPgVersionId.set(String(v.id), String(existingPgAtVersion.rows[0].id));
         continue;
       }
@@ -2248,24 +3422,29 @@ export async function pushMindLearningToPostgres(
             (Number(v.version_number) === Number(activePg.rows[0].version_number) && localTs > remoteTs);
           if (localWins) {
             await pool.query(
-              `UPDATE pg_mind_weight_versions SET status = 'ARCHIVED' WHERE id = $1 AND status = 'ACTIVE'`,
+              `UPDATE pg_mind_weight_versions SET status = 'ARCHIVED', lifecycle_state = 'ARCHIVED' WHERE id = $1 AND status = 'ACTIVE'`,
               [activePg.rows[0].id]
             );
           } else {
-            // Keep newer remote ACTIVE; push local version as ARCHIVED if missing
             await pool.query(
               `INSERT INTO pg_mind_weight_versions (
                 id, mind_id, version_number, parent_version_id, status,
+                lifecycle_state, validation_run_id, challenger_verdict, challenger_run_id, drift_state, provenance,
                 weights_json, bounds_json, reward_score_at_save, last_stress_sim_id,
                 mgr003_cleared, mgr004_cleared, sha256_hash, change_reason,
                 promoted_by, created_at, promoted_at
-              ) VALUES ($1,$2,$3,$4,'ARCHIVED',$5::jsonb,$6::jsonb,$7,$8,$9,$10,$11,$12,$13,$14::timestamptz,$15::timestamptz)
+              ) VALUES ($1,$2,$3,$4,'ARCHIVED','ARCHIVED',$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13,$14,$15,$16,$17,$18,$19::timestamptz,$20::timestamptz)
               ON CONFLICT (id) DO NOTHING`,
               [
                 v.id,
                 v.mind_id,
                 Number(v.version_number),
                 v.parent_version_id ?? null,
+                v.validation_run_id ?? null,
+                v.challenger_verdict ?? null,
+                v.challenger_run_id ?? null,
+                v.drift_state ?? 'NORMAL',
+                v.provenance ?? 'SYSTEM_LEARNED',
                 toJsonText(v.weights_json, '{}'),
                 toJsonText(v.bounds_json, '{}'),
                 Number(v.reward_score_at_save ?? 0),
@@ -2289,12 +3468,18 @@ export async function pushMindLearningToPostgres(
       await pool.query(
         `INSERT INTO pg_mind_weight_versions (
           id, mind_id, version_number, parent_version_id, status,
+          lifecycle_state, validation_run_id, challenger_verdict, challenger_run_id, drift_state, provenance,
           weights_json, bounds_json, reward_score_at_save, last_stress_sim_id,
           mgr003_cleared, mgr004_cleared, sha256_hash, change_reason,
           promoted_by, created_at, promoted_at
-        ) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9,$10,$11,$12,$13,$14,$15::timestamptz,$16::timestamptz)
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14,$15,$16,$17,$18,$19,$20,$21::timestamptz,$22::timestamptz)
         ON CONFLICT (id) DO UPDATE SET
           status = EXCLUDED.status,
+          lifecycle_state = EXCLUDED.lifecycle_state,
+          validation_run_id = COALESCE(EXCLUDED.validation_run_id, pg_mind_weight_versions.validation_run_id),
+          challenger_verdict = COALESCE(EXCLUDED.challenger_verdict, pg_mind_weight_versions.challenger_verdict),
+          challenger_run_id = COALESCE(EXCLUDED.challenger_run_id, pg_mind_weight_versions.challenger_run_id),
+          drift_state = COALESCE(EXCLUDED.drift_state, pg_mind_weight_versions.drift_state),
           last_stress_sim_id = COALESCE(EXCLUDED.last_stress_sim_id, pg_mind_weight_versions.last_stress_sim_id),
           mgr003_cleared = EXCLUDED.mgr003_cleared,
           mgr004_cleared = EXCLUDED.mgr004_cleared,
@@ -2309,6 +3494,12 @@ export async function pushMindLearningToPostgres(
           Number(v.version_number),
           v.parent_version_id ?? null,
           String(v.status),
+          String(v.lifecycle_state || inferLifecycleFromStatus(String(v.status) as MindWeightVersionStatus)),
+          v.validation_run_id ?? null,
+          v.challenger_verdict ?? null,
+          v.challenger_run_id ?? null,
+          v.drift_state ?? 'NORMAL',
+          v.provenance ?? 'SYSTEM_LEARNED',
           toJsonText(v.weights_json, '{}'),
           toJsonText(v.bounds_json, '{}'),
           Number(v.reward_score_at_save ?? 0),
@@ -2334,8 +3525,9 @@ export async function pushMindLearningToPostgres(
         `INSERT INTO pg_mind_reward_evaluations (
           id, mind_id, source_type, source_ref_id, weight_version_id, evaluation_mode,
           reward_points, penalty_points, net_score, outcome_pnl, regime_label,
-          metrics_json, reason, created_at
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14::timestamptz)
+          metrics_json, component_scores_json, outcome_classification, causal_attribution_weight,
+          reason, created_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14,$15,$16,$17::timestamptz)
         ON CONFLICT (id) DO NOTHING`,
         [
           e.id,
@@ -2350,6 +3542,11 @@ export async function pushMindLearningToPostgres(
           e.outcome_pnl !== null && e.outcome_pnl !== undefined ? Number(e.outcome_pnl) : null,
           e.regime_label ?? null,
           toJsonText(e.metrics_json, '{}'),
+          toJsonText(e.component_scores_json, '{}'),
+          e.outcome_classification ?? null,
+          e.causal_attribution_weight !== null && e.causal_attribution_weight !== undefined
+            ? Number(e.causal_attribution_weight)
+            : null,
           String(e.reason),
           toIsoTimestamp(e.created_at),
         ]
@@ -2384,8 +3581,8 @@ export async function pushMindLearningToPostgres(
         `INSERT INTO pg_mind_shadow_comparisons (
           id, mind_id, cycle_or_trade_id, active_version_id, shadow_version_id,
           active_decision, shadow_decision, diverged, active_confidence,
-          shadow_confidence, simulated_pnl_delta, details_json, created_at
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::timestamptz)
+          shadow_confidence, simulated_pnl_delta, provenance, counterfactual_details_json, details_json, created_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,$15::timestamptz)
         ON CONFLICT (id) DO NOTHING`,
         [
           c.id,
@@ -2399,6 +3596,8 @@ export async function pushMindLearningToPostgres(
           c.active_confidence !== null && c.active_confidence !== undefined ? Number(c.active_confidence) : null,
           c.shadow_confidence !== null && c.shadow_confidence !== undefined ? Number(c.shadow_confidence) : null,
           c.simulated_pnl_delta !== null && c.simulated_pnl_delta !== undefined ? Number(c.simulated_pnl_delta) : null,
+          c.provenance ?? 'LIVE_CYCLE_SHADOW_COMPARE',
+          toJsonText(c.counterfactual_details_json, '{}'),
           toJsonText(c.details_json, '{}'),
           toIsoTimestamp(c.created_at),
         ]
@@ -2412,10 +3611,18 @@ export async function pushMindLearningToPostgres(
     for (const m of memoryRows) {
       await pool.query(
         `INSERT INTO pg_mind_learning_memory (
-          id, mind_id, memory_type, memory_key, memory_value, created_at, updated_at
-        ) VALUES ($1,$2,$3,$4,$5::jsonb,$6::timestamptz,$7::timestamptz)
+          id, mind_id, memory_type, memory_key, memory_value,
+          memory_category, evidence_status, confidence, regime, session_name, error_class,
+          source_decision_id, related_version_ids_json, evidence_ids_json, expires_at,
+          conflict_flag, stale_flag, created_at, updated_at
+        ) VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,$15::timestamptz,$16,$17,$18::timestamptz,$19::timestamptz)
         ON CONFLICT (mind_id, memory_type, memory_key) DO UPDATE SET
           memory_value = EXCLUDED.memory_value,
+          memory_category = EXCLUDED.memory_category,
+          evidence_status = EXCLUDED.evidence_status,
+          confidence = EXCLUDED.confidence,
+          conflict_flag = EXCLUDED.conflict_flag,
+          stale_flag = EXCLUDED.stale_flag,
           updated_at = EXCLUDED.updated_at
           WHERE pg_mind_learning_memory.updated_at < EXCLUDED.updated_at`,
         [
@@ -2424,11 +3631,79 @@ export async function pushMindLearningToPostgres(
           m.memory_type,
           m.memory_key,
           toJsonText(m.memory_value, '{}'),
+          m.memory_category ?? 'EPISODIC_DECISION',
+          m.evidence_status ?? 'HYPOTHESIS',
+          Number(m.confidence ?? 0.5),
+          m.regime ?? null,
+          m.session_name ?? null,
+          m.error_class ?? null,
+          m.source_decision_id ?? null,
+          toJsonText(m.related_version_ids_json, '[]'),
+          toJsonText(m.evidence_ids_json, '[]'),
+          toOptionalIsoTimestamp(m.expires_at),
+          Number(m.conflict_flag) === 1 || m.conflict_flag === true,
+          Number(m.stale_flag) === 1 || m.stale_flag === true,
           toIsoTimestamp(m.created_at),
           toIsoTimestamp(m.updated_at),
         ]
       );
       counts.learningMemory += 1;
+    }
+
+    const valRows = targetDb.prepare(`SELECT * FROM pg_mind_validation_runs ORDER BY created_at DESC LIMIT 500`).all() as Array<Record<string, unknown>>;
+    for (const vr of valRows) {
+      await pool.query(
+        `INSERT INTO pg_mind_validation_runs (
+          id, mind_id, candidate_version_id, baseline_version_id, passed, sample_size, paired_count,
+          p_value, fdr_q_value, ci_low, ci_high, wilcoxon_stat, dsr, pbo, brier_score, ece,
+          cost_stress_passed, reproducibility_hash, details_json, created_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::jsonb,$20::timestamptz)
+        ON CONFLICT (id) DO NOTHING`,
+        [
+          vr.id, vr.mind_id, vr.candidate_version_id, vr.baseline_version_id ?? null,
+          Number(vr.passed) === 1 || vr.passed === true,
+          Number(vr.sample_size || 0), Number(vr.paired_count || 0),
+          vr.p_value ?? null, vr.fdr_q_value ?? null, vr.ci_low ?? null, vr.ci_high ?? null,
+          vr.wilcoxon_stat ?? null, vr.dsr ?? null, vr.pbo ?? null, vr.brier_score ?? null, vr.ece ?? null,
+          Number(vr.cost_stress_passed) === 1 || vr.cost_stress_passed === true,
+          String(vr.reproducibility_hash || ''), toJsonText(vr.details_json, '{}'), toIsoTimestamp(vr.created_at),
+        ]
+      );
+    }
+
+    const chRows = targetDb.prepare(`SELECT * FROM pg_mind_challenger_reviews ORDER BY created_at DESC LIMIT 500`).all() as Array<Record<string, unknown>>;
+    for (const cr of chRows) {
+      await pool.query(
+        `INSERT INTO pg_mind_challenger_reviews (
+          id, mind_id, candidate_version_id, verdict, risk_flags_json,
+          concentration_score, single_weight_sensitivity, cost_collapse_flag,
+          temporal_instability_score, leakage_flags_json, details_json, created_at
+        ) VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12::timestamptz)
+        ON CONFLICT (id) DO NOTHING`,
+        [
+          cr.id, cr.mind_id, cr.candidate_version_id, cr.verdict, toJsonText(cr.risk_flags_json, '[]'),
+          Number(cr.concentration_score || 0), Number(cr.single_weight_sensitivity || 0),
+          Number(cr.cost_collapse_flag) === 1 || cr.cost_collapse_flag === true,
+          Number(cr.temporal_instability_score || 0), toJsonText(cr.leakage_flags_json, '[]'),
+          toJsonText(cr.details_json, '{}'), toIsoTimestamp(cr.created_at),
+        ]
+      );
+    }
+
+    const drRows = targetDb.prepare(`SELECT * FROM pg_mind_drift_events ORDER BY created_at DESC LIMIT 500`).all() as Array<Record<string, unknown>>;
+    for (const dr of drRows) {
+      await pool.query(
+        `INSERT INTO pg_mind_drift_events (
+          id, mind_id, drift_state, psi_score, ks_stat, reward_drift_z,
+          calibration_decay, data_quality_score, action_taken, details_json, created_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::timestamptz)
+        ON CONFLICT (id) DO NOTHING`,
+        [
+          dr.id, dr.mind_id, dr.drift_state, dr.psi_score ?? null, dr.ks_stat ?? null, dr.reward_drift_z ?? null,
+          dr.calibration_decay ?? null, dr.data_quality_score ?? null, String(dr.action_taken || ''),
+          toJsonText(dr.details_json, '{}'), toIsoTimestamp(dr.created_at),
+        ]
+      );
     }
 
     // Flush pending Outbox events during push (drain up to 10 batches)
@@ -2479,12 +3754,15 @@ export async function hydrateMindLearningFromPostgres(
   if (!pool) return { hydrated: false, counts };
 
   try {
-    const [stressRes, versionsRes, evalRes, cmpRes, memoryRes] = await Promise.all([
+    const [stressRes, versionsRes, evalRes, cmpRes, memoryRes, valRes, chRes, drRes] = await Promise.all([
       pool.query(`SELECT * FROM pg_mind_stress_simulations ORDER BY created_at ASC`),
       pool.query(`SELECT * FROM pg_mind_weight_versions ORDER BY mind_id ASC, version_number ASC`),
       pool.query(`SELECT * FROM pg_mind_reward_evaluations ORDER BY created_at ASC`),
       pool.query(`SELECT * FROM pg_mind_shadow_comparisons ORDER BY created_at ASC`),
       pool.query(`SELECT * FROM pg_mind_learning_memory ORDER BY updated_at ASC`).catch(() => ({ rows: [] as any[] })),
+      pool.query(`SELECT * FROM pg_mind_validation_runs ORDER BY created_at ASC`).catch(() => ({ rows: [] as any[] })),
+      pool.query(`SELECT * FROM pg_mind_challenger_reviews ORDER BY created_at ASC`).catch(() => ({ rows: [] as any[] })),
+      pool.query(`SELECT * FROM pg_mind_drift_events ORDER BY created_at ASC`).catch(() => ({ rows: [] as any[] })),
     ]);
 
     const applyTx = targetDb.transaction(() => {
@@ -2492,8 +3770,8 @@ export async function hydrateMindLearningFromPostgres(
         `INSERT OR IGNORE INTO pg_mind_stress_simulations (
           id, mind_id, candidate_version_id, scenario_code, scenario_label,
           passed, worst_drawdown_pct, worst_loss_usd, risk_cap_breached,
-          cost_multiplier, details_json, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          cost_multiplier, provenance, details_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const r of stressRes.rows) {
         const info = insStress.run(
@@ -2507,6 +3785,7 @@ export async function hydrateMindLearningFromPostgres(
           Number(r.worst_loss_usd),
           Number(r.risk_cap_breached) === 1 || r.risk_cap_breached === true ? 1 : 0,
           Number(r.cost_multiplier ?? 3.0),
+          r.provenance ? String(r.provenance) : 'SYNTHETIC_SCENARIO',
           toJsonText(r.details_json, '{}'),
           toIsoTimestamp(r.created_at)
         );
@@ -2534,10 +3813,11 @@ export async function hydrateMindLearningFromPostgres(
       const insVersion = targetDb.prepare(
         `INSERT INTO pg_mind_weight_versions (
           id, mind_id, version_number, parent_version_id, status,
+          lifecycle_state, validation_run_id, challenger_verdict, challenger_run_id, drift_state, provenance,
           weights_json, bounds_json, reward_score_at_save, last_stress_sim_id,
           mgr003_cleared, mgr004_cleared, sha256_hash, change_reason,
           promoted_by, created_at, promoted_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
 
       for (const r of versionsRes.rows) {
@@ -2545,6 +3825,12 @@ export async function hydrateMindLearningFromPostgres(
         const mindId = String(r.mind_id);
         const versionNumber = Number(r.version_number);
         const status = String(r.status) as MindWeightVersionStatus;
+        const lifecycleState = r.lifecycle_state ? String(r.lifecycle_state) : inferLifecycleFromStatus(status);
+        const validationRunId = r.validation_run_id ? String(r.validation_run_id) : null;
+        const challengerVerdict = r.challenger_verdict ? String(r.challenger_verdict) : null;
+        const challengerRunId = r.challenger_run_id ? String(r.challenger_run_id) : null;
+        const driftState = r.drift_state ? String(r.drift_state) : 'NORMAL';
+        const provenance = r.provenance ? String(r.provenance) : 'SYSTEM_LEARNED';
         const createdAt = toIsoTimestamp(r.created_at);
         const promotedAt = toOptionalIsoTimestamp(r.promoted_at);
         const promotedBy = r.promoted_by ? String(r.promoted_by) : null;
@@ -2561,13 +3847,18 @@ export async function hydrateMindLearningFromPostgres(
           if (remoteStamp > localStamp || (statusChanged && existingById.status === 'SHADOW')) {
             if (status === 'ACTIVE') {
               targetDb
-                .prepare(`UPDATE pg_mind_weight_versions SET status = 'ARCHIVED' WHERE mind_id = ? AND status = 'ACTIVE' AND id != ?`)
+                .prepare(`UPDATE pg_mind_weight_versions SET status = 'ARCHIVED', lifecycle_state = 'ARCHIVED' WHERE mind_id = ? AND status = 'ACTIVE' AND id != ?`)
                 .run(mindId, id);
             }
             const info = targetDb
               .prepare(
                 `UPDATE pg_mind_weight_versions
                  SET status = ?,
+                     lifecycle_state = ?,
+                     validation_run_id = COALESCE(?, validation_run_id),
+                     challenger_verdict = COALESCE(?, challenger_verdict),
+                     challenger_run_id = COALESCE(?, challenger_run_id),
+                     drift_state = COALESCE(?, drift_state),
                      last_stress_sim_id = COALESCE(?, last_stress_sim_id),
                      mgr003_cleared = ?,
                      mgr004_cleared = ?,
@@ -2578,6 +3869,11 @@ export async function hydrateMindLearningFromPostgres(
               )
               .run(
                 status,
+                lifecycleState,
+                validationRunId,
+                challengerVerdict,
+                challengerRunId,
+                driftState,
                 safeStressId,
                 mgr003Cleared,
                 mgr004Cleared,
@@ -2604,12 +3900,12 @@ export async function hydrateMindLearningFromPostgres(
           if (isSeed && refTotal === 0) {
             targetDb.prepare(`DELETE FROM pg_mind_weight_versions WHERE id = ?`).run(localId);
           } else {
-            // Preserve local version if already occupied by real data
             continue;
           }
         }
 
         let insertStatus = status;
+        let insertLifecycle = lifecycleState;
         if (status === 'ACTIVE') {
           const currentActive = getActiveForMind.get(mindId) as Record<string, unknown> | undefined;
           if (currentActive) {
@@ -2619,10 +3915,11 @@ export async function hydrateMindLearningFromPostgres(
             const remoteStamp = promotedAt || createdAt;
             if (localIsSeed || versionNumber > localActiveVer || (versionNumber === localActiveVer && remoteStamp > localStamp)) {
               targetDb
-                .prepare(`UPDATE pg_mind_weight_versions SET status = 'ARCHIVED' WHERE id = ?`)
+                .prepare(`UPDATE pg_mind_weight_versions SET status = 'ARCHIVED', lifecycle_state = 'ARCHIVED' WHERE id = ?`)
                 .run(String(currentActive.id));
             } else {
               insertStatus = 'ARCHIVED';
+              insertLifecycle = 'ARCHIVED';
             }
           }
         }
@@ -2633,6 +3930,12 @@ export async function hydrateMindLearningFromPostgres(
           versionNumber,
           r.parent_version_id ? String(r.parent_version_id) : null,
           insertStatus,
+          insertLifecycle,
+          validationRunId,
+          challengerVerdict,
+          challengerRunId,
+          driftState,
+          provenance,
           toJsonText(r.weights_json, '{}'),
           toJsonText(r.bounds_json, '{}'),
           Number(r.reward_score_at_save ?? 0),
@@ -2652,8 +3955,9 @@ export async function hydrateMindLearningFromPostgres(
         `INSERT OR IGNORE INTO pg_mind_reward_evaluations (
           id, mind_id, source_type, source_ref_id, weight_version_id, evaluation_mode,
           reward_points, penalty_points, net_score, outcome_pnl, regime_label,
-          metrics_json, reason, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          metrics_json, component_scores_json, outcome_classification, causal_attribution_weight,
+          reason, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const e of evalRes.rows) {
         const info = insEval.run(
@@ -2669,6 +3973,11 @@ export async function hydrateMindLearningFromPostgres(
           e.outcome_pnl !== null && e.outcome_pnl !== undefined ? Number(e.outcome_pnl) : null,
           e.regime_label ? String(e.regime_label) : null,
           toJsonText(e.metrics_json, '{}'),
+          toJsonText(e.component_scores_json, '{}'),
+          e.outcome_classification ? String(e.outcome_classification) : null,
+          e.causal_attribution_weight !== null && e.causal_attribution_weight !== undefined
+            ? Number(e.causal_attribution_weight)
+            : null,
           String(e.reason),
           toIsoTimestamp(e.created_at)
         );
@@ -2680,8 +3989,8 @@ export async function hydrateMindLearningFromPostgres(
         `INSERT OR IGNORE INTO pg_mind_shadow_comparisons (
           id, mind_id, cycle_or_trade_id, active_version_id, shadow_version_id,
           active_decision, shadow_decision, diverged, active_confidence,
-          shadow_confidence, simulated_pnl_delta, details_json, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          shadow_confidence, simulated_pnl_delta, provenance, counterfactual_details_json, details_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const c of cmpRes.rows) {
         const activeVerId = String(c.active_version_id);
@@ -2701,6 +4010,8 @@ export async function hydrateMindLearningFromPostgres(
           c.active_confidence !== null && c.active_confidence !== undefined ? Number(c.active_confidence) : null,
           c.shadow_confidence !== null && c.shadow_confidence !== undefined ? Number(c.shadow_confidence) : null,
           c.simulated_pnl_delta !== null && c.simulated_pnl_delta !== undefined ? Number(c.simulated_pnl_delta) : null,
+          c.provenance ? String(c.provenance) : 'LIVE_CYCLE_SHADOW_COMPARE',
+          toJsonText(c.counterfactual_details_json, '{}'),
           toJsonText(c.details_json, '{}'),
           toIsoTimestamp(c.created_at)
         );
@@ -2709,10 +4020,18 @@ export async function hydrateMindLearningFromPostgres(
 
       const insMemory = targetDb.prepare(
         `INSERT INTO pg_mind_learning_memory (
-          id, mind_id, memory_type, memory_key, memory_value, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+          id, mind_id, memory_type, memory_key, memory_value,
+          memory_category, evidence_status, confidence, regime, session_name, error_class,
+          source_decision_id, related_version_ids_json, evidence_ids_json, expires_at,
+          conflict_flag, stale_flag, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(mind_id, memory_type, memory_key) DO UPDATE SET
           memory_value = excluded.memory_value,
+          memory_category = excluded.memory_category,
+          evidence_status = excluded.evidence_status,
+          confidence = excluded.confidence,
+          conflict_flag = excluded.conflict_flag,
+          stale_flag = excluded.stale_flag,
           updated_at = excluded.updated_at
           WHERE excluded.updated_at > pg_mind_learning_memory.updated_at`
       );
@@ -2723,10 +4042,83 @@ export async function hydrateMindLearningFromPostgres(
           String(m.memory_type),
           String(m.memory_key),
           toJsonText(m.memory_value, '{}'),
+          m.memory_category ? String(m.memory_category) : 'EPISODIC_DECISION',
+          m.evidence_status ? String(m.evidence_status) : 'HYPOTHESIS',
+          Number(m.confidence ?? 0.5),
+          m.regime ? String(m.regime) : null,
+          m.session_name ? String(m.session_name) : null,
+          m.error_class ? String(m.error_class) : null,
+          m.source_decision_id ? String(m.source_decision_id) : null,
+          toJsonText(m.related_version_ids_json, '[]'),
+          toJsonText(m.evidence_ids_json, '[]'),
+          toOptionalIsoTimestamp(m.expires_at),
+          Number(m.conflict_flag) === 1 || m.conflict_flag === true ? 1 : 0,
+          Number(m.stale_flag) === 1 || m.stale_flag === true ? 1 : 0,
           toIsoTimestamp(m.created_at),
           toIsoTimestamp(m.updated_at)
         );
         counts.learningMemory += info.changes;
+      }
+
+      const insVal = targetDb.prepare(
+        `INSERT OR IGNORE INTO pg_mind_validation_runs (
+          id, mind_id, candidate_version_id, baseline_version_id, passed, sample_size, paired_count,
+          p_value, fdr_q_value, ci_low, ci_high, wilcoxon_stat, dsr, pbo, brier_score, ece,
+          cost_stress_passed, reproducibility_hash, details_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const vr of valRes.rows) {
+        insVal.run(
+          String(vr.id), String(vr.mind_id), String(vr.candidate_version_id), vr.baseline_version_id ? String(vr.baseline_version_id) : null,
+          Number(vr.passed) === 1 || vr.passed === true ? 1 : 0,
+          Number(vr.sample_size || 0), Number(vr.paired_count || 0),
+          vr.p_value !== null && vr.p_value !== undefined ? Number(vr.p_value) : null,
+          vr.fdr_q_value !== null && vr.fdr_q_value !== undefined ? Number(vr.fdr_q_value) : null,
+          vr.ci_low !== null && vr.ci_low !== undefined ? Number(vr.ci_low) : null,
+          vr.ci_high !== null && vr.ci_high !== undefined ? Number(vr.ci_high) : null,
+          vr.wilcoxon_stat !== null && vr.wilcoxon_stat !== undefined ? Number(vr.wilcoxon_stat) : null,
+          vr.dsr !== null && vr.dsr !== undefined ? Number(vr.dsr) : null,
+          vr.pbo !== null && vr.pbo !== undefined ? Number(vr.pbo) : null,
+          vr.brier_score !== null && vr.brier_score !== undefined ? Number(vr.brier_score) : null,
+          vr.ece !== null && vr.ece !== undefined ? Number(vr.ece) : null,
+          Number(vr.cost_stress_passed) === 1 || vr.cost_stress_passed === true ? 1 : 0,
+          String(vr.reproducibility_hash || ''), toJsonText(vr.details_json, '{}'), toIsoTimestamp(vr.created_at)
+        );
+      }
+
+      const insCh = targetDb.prepare(
+        `INSERT OR IGNORE INTO pg_mind_challenger_reviews (
+          id, mind_id, candidate_version_id, verdict, risk_flags_json,
+          concentration_score, single_weight_sensitivity, cost_collapse_flag,
+          temporal_instability_score, leakage_flags_json, details_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const cr of chRes.rows) {
+        insCh.run(
+          String(cr.id), String(cr.mind_id), String(cr.candidate_version_id), String(cr.verdict),
+          toJsonText(cr.risk_flags_json, '[]'), Number(cr.concentration_score || 0), Number(cr.single_weight_sensitivity || 0),
+          Number(cr.cost_collapse_flag) === 1 || cr.cost_collapse_flag === true ? 1 : 0,
+          Number(cr.temporal_instability_score || 0), toJsonText(cr.leakage_flags_json, '[]'),
+          toJsonText(cr.details_json, '{}'), toIsoTimestamp(cr.created_at)
+        );
+      }
+
+      const insDr = targetDb.prepare(
+        `INSERT OR IGNORE INTO pg_mind_drift_events (
+          id, mind_id, drift_state, psi_score, ks_stat, reward_drift_z,
+          calibration_decay, data_quality_score, action_taken, details_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const dr of drRes.rows) {
+        insDr.run(
+          String(dr.id), String(dr.mind_id), String(dr.drift_state),
+          dr.psi_score !== null && dr.psi_score !== undefined ? Number(dr.psi_score) : null,
+          dr.ks_stat !== null && dr.ks_stat !== undefined ? Number(dr.ks_stat) : null,
+          dr.reward_drift_z !== null && dr.reward_drift_z !== undefined ? Number(dr.reward_drift_z) : null,
+          dr.calibration_decay !== null && dr.calibration_decay !== undefined ? Number(dr.calibration_decay) : null,
+          dr.data_quality_score !== null && dr.data_quality_score !== undefined ? Number(dr.data_quality_score) : null,
+          String(dr.action_taken || ''), toJsonText(dr.details_json, '{}'), toIsoTimestamp(dr.created_at)
+        );
       }
     });
 

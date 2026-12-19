@@ -51,6 +51,10 @@ interface MockPgState {
   pg_mind_weight_versions: Array<Record<string, unknown>>;
   pg_mind_reward_evaluations: Array<Record<string, unknown>>;
   pg_mind_shadow_comparisons: Array<Record<string, unknown>>;
+  pg_mind_learning_memory: Array<Record<string, unknown>>;
+  pg_mind_validation_runs: Array<Record<string, unknown>>;
+  pg_mind_challenger_reviews: Array<Record<string, unknown>>;
+  pg_mind_drift_events: Array<Record<string, unknown>>;
 }
 
 function createEmptyMockState(): MockPgState {
@@ -80,6 +84,10 @@ function createEmptyMockState(): MockPgState {
     pg_mind_weight_versions: [],
     pg_mind_reward_evaluations: [],
     pg_mind_shadow_comparisons: [],
+    pg_mind_learning_memory: [],
+    pg_mind_validation_runs: [],
+    pg_mind_challenger_reviews: [],
+    pg_mind_drift_events: [],
   };
 }
 
@@ -122,10 +130,13 @@ function createMockPool(state: MockPgState): Pool {
       return { rows: found ? [found] : [] };
     }
 
-    if (/^UPDATE pg_mind_weight_versions SET status = 'ARCHIVED' WHERE id = \$1/i.test(clean)) {
+    if (/^UPDATE pg_mind_weight_versions SET status = 'ARCHIVED'/i.test(clean)) {
       const [id] = params;
       for (const r of state.pg_mind_weight_versions) {
-        if (r.id === id && r.status === 'ACTIVE') r.status = 'ARCHIVED';
+        if (r.id === id && r.status === 'ACTIVE') {
+          r.status = 'ARCHIVED';
+          r.lifecycle_state = 'ARCHIVED';
+        }
       }
       return { rows: [] };
     }
@@ -310,7 +321,7 @@ function createMockPool(state: MockPgState): Pool {
       const [
         id, mind_id, candidate_version_id, scenario_code, scenario_label,
         passed, worst_drawdown_pct, worst_loss_usd, risk_cap_breached,
-        cost_multiplier, details_json, created_at,
+        cost_multiplier, provenance, details_json, created_at,
       ] = params;
       if (!state.pg_mind_stress_simulations.some((r) => r.id === id)) {
         state.pg_mind_stress_simulations.push({
@@ -324,6 +335,7 @@ function createMockPool(state: MockPgState): Pool {
           worst_loss_usd,
           risk_cap_breached,
           cost_multiplier,
+          provenance,
           details_json: typeof details_json === 'string' ? JSON.parse(details_json) : details_json,
           created_at: new Date(String(created_at)),
         });
@@ -331,28 +343,12 @@ function createMockPool(state: MockPgState): Pool {
       return { rows: [] };
     }
 
-    if (/^UPDATE pg_mind_weight_versions SET status = \$1, last_stress_sim_id = \$2/i.test(clean)) {
-      let status: unknown, last_stress_sim_id: unknown, mgr003_cleared: unknown, mgr004_cleared: unknown;
-      let promoted_by: unknown, promoted_at: unknown, holdout_until: unknown, statistical_report_json: unknown;
-      let verdict: unknown, change_reason: unknown, id: unknown;
-
-      if (params.length === 8) {
-        [status, last_stress_sim_id, mgr003_cleared, mgr004_cleared, promoted_by, promoted_at, change_reason, id] = params;
-      } else {
-        [
-          status,
-          last_stress_sim_id,
-          mgr003_cleared,
-          mgr004_cleared,
-          promoted_by,
-          promoted_at,
-          holdout_until,
-          statistical_report_json,
-          verdict,
-          change_reason,
-          id,
-        ] = params;
-      }
+    if (/^UPDATE pg_mind_weight_versions SET status = \$1, lifecycle_state = \$2/i.test(clean)) {
+      const [
+        status, lifecycle_state, validation_run_id, challenger_verdict, challenger_run_id,
+        drift_state, last_stress_sim_id, mgr003_cleared, mgr004_cleared,
+        promoted_by, promoted_at, change_reason, id,
+      ] = params;
       if (
         last_stress_sim_id !== null &&
         last_stress_sim_id !== undefined &&
@@ -366,14 +362,16 @@ function createMockPool(state: MockPgState): Pool {
       if (existing) {
         Object.assign(existing, {
           status,
+          lifecycle_state,
+          validation_run_id,
+          challenger_verdict,
+          challenger_run_id,
+          drift_state,
           last_stress_sim_id,
           mgr003_cleared,
           mgr004_cleared,
           promoted_by,
           promoted_at: promoted_at ? new Date(String(promoted_at)) : null,
-          holdout_until: holdout_until ? new Date(String(holdout_until)) : null,
-          statistical_report_json: statistical_report_json ? JSON.parse(String(statistical_report_json)) : null,
-          verdict,
           change_reason,
         });
       }
@@ -386,6 +384,12 @@ function createMockPool(state: MockPgState): Pool {
       let version_number: unknown;
       let parent_version_id: unknown;
       let status: unknown;
+      let lifecycle_state: unknown;
+      let validation_run_id: unknown;
+      let challenger_verdict: unknown;
+      let challenger_run_id: unknown;
+      let drift_state: unknown;
+      let provenance: unknown;
       let weights_json: unknown;
       let bounds_json: unknown;
       let reward_score_at_save: unknown;
@@ -398,18 +402,21 @@ function createMockPool(state: MockPgState): Pool {
       let created_at: unknown;
       let promoted_at: unknown;
 
-      if (clean.includes("'ARCHIVED'") && params.length === 15) {
+      if (clean.includes("'ARCHIVED'") && params.length === 20) {
         [
-          id, mind_id, version_number, parent_version_id, weights_json, bounds_json,
-          reward_score_at_save, last_stress_sim_id, mgr003_cleared, mgr004_cleared,
-          sha256_hash, change_reason, promoted_by, created_at, promoted_at,
+          id, mind_id, version_number, parent_version_id,
+          validation_run_id, challenger_verdict, challenger_run_id, drift_state, provenance,
+          weights_json, bounds_json, reward_score_at_save, last_stress_sim_id,
+          mgr003_cleared, mgr004_cleared, sha256_hash, change_reason, promoted_by, created_at, promoted_at,
         ] = params;
         status = 'ARCHIVED';
+        lifecycle_state = 'ARCHIVED';
       } else {
         [
-          id, mind_id, version_number, parent_version_id, status, weights_json, bounds_json,
-          reward_score_at_save, last_stress_sim_id, mgr003_cleared, mgr004_cleared,
-          sha256_hash, change_reason, promoted_by, created_at, promoted_at,
+          id, mind_id, version_number, parent_version_id, status,
+          lifecycle_state, validation_run_id, challenger_verdict, challenger_run_id, drift_state, provenance,
+          weights_json, bounds_json, reward_score_at_save, last_stress_sim_id,
+          mgr003_cleared, mgr004_cleared, sha256_hash, change_reason, promoted_by, created_at, promoted_at,
         ] = params;
       }
 
@@ -427,6 +434,12 @@ function createMockPool(state: MockPgState): Pool {
         state.pg_mind_weight_versions.push({
           id, mind_id, version_number, parent_version_id,
           status,
+          lifecycle_state,
+          validation_run_id,
+          challenger_verdict,
+          challenger_run_id,
+          drift_state,
+          provenance,
           weights_json: typeof weights_json === 'string' ? JSON.parse(weights_json) : weights_json,
           bounds_json: typeof bounds_json === 'string' ? JSON.parse(bounds_json) : bounds_json,
           reward_score_at_save, last_stress_sim_id, mgr003_cleared, mgr004_cleared,
@@ -465,7 +478,8 @@ function createMockPool(state: MockPgState): Pool {
       const [
         id, mind_id, cycle_or_trade_id, active_version_id, shadow_version_id,
         active_decision, shadow_decision, diverged, active_confidence,
-        shadow_confidence, simulated_pnl_delta, details_json, created_at,
+        shadow_confidence, simulated_pnl_delta, provenance, counterfactual_details_json,
+        details_json, created_at,
       ] = params;
       const hasActive = state.pg_mind_weight_versions.some((r) => r.id === active_version_id);
       const hasShadow = state.pg_mind_weight_versions.some((r) => r.id === shadow_version_id);
@@ -478,7 +492,8 @@ function createMockPool(state: MockPgState): Pool {
         state.pg_mind_shadow_comparisons.push({
           id, mind_id, cycle_or_trade_id, active_version_id, shadow_version_id,
           active_decision, shadow_decision, diverged, active_confidence,
-          shadow_confidence, simulated_pnl_delta,
+          shadow_confidence, simulated_pnl_delta, provenance,
+          counterfactual_details_json: typeof counterfactual_details_json === 'string' ? JSON.parse(counterfactual_details_json) : counterfactual_details_json,
           details_json: typeof details_json === 'string' ? JSON.parse(details_json) : details_json,
           created_at: new Date(String(created_at)),
         });

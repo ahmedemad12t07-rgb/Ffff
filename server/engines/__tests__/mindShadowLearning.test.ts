@@ -183,6 +183,7 @@ describe('6-Mind Shadow Learning & PostgreSQL/SQLite Mirror Engine', () => {
       priceAfterHorizon: 2718,
       hardGovernanceBlocked: true,
       waitReason: 'EMP008_NEWS_BLOCK',
+      evaluationMode: 'SHADOW',
     });
     expect(govWait.every((e) => e.rewardPoints > 0 && e.penaltyPoints === 0)).toBe(true);
 
@@ -193,6 +194,7 @@ describe('6-Mind Shadow Learning & PostgreSQL/SQLite Mirror Engine', () => {
       priceAfterHorizon: 2712,
       spreadAtDecisionUsd: 0.3,
       hardGovernanceBlocked: false,
+      evaluationMode: 'SHADOW',
       targetMinds: ['CEO-001', 'MGR-001'],
     });
     expect(missedWait).toHaveLength(2);
@@ -209,6 +211,7 @@ describe('6-Mind Shadow Learning & PostgreSQL/SQLite Mirror Engine', () => {
         maxSpreadToleranceRatio: 5.0, // clamped by stepLimit (+0.05) and max 1.0
       },
       changeReason: 'اختبار التقييد الصارم لحدود التغيير',
+      evaluationMode: 'SHADOW',
     });
 
     expect(shadowV2.status).toBe('SHADOW');
@@ -244,6 +247,7 @@ describe('6-Mind Shadow Learning & PostgreSQL/SQLite Mirror Engine', () => {
     ensureMindLearningBaselines();
     const { version: v2 } = updateShadowWeightsBounded('CEO-001', {
       proposedDeltas: { defensiveWaitBias: 0.02 },
+      evaluationMode: 'SHADOW',
     });
 
     // 1. Cannot promote SHADOW directly without stress simulation
@@ -263,6 +267,7 @@ describe('6-Mind Shadow Learning & PostgreSQL/SQLite Mirror Engine', () => {
     // 3. Create v3 passing stress test, then verify MGR-003 Kill Switch blocks promotion
     const { version: v3 } = updateShadowWeightsBounded('CEO-001', {
       proposedDeltas: { defensiveWaitBias: 0.02 },
+      evaluationMode: 'SHADOW',
     });
     const passedStress = runWorstCaseStressForCandidate('CEO-001', v3.id);
     expect(passedStress.passed).toBe(true);
@@ -306,11 +311,12 @@ describe('6-Mind Shadow Learning & PostgreSQL/SQLite Mirror Engine', () => {
   it('supports manual rollback and automatic rollback after 3 consecutive negative active evaluations', () => {
     ensureMindLearningBaselines();
 
-    // Promote v2 for MGR-002
-    seedPromotionSampleEvidence('MGR-002');
+    // Promote v2 for MGR-002 (seed candidate-specific evidence after v2 creation)
     const { version: v2 } = updateShadowWeightsBounded('MGR-002', {
       proposedDeltas: { whipsawFilterSensitivity: 0.05 },
+      evaluationMode: 'SHADOW',
     });
+    seedPromotionSampleEvidence('MGR-002');
     const stress = runWorstCaseStressForCandidate('MGR-002', v2.id);
     expect(stress.passed).toBe(true);
     const promoted = promoteOrRollbackMindWeights('MGR-002', v2.id);
@@ -361,16 +367,18 @@ describe('6-Mind Shadow Learning & PostgreSQL/SQLite Mirror Engine', () => {
   it('evaluates & promotes eligible shadow minds in batch and applies live EMP-006 / EMP-005 active weights', () => {
     ensureMindLearningBaselines();
 
-    // EMP-006 has shadow update AND sufficient sample evidence -> batch evaluator must stress + promote it
-    seedPromotionSampleEvidence('EMP-006');
+    // EMP-006 has shadow update AND sufficient candidate-scoped evidence -> batch evaluator must stress + promote it
     const { version: emp6V2 } = updateShadowWeightsBounded('EMP-006', {
       proposedDeltas: { breakoutCloseBufferUsd: 0.08, sweepWickRatioMin: 0.08 },
+      evaluationMode: 'SHADOW',
     });
+    seedPromotionSampleEvidence('EMP-006');
     expect(['SHADOW', 'SHADOW_TESTING']).toContain(emp6V2.status);
 
     // EMP-005 has shadow update WITHOUT enough sample evidence -> skipped cleanly without mutation
     const { version: emp5V2 } = updateShadowWeightsBounded('EMP-005', {
       proposedDeltas: { minOosTrades: 2, costStressMultiplier: 0.15 },
+      evaluationMode: 'SHADOW',
     });
     expect(['SHADOW', 'SHADOW_TESTING']).toContain(emp5V2.status);
 
@@ -431,6 +439,7 @@ describe('6-Mind Shadow Learning & PostgreSQL/SQLite Mirror Engine', () => {
       priceAfterHorizon: 2706,
       spreadAtDecisionUsd: 0.35,
       atr14: 12,
+      evaluationMode: 'SHADOW',
       targetMinds: ['CEO-001'],
     });
     expect(highAtrEval[0].penaltyPoints).toBe(0);
@@ -445,6 +454,7 @@ describe('6-Mind Shadow Learning & PostgreSQL/SQLite Mirror Engine', () => {
       priceAfterHorizon: 2704,
       spreadAtDecisionUsd: 0.35,
       atr14: 2,
+      evaluationMode: 'SHADOW',
       targetMinds: ['CEO-001'],
     });
     expect(lowAtrMissed[0].metrics.calmThresholdUsd).toBe(1.5);

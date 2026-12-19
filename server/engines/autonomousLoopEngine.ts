@@ -60,13 +60,16 @@ import {
 } from './freeGoldFeedEngine.ts';
 import {
   ALLOWED_LEARNING_MINDS,
+  backfillUnresolvedCounterfactualWaitsAndComparisons,
   evaluateAndPromoteEligibleShadowMinds,
-  evaluateCounterfactualWaitCycles,
+  evaluateMindDriftState,
   getFastActiveWeightsSnapshot,
   getFastShadowWeightsSnapshot,
   getShadowMindWeights,
+  recordInstitutionalLesson,
   recordLearningHookFailure,
   recordShadowComparison,
+  rollbackMindWeights,
   updateShadowWeightsBounded,
   type LearningMindId,
 } from './mindShadowLearningEngine.ts';
@@ -263,7 +266,7 @@ export interface AutonomousSignalContext {
   activeWeights?: Record<LearningMindId, Record<string, number>>;
 }
 
-function deriveAutonomousSignal(
+export function deriveAutonomousSignal(
   m15: ReturnType<typeof analyzeTimeframeStructure>,
   h1: ReturnType<typeof analyzeTimeframeStructure>,
   h4: ReturnType<typeof analyzeTimeframeStructure>,
@@ -386,11 +389,29 @@ function deriveAutonomousSignal(
   const confCeiling = Math.min(95, Math.max(82, mgr1W?.confidenceCeiling ?? 92));
   const defensiveWaitAdj = ceoW ? round2((ceoW.defensiveWaitBias - 0.15) * -15) : 0;
 
+  const regimeAlignW = Math.max(0.7, Math.min(1.4, ceoW?.regimeAlignmentWeight ?? 1.0));
+  const isTrendLike =
+    regime.includes('صاعد') ||
+    regime.includes('هابط') ||
+    regime.includes('TREND') ||
+    String(context?.mgr2Regime?.regime || '').includes('اتجاه');
+  const alignedWithTrend =
+    isTrendLike && ((score >= 2 && h4Bias === 'BULLISH') || (score <= -2 && h4Bias === 'BEARISH'));
+  const regimeAlignmentAdj = alignedWithTrend
+    ? round2((regimeAlignW - 1.0) * 14)
+    : round2((regimeAlignW - 1.0) * -8);
+  const stopHuntPenalty = Math.max(0, Number(context?.emp006?.stopHuntPenalty ?? 0));
+
   let envConfAdj =
     (context?.emp008Risk?.confidenceAdjustment ?? 0) +
     (context?.emp010Session?.confidenceAdjustment ?? 0) +
-    defensiveWaitAdj;
+    defensiveWaitAdj +
+    regimeAlignmentAdj -
+    stopHuntPenalty;
 
+  if (stopHuntPenalty > 0) {
+    reasons.push(`خصم مصيدة سيولة EMP-006 (-${stopHuntPenalty})`);
+  }
   if (context?.emp010Session) {
     reasons.push(`جلسة ${context.emp010Session.activeSession}`);
   }
@@ -1371,96 +1392,65 @@ export async function runMasterAutonomousCycle(
           });
         }
 
-        const prevWait = db
-          .prepare(
-            `SELECT id, market_price, market_regime, trade_skip_reason, steps_json
-             FROM autonomous_cycles
-             WHERE id != ? AND signal = 'WAIT' AND market_price IS NOT NULL
-               AND NOT EXISTS (
-                 SELECT 1 FROM pg_mind_reward_evaluations
-                 WHERE source_type = 'COUNTERFACTUAL_WAIT' AND source_ref_id = autonomous_cycles.id
-               )
-             ORDER BY started_at DESC
-             LIMIT 1`
-          )
-          .get(task.cycleId) as
-          | {
-              id: string;
-              market_price: number;
-              market_regime: string | null;
-              trade_skip_reason: string | null;
-              steps_json: string | null;
-            }
-          | undefined;
-
-        if (prevWait) {
-          let prevRawSignal: 'BUY' | 'SELL' | 'WAIT' = 'WAIT';
-          let prevAtr14: number | null = task.atr14;
-          const prevCmpRow = db
-            .prepare(`SELECT details_json FROM pg_mind_shadow_comparisons WHERE cycle_or_trade_id = ? LIMIT 1`)
-            .get(prevWait.id) as { details_json?: string | null } | undefined;
-          if (prevCmpRow?.details_json) {
-            try {
-              const parsed = JSON.parse(prevCmpRow.details_json) as { rawSignal?: string; atr14?: number | null };
-              if (parsed.rawSignal === 'BUY' || parsed.rawSignal === 'SELL' || parsed.rawSignal === 'WAIT') {
-                prevRawSignal = parsed.rawSignal;
-              }
-              if (typeof parsed.atr14 === 'number' && Number.isFinite(parsed.atr14) && parsed.atr14 > 0) {
-                prevAtr14 = parsed.atr14;
-              }
-            } catch {
-              // fallback to steps_json inspection below
-            }
-          }
-          if (prevRawSignal === 'WAIT' && prevWait.steps_json) {
-            if (prevWait.steps_json.includes('الإشارة BUY حُوِّلت إلى WAIT')) prevRawSignal = 'BUY';
-            else if (prevWait.steps_json.includes('الإشارة SELL حُوِّلت إلى WAIT')) prevRawSignal = 'SELL';
-          }
-
-          const reasonUpper = String(prevWait.trade_skip_reason || '').toUpperCase();
-          const prevGovBlocked =
-            reasonUpper.includes('MGR003') ||
-            reasonUpper.includes('MGR004') ||
-            reasonUpper.includes('EMP011') ||
-            reasonUpper.includes('EMP014') ||
-            reasonUpper.includes('EMP008') ||
-            reasonUpper.includes('EMP010') ||
-            reasonUpper.includes('KILL_SWITCH') ||
-            reasonUpper.includes('OFFLINE') ||
-            reasonUpper.includes('SPREAD');
-
-          const waitEvaluations = evaluateCounterfactualWaitCycles({
-            cycleId: prevWait.id,
-            intendedDirection: prevRawSignal,
-            priceAtDecision: prevWait.market_price,
-            priceAfterHorizon: task.marketPrice,
-            spreadAtDecisionUsd: task.spreadUsd,
-            atr14: prevAtr14,
-            regimeLabel: prevWait.market_regime ?? task.marketRegime ?? undefined,
-            waitReason: prevWait.trade_skip_reason ?? undefined,
-            hardGovernanceBlocked: prevGovBlocked,
+        // Episodic decision record for CEO-001
+        try {
+          recordInstitutionalLesson({
+            mindId: 'CEO-001',
+            category: 'EPISODIC_DECISION',
+            memoryKey: `CYCLE_${task.finalSignal}_${task.marketRegime || 'UNKNOWN'}`,
+            title: `دورة ${task.cycleId}: ${task.finalSignal} (${task.marketRegime || 'UNKNOWN'})`,
+            summary: `إشارة أولية=${task.rawSignal} · نهائي=${task.finalSignal} · ثقة=${task.activeConfidence}% · ظل=${task.shadowSignal}`,
+            polarity: task.hardGovernanceBlocked ? 'NEGATIVE' : 'NEUTRAL',
+            regime: task.marketRegime,
+            sourceDecisionId: task.cycleId,
+            evidenceId: task.cycleId,
           });
+        } catch (err) {
+          recordLearningHookFailure('autonomousLoopEngine.recordEpisodicLesson', err);
+        }
 
-          if (waitEvaluations.length > 0) {
-            for (const mindId of ALLOWED_LEARNING_MINDS) {
-              try {
-                const currentShadow = getShadowMindWeights(mindId);
-                const shadowEvals = listRewardEvaluations(mindId, 20, 'SHADOW');
-                const enoughTotal = shadowEvals.length >= 3;
-                const enoughSinceCandidate =
-                  !currentShadow.isShadowCandidate ||
-                  shadowEvals.filter((e) => e.createdAt > currentShadow.version.createdAt).length >= 3;
-                if (enoughTotal && enoughSinceCandidate) {
-                  updateShadowWeightsBounded(mindId, {
-                    evaluationMode: 'SHADOW',
-                    minEvaluationsRequired: 3,
-                    lookbackEvaluations: 8,
-                    changeReason: `تحديث ظل تلقائي منضبط بعد تقييم دورة الانتظار ${prevWait.id}`,
-                  });
-                }
-              } catch (err) {
-                recordLearningHookFailure(`autonomousLoopEngine.updateShadowWeightsBounded.${mindId}`, err);
+        const backfill = backfillUnresolvedCounterfactualWaitsAndComparisons({
+          currentCycleId: task.cycleId,
+          currentMarketPrice: task.marketPrice,
+          spreadUsd: task.spreadUsd,
+          atr14: task.atr14,
+          regimeLabel: task.marketRegime,
+          horizonMs: 5 * 60_000,
+          batchLimit: 25,
+          evaluationMode: 'SHADOW',
+        });
+
+        if (backfill.waitEvaluationRecords.length > 0) {
+          for (const mindId of ALLOWED_LEARNING_MINDS) {
+            try {
+              const drift = evaluateMindDriftState(mindId, {
+                onAutoRollback: (id, reason) => {
+                  rollbackMindWeights(id, reason, 'DRIFT_AUTO_ROLLBACK');
+                },
+              });
+              if (
+                drift.driftState === 'DEGRADED_PAUSE_LEARNING' ||
+                drift.driftState === 'AUTO_ROLLBACK' ||
+                drift.driftState === 'GOVERNANCE_BLOCKED'
+              ) {
+                continue;
               }
+              const currentShadow = getShadowMindWeights(mindId);
+              const shadowEvals = listRewardEvaluations(mindId, 20, 'SHADOW');
+              const enoughTotal = shadowEvals.length >= 3;
+              const enoughSinceCandidate =
+                !currentShadow.isShadowCandidate ||
+                shadowEvals.filter((e) => e.createdAt > currentShadow.version.createdAt).length >= 3;
+              if (enoughTotal && enoughSinceCandidate) {
+                updateShadowWeightsBounded(mindId, {
+                  evaluationMode: 'SHADOW',
+                  minEvaluationsRequired: 3,
+                  lookbackEvaluations: 8,
+                  changeReason: `تحديث ظل تلقائي منضبط بعد تقييم ${backfill.evaluatedWaitsCount} دورة انتظار بديلة`,
+                });
+              }
+            } catch (err) {
+              recordLearningHookFailure(`autonomousLoopEngine.updateShadowWeightsBounded.${mindId}`, err);
             }
           }
         }

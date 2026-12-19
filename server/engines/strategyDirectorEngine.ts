@@ -51,6 +51,35 @@ function getActiveEmp005Weights(weightsOverride?: Record<string, number>) {
   }
 }
 
+const DEFAULT_MGR002_WEIGHTS = {
+  trendRegimeBiasWeight: 1.0,
+  whipsawFilterSensitivity: 0.5,
+  oosConsistencyThreshold: 0.55,
+  costResilienceMultiplier: 1.5,
+};
+
+export function getActiveMgr002Weights(weightsOverride?: Record<string, number>) {
+  try {
+    const raw = weightsOverride ?? getFastActiveWeightsSnapshot().weightsByMind['MGR-002'] ?? {};
+    return {
+      trendRegimeBiasWeight: Number.isFinite(raw.trendRegimeBiasWeight)
+        ? Math.min(1.35, Math.max(0.7, Number(raw.trendRegimeBiasWeight)))
+        : DEFAULT_MGR002_WEIGHTS.trendRegimeBiasWeight,
+      whipsawFilterSensitivity: Number.isFinite(raw.whipsawFilterSensitivity)
+        ? Math.min(0.85, Math.max(0.25, Number(raw.whipsawFilterSensitivity)))
+        : DEFAULT_MGR002_WEIGHTS.whipsawFilterSensitivity,
+      oosConsistencyThreshold: Number.isFinite(raw.oosConsistencyThreshold)
+        ? Math.min(0.75, Math.max(0.45, Number(raw.oosConsistencyThreshold)))
+        : DEFAULT_MGR002_WEIGHTS.oosConsistencyThreshold,
+      costResilienceMultiplier: Number.isFinite(raw.costResilienceMultiplier)
+        ? Math.min(2.5, Math.max(1.2, Number(raw.costResilienceMultiplier)))
+        : DEFAULT_MGR002_WEIGHTS.costResilienceMultiplier,
+    };
+  } catch {
+    return DEFAULT_MGR002_WEIGHTS;
+  }
+}
+
 export type CompletionLadder = 'DESIGNED' | 'IMPLEMENTED' | 'CONNECTED' | 'TESTED' | 'APPROVED';
 export type Mgr2Regime =
   | 'اتجاه صاعد'
@@ -116,15 +145,40 @@ interface BacktestRow {
 // ==========================================
 export function classifyMgr2MarketRegime(
   timeframe = 'M15',
-  options?: { weightsOverride?: Partial<Record<string, Record<string, number>>>; mode?: MarketDataMode }
+  options?: {
+    weightsOverride?: Partial<Record<string, Record<string, number>>>;
+    mode?: MarketDataMode;
+    customBars?: CandleBar[];
+  }
 ) {
   const mode = options?.mode ?? 'LIVE';
-  const quality = validateMarketDataQuality(timeframe, undefined, { mode });
+  const mgr2 = getActiveMgr002Weights(options?.weightsOverride?.['MGR-002']);
+  const quality = validateMarketDataQuality(timeframe, options?.customBars, { mode });
   const mtf = analyzeMultiTimeframeWithConflict();
-  const emp001 = runSpecialistEmp001(timeframe, undefined, { mode });
-  const emp002 = runSpecialistEmp002(timeframe, undefined, { mode });
-  const emp004 = runSpecialistEmp004(timeframe, undefined, { mode });
-  const emp006 = runSpecialistEmp006(timeframe, undefined, options?.weightsOverride?.['EMP-006'], { mode });
+  const emp001 = runSpecialistEmp001(timeframe, options?.customBars, { mode });
+  const emp002 = runSpecialistEmp002(timeframe, options?.customBars, { mode });
+  const emp004 = runSpecialistEmp004(timeframe, options?.customBars, { mode });
+  const emp006 = runSpecialistEmp006(timeframe, options?.customBars, options?.weightsOverride?.['EMP-006'], { mode });
+
+  // Compute whipsaw / false-breakout instability score using MGR-002.whipsawFilterSensitivity
+  const barsForWhipsaw =
+    options?.customBars ?? fetchIsolatedMarketBars(timeframe, 24, { mode, consistentSourceOnly: true });
+  const recentBars = barsForWhipsaw.slice(-10);
+  let signFlips = 0;
+  let prevDir = 0;
+  for (const b of recentBars) {
+    const dir = b.close > b.open ? 1 : b.close < b.open ? -1 : 0;
+    if (dir !== 0 && prevDir !== 0 && dir !== prevDir) signFlips += 1;
+    if (dir !== 0) prevDir = dir;
+  }
+  const flipRatio = recentBars.length > 2 ? signFlips / Math.max(1, recentBars.length - 1) : 0;
+  const rawWhipsaw =
+    flipRatio * 0.65 +
+    (emp002.pattern === 'DOJI_INDECISION' ? 0.2 : 0) +
+    (emp006.stopHuntRiskScore ?? 0) * 0.35;
+  const whipsawRiskScore = Number(
+    Math.min(1, rawWhipsaw * (mgr2.whipsawFilterSensitivity / 0.5)).toFixed(3)
+  );
 
   const falseSignalFlags: string[] = [];
   if (!quality.available || quality.status === 'DATA UNAVAILABLE') {
@@ -148,6 +202,9 @@ export function classifyMgr2MarketRegime(
   if (emp002.pattern === 'DOJI_INDECISION') {
     falseSignalFlags.push('شمعة تردد DOJI تقلل وضوح الزخم الحالي.');
   }
+  if (whipsawRiskScore >= 0.62) {
+    falseSignalFlags.push(`فلتر التذبذب الوهمي MGR-002 مرتفع (whipsawRiskScore=${whipsawRiskScore}، حساسية=${mgr2.whipsawFilterSensitivity}).`);
+  }
 
   let regime: Mgr2Regime = 'حركة عرضية';
   if (
@@ -155,9 +212,12 @@ export function classifyMgr2MarketRegime(
     emp004.atr14 === null ||
     mtf.conflictStatus === 'MAJOR_COUNTERTREND_CONFLICT' ||
     mtf.conflictStatus === 'SOURCE_MISMATCH_CONFLICT' ||
-    (mode === 'LIVE' && mtf.conflictStatus === 'INCOMPLETE_TIMEFRAMES')
+    (mode === 'LIVE' && mtf.conflictStatus === 'INCOMPLETE_TIMEFRAMES') ||
+    whipsawRiskScore >= 0.92
   ) {
     regime = 'ظروف غير مناسبة للتداول';
+  } else if (whipsawRiskScore >= 0.62) {
+    regime = 'حركة عرضية';
   } else if (emp004.volatilityClassification === 'HIGH VOLATILITY') {
     regime = 'تقلب مرتفع';
   } else if (emp004.volatilityClassification === 'LOW VOLATILITY') {
@@ -171,6 +231,8 @@ export function classifyMgr2MarketRegime(
   return {
     timeframe,
     regime,
+    whipsawRiskScore,
+    appliedMgr2Weights: mgr2,
     quality,
     mtf,
     structure: emp001,
@@ -178,6 +240,7 @@ export function classifyMgr2MarketRegime(
     indicators: emp004,
     liquidity: emp006,
     falseSignalFlags,
+    falseSignalRiskScore: whipsawRiskScore,
     hasFalseSignalWarning: falseSignalFlags.length > 0,
   };
 }
@@ -316,7 +379,11 @@ export function createStrategyWithProtocol(
 // ==========================================
 // STR-14: 8-Metric Performance Evaluator
 // ==========================================
-export function computeStrategyPerformanceMetrics(strategyId: string) {
+export function computeStrategyPerformanceMetrics(
+  strategyId: string,
+  weightsOverride?: Partial<Record<string, Record<string, number>>>
+) {
+  const mgr2 = getActiveMgr002Weights(weightsOverride?.['MGR-002']);
   const bts = db
     .prepare(`SELECT * FROM backtests WHERE strategy_id = ? ORDER BY created_at DESC`)
     .all(strategyId) as BacktestRow[];
@@ -342,12 +409,16 @@ export function computeStrategyPerformanceMetrics(strategyId: string) {
   const rrRatio =
     latest.avg_loss > 0 ? Number((latest.avg_win / latest.avg_loss).toFixed(2)) : latest.avg_win > 0 ? 2.0 : 0;
 
-  // Performance Stability compares latest OOS/Walk-Forward vs Historical Backtest when both exist
+  // Performance Stability compares latest OOS/Walk-Forward vs Historical Backtest using MGR-002 oosConsistencyThreshold
   const hist = bts.find((b) => b.test_type === 'Historical Backtesting') ?? latest;
   const oos = bts.find((b) => b.test_type === 'Out-of-Sample');
   let stability = 'SINGLE_PERIOD_ONLY_UNVERIFIED';
   if (oos) {
-    if (oos.profit_factor >= 1.1 && hist.profit_factor > 0 && oos.profit_factor >= hist.profit_factor * 0.55) {
+    if (
+      oos.profit_factor >= 1.1 &&
+      hist.profit_factor > 0 &&
+      oos.profit_factor >= hist.profit_factor * mgr2.oosConsistencyThreshold
+    ) {
       stability = 'STABLE_ACROSS_OOS';
     } else {
       stability = 'UNSTABLE_OOS_DEGRADATION';
@@ -376,8 +447,14 @@ export function computeStrategyPerformanceMetrics(strategyId: string) {
 // ==========================================
 // STR-07 & STR-15: Safe Anti-Overfitting Optimization & Validation
 // ==========================================
-export function validateStrategyAntiOverfit(strategyId: string, actorId: string, actorRole: string) {
-  const emp5 = getActiveEmp005Weights();
+export function validateStrategyAntiOverfit(
+  strategyId: string,
+  actorId: string,
+  actorRole: string,
+  weightsOverride?: Partial<Record<string, Record<string, number>>>
+) {
+  const emp5 = getActiveEmp005Weights(weightsOverride?.['EMP-005']);
+  const mgr2 = getActiveMgr002Weights(weightsOverride?.['MGR-002']);
   const strategy = db.prepare(`SELECT * FROM strategies WHERE id = ?`).get(strategyId) as StrategyRow | undefined;
   if (!strategy) throw new Error('الاستراتيجية غير موجودة.');
 
@@ -402,10 +479,10 @@ export function validateStrategyAntiOverfit(strategyId: string, actorId: string,
 
   let overfittingRisk = 'NOT_EVALUATED';
   if (hist && oos) {
-    if (hist.profit_factor >= 1.5 && oos.profit_factor < hist.profit_factor * 0.55) {
+    if (hist.profit_factor >= 1.5 && oos.profit_factor < hist.profit_factor * mgr2.oosConsistencyThreshold) {
       overfittingRisk = 'HIGH_OVERFITTING_DETECTED';
       rejectionReasons.push(
-        `كشف الإفراط في الملاءمة (Overfitting): هبط Profit Factor من ${hist.profit_factor} في العينة إلى ${oos.profit_factor} خارج العينة.`
+        `كشف الإفراط في الملاءمة (Overfitting): هبط Profit Factor من ${hist.profit_factor} في العينة إلى ${oos.profit_factor} خارج العينة (عتبة MGR-002: ${mgr2.oosConsistencyThreshold}).`
       );
     } else if (oos.profit_factor < 1.05 || oos.expectancy <= 0) {
       overfittingRisk = 'MODERATE_FAIL_OOS';
@@ -1080,15 +1157,17 @@ export function evaluateRealisticTradingCosts(
   if (!strategy) throw new Error('الاستراتيجية غير موجودة.');
 
   const emp5 = getActiveEmp005Weights();
+  const mgr2 = getActiveMgr002Weights();
   const tf = input.timeframe || strategy.timeframe || 'M15';
   const accountType = input.accountType || 'CENT_DEMO';
   const brokerName = input.brokerName?.trim() || 'ESTIMATED_INSTITUTIONAL_BENCHMARK';
   const regimeSnapshot = classifyMgr2MarketRegime(tf);
 
-  // Market regime + EMP-005 active costStressMultiplier escalation
+  // Market regime + EMP-005 costStressMultiplier & MGR-002 costResilienceMultiplier escalation
   const baseRegimeMultiplier =
     regimeSnapshot.regime === 'تقلب مرتفع' ? 1.45 : regimeSnapshot.regime === 'تقلب منخفض' ? 0.95 : 1.0;
-  const regimeCostMultiplier = Number((baseRegimeMultiplier * (emp5.costStressMultiplier / 1.5)).toFixed(2));
+  const effectiveCostScale = Math.max(emp5.costStressMultiplier, mgr2.costResilienceMultiplier);
+  const regimeCostMultiplier = Number((baseRegimeMultiplier * (effectiveCostScale / 1.5)).toFixed(2));
 
   const accountDefaults: Record<string, { spread: number; comm: number; slip: number; swap: number }> = {
     CENT_DEMO: { spread: 2.6, comm: 0, slip: 0.6, swap: 3.5 },
@@ -1410,8 +1489,9 @@ export function runAntiOverfittingRobustnessSuite(
     outOfSample: { pf: oosSim.profitFactor, netProfit: oosSim.netProfit, trades: oosSim.totalTrades },
   };
 
+  const mgr2 = getActiveMgr002Weights();
   let overfittingRisk = 'LOW_OVERFITTING_RISK';
-  if (inSampleSim.profitFactor >= 1.5 && oosSim.profitFactor < inSampleSim.profitFactor * 0.55) {
+  if (inSampleSim.profitFactor >= 1.5 && oosSim.profitFactor < inSampleSim.profitFactor * mgr2.oosConsistencyThreshold) {
     overfittingRisk = 'HIGH_OVERFITTING_DETECTED';
   } else if (oosSim.totalTrades === 0 || oosSim.profitFactor < 1.0 || stableVariantsCount < 3) {
     overfittingRisk = 'MODERATE_FRAGILITY_RISK';
@@ -1518,13 +1598,14 @@ export function selectIntelligentStrategies(
 ) {
   const now = new Date().toISOString();
   const emp5 = getActiveEmp005Weights(options?.weightsOverride?.['EMP-005']);
+  const mgr2 = getActiveMgr002Weights(options?.weightsOverride?.['MGR-002']);
   const regimeSnapshot = classifyMgr2MarketRegime(timeframe, {
     weightsOverride: options?.weightsOverride,
   });
   const strategies = db.prepare(`SELECT * FROM strategies ORDER BY updated_at DESC`).all() as StrategyRow[];
 
   const ranked = strategies.map((s) => {
-    const metrics = computeStrategyPerformanceMetrics(s.id);
+    const metrics = computeStrategyPerformanceMetrics(s.id, options?.weightsOverride);
     const proto = db.prepare(`SELECT * FROM mgr2_strategy_protocols WHERE strategy_id = ?`).get(s.id) as
       | { overfitting_risk: string; oos_verified: number; walk_forward_verified: number }
       | undefined;
@@ -1549,8 +1630,9 @@ export function selectIntelligentStrategies(
     const sufficientTrades = metrics.totalTrades >= minTotalTradesFloor;
     const sufficientOosTrades = (latestOos?.total_trades ?? 0) >= emp5.minOosTrades;
     const hasOosEvidence = metrics.performanceStability === 'STABLE_ACROSS_OOS' || proto?.oos_verified === 1;
+    const combinedCostResilience = Math.max(emp5.costStressMultiplier, mgr2.costResilienceMultiplier);
     const stressedCostAmount = latestCost
-      ? Math.max(0, latestCost.gross_profit - latestCost.net_profit) * (emp5.costStressMultiplier / 1.5)
+      ? Math.max(0, latestCost.gross_profit - latestCost.net_profit) * (combinedCostResilience / 1.5)
       : 0;
     const turnsNegativeUnderEmp5Stress = Boolean(
       latestCost && latestCost.gross_profit > 0 && latestCost.gross_profit - stressedCostAmount <= 0

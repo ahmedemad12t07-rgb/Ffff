@@ -1,0 +1,313 @@
+import crypto from 'crypto';
+import { db } from '../db.ts';
+import type { LearningMindId, MindStressProvenance } from '../persistence/mindLearningPostgres.ts';
+import { round2 } from './mindWeightSpecs.ts';
+
+export interface StressReplayTradeInput {
+  netPnl: number;
+  costs: number;
+  slDistanceUsd?: number;
+  isSynthetic?: boolean;
+}
+
+export interface StressScenarioReplayResult {
+  scenarioCode: string;
+  scenarioLabel: string;
+  passed: boolean;
+  worstDrawdownPct: number;
+  worstLossUsd: number;
+  riskCapBreached: boolean;
+  costMultiplier: number;
+  provenance: MindStressProvenance;
+  details: Record<string, unknown>;
+}
+
+function deterministicSeedFromString(input: string): number {
+  const hex = crypto.createHash('sha256').update(input).digest('hex').slice(0, 8);
+  return (parseInt(hex, 16) >>> 0) || 77311;
+}
+
+function runBlockBootstrapMonteCarlo(
+  pnls: number[],
+  equityStart: number,
+  seedStr: string,
+  paths = 150,
+  blockSize = 3
+): { worstDrawdown95Pct: number; worstLossUsd: number; medianFinalEquity: number; lossClusteringRatePct: number } {
+  let seed = deterministicSeedFromString(seedStr);
+  const nextRand = () => {
+    seed = (seed * 1664525 + 1013904223) % 4294967296;
+    return seed / 4294967296;
+  };
+
+  const dds: number[] = [];
+  const finalEquities: number[] = [];
+  let minSingle = 0;
+
+  for (const p of pnls) {
+    if (p < minSingle) minSingle = p;
+  }
+
+  for (let p = 0; p < paths; p++) {
+    const seq: number[] = [];
+    while (seq.length < pnls.length) {
+      const start = Math.floor(nextRand() * pnls.length);
+      for (let b = 0; b < blockSize && seq.length < pnls.length; b++) {
+        seq.push(pnls[(start + b) % pnls.length]);
+      }
+    }
+    let eq = equityStart;
+    let peak = eq;
+    let maxDd = 0;
+    for (const v of seq) {
+      eq += v;
+      if (eq > peak) peak = eq;
+      const dd = peak > 0 ? ((peak - eq) / peak) * 100 : 0;
+      if (dd > maxDd) maxDd = dd;
+    }
+    dds.push(maxDd);
+    finalEquities.push(eq);
+  }
+
+  dds.sort((a, b) => a - b);
+  finalEquities.sort((a, b) => a - b);
+  const dd95 = round2(dds[Math.floor(paths * 0.95)] ?? 0);
+  const medianEq = round2(finalEquities[Math.floor(paths * 0.5)] ?? equityStart);
+  const negPaths = finalEquities.filter((e) => e < equityStart).length;
+
+  return {
+    worstDrawdown95Pct: dd95,
+    worstLossUsd: round2(Math.abs(Math.min(0, minSingle))),
+    medianFinalEquity: medianEq,
+    lossClusteringRatePct: round2((negPaths / paths) * 100),
+  };
+}
+
+export function runHonestStressScenarioReplay(params: {
+  mindId: LearningMindId;
+  candidateId: string;
+  candidateWeights: Record<string, number>;
+  weightsValid: boolean;
+  scenarioCode: string;
+  scenarioLabel: string;
+  limits: { maxTotalDrawdownPct: number; maxRiskPerTradePct: number; equity: number };
+  customTrades?: StressReplayTradeInput[];
+  preferSyntheticOnly?: boolean;
+}): StressScenarioReplayResult {
+  const costMultiplier = 3.0;
+  const baseLots = 0.05;
+  const riskAppetite =
+    params.mindId === 'CEO-001' ? Number(params.candidateWeights.riskAppetiteMultiplier ?? 0.85) : 0.85;
+  const effectiveLots = baseLots * Math.min(1.0, Math.max(0.4, riskAppetite));
+  const usdPerPoint = effectiveLots * 100;
+
+  let worstLossUsd = 0;
+  let worstDrawdownPct = 0;
+  let provenance: MindStressProvenance = 'SYNTHETIC_SCENARIO';
+  let stressDetails: Record<string, unknown> = {};
+
+  // 1. Custom trades provided (tests or offline trade history)
+  if (params.customTrades && params.customTrades.length > 0) {
+    const stressedPnls = params.customTrades.map(
+      (t) => t.netPnl - Math.abs(t.costs) * (costMultiplier - 1)
+    );
+    const anySynthetic = params.customTrades.some((t) => t.isSynthetic);
+
+    // Worst sorted loss sequence + Block Bootstrap MC
+    const sortedWorst = [...stressedPnls].sort((a, b) => a - b);
+    let eq = params.limits.equity;
+    let peak = eq;
+    let maxSeqDdPct = 0;
+    let minSingle = 0;
+    for (const pnl of sortedWorst) {
+      eq += pnl;
+      if (eq > peak) peak = eq;
+      const dd = peak > 0 ? ((peak - eq) / peak) * 100 : 0;
+      if (dd > maxSeqDdPct) maxSeqDdPct = dd;
+      if (pnl < minSingle) minSingle = pnl;
+    }
+
+    const mc = runBlockBootstrapMonteCarlo(
+      stressedPnls,
+      params.limits.equity,
+      `${params.candidateId}-${params.scenarioCode}`,
+      120,
+      Math.min(3, Math.max(1, Math.floor(stressedPnls.length / 2)))
+    );
+
+    worstLossUsd = round2(Math.abs(Math.min(0, minSingle)));
+    worstDrawdownPct = round2(Math.max(maxSeqDdPct, mc.worstDrawdown95Pct));
+    provenance = anySynthetic || stressedPnls.length < 5 ? 'SYNTHETIC_SCENARIO' : 'BLOCK_BOOTSTRAP_MC';
+    stressDetails = {
+      mode: provenance === 'BLOCK_BOOTSTRAP_MC' ? 'CUSTOM_TRADES_BLOCK_BOOTSTRAP_MC' : 'CUSTOM_TRADE_SYNTHETIC_WORST_SEQUENCE',
+      sampleCount: params.customTrades.length,
+      worstSeqDrawdownPct: round2(maxSeqDdPct),
+      bootstrap95DrawdownPct: mc.worstDrawdown95Pct,
+      medianFinalEquity: mc.medianFinalEquity,
+      lossClusteringRatePct: mc.lossClusteringRatePct,
+      isRealMarketData: false,
+    };
+  } else if (!params.preferSyntheticOnly) {
+    // 2. Try real historical market_data bars first (HISTORICAL_REPLAY)
+    const bars = db
+      .prepare(
+        `SELECT ts, open, high, low, close, spread, is_demo, data_source
+         FROM market_data
+         WHERE symbol = 'XAUUSD' AND timeframe = 'M15'
+         ORDER BY is_demo ASC, ts DESC
+         LIMIT 180`
+      )
+      .all() as Array<{
+      ts: number;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      spread: number | null;
+      is_demo: number;
+      data_source: string;
+    }>;
+
+    if (bars.length >= 40) {
+      const ordered = [...bars].reverse();
+      const ranges = ordered.map((b) => Math.max(0.2, b.high - b.low));
+      // Pick top 6 most volatile bars + replay adverse gaps at 3x spread cost
+      const sortedRanges = [...ranges].sort((a, b) => b - a);
+      const slMult = params.mindId === 'EMP-007' ? Number(params.candidateWeights.slAtrMultiplier ?? 1.5) : 1.5;
+      const shockBars = sortedRanges.slice(0, 6);
+      const simulatedLosses: number[] = [];
+
+      for (const r of shockBars) {
+        const spread = (ordered[0].spread ?? 0.4) * costMultiplier;
+        const cappedMove = Math.min(r * 1.4, 5.5 * Math.min(1.6, slMult / 1.4));
+        const lossUsd = (cappedMove + spread) * usdPerPoint;
+        simulatedLosses.push(-lossUsd);
+      }
+
+      const mc = runBlockBootstrapMonteCarlo(
+        simulatedLosses,
+        params.limits.equity,
+        `${params.candidateId}-HIST-${params.scenarioCode}`,
+        120,
+        2
+      );
+      worstLossUsd = round2(Math.abs(Math.min(...simulatedLosses)));
+      worstDrawdownPct = round2(
+        Math.max(
+          (Math.abs(simulatedLosses.slice(0, 4).reduce((a, b) => a + b, 0)) / params.limits.equity) * 100,
+          mc.worstDrawdown95Pct
+        )
+      );
+      const usesDemoBars = ordered.some((b) => b.is_demo === 1);
+      provenance = usesDemoBars ? 'BLOCK_BOOTSTRAP_MC' : 'HISTORICAL_REPLAY';
+      stressDetails = {
+        mode: provenance,
+        barsAnalyzed: ordered.length,
+        usesDemoBars,
+        dataSources: Array.from(new Set(ordered.map((b) => b.data_source))),
+        topShockRangesUsd: shockBars.map((x) => round2(x)),
+        bootstrap95DrawdownPct: mc.worstDrawdown95Pct,
+      };
+    } else {
+      // 3. Fallback to CLOSED positions block bootstrap if >= 8 trades exist
+      const closedPositions = db
+        .prepare(
+          `SELECT realized_pnl FROM positions
+           WHERE status = 'CLOSED' AND realized_pnl IS NOT NULL
+           ORDER BY closed_at DESC LIMIT 60`
+        )
+        .all() as Array<{ realized_pnl: number }>;
+
+      if (closedPositions.length >= 8) {
+        const pnls = closedPositions.map((p) => Number(p.realized_pnl) - 1.5 * (costMultiplier - 1));
+        const mc = runBlockBootstrapMonteCarlo(
+          pnls,
+          params.limits.equity,
+          `${params.candidateId}-POS-${params.scenarioCode}`,
+          150,
+          3
+        );
+        worstLossUsd = mc.worstLossUsd;
+        worstDrawdownPct = mc.worstDrawdown95Pct;
+        provenance = 'BLOCK_BOOTSTRAP_MC';
+        stressDetails = {
+          mode: 'CLOSED_TRADES_BLOCK_BOOTSTRAP_MC',
+          closedTradesCount: closedPositions.length,
+          medianFinalEquity: mc.medianFinalEquity,
+          lossClusteringRatePct: mc.lossClusteringRatePct,
+        };
+      }
+    }
+  }
+
+  // 4. Explicit deterministic synthetic shock fallback when no historical bars or trade history exist
+  if (provenance === 'SYNTHETIC_SCENARIO' && Object.keys(stressDetails).length === 0) {
+    const baseSpreadCostUsd = 0.45 * costMultiplier * usdPerPoint;
+    const slMult = params.mindId === 'EMP-007' ? Number(params.candidateWeights.slAtrMultiplier ?? 1.5) : 1.5;
+    const rrRatio = params.mindId === 'EMP-007' ? Number(params.candidateWeights.tpRrRatio ?? 2.0) : 2.0;
+    const sweepProtection =
+      params.mindId === 'EMP-006'
+        ? Math.max(0.7, 1.3 - (Number(params.candidateWeights.sweepWickRatioMin ?? 1.3) - 1.1) * 0.25)
+        : 1.0;
+    const whipsawDampener =
+      params.mindId === 'MGR-002'
+        ? Math.max(0.65, 1.15 - Number(params.candidateWeights.whipsawFilterSensitivity ?? 0.5) * 0.45)
+        : 1.0;
+    const emp005Penalty =
+      params.mindId === 'EMP-005'
+        ? Math.max(0.7, 1.15 - (Number(params.candidateWeights.costStressMultiplier ?? 1.5) - 1.25) * 0.2)
+        : 1.0;
+    const mgr001Dampener =
+      params.mindId === 'MGR-001'
+        ? Math.max(0.7, 1.1 - Number(params.candidateWeights.newsCautionWeight ?? 0.35) * 0.4)
+        : 1.0;
+
+    const singleShockPoints =
+      params.scenarioCode === 'FLASH_CRASH_25USD'
+        ? 6.5 * Math.min(1.8, Math.max(0.8, slMult / 1.5))
+        : params.scenarioCode === 'SLIPPAGE_GAP_5USD_SHOCK'
+          ? 5.0 + 3.5 * slMult
+          : 5.5 * sweepProtection * whipsawDampener * emp005Penalty * mgr001Dampener;
+
+    const singleTradeLossUsd = singleShockPoints * usdPerPoint + baseSpreadCostUsd;
+    const sequenceLossUsd =
+      singleTradeLossUsd * 4 * (params.mindId === 'EMP-007' ? Math.max(0.85, 1.6 / rrRatio) : 1.0);
+    worstLossUsd = round2(singleTradeLossUsd);
+    worstDrawdownPct = round2((sequenceLossUsd / params.limits.equity) * 100);
+    stressDetails = {
+      mode: 'SYNTHETIC_INSTITUTIONAL_SHOCK_FALLBACK',
+      provenanceDisclosure: 'SYNTHETIC_SCENARIO — لم تتوفر شموع تاريخية كافية أو صفقات مغلقة.',
+      effectiveLots,
+      singleShockPoints: round2(singleShockPoints),
+      baseSpreadCostUsd: round2(baseSpreadCostUsd),
+      consecutiveShockCount: 4,
+      sequenceLossUsd: round2(sequenceLossUsd),
+      equityBase: params.limits.equity,
+    };
+  }
+
+  const singleTradeLossPct = (worstLossUsd / params.limits.equity) * 100;
+  const riskCapBreached =
+    !params.weightsValid ||
+    worstDrawdownPct > params.limits.maxTotalDrawdownPct ||
+    singleTradeLossPct > Math.max(2.0, params.limits.maxRiskPerTradePct * 2.5);
+
+  const passed = !riskCapBreached && params.weightsValid;
+
+  return {
+    scenarioCode: params.scenarioCode,
+    scenarioLabel: params.scenarioLabel,
+    passed,
+    worstDrawdownPct,
+    worstLossUsd,
+    riskCapBreached,
+    costMultiplier,
+    provenance,
+    details: {
+      ...stressDetails,
+      provenance,
+      limits: params.limits,
+      weightsSnapshot: params.candidateWeights,
+    },
+  };
+}

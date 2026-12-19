@@ -132,35 +132,61 @@ function round2(n: number): number {
   return Number(n.toFixed(2));
 }
 
-function computeProvisionalSlTp(params: {
+export function computeProvisionalSlTp(params: {
   direction: 'BUY' | 'SELL';
   entryPrice: number;
-  lots: number;
-  contractSize: number;
-  equity: number;
-  maxRiskPerTradePct: number;
-  spread: number;
-}): { stopLoss: number; takeProfit: number } {
-  const nominalSlDistance = 5.0;
-  const dollarPerPoint = Math.max(0.01, params.lots * params.contractSize);
-  const maxRiskUsd = Math.max(25, params.equity * (Math.max(0.1, params.maxRiskPerTradePct) / 100));
-  const minSafeDistance = Math.max(2.5, round2(params.spread * 5));
+  lots?: number;
+  contractSize?: number;
+  equity?: number;
+  maxRiskPerTradePct?: number;
+  spread?: number;
+  atr14?: number | null;
+  emp7Weights?: Record<string, number>;
+  slAtrMultiplier?: number;
+  tpRrRatio?: number;
+}): { stopLoss: number; takeProfit: number; slDistance: number; tpDistance: number } {
+  const emp7 = params.emp7Weights ?? getFastActiveWeightsSnapshot().weightsByMind['EMP-007'] ?? {};
+  const rawSlMult = Number.isFinite(params.slAtrMultiplier) ? params.slAtrMultiplier : emp7.slAtrMultiplier;
+  const slAtrMultiplier = Number.isFinite(rawSlMult)
+    ? Math.min(2.6, Math.max(1.1, Number(rawSlMult)))
+    : 1.5;
+  const rawTpRr = Number.isFinite(params.tpRrRatio) ? params.tpRrRatio : emp7.tpRrRatio;
+  const tpRrRatio = Number.isFinite(rawTpRr)
+    ? Math.min(3.2, Math.max(1.4, Number(rawTpRr)))
+    : 2.0;
+  const atrAnchor =
+    typeof params.atr14 === 'number' && Number.isFinite(params.atr14) && params.atr14 > 0
+      ? params.atr14
+      : 3.3333;
+  const nominalSlDistance = round2(Math.max(2.5, Math.min(18.0, atrAnchor * slAtrMultiplier)));
+  const lots = params.lots ?? 0.05;
+  const contractSize = params.contractSize ?? 100;
+  const equity = params.equity ?? 10000;
+  const maxRiskPct = params.maxRiskPerTradePct ?? 1.0;
+  const spread = params.spread ?? 0.35;
+  const dollarPerPoint = Math.max(0.01, lots * contractSize);
+  const maxRiskUsd = Math.max(25, equity * (Math.max(0.1, maxRiskPct) / 100));
+  const minSafeDistance = Math.max(2.5, round2(spread * 5));
 
   let slDistance = nominalSlDistance;
   if (dollarPerPoint * nominalSlDistance > maxRiskUsd) {
     slDistance = Math.min(nominalSlDistance, Math.max(minSafeDistance, round2(maxRiskUsd / dollarPerPoint)));
   }
-  const tpDistance = round2(slDistance * 2);
+  const tpDistance = round2(slDistance * tpRrRatio);
 
   if (params.direction === 'BUY') {
     return {
       stopLoss: round2(Math.max(0.01, params.entryPrice - slDistance)),
       takeProfit: round2(params.entryPrice + tpDistance),
+      slDistance,
+      tpDistance,
     };
   }
   return {
     stopLoss: round2(params.entryPrice + slDistance),
     takeProfit: round2(Math.max(0.01, params.entryPrice - tpDistance)),
+    slDistance,
+    tpDistance,
   };
 }
 
@@ -415,11 +441,15 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
   const blockReasons: Array<{ code: string; source: string; detail: string }> = [];
   const warnings: string[] = [];
 
-  // Read fast cached ACTIVE weights snapshot (with instant default fallback) unless caller supplies shadow weights
-  const weightsByMind = input.weightsOverride ?? getFastActiveWeightsSnapshot().weightsByMind;
-  const ceoWeights = weightsByMind['CEO-001'];
-  const mgr1Weights = weightsByMind['MGR-001'];
-  const emp7Weights = weightsByMind['EMP-007'];
+  // Read fast cached ACTIVE weights snapshot (with instant default fallback) merged with optional overrides
+  const activeSnap = getFastActiveWeightsSnapshot().weightsByMind;
+  const weightsByMind = {
+    ...activeSnap,
+    ...(input.weightsOverride ?? {}),
+  };
+  const ceoWeights = weightsByMind['CEO-001'] ?? activeSnap['CEO-001'] ?? {};
+  const mgr1Weights = weightsByMind['MGR-001'] ?? activeSnap['MGR-001'] ?? {};
+  const emp7Weights = weightsByMind['EMP-007'] ?? activeSnap['EMP-007'] ?? {};
 
   // 1. Live quote freshness, weekend/rollover UTC market closure & spread sanity
   const quoteGuard = evaluateLiveQuoteForAutonomousTrade(input.quote, {
@@ -436,7 +466,7 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
     const learnedSpreadCap = round2(maxSpreadUsd * Math.max(0.45, Math.min(1.0, emp7Weights.maxSpreadToleranceRatio)));
     if (input.quote.spread > learnedSpreadCap) {
       blockReasons.push({
-        code: 'EMP007_LEARNED_SPREAD_FILTER',
+        code: 'HIGH_SPREAD_BLOCKED',
         source: 'EMP-007',
         detail: `السبريد الحالي ($${input.quote.spread}) يتجاوز حد حساسية التنفيذ المتعلم لدى EMP-007 ($${learnedSpreadCap}).`,
       });
@@ -592,7 +622,45 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
     }
 
     const conflictScale = Math.max(0.4, Math.min(2.0, (ceoWeights.directorConflictPenaltyWeight ?? 0.25) / 0.25));
+    const regimeAlignWeight = Math.max(0.7, Math.min(1.4, ceoWeights.regimeAlignmentWeight ?? 1.0));
     const macroScale = Math.max(0.4, Math.min(1.8, (mgr1Weights.macroWeightEmp009 ?? 0.25) / 0.25));
+
+    // EMP-007 learned entryPullbackScoreMin filter against chasing overextended M15 candles
+    if (
+      (input.direction === 'BUY' || input.direction === 'SELL') &&
+      mgr2Snapshot.indicators.sma20 !== null &&
+      mgr2Snapshot.indicators.atr14 !== null &&
+      mgr2Snapshot.indicators.atr14 > 0
+    ) {
+      const entryRef = input.direction === 'BUY' ? input.quote.ask : input.quote.bid;
+      const chasingExt =
+        input.direction === 'BUY'
+          ? Math.max(0, entryRef - mgr2Snapshot.indicators.sma20)
+          : Math.max(0, mgr2Snapshot.indicators.sma20 - entryRef);
+      const pullbackScore = round2(Math.max(0, Math.min(1, 1 - chasingExt / (2.5 * mgr2Snapshot.indicators.atr14))));
+      const minPullback = Math.max(0.35, Math.min(0.8, emp7Weights.entryPullbackScoreMin ?? 0.55));
+      if (pullbackScore < minPullback) {
+        mgr2Allowed = false;
+        const msg = `رفض EMP-007 لمطاردة سعرية ممتدة (pullbackScore=${pullbackScore} < الحد المتعلم ${minPullback}).`;
+        mgr2Reasons.push(msg);
+        blockReasons.push({ code: 'EMP007_PULLBACK_SCORE_LOW', source: 'EMP-007', detail: msg });
+      }
+    }
+
+    // CEO-001 regimeAlignmentWeight adjustment for clean trend & MTF alignment
+    const regimeAligned =
+      mgr2Snapshot.mtf.conflictStatus === 'NO_CONFLICT' &&
+      ((input.direction === 'BUY' && mgr2Snapshot.regime === 'اتجاه صاعد') ||
+        (input.direction === 'SELL' && mgr2Snapshot.regime === 'اتجاه هابط'));
+    if (regimeAligned) {
+      mgr2ConfidenceAdj += round2((regimeAlignWeight - 1.0) * 16);
+    }
+
+    // EMP-006 stopHuntPenaltyWeight deduction on liquidity wick traps
+    if ((mgr2Snapshot.liquidity.stopHuntPenalty ?? 0) > 0) {
+      mgr2ConfidenceAdj -= round2(mgr2Snapshot.liquidity.stopHuntPenalty * 0.6);
+      warnings.push(`EMP-006: تحذير مصائد السيولة يخصم من ثقة الدخول (${mgr2Snapshot.liquidity.stopHuntPenalty}).`);
+    }
 
     if (mgr2Snapshot.priceAction.pattern === 'DOJI_INDECISION') {
       mgr2ConfidenceAdj -= 8;
@@ -723,6 +791,8 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
       equity,
       maxRiskPerTradePct: riskConfig.max_risk_per_trade_pct,
       spread: input.quote.spread,
+      atr14: mgr2Snapshot.indicators.atr14,
+      emp7Weights,
     });
 
     const effectiveRiskPct = capProt.effectiveRiskPct > 0 ? capProt.effectiveRiskPct : riskConfig.max_risk_per_trade_pct;

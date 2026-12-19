@@ -214,10 +214,11 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
     const second = getFastActiveWeightsSnapshot(30_000);
     expect(second.source).toBe('CACHE');
 
-    seedPromotionSampleEvidence('CEO-001');
     const { version: v2 } = updateShadowWeightsBounded('CEO-001', {
       proposedDeltas: { defensiveWaitBias: 0.03 },
+      evaluationMode: 'SHADOW',
     });
+    seedPromotionSampleEvidence('CEO-001');
     const stress = runWorstCaseStressForCandidate('CEO-001', v2.id);
     expect(stress.passed).toBe(true);
     vi.advanceTimersByTime(31 * 60_000);
@@ -264,9 +265,11 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
 
     await flushImmediate();
 
-    const evals = listRewardEvaluations(undefined, 20).filter((e) => e.sourceRefId === opened.position.id);
-    expect(evals).toHaveLength(6);
-    expect(evals.every((e) => e.sourceType === 'CLOSED_TRADE')).toBe(true);
+    const activeEvals = listRewardEvaluations(undefined, 20, 'ACTIVE').filter((e) => e.sourceRefId === opened.position.id);
+    const shadowEvals = listRewardEvaluations(undefined, 20, 'SHADOW').filter((e) => e.sourceRefId === opened.position.id);
+    expect(activeEvals).toHaveLength(6);
+    expect(shadowEvals).toHaveLength(6);
+    expect([...activeEvals, ...shadowEvals].every((e) => e.sourceType === 'CLOSED_TRADE')).toBe(true);
   });
 
   it('keeps MGR-003 and MGR-004 sovereign over learned weights and records non-blocking shadow comparisons & WAIT counterfactuals', async () => {
@@ -275,10 +278,11 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
     const quote = buildTestQuote(MARKET_OPEN_MS);
 
     // Promote MGR-001 v2 with looser confidence floor (50) — MGR-003 & MGR-004 MUST still block when halted
-    seedPromotionSampleEvidence('MGR-001');
     const { version: mgr1V2 } = updateShadowWeightsBounded('MGR-001', {
       proposedDeltas: { confidenceFloor: -2 },
+      evaluationMode: 'SHADOW',
     });
+    seedPromotionSampleEvidence('MGR-001');
     const stress = runWorstCaseStressForCandidate('MGR-001', mgr1V2.id);
     expect(stress.passed).toBe(true);
     vi.advanceTimersByTime(31 * 60_000);
@@ -455,11 +459,12 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
 
   it('enforces auth, mind allowlist, and role permissions on /api/learning monitoring and rollback routes', async () => {
     ensureMindLearningBaselines();
-    seedPromotionSampleEvidence('CEO-001');
     // Promote CEO-001 to v2 so rollback has a valid parent v1
     const { version: v2 } = updateShadowWeightsBounded('CEO-001', {
       proposedDeltas: { defensiveWaitBias: 0.02 },
+      evaluationMode: 'SHADOW',
     });
+    seedPromotionSampleEvidence('CEO-001');
     expect(runWorstCaseStressForCandidate('CEO-001', v2.id).passed).toBe(true);
     vi.advanceTimersByTime(31 * 60_000);
     expect(promoteOrRollbackMindWeights('CEO-001', v2.id).promoted).toBe(true);
@@ -573,7 +578,9 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
 
       updateShadowWeightsBounded('CEO-001', {
         proposedDeltas: { defensiveWaitBias: 0.02 },
+        evaluationMode: 'SHADOW',
       });
+      seedPromotionSampleEvidence('CEO-001');
       const auditorEval = await fetch(`${srv.baseUrl}/api/learning/evaluate-promotions`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${auditor.token}` },

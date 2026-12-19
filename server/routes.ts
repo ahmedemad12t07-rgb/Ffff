@@ -32,7 +32,9 @@ import {
 import {
   deleteUserFromPostgres,
   getPersistenceStatus,
+  getPostgresPool,
   hydrateFromPostgresOnDemand,
+  isPostgresConfigured,
   revokeUserSessionsInPostgres,
   schedulePostgresSnapshotSync,
   syncTradingOperationToPostgres,
@@ -69,20 +71,38 @@ import {
   setFullAutoEnabled,
 } from './engines/autonomousLoopEngine.ts';
 import {
+  ALL_MIND_MEMORY_CATEGORIES,
   ALLOWED_LEARNING_MINDS,
+  MIND_LEARNING_PROFILES,
+  MIND_WEIGHT_SPECS,
+  computeMetaLearningMetrics,
+  detectAndFlagMemoryConflicts,
   evaluateAndPromoteEligibleShadowMinds,
+  evaluateMindDriftState,
   getFastActiveWeightsSnapshot,
   getMindLearningOverview,
+  getMindLearningProfileMetadata,
+  retrieveContextualMindMemory,
   rollbackMindWeights,
+  runCandidateStatisticalValidation,
+  runIndependentChallengerReview,
+  runWorstCaseStressForCandidate,
   type LearningMindId,
 } from './engines/mindShadowLearningEngine.ts';
 import {
+  getLatestShadowWeightVersion,
   getLearningErrorDiagnostics,
   isAllowedLearningMind,
+  listChallengerReviews,
+  listDriftEvents,
+  listMindLearningMemory,
   listRewardEvaluations,
   listShadowComparisons,
   listStressSimulations,
+  listValidationRuns,
   listWeightVersions,
+  type MindMemoryCategory,
+  type MindMemoryEvidenceStatus,
 } from './persistence/mindLearningPostgres.ts';
 import { runFullConnectivityProbe } from './engines/connectivityProbeEngine.ts';
 import {
@@ -6892,6 +6912,8 @@ export function registerApiRoutes(app: Express): void {
         versionsByMind: activeCache.versionsByMind,
       },
       diagnostics: getLearningErrorDiagnostics(),
+      metaLearning: computeMetaLearningMetrics(),
+      profiles: getMindLearningProfileMetadata(),
       minds,
     });
   });
@@ -6906,15 +6928,238 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
 
+    detectAndFlagMemoryConflicts(rawMindId);
     const [mind] = getMindLearningOverview(rawMindId);
     res.json({
       mind,
+      profile: MIND_LEARNING_PROFILES[rawMindId],
+      weightDefinitions: MIND_WEIGHT_SPECS[rawMindId].definitions,
       versions: listWeightVersions(rawMindId, 30),
       evaluations: listRewardEvaluations(rawMindId, 50),
       stressSimulations: listStressSimulations(rawMindId, undefined, 30),
       shadowComparisons: listShadowComparisons(rawMindId, 50),
+      validationRuns: listValidationRuns(rawMindId, undefined, 20),
+      challengerReviews: listChallengerReviews(rawMindId, undefined, 20),
+      driftEvents: listDriftEvents(rawMindId, 20),
+      memoryRecords: listMindLearningMemory(rawMindId),
     });
   });
+
+  app.post(
+    '/api/learning/minds/:mindId/validate',
+    requireAuth,
+    requireRole(['SUPER ADMIN', 'CEO', 'RISK OFFICER', 'AUDITOR', 'ANALYST']),
+    (req: Request, res: Response) => {
+      const rawMindId = String(req.params.mindId || '').trim().toUpperCase();
+      if (!isAllowedLearningMind(rawMindId)) {
+        res.status(400).json({
+          error_code: 'MIND_LEARNING_FORBIDDEN',
+          error: `العقل (${rawMindId}) غير مشمول بمسار التعلم الذاتي.`,
+        });
+        return;
+      }
+
+      const requestedCandidateId =
+        typeof req.body?.candidateVersionId === 'string' && req.body.candidateVersionId.trim()
+          ? req.body.candidateVersionId.trim()
+          : getLatestShadowWeightVersion(rawMindId)?.id;
+
+      if (!requestedCandidateId) {
+        res.status(404).json({
+          error_code: 'CANDIDATE_NOT_FOUND',
+          error: `لا يوجد إصدار ظل مرشح للتحقق الإحصائي لوحدة ${rawMindId}.`,
+        });
+        return;
+      }
+
+      const stressSim = runWorstCaseStressForCandidate(rawMindId, requestedCandidateId);
+      const validationRun = runCandidateStatisticalValidation(rawMindId, requestedCandidateId);
+      appendAuditLog(
+        req.user!.id,
+        req.user!.role_id,
+        'MIND_STATISTICAL_VALIDATION',
+        'MIND_LEARNING',
+        requestedCandidateId,
+        {
+          mindId: rawMindId,
+          passed: validationRun.passed,
+          stressPassed: stressSim.passed,
+          pValue: validationRun.pValue,
+          fdrQValue: validationRun.fdrQValue,
+          pbo: validationRun.pbo,
+          reproducibilityHash: validationRun.reproducibilityHash,
+        }
+      );
+
+      const [mind] = getMindLearningOverview(rawMindId);
+      res.json({ stressSimulation: stressSim, validationRun, mind });
+    }
+  );
+
+  app.post(
+    '/api/learning/minds/:mindId/challenge',
+    requireAuth,
+    requireRole(['SUPER ADMIN', 'CEO', 'RISK OFFICER', 'AUDITOR']),
+    (req: Request, res: Response) => {
+      const rawMindId = String(req.params.mindId || '').trim().toUpperCase();
+      if (!isAllowedLearningMind(rawMindId)) {
+        res.status(400).json({
+          error_code: 'MIND_LEARNING_FORBIDDEN',
+          error: `العقل (${rawMindId}) غير مشمول بمسار التعلم الذاتي.`,
+        });
+        return;
+      }
+
+      const requestedCandidateId =
+        typeof req.body?.candidateVersionId === 'string' && req.body.candidateVersionId.trim()
+          ? req.body.candidateVersionId.trim()
+          : getLatestShadowWeightVersion(rawMindId)?.id;
+
+      if (!requestedCandidateId) {
+        res.status(404).json({
+          error_code: 'CANDIDATE_NOT_FOUND',
+          error: `لا يوجد إصدار ظل مرشح لمراجعة Challenger لوحدة ${rawMindId}.`,
+        });
+        return;
+      }
+
+      const challengerReview = runIndependentChallengerReview(rawMindId, requestedCandidateId);
+      appendAuditLog(
+        req.user!.id,
+        req.user!.role_id,
+        'MIND_CHALLENGER_REVIEW',
+        'MIND_LEARNING',
+        requestedCandidateId,
+        {
+          mindId: rawMindId,
+          verdict: challengerReview.verdict,
+          riskFlags: challengerReview.riskFlags,
+          leakageFlags: challengerReview.leakageFlags,
+        }
+      );
+
+      const [mind] = getMindLearningOverview(rawMindId);
+      res.json({ challengerReview, mind });
+    }
+  );
+
+  app.post(
+    '/api/learning/drift-check',
+    requireAuth,
+    requireRole(['SUPER ADMIN', 'CEO', 'RISK OFFICER', 'AUDITOR', 'ANALYST']),
+    (req: Request, res: Response) => {
+      const rawMindId = typeof req.body?.mindId === 'string' ? req.body.mindId.trim().toUpperCase() : '';
+      let targets: LearningMindId[] = [...ALLOWED_LEARNING_MINDS];
+      if (rawMindId) {
+        if (!isAllowedLearningMind(rawMindId)) {
+          res.status(400).json({
+            error_code: 'MIND_LEARNING_FORBIDDEN',
+            error: `العقل (${rawMindId}) غير مشمول بمسار التعلم الذاتي.`,
+          });
+          return;
+        }
+        targets = [rawMindId];
+      }
+
+      const events = targets.map((mId) =>
+        evaluateMindDriftState(mId, {
+          onAutoRollback: (id, reason) => {
+            rollbackMindWeights(id, reason, req.user!.id);
+          },
+        })
+      );
+
+      appendAuditLog(req.user!.id, req.user!.role_id, 'MIND_DRIFT_CHECK', 'MIND_LEARNING', 'DRIFT', {
+        checkedMinds: targets,
+        states: events.map((e) => ({ mindId: e.mindId, driftState: e.driftState, actionTaken: e.actionTaken })),
+      });
+
+      res.json({
+        checkedAt: new Date().toISOString(),
+        events,
+      });
+    }
+  );
+
+  app.get('/api/learning/memory', requireAuth, (req: Request, res: Response) => {
+    const rawMindId = typeof req.query.mindId === 'string' ? req.query.mindId.trim().toUpperCase() : '';
+    const category =
+      typeof req.query.category === 'string' && ALL_MIND_MEMORY_CATEGORIES.includes(req.query.category as MindMemoryCategory)
+        ? (req.query.category as MindMemoryCategory)
+        : undefined;
+    const regime = typeof req.query.regime === 'string' && req.query.regime.trim() ? req.query.regime.trim() : undefined;
+    const evidenceStatus =
+      req.query.evidenceStatus === 'HYPOTHESIS' || req.query.evidenceStatus === 'CONFIRMED_LESSON'
+        ? (req.query.evidenceStatus as MindMemoryEvidenceStatus)
+        : undefined;
+
+    if (rawMindId) {
+      if (!isAllowedLearningMind(rawMindId)) {
+        res.status(400).json({
+          error_code: 'MIND_LEARNING_FORBIDDEN',
+          error: `العقل (${rawMindId}) غير مشمول بمسار التعلم الذاتي.`,
+        });
+        return;
+      }
+      detectAndFlagMemoryConflicts(rawMindId);
+      const records = retrieveContextualMindMemory({
+        mindId: rawMindId,
+        category,
+        regime,
+        evidenceStatus,
+        includeConflicted: true,
+        limit: 80,
+      });
+      res.json({
+        categories: ALL_MIND_MEMORY_CATEGORIES,
+        records,
+      });
+      return;
+    }
+
+    const allRecords = ALLOWED_LEARNING_MINDS.flatMap((mId) => {
+      detectAndFlagMemoryConflicts(mId);
+      return retrieveContextualMindMemory({
+        mindId: mId,
+        category,
+        regime,
+        evidenceStatus,
+        includeConflicted: true,
+        limit: 30,
+      });
+    });
+
+    res.json({
+      categories: ALL_MIND_MEMORY_CATEGORIES,
+      records: allRecords,
+    });
+  });
+
+  app.post(
+    '/api/learning/rollback',
+    requireAuth,
+    requireRole(['SUPER ADMIN', 'CEO', 'RISK OFFICER', 'AUDITOR']),
+    (req: Request, res: Response) => {
+      const rawMindId = typeof req.body?.mindId === 'string' ? req.body.mindId.trim().toUpperCase() : '';
+      if (!isAllowedLearningMind(rawMindId)) {
+        res.status(400).json({
+          error_code: 'MIND_LEARNING_FORBIDDEN',
+          error: `العقل (${rawMindId}) غير مشمول بمسار التعلم الذاتي ولا يقبل التراجع للأوزان.`,
+        });
+        return;
+      }
+
+      const rawReason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+      if (!rawReason) {
+        res.status(400).json({ error: 'سبب التراجع اليدوي (reason) مطلوب للتوثيق في سجل التدقيق.' });
+        return;
+      }
+
+      const result = rollbackMindWeights(rawMindId, rawReason.slice(0, 300), req.user!.id);
+      const [mind] = getMindLearningOverview(rawMindId);
+      res.json({ ...result, mind });
+    }
+  );
 
   app.post(
     '/api/learning/minds/:mindId/rollback',
@@ -6979,6 +7224,8 @@ export function registerApiRoutes(app: Express): void {
     }
   );
 
+  app.get('/api/mind/status', requireAuth, requirePermission('manage_memory'), mindStatusHandler);
+
   // Global Express 4 error middleware to prevent hanging requests on unhandled sync/async errors
   app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
     const statusCandidate =
@@ -7003,6 +7250,155 @@ export function registerApiRoutes(app: Express): void {
       error_code: 'API_ENDPOINT_NOT_FOUND',
       error: `API endpoint not found: ${req.method} ${req.originalUrl}`,
     });
+  });
+}
+
+export async function mindStatusHandler(_req: Request, res: Response): Promise<void> {
+  const minds = ['CEO-001', 'MGR-001', 'MGR-002', 'EMP-005', 'EMP-006', 'EMP-007'];
+  let dataSource = 'SQLITE';
+  let pgPool: any = null;
+
+  try {
+    if (isPostgresConfigured()) {
+      pgPool = await getPostgresPool();
+      if (pgPool) {
+        dataSource = 'POSTGRESQL';
+      }
+    }
+  } catch {
+    dataSource = 'SQLITE';
+  }
+
+  const results: Record<string, any> = {};
+
+  for (const mindId of minds) {
+    let activeVersion: string | null = null;
+    let latestShadowVersion: string | null = null;
+    let latestShadowId: string | null = null;
+    let activeEvalsCount = 0;
+    let candidateShadowEvalsCount = 0;
+    let candidateComparisonsCount = 0;
+    let lifetimeShadowEvalsCount = 0;
+    let lifetimeComparisonsCount = 0;
+
+    try {
+      if (dataSource === 'POSTGRESQL' && pgPool) {
+        const activeRes = await pgPool.query(
+          `SELECT id, version_number FROM pg_mind_weight_versions WHERE mind_id = $1 AND status = 'ACTIVE' ORDER BY version_number DESC LIMIT 1`,
+          [mindId]
+        );
+        if (activeRes.rows.length > 0) activeVersion = `v${activeRes.rows[0].version_number}`;
+
+        const shadowRes = await pgPool.query(
+          `SELECT id, version_number FROM pg_mind_weight_versions WHERE mind_id = $1 AND status IN ('SHADOW', 'STRESS_PASSED') ORDER BY version_number DESC LIMIT 1`,
+          [mindId]
+        );
+        if (shadowRes.rows.length > 0) {
+          latestShadowId = String(shadowRes.rows[0].id);
+          latestShadowVersion = `v${shadowRes.rows[0].version_number}`;
+        }
+
+        const evalsRes = await pgPool.query(
+          `SELECT evaluation_mode, COUNT(*) as cnt FROM pg_mind_reward_evaluations WHERE mind_id = $1 GROUP BY evaluation_mode`,
+          [mindId]
+        );
+        for (const row of evalsRes.rows) {
+          const mode = String(row.evaluation_mode || '').toUpperCase();
+          const cnt = Number(row.cnt || 0);
+          if (mode === 'ACTIVE') activeEvalsCount = cnt;
+          else if (mode === 'SHADOW') lifetimeShadowEvalsCount += cnt;
+        }
+
+        const cmpRes = await pgPool.query(
+          `SELECT COUNT(*) as cnt FROM pg_mind_shadow_comparisons WHERE mind_id = $1`,
+          [mindId]
+        );
+        lifetimeComparisonsCount = Number(cmpRes.rows[0]?.cnt || 0);
+
+        if (latestShadowId) {
+          const candEvalRes = await pgPool.query(
+            `SELECT COUNT(*) as cnt FROM pg_mind_reward_evaluations WHERE mind_id = $1 AND weight_version_id = $2 AND evaluation_mode = 'SHADOW'`,
+            [mindId, latestShadowId]
+          );
+          candidateShadowEvalsCount = Number(candEvalRes.rows[0]?.cnt || 0);
+
+          const candCmpRes = await pgPool.query(
+            `SELECT COUNT(*) as cnt FROM pg_mind_shadow_comparisons WHERE mind_id = $1 AND shadow_version_id = $2`,
+            [mindId, latestShadowId]
+          );
+          candidateComparisonsCount = Number(candCmpRes.rows[0]?.cnt || 0);
+        }
+      } else {
+        const activeRow = db.prepare(
+          `SELECT id, version_number FROM pg_mind_weight_versions WHERE mind_id = ? AND status = 'ACTIVE' ORDER BY version_number DESC LIMIT 1`
+        ).get(mindId) as { id?: string; version_number?: number } | undefined;
+        if (activeRow?.version_number) activeVersion = `v${activeRow.version_number}`;
+
+        const shadowRow = db.prepare(
+          `SELECT id, version_number FROM pg_mind_weight_versions WHERE mind_id = ? AND status IN ('SHADOW', 'STRESS_PASSED') ORDER BY version_number DESC LIMIT 1`
+        ).get(mindId) as { id?: string; version_number?: number } | undefined;
+        if (shadowRow?.version_number && shadowRow.id) {
+          latestShadowId = shadowRow.id;
+          latestShadowVersion = `v${shadowRow.version_number}`;
+        }
+
+        const evalsRows = db.prepare(
+          `SELECT evaluation_mode, COUNT(*) as cnt FROM pg_mind_reward_evaluations WHERE mind_id = ? GROUP BY evaluation_mode`
+        ).all(mindId) as Array<{ evaluation_mode?: string; cnt: number }>;
+        for (const row of evalsRows) {
+          const mode = String(row.evaluation_mode || '').toUpperCase();
+          const cnt = Number(row.cnt || 0);
+          if (mode === 'ACTIVE') activeEvalsCount = cnt;
+          else if (mode === 'SHADOW') lifetimeShadowEvalsCount += cnt;
+        }
+
+        const cmpRow = db.prepare(
+          `SELECT COUNT(*) as cnt FROM pg_mind_shadow_comparisons WHERE mind_id = ?`
+        ).get(mindId) as { cnt: number } | undefined;
+        lifetimeComparisonsCount = Number(cmpRow?.cnt || 0);
+
+        if (latestShadowId) {
+          const candEvalRow = db.prepare(
+            `SELECT COUNT(*) as cnt FROM pg_mind_reward_evaluations WHERE mind_id = ? AND weight_version_id = ? AND evaluation_mode = 'SHADOW'`
+          ).get(mindId, latestShadowId) as { cnt: number } | undefined;
+          candidateShadowEvalsCount = Number(candEvalRow?.cnt || 0);
+
+          const candCmpRow = db.prepare(
+            `SELECT COUNT(*) as cnt FROM pg_mind_shadow_comparisons WHERE mind_id = ? AND shadow_version_id = ?`
+          ).get(mindId, latestShadowId) as { cnt: number } | undefined;
+          candidateComparisonsCount = Number(candCmpRow?.cnt || 0);
+        }
+      }
+    } catch {
+      // fallback
+    }
+
+    const remainingEvals = Math.max(0, 15 - candidateShadowEvalsCount);
+    const remainingComparisons = Math.max(0, 10 - candidateComparisonsCount);
+    const conditionsMet = Boolean(latestShadowId) && candidateShadowEvalsCount >= 15 && candidateComparisonsCount >= 10;
+
+    results[mindId] = {
+      activeVersion: activeVersion ?? 'v1 (Baseline)',
+      latestShadowVersion: latestShadowVersion ?? 'None',
+      candidateShadowEvaluationsCount: candidateShadowEvalsCount,
+      candidateShadowComparisonsCount: candidateComparisonsCount,
+      lifetimeActiveEvaluationsCount: activeEvalsCount,
+      lifetimeShadowEvaluationsCount: lifetimeShadowEvalsCount,
+      lifetimeComparisonsCount,
+      thresholds: {
+        requiredEvaluations: 15,
+        requiredComparisons: 10,
+        remainingEvaluations: remainingEvals,
+        remainingComparisons,
+        conditionsMet,
+      },
+    };
+  }
+
+  res.status(200).json({
+    dataSource,
+    timestamp: new Date().toISOString(),
+    minds: results,
   });
 }
 
