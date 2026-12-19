@@ -535,7 +535,7 @@ export async function runMasterAutonomousCycle(
         liveQuote = stored;
       } else {
         const lastBar = db
-          .prepare(`SELECT close, spread, ts FROM market_data WHERE symbol = 'XAUUSD' ORDER BY ts DESC LIMIT 1`)
+          .prepare(`SELECT close, spread, ts FROM market_data WHERE symbol = 'XAUUSD' AND is_demo = 0 ORDER BY ts DESC LIMIT 1`)
           .get() as { close?: number; spread?: number | null; ts?: number } | undefined;
         const mid = Number(lastBar?.close ?? 2650.0);
         const spread = Number(lastBar?.spread ?? 0.4);

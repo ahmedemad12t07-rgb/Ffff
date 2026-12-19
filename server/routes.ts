@@ -52,6 +52,7 @@ import {
   syncRealGoldMarketFeed,
   type MarketDataMode,
 } from './engines/marketEngine.ts';
+import { getArchiveSummaryAllTimeframes } from './engines/historicalCsvArchiveEngine.ts';
 import {
   fetchFreeGoldCandlesOnly,
   fetchFreeLiveGoldQuote,
@@ -1487,12 +1488,24 @@ export function registerApiRoutes(app: Express): void {
   app.get('/api/market/historical/status', requireAuth, (_req: Request, res: Response) => {
     const row = db.prepare(`SELECT * FROM connectivity_checks WHERE service_key = 'historical_data_api'`).get();
     res.json({
-      provider: 'Deriv WebSocket (frxXAUUSD) -> Yahoo Finance (GC=F) + biquote.io',
+      provider: 'Deriv WebSocket (frxXAUUSD) -> Yahoo Finance (GC=F) / biquote.io (Spot) + Read-Only CSV Archive',
       configured: true,
       envVar: 'DERIV_API_TOKEN (اختياري - يعمل مجاناً تلقائياً)',
       offlineBuildMode: isOfflineBuildMode(),
       connectivity: row || null,
     });
+  });
+
+  app.get('/api/market/historical/archive', requireAuth, (_req: Request, res: Response) => {
+    try {
+      res.json({
+        readOnly: true,
+        isolatedFromLiveMarketData: true,
+        archives: getArchiveSummaryAllTimeframes(),
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'تعذر قراءة الأرشيف التاريخي.' });
+    }
   });
 
   app.post('/api/market/historical/sync', requireAuth, requirePermission('run_analysis'), async (req: Request, res: Response) => {
@@ -1888,6 +1901,7 @@ export function registerApiRoutes(app: Express): void {
           slippagePips: Number(req.body.slippagePips ?? 0.5),
           riskPerTradePct: Number(req.body.riskPerTradePct ?? 0.5),
           allowDemoData: Boolean(req.body.allowDemoData),
+          dataSourceScope: req.body.dataSourceScope,
         },
         req.user!.id,
         req.user!.role_id
@@ -3480,11 +3494,13 @@ export function registerApiRoutes(app: Express): void {
         slippagePips?: number;
         swapPerNight?: number;
         allowDemoData?: boolean;
+        dataSourceScope?: 'AUTO' | 'MARKET_DATA_REAL' | 'ARCHIVE_CSV_SPOT' | 'DEMO';
       };
       const result = evaluateRealisticTradingCosts(
         {
           strategyId: String(req.params.id),
           ...body,
+          allowDemoData: body.allowDemoData ?? false,
         },
         req.user!.id,
         req.user!.role_id
@@ -3498,13 +3514,19 @@ export function registerApiRoutes(app: Express): void {
   // V1.1: Anti-Overfitting & Robustness Suite (STR-23)
   app.post('/api/mgr2/strategies/:id/robustness', requireAuth, requirePermission('manage_strategies'), (req: Request, res: Response) => {
     try {
-      const { timeframe, allowDemoData } = req.body as { timeframe?: string; allowDemoData?: boolean };
+      const { timeframe, allowDemoData, dataSourceScope } = req.body as {
+        timeframe?: string;
+        allowDemoData?: boolean;
+        dataSourceScope?: 'AUTO' | 'MARKET_DATA_REAL' | 'ARCHIVE_CSV_SPOT' | 'DEMO';
+      };
       const result = runAntiOverfittingRobustnessSuite(
         String(req.params.id),
         timeframe || 'M15',
-        allowDemoData ?? true,
+        allowDemoData ?? false,
         req.user!.id,
-        req.user!.role_id
+        req.user!.role_id,
+        undefined,
+        { dataSourceScope }
       );
       res.status(201).json(result);
     } catch (err) {
@@ -3538,13 +3560,19 @@ export function registerApiRoutes(app: Express): void {
 
   app.post('/api/mgr2/experiments/:id/run', requireAuth, requirePermission('manage_strategies'), (req: Request, res: Response) => {
     try {
-      const { timeframe, allowDemoData } = req.body as { timeframe?: string; allowDemoData?: boolean };
+      const { timeframe, allowDemoData, dataSourceScope } = req.body as {
+        timeframe?: string;
+        allowDemoData?: boolean;
+        dataSourceScope?: 'AUTO' | 'MARKET_DATA_REAL' | 'ARCHIVE_CSV_SPOT' | 'DEMO';
+      };
       const out = runAndCompareExperiment(
         String(req.params.id),
         timeframe || 'M15',
-        allowDemoData ?? true,
+        allowDemoData ?? false,
         req.user!.id,
-        req.user!.role_id
+        req.user!.role_id,
+        undefined,
+        { dataSourceScope }
       );
       res.json(out);
     } catch (err) {

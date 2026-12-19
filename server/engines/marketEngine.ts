@@ -57,12 +57,17 @@ export function isDemoOrTestSource(bar: Pick<CandleBar, 'data_source' | 'is_demo
 }
 
 export function isCsvArchiveSource(bar: Pick<CandleBar, 'data_source'>): boolean {
-  return CSV_SOURCE_NAMES.has(bar.data_source) || bar.data_source.toUpperCase().includes('CSV');
+  return (
+    CSV_SOURCE_NAMES.has(bar.data_source) ||
+    bar.data_source === 'ARCHIVE_CSV_SPOT_BID' ||
+    bar.data_source.toUpperCase().includes('CSV')
+  );
 }
 
 export function getSourceFamily(dataSource: string): string {
   const s = String(dataSource || '').trim();
   if (!s) return 'UNKNOWN';
+  if (s === 'ARCHIVE_CSV_SPOT_BID' || s.toUpperCase().includes('ARCHIVE_CSV')) return 'ARCHIVE_CSV_SPOT';
   if (s.startsWith('Deriv')) return 'DERIV_SPOT';
   if (s.includes('GC=F') || s.includes('Yahoo Finance')) return 'YAHOO_GCF';
   if (s.includes('Twelve Data')) return 'TWELVEDATA_SPOT';
@@ -596,6 +601,82 @@ export function extractContiguousPrimarySourceBars(bars: CandleBar[]): {
     primarySource: bestSource,
     mixedSourcesDetected,
     distinctSources,
+  };
+}
+
+/**
+ * Validates that a bar series never mixes Spot, Futures, Deriv, CSV, or DEMO/SYNTHETIC sources.
+ * Throws explicitly when heterogeneous source families or mixed DEMO/REAL rows are supplied.
+ */
+export function assertHomogeneousBars(
+  bars: CandleBar[],
+  opts?: { allowDemoData?: boolean; context?: string }
+): CandleBar[] {
+  if (!Array.isArray(bars) || bars.length === 0) return [];
+  const allowDemo = opts?.allowDemoData ?? false;
+  const ctx = opts?.context || 'quant_evaluation';
+
+  const hasDemo = bars.some((b) => isDemoOrTestSource(b));
+  const hasReal = bars.some((b) => !isDemoOrTestSource(b));
+
+  if (hasDemo && !allowDemo) {
+    throw new Error(`[${ctx}] مرفوض: احتواء السلسلة على بيانات DEMO/SYNTHETIC في مسار يتطلب بيانات حقيقية فقط.`);
+  }
+  if (hasDemo && hasReal) {
+    throw new Error(`[${ctx}] مرفوض: لا يُسمح بخلط بيانات DEMO/SYNTHETIC مع بيانات حقيقية في نفس السلسلة.`);
+  }
+
+  const families = new Set(bars.map((b) => getSourceFamily(b.data_source)));
+  if (families.size > 1) {
+    throw new Error(
+      `[${ctx}] مرفوض: رصد خلط بين مصادر أسعار مستقلة (${Array.from(families).join(' + ')}). يجب فصل Spot وFutures وDeriv.`
+    );
+  }
+  return bars;
+}
+
+/**
+ * Selects one clean, homogeneous, contiguous primary-source series from mixed DB rows
+ * without ever concatenating Spot + Futures + Deriv or DEMO + REAL rows together.
+ */
+export function selectSingleSourceSeries(
+  bars: CandleBar[],
+  opts?: { allowDemoData?: boolean; preferDemoOnly?: boolean }
+): {
+  bars: CandleBar[];
+  primarySource: string;
+  sourceFamily: string;
+  mixedSourcesDetected: boolean;
+  distinctSources: string[];
+} {
+  const allowDemo = opts?.allowDemoData ?? false;
+  const preferDemoOnly = opts?.preferDemoOnly ?? false;
+
+  const realBars = bars.filter((b) => !isDemoOrTestSource(b));
+  const demoBars = bars.filter((b) => isDemoOrTestSource(b));
+
+  let candidatePool: CandleBar[];
+  if (preferDemoOnly) {
+    candidatePool = demoBars;
+  } else if (!allowDemo) {
+    candidatePool = realBars;
+  } else {
+    // Even when allowDemoData=true, NEVER concatenate DEMO and REAL bars together:
+    // prefer contiguous REAL primary source if >= 40 bars exist; otherwise use isolated DEMO pool.
+    const realPrimary = extractContiguousPrimarySourceBars(realBars);
+    if (realPrimary.bars.length >= 40) {
+      return {
+        ...realPrimary,
+        sourceFamily: getSourceFamily(realPrimary.primarySource),
+      };
+    }
+    candidatePool = demoBars.length > 0 ? demoBars : realBars;
+  }
+
+  const primary = extractContiguousPrimarySourceBars(candidatePool);
+  return {
+    ...primary,
+    sourceFamily: getSourceFamily(primary.primarySource),
   };
 }
 

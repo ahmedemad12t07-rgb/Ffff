@@ -392,11 +392,11 @@ describe('Unified Pre-Execution Gate & Architectural Synchronization', () => {
       `INSERT INTO emp008_economic_calendar (
          event_id, canonical_event_id, event_name, country, currency, indicator_id, reference_period,
          scheduled_at, original_timezone, utc_time, local_time, actual, consensus, previous,
-         importance, release_status, official_source, last_update, cancellation_status, created_at
+         importance, release_status, official_source, last_update, cancellation_status, data_class, created_at
        ) VALUES (
          'EVT-OLD', 'CAN-OLD', 'Old US CPI', 'US', 'USD', 'CPI_YOY', '2026-11',
          ?, 'UTC', ?, ?, 3.0, 3.0, 3.0,
-         'HIGH', 'RELEASED', 'BLS', ?, 'NONE', ?
+         'HIGH', 'RELEASED', 'BLS', ?, 'NONE', 'OFFICIAL_IMPORT', ?
        )`
     ).run(oldIso, oldIso, oldIso, oldIso, oldIso);
 
@@ -417,11 +417,11 @@ describe('Unified Pre-Execution Gate & Architectural Synchronization', () => {
       `INSERT INTO emp008_economic_calendar (
          event_id, canonical_event_id, event_name, country, currency, indicator_id, reference_period,
          scheduled_at, original_timezone, utc_time, local_time, actual, consensus, previous,
-         importance, release_status, official_source, last_update, cancellation_status, created_at
+         importance, release_status, official_source, last_update, cancellation_status, data_class, created_at
        ) VALUES (
          'EVT-FOMC', 'CAN-FOMC', 'FOMC Rate Decision', 'US', 'USD', 'FED_FUNDS', '2026-12',
          ?, 'UTC', ?, ?, NULL, 4.5, 4.5,
-         'CRITICAL', 'SCHEDULED', 'FED', ?, 'NONE', ?
+         'CRITICAL', 'SCHEDULED', 'FED', ?, 'NONE', 'OFFICIAL_IMPORT', ?
        )`
     ).run(upcomingIso, upcomingIso, upcomingIso, upcomingIso, upcomingIso);
 

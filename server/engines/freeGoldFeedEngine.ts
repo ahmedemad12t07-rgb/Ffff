@@ -650,25 +650,8 @@ function markFreeMarketConnectivityHealthy(latencyMs: number, providerLabel: str
        WHERE service_key IN ('market_data_api', 'historical_data_api')`
     ).run(now, latencyMs, `${providerLabel} (FREE)`, now);
 
-    db.prepare(
-      `UPDATE emp003_market_sources
-       SET connection_status = 'CONNECTED_LIVE',
-           last_verification = ?,
-           required_setup = ?,
-           origin_tag = 'IMPORTED_HISTORICAL',
-           updated_at = ?
-       WHERE source_id = 'EMP3-SRC-TWELVEDATA'`
-    ).run(now, `متصل حي مجاناً عبر ${providerLabel}.`, now);
-
-    db.prepare(
-      `UPDATE emp004_sources
-       SET connection_status = 'CONNECTED_LIVE',
-           last_successful_retrieval = ?,
-           validation_evidence = ?,
-           required_env_var = 'NONE_FREE_FEED',
-           updated_at = ?
-       WHERE source_id = 'EMP4-SRC-TWELVEDATA'`
-    ).run(now, `Connected live to free ${providerLabel} (${latencyMs}ms).`, now);
+    // Do NOT overwrite EMP3-SRC-TWELVEDATA / EMP4-SRC-TWELVEDATA when using Deriv/Yahoo/biquote;
+    // Twelve Data API remains disconnected unless TWELVE_DATA_API_KEY is explicitly configured.
   } catch {
     // Non-fatal in minimal test setups
   }
@@ -708,6 +691,14 @@ function persistQuoteToDb(quote: LiveGoldQuote): void {
       { tf: 'H1', ms: 60 * 60 * 1000, openVal: price },
     ];
 
+    // Strictly separate storage data_source: never write Spot biquote ticks into Yahoo GC=F Futures rows
+    const storageDataSource =
+      quote.keySource === 'BIQUOTE_FREE_SPOT' || quote.keySource === 'YAHOO_BIQUOTE_FREE'
+        ? 'biquote.io (XAUUSD)'
+        : quote.keySource === 'YAHOO_GC_F_FREE'
+          ? 'Yahoo Finance (GC=F)'
+          : quote.dataSource;
+
     const tx = db.transaction(() => {
       for (const t of targets) {
         const bucketMs = Math.floor(epochMs / t.ms) * t.ms;
@@ -721,7 +712,7 @@ function persistQuoteToDb(quote: LiveGoldQuote): void {
           barLow,
           price,
           t.tf === 'M15' ? quote.spread : null,
-          quote.dataSource
+          storageDataSource
         );
       }
     });
@@ -1064,23 +1055,16 @@ export async function fetchFreeLiveGoldQuote(force = false): Promise<LiveGoldQuo
 
     let quote: LiveGoldQuote;
     if (bq) {
-      const prevClose = yf?.previousClose ?? null;
-      const change = prevClose !== null ? round2(bq.mid - prevClose) : null;
-      const changePct =
-        bq.changePct !== null
-          ? bq.changePct
-          : prevClose && prevClose > 0
-            ? round2(((bq.mid - prevClose) / prevClose) * 100)
-            : null;
+      // Keep Spot quote values strictly from biquote.io (never mix GC=F Futures open/prevClose into Spot XAUUSD price)
       quote = {
         ...bq,
-        open: yf?.candles[yf.candles.length - 1]?.open ?? null,
-        high: bq.high ?? yf?.candles[yf.candles.length - 1]?.high ?? null,
-        low: bq.low ?? yf?.candles[yf.candles.length - 1]?.low ?? null,
-        previousClose: prevClose,
-        change,
-        changePct,
-        dataSource: yf ? 'Yahoo Finance (GC=F) + biquote.io' : 'biquote.io (XAUUSD)',
+        open: null,
+        high: bq.high,
+        low: bq.low,
+        previousClose: null,
+        change: null,
+        changePct: bq.changePct,
+        dataSource: 'biquote.io (XAUUSD)',
         keySource: yf ? 'YAHOO_BIQUOTE_FREE' : 'BIQUOTE_FREE_SPOT',
         dualSourceConfirmed,
       };
@@ -1161,7 +1145,7 @@ export async function fetchFreeGoldCandlesOnly(
   const yf = await fetchYahooGoldCandlesRaw(tf, safeCount);
   return {
     candles: yf.candles,
-    dataSource: 'Yahoo Finance (GC=F) + biquote.io',
+    dataSource: 'Yahoo Finance (GC=F)',
     keySource: 'YAHOO_GC_F_FREE',
     latencyMs: yf.latencyMs,
   };

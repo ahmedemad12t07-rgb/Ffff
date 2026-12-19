@@ -1,9 +1,17 @@
 import { appendAuditLog, db } from '../db.ts';
 import {
+  assertNonOverlappingIsOos,
+  getCsvArchiveIsOosSplit,
+  loadCsvHistoricalArchive,
+  normalizeArchiveTimeframe,
+} from './historicalCsvArchiveEngine.ts';
+import {
   analyzeTimeframeStructure,
+  assertHomogeneousBars,
   extractContiguousPrimarySourceBars,
   fetchIsolatedMarketBars,
   isDemoOrTestSource,
+  selectSingleSourceSeries,
   type CandleBar,
   type MarketDataMode,
 } from './marketEngine.ts';
@@ -955,17 +963,24 @@ const EXPECTED_TF_MINUTES: Record<string, number> = { M15: 15, H1: 60, H4: 240 }
 
 export function auditStrategyDataIntegrity(
   timeframe = 'M15',
-  opts?: { allowDemoData?: boolean; minBars?: number; customBars?: CandleBar[]; mode?: MarketDataMode }
+  opts?: { allowDemoData?: boolean; minBars?: number; customBars?: CandleBar[]; mode?: MarketDataMode | 'ARCHIVE_CSV_SPOT' }
 ) {
   const now = new Date().toISOString();
   const tf = timeframe.toUpperCase();
   const minBars = opts?.minBars ?? 40;
   const allowDemo = opts?.allowDemoData ?? false;
-  const effectiveMode: MarketDataMode = opts?.mode ?? (allowDemo ? 'ARCHIVE' : 'LIVE');
+  const effectiveMode: MarketDataMode | 'ARCHIVE_CSV_SPOT' = opts?.mode ?? (allowDemo ? 'ARCHIVE' : 'LIVE');
 
   let filteredBars: CandleBar[];
   if (opts?.customBars) {
     filteredBars = allowDemo ? opts.customBars : opts.customBars.filter((b) => !isDemoOrTestSource(b));
+  } else if (effectiveMode === 'ARCHIVE_CSV_SPOT') {
+    const archiveTf = normalizeArchiveTimeframe(tf);
+    if (!archiveTf) {
+      filteredBars = [];
+    } else {
+      filteredBars = loadCsvHistoricalArchive(archiveTf, { excludeClosedMarketFlatBars: true }).bars;
+    }
   } else if (!allowDemo) {
     // Strictly isolate LIVE operational audit from DEMO and CSV_HISTORICAL_UPLOAD without deleting any stored rows
     const liveRaw = fetchIsolatedMarketBars(tf, 600, { mode: 'LIVE', consistentSourceOnly: false });
@@ -981,7 +996,7 @@ export function auditStrategyDataIntegrity(
       .all(tf) as CandleBar[];
     filteredBars = effectiveMode === 'DEMO'
       ? rawBars.filter((b) => isDemoOrTestSource(b))
-      : extractContiguousPrimarySourceBars(rawBars).bars;
+      : selectSingleSourceSeries(rawBars, { allowDemoData: true }).bars;
   }
   const expectedIntervalMs = (EXPECTED_TF_MINUTES[tf] ?? 15) * 60_000;
 
@@ -1149,6 +1164,7 @@ export function evaluateRealisticTradingCosts(
     slippagePips?: number;
     swapPerNight?: number;
     allowDemoData?: boolean;
+    dataSourceScope?: 'AUTO' | 'MARKET_DATA_REAL' | 'ARCHIVE_CSV_SPOT' | 'DEMO';
   },
   actorId: string,
   actorRole: string
@@ -1181,13 +1197,26 @@ export function evaluateRealisticTradingCosts(
   const slippagePips = input.slippagePips ?? def.slip;
   const swapPerNight = input.swapPerNight ?? def.swap;
 
-  const allBars = db
-    .prepare(
-      `SELECT ts, open, high, low, close, volume, spread, data_source, is_demo
-       FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = ? ORDER BY ts ASC`
-    )
-    .all(tf) as CandleBar[];
-  const bars = (input.allowDemoData ?? true) ? allBars : allBars.filter((b) => b.is_demo === 0);
+  const allowDemo = input.allowDemoData ?? false;
+  const scope = input.dataSourceScope ?? 'AUTO';
+  let bars: CandleBar[] = [];
+
+  if (scope === 'ARCHIVE_CSV_SPOT') {
+    const archiveTf = normalizeArchiveTimeframe(tf);
+    if (!archiveTf) throw new Error(`الأرشيف التاريخي CSV يدعم M15 وH1 وH4 فقط (${tf}).`);
+    bars = loadCsvHistoricalArchive(archiveTf, { excludeClosedMarketFlatBars: true }).bars;
+  } else {
+    const allBars = db
+      .prepare(
+        `SELECT ts, open, high, low, close, volume, spread, data_source, is_demo
+         FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = ? ORDER BY ts ASC`
+      )
+      .all(tf) as CandleBar[];
+    bars = selectSingleSourceSeries(allBars, {
+      allowDemoData: scope === 'DEMO' ? true : allowDemo,
+      preferDemoOnly: scope === 'DEMO',
+    }).bars;
+  }
 
   let grossProfit = 0;
   let totalCosts = 0;
@@ -1197,6 +1226,10 @@ export function evaluateRealisticTradingCosts(
   let totalTrades = 0;
 
   if (bars.length >= 40) {
+    assertHomogeneousBars(bars, {
+      allowDemoData: scope === 'DEMO' || allowDemo,
+      context: 'evaluateRealisticTradingCosts',
+    });
     const params = JSON.parse(strategy.params_json) as StrategyParams;
     const sim = simulateStrategyOnBars(bars, params, {
       initialBalance: 10000,
@@ -1346,36 +1379,78 @@ export function evaluateRealisticTradingCosts(
 export function runAntiOverfittingRobustnessSuite(
   strategyId: string,
   timeframe = 'M15',
-  allowDemoData = true,
+  allowDemoData = false,
   actorId = 'MGR-002',
   actorRole = 'DIRECTOR',
-  customBars?: CandleBar[]
+  customBars?: CandleBar[],
+  opts?: { dataSourceScope?: 'AUTO' | 'MARKET_DATA_REAL' | 'ARCHIVE_CSV_SPOT' | 'DEMO' }
 ) {
   const strategy = db.prepare(`SELECT * FROM strategies WHERE id = ?`).get(strategyId) as StrategyRow | undefined;
   if (!strategy) throw new Error('الاستراتيجية غير موجودة.');
 
+  const scope = opts?.dataSourceScope ?? 'AUTO';
+  const dqMode: MarketDataMode | 'ARCHIVE_CSV_SPOT' | undefined =
+    scope === 'ARCHIVE_CSV_SPOT' ? 'ARCHIVE_CSV_SPOT' : scope === 'DEMO' ? 'DEMO' : undefined;
+
   // Mandatory Section 5 Gate: Data Quality & Integrity Engine must clear before robustness testing!
-  const dq = auditStrategyDataIntegrity(timeframe, { allowDemoData, minBars: 60, customBars });
+  const dq = auditStrategyDataIntegrity(timeframe, { allowDemoData, minBars: 60, customBars, mode: dqMode });
   if (dq.suitabilityStatus === 'BLOCKED_UNRELIABLE') {
     throw new Error(`تم إيقاف الاختبار من محرك جودة البيانات (STR-22): ${dq.blockingReasons.join(' | ')}`);
   }
 
-  const allBars =
-    customBars ??
-    (db
+  let bars: CandleBar[];
+  let inSampleBars: CandleBar[];
+  let oosBars: CandleBar[];
+  let embargoBarsCount = 0;
+
+  if (customBars) {
+    bars = assertHomogeneousBars(
+      allowDemoData ? customBars : customBars.filter((b) => !isDemoOrTestSource(b)),
+      { allowDemoData, context: 'runAntiOverfittingRobustnessSuite' }
+    );
+    const embargo = bars.length >= 90 ? Math.min(8, Math.max(2, Math.floor(bars.length * 0.03))) : 1;
+    const rawSplit = Math.floor(bars.length * 0.6);
+    inSampleBars = bars.slice(0, Math.max(20, rawSplit - Math.floor(embargo / 2)));
+    oosBars = bars.slice(Math.min(bars.length - 10, rawSplit + Math.ceil(embargo / 2)));
+    embargoBarsCount = embargo;
+  } else if (scope === 'ARCHIVE_CSV_SPOT') {
+    const archiveTf = normalizeArchiveTimeframe(timeframe);
+    if (!archiveTf) throw new Error(`الأرشيف التاريخي CSV يدعم M15 وH1 وH4 فقط (${timeframe}).`);
+    const split = getCsvArchiveIsOosSplit(archiveTf);
+    bars = loadCsvHistoricalArchive(archiveTf, { excludeClosedMarketFlatBars: true }).bars;
+    inSampleBars = split.inSampleBars;
+    oosBars = split.outOfSampleBars;
+    embargoBarsCount = split.embargoCount;
+  } else {
+    const rawDbBars = db
       .prepare(
         `SELECT ts, open, high, low, close, volume, spread, data_source, is_demo
          FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = ? ORDER BY ts ASC`
       )
-      .all(timeframe) as CandleBar[]);
-  const bars = allowDemoData ? allBars : allBars.filter((b) => b.is_demo === 0);
+      .all(timeframe) as CandleBar[];
+    const selected = selectSingleSourceSeries(rawDbBars, {
+      allowDemoData: scope === 'DEMO' ? true : allowDemoData,
+      preferDemoOnly: scope === 'DEMO',
+    });
+    bars = assertHomogeneousBars(selected.bars, {
+      allowDemoData: scope === 'DEMO' || allowDemoData,
+      context: 'runAntiOverfittingRobustnessSuite',
+    });
+    const embargo = bars.length >= 90 ? Math.min(8, Math.max(2, Math.floor(bars.length * 0.03))) : 1;
+    const rawSplit = Math.floor(bars.length * 0.6);
+    inSampleBars = bars.slice(0, Math.max(20, rawSplit - Math.floor(embargo / 2)));
+    oosBars = bars.slice(Math.min(bars.length - 10, rawSplit + Math.ceil(embargo / 2)));
+    embargoBarsCount = embargo;
+  }
+
+  assertNonOverlappingIsOos(inSampleBars, oosBars);
+
   const baseParams = JSON.parse(strategy.params_json) as StrategyParams;
   const costOpts = { initialBalance: 10000, spreadPips: 2.2, commissionPerLot: 3.5, slippagePips: 0.5, swapPerNight: 3.0 };
 
-  // 1. Out-of-Sample Testing (last 40%)
-  const splitIdx = Math.floor(bars.length * 0.6);
-  const inSampleSim = simulateStrategyOnBars(bars.slice(0, splitIdx), baseParams, costOpts);
-  const oosSim = simulateStrategyOnBars(bars.slice(splitIdx), baseParams, costOpts);
+  // 1. Strict Chronological Out-of-Sample Testing (IS separated from OOS by Embargo)
+  const inSampleSim = simulateStrategyOnBars(inSampleBars, baseParams, costOpts);
+  const oosSim = simulateStrategyOnBars(oosBars, baseParams, costOpts);
 
   // 2. Walk-Forward Testing (3 segments)
   const w1 = simulateStrategyOnBars(bars.slice(0, Math.floor(bars.length * 0.45)), baseParams, costOpts);
@@ -1526,7 +1601,14 @@ export function runAntiOverfittingRobustnessSuite(
     id,
     strategy.id,
     timeframe,
-    JSON.stringify({ inSamplePf: inSampleSim.profitFactor, oosPf: oosSim.profitFactor, oosNetProfit: oosSim.netProfit, oosTrades: oosSim.totalTrades }),
+    JSON.stringify({
+      inSamplePf: inSampleSim.profitFactor,
+      oosPf: oosSim.profitFactor,
+      oosNetProfit: oosSim.netProfit,
+      oosTrades: oosSim.totalTrades,
+      embargoBarsCount,
+      oosLockedFromTraining: true,
+    }),
     JSON.stringify({ windows: [w1.profitFactor, w2.profitFactor, w3.profitFactor], positiveWindows: wfPositiveWindows }),
     JSON.stringify(sensitivityVariants),
     JSON.stringify(regimePerformance),
@@ -1537,7 +1619,7 @@ export function runAntiOverfittingRobustnessSuite(
     overfittingRisk,
     passed ? 1 : 0,
     dq.dataSource,
-    `تقييم المتانة الشامل عبر OOS وWalk-Forward والحساسية وتعدد الحالات وStress وMonte Carlo (${dq.details.hasDemoOnly ? 'DEMO' : 'REAL'})`,
+    `تقييم المتانة الشامل عبر OOS وWalk-Forward والحساسية وتعدد الحالات وStress وMonte Carlo (${dq.details.hasDemoOnly ? 'DEMO' : 'REAL'} · embargo=${embargoBarsCount})`,
     actorId,
     now
   );
@@ -1806,10 +1888,11 @@ export function createStrategyExperiment(
 export function runAndCompareExperiment(
   experimentId: string,
   timeframe = 'M15',
-  allowDemoData = true,
+  allowDemoData = false,
   actorId = 'MGR-002',
   actorRole = 'DIRECTOR',
-  customBars?: CandleBar[]
+  customBars?: CandleBar[],
+  opts?: { dataSourceScope?: 'AUTO' | 'MARKET_DATA_REAL' | 'ARCHIVE_CSV_SPOT' | 'DEMO' }
 ) {
   const exp = db.prepare(`SELECT * FROM mgr2_experiments WHERE id = ?`).get(experimentId) as
     | {
@@ -1826,32 +1909,69 @@ export function runAndCompareExperiment(
   const base = db.prepare(`SELECT * FROM strategies WHERE id = ?`).get(exp.base_strategy_id) as StrategyRow | undefined;
   if (!base) throw new Error('الاستراتيجية الأصلية غير موجودة.');
 
-  const dq = auditStrategyDataIntegrity(timeframe, { allowDemoData, minBars: 60, customBars });
+  const scope = opts?.dataSourceScope ?? 'AUTO';
+  const dqMode: MarketDataMode | 'ARCHIVE_CSV_SPOT' | undefined =
+    scope === 'ARCHIVE_CSV_SPOT' ? 'ARCHIVE_CSV_SPOT' : scope === 'DEMO' ? 'DEMO' : undefined;
+
+  const dq = auditStrategyDataIntegrity(timeframe, { allowDemoData, minBars: 60, customBars, mode: dqMode });
   if (dq.suitabilityStatus === 'BLOCKED_UNRELIABLE') {
     throw new Error(`توقف اختبار التجربة بسبب جودة البيانات: ${dq.blockingReasons.join(' | ')}`);
   }
 
-  const allBars =
-    customBars ??
-    (db
+  let bars: CandleBar[];
+  let inSampleBars: CandleBar[];
+  let oosBars: CandleBar[];
+
+  if (customBars) {
+    bars = assertHomogeneousBars(
+      allowDemoData ? customBars : customBars.filter((b) => !isDemoOrTestSource(b)),
+      { allowDemoData, context: 'runAndCompareExperiment' }
+    );
+    const embargo = bars.length >= 90 ? Math.min(8, Math.max(2, Math.floor(bars.length * 0.03))) : 1;
+    const rawSplit = Math.floor(bars.length * 0.6);
+    inSampleBars = bars.slice(0, Math.max(20, rawSplit - Math.floor(embargo / 2)));
+    oosBars = bars.slice(Math.min(bars.length - 10, rawSplit + Math.ceil(embargo / 2)));
+  } else if (scope === 'ARCHIVE_CSV_SPOT') {
+    const archiveTf = normalizeArchiveTimeframe(timeframe);
+    if (!archiveTf) throw new Error(`الأرشيف التاريخي CSV يدعم M15 وH1 وH4 فقط (${timeframe}).`);
+    const split = getCsvArchiveIsOosSplit(archiveTf);
+    bars = loadCsvHistoricalArchive(archiveTf, { excludeClosedMarketFlatBars: true }).bars;
+    inSampleBars = split.inSampleBars;
+    oosBars = split.outOfSampleBars;
+  } else {
+    const rawDbBars = db
       .prepare(
         `SELECT ts, open, high, low, close, volume, spread, data_source, is_demo
          FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = ? ORDER BY ts ASC`
       )
-      .all(timeframe) as CandleBar[]);
-  const bars = allowDemoData ? allBars : allBars.filter((b) => b.is_demo === 0);
+      .all(timeframe) as CandleBar[];
+    const selected = selectSingleSourceSeries(rawDbBars, {
+      allowDemoData: scope === 'DEMO' ? true : allowDemoData,
+      preferDemoOnly: scope === 'DEMO',
+    });
+    bars = assertHomogeneousBars(selected.bars, {
+      allowDemoData: scope === 'DEMO' || allowDemoData,
+      context: 'runAndCompareExperiment',
+    });
+    const embargo = bars.length >= 90 ? Math.min(8, Math.max(2, Math.floor(bars.length * 0.03))) : 1;
+    const rawSplit = Math.floor(bars.length * 0.6);
+    inSampleBars = bars.slice(0, Math.max(20, rawSplit - Math.floor(embargo / 2)));
+    oosBars = bars.slice(Math.min(bars.length - 10, rawSplit + Math.ceil(embargo / 2)));
+  }
+
+  assertNonOverlappingIsOos(inSampleBars, oosBars);
 
   const baseParams = JSON.parse(base.params_json) as StrategyParams;
   const expParams = JSON.parse(exp.proposed_params_json) as StrategyParams;
   const costOpts = { initialBalance: 10000, spreadPips: 2.2, commissionPerLot: 3.5, slippagePips: 0.5, swapPerNight: 3.0 };
 
-  const splitIdx = Math.floor(bars.length * 0.6);
-  const baseHist = simulateStrategyOnBars(bars, baseParams, costOpts);
-  const baseOos = simulateStrategyOnBars(bars.slice(splitIdx), baseParams, costOpts);
-  const expHist = simulateStrategyOnBars(bars, expParams, costOpts);
-  const expOos = simulateStrategyOnBars(bars.slice(splitIdx), expParams, costOpts);
-  const expWf1 = simulateStrategyOnBars(bars.slice(0, Math.floor(bars.length * 0.5)), expParams, costOpts);
-  const expWf2 = simulateStrategyOnBars(bars.slice(Math.floor(bars.length * 0.5)), expParams, costOpts);
+  // Evaluate In-Sample (Train) strictly separate from Embargo-guarded Out-of-Sample
+  const baseHist = simulateStrategyOnBars(inSampleBars, baseParams, costOpts);
+  const baseOos = simulateStrategyOnBars(oosBars, baseParams, costOpts);
+  const expHist = simulateStrategyOnBars(inSampleBars, expParams, costOpts);
+  const expOos = simulateStrategyOnBars(oosBars, expParams, costOpts);
+  const expWf1 = simulateStrategyOnBars(inSampleBars.slice(0, Math.floor(inSampleBars.length * 0.65)), expParams, costOpts);
+  const expWf2 = simulateStrategyOnBars(oosBars, expParams, costOpts);
 
   const oosPassed = expOos.totalTrades > 0 && expOos.profitFactor >= 1.1 && expOos.netProfit > 0;
   const wfPassed = expWf1.profitFactor >= 1.0 && expWf2.profitFactor >= 1.0;

@@ -14,6 +14,7 @@ import {
   type MindOutcomeClassification,
   type MindRewardEvaluationRecord,
 } from '../persistence/mindLearningPostgres.ts';
+import { extractContiguousPrimarySourceBars, type CandleBar } from './marketEngine.ts';
 import { round2 } from './mindWeightSpecs.ts';
 
 export interface MindComponentScores {
@@ -708,12 +709,14 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
     const decisionTs = Date.parse(prevWait.completed_at || prevWait.started_at);
     const horizonTs = Number.isFinite(decisionTs) ? decisionTs + horizonMs : Date.now();
 
-    // Find historical bar at or just before horizonTs (zero future look-ahead beyond horizonTs)
+    // Find real, non-demo historical bar at or just before horizonTs (zero future look-ahead beyond horizonTs)
     const horizonBar = Number.isFinite(decisionTs)
       ? (db
           .prepare(
             `SELECT close, ts FROM market_data
-             WHERE symbol = 'XAUUSD' AND timeframe = 'M15' AND ts > ? AND ts <= ?
+             WHERE symbol = 'XAUUSD' AND timeframe = 'M15' AND is_demo = 0
+               AND data_source NOT IN ('DEMO SYNTHETIC DATASET', 'M2_UNIT_TEST_FIXTURE', 'UNIT_TEST_FIXTURE')
+               AND ts > ? AND ts <= ?
              ORDER BY ts DESC LIMIT 1`
           )
           .get(decisionTs, horizonTs) as { close: number; ts: number } | undefined)
@@ -804,13 +807,16 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
     }
 
     const horizonTs = decisionTs + horizonMs;
-    const bars = db
+    const rawHorizonBars = db
       .prepare(
-        `SELECT high, low, close, ts FROM market_data
-         WHERE symbol = 'XAUUSD' AND timeframe = 'M15' AND ts > ? AND ts <= ?
+        `SELECT ts, open, high, low, close, volume, spread, data_source, is_demo FROM market_data
+         WHERE symbol = 'XAUUSD' AND timeframe = 'M15' AND is_demo = 0
+           AND data_source NOT IN ('DEMO SYNTHETIC DATASET', 'M2_UNIT_TEST_FIXTURE', 'UNIT_TEST_FIXTURE')
+           AND ts > ? AND ts <= ?
          ORDER BY ts ASC`
       )
-      .all(decisionTs, horizonTs) as Array<{ high: number; low: number; close: number; ts: number }>;
+      .all(decisionTs, horizonTs) as CandleBar[];
+    const bars = extractContiguousPrimarySourceBars(rawHorizonBars).bars;
 
     if (bars.length === 0) {
       unresolvedComparisonsCount += 1;

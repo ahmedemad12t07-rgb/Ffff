@@ -294,7 +294,9 @@ export function evaluateEmp008ActiveNewsRisk(nowMs = Date.now()): Emp008ActiveNe
          FROM emp008_economic_calendar
          WHERE UPPER(importance) IN ('HIGH', 'CRITICAL')
            AND COALESCE(UPPER(cancellation_status), 'NONE') != 'CANCELLED'
-           AND COALESCE(UPPER(release_status), 'SCHEDULED') != 'CANCELLED'`
+           AND COALESCE(UPPER(release_status), 'SCHEDULED') != 'CANCELLED'
+           AND UPPER(COALESCE(data_class, '')) NOT IN ('DEMONSTRATION DATA', 'DEMO', 'SYNTHETIC', 'TEST_FIXTURE')
+           AND UPPER(COALESCE(event_name, '')) NOT LIKE '%PLACEHOLDER%'`
       )
       .all() as Array<{
       event_id: string;

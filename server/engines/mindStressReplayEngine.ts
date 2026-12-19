@@ -1,6 +1,8 @@
 import crypto from 'crypto';
 import { db } from '../db.ts';
 import type { LearningMindId, MindStressProvenance } from '../persistence/mindLearningPostgres.ts';
+import { loadCsvHistoricalArchive } from './historicalCsvArchiveEngine.ts';
+import { selectSingleSourceSeries, type CandleBar } from './marketEngine.ts';
 import { round2 } from './mindWeightSpecs.ts';
 
 export interface StressReplayTradeInput {
@@ -93,6 +95,8 @@ export function runHonestStressScenarioReplay(params: {
   limits: { maxTotalDrawdownPct: number; maxRiskPerTradePct: number; equity: number };
   customTrades?: StressReplayTradeInput[];
   preferSyntheticOnly?: boolean;
+  preferHistoricalArchive?: boolean;
+  disableCsvArchiveFallback?: boolean;
 }): StressScenarioReplayResult {
   const costMultiplier = 3.0;
   const baseLots = 0.05;
@@ -148,30 +152,66 @@ export function runHonestStressScenarioReplay(params: {
       isRealMarketData: false,
     };
   } else if (!params.preferSyntheticOnly) {
-    // 2. Try real historical market_data bars first (HISTORICAL_REPLAY)
-    const bars = db
+    // 2. Real historical replay: prefer read-only Spot Bid CSV archive when requested OR when live market_data has < 40 clean single-source real bars
+    const rawMarketBars = db
       .prepare(
-        `SELECT ts, open, high, low, close, spread, is_demo, data_source
+        `SELECT ts, open, high, low, close, volume, spread, is_demo, data_source
          FROM market_data
-         WHERE symbol = 'XAUUSD' AND timeframe = 'M15'
-         ORDER BY is_demo ASC, ts DESC
-         LIMIT 180`
+         WHERE symbol = 'XAUUSD' AND timeframe = 'M15' AND is_demo = 0
+         ORDER BY ts DESC
+         LIMIT 240`
       )
-      .all() as Array<{
-      ts: number;
-      open: number;
-      high: number;
-      low: number;
-      close: number;
-      spread: number | null;
-      is_demo: number;
-      data_source: string;
-    }>;
+      .all() as CandleBar[];
 
-    if (bars.length >= 40) {
-      const ordered = [...bars].reverse();
+    const isolatedRealMarket = selectSingleSourceSeries([...rawMarketBars].reverse(), { allowDemoData: false });
+
+    let replayBars: CandleBar[] = [];
+    let archiveMeta: { sha256: string; validBarsCount: number; closedMarketFlatExcludedCount: number; firstIso: string | null; lastIso: string | null } | null = null;
+
+    if (!params.preferHistoricalArchive && isolatedRealMarket.bars.length >= 40) {
+      replayBars = isolatedRealMarket.bars.slice(-180);
+    } else if (!params.disableCsvArchiveFallback) {
+      try {
+        const csvArchive = loadCsvHistoricalArchive('M15', { excludeClosedMarketFlatBars: true });
+        if (csvArchive.bars.length >= 40) {
+          // Sample contiguous high-volatility and recent archive windows across the full 1-year Spot Bid series
+          const bars = csvArchive.bars;
+          const tailWindow = bars.slice(-720);
+          let maxRangeWindowStart = 0;
+          let maxRollingRange = -1;
+          const windowSize = 360;
+          for (let start = 0; start + windowSize <= bars.length; start += 180) {
+            let sumRange = 0;
+            for (let j = start; j < start + windowSize; j++) {
+              sumRange += bars[j].high - bars[j].low;
+            }
+            if (sumRange > maxRollingRange) {
+              maxRollingRange = sumRange;
+              maxRangeWindowStart = start;
+            }
+          }
+          const stressWindow = bars.slice(maxRangeWindowStart, maxRangeWindowStart + windowSize);
+          const merged = new Map<number, CandleBar>();
+          for (const b of stressWindow) merged.set(b.ts, b);
+          for (const b of tailWindow) merged.set(b.ts, b);
+          replayBars = Array.from(merged.values()).sort((a, b) => a.ts - b.ts);
+          archiveMeta = {
+            sha256: csvArchive.sha256,
+            validBarsCount: csvArchive.validBarsCount,
+            closedMarketFlatExcludedCount: csvArchive.closedMarketFlatExcludedCount,
+            firstIso: csvArchive.firstIso,
+            lastIso: csvArchive.lastIso,
+          };
+        }
+      } catch {
+        // Fallback below if archive CSV file is missing in constrained test environment
+      }
+    }
+
+    if (replayBars.length >= 40) {
+      const ordered = replayBars;
       const ranges = ordered.map((b) => Math.max(0.2, b.high - b.low));
-      // Pick top 6 most volatile bars + replay adverse gaps at 3x spread cost
+      // Pick top 6 most volatile real bars + replay adverse gaps at 3x spread cost
       const sortedRanges = [...ranges].sort((a, b) => b - a);
       const slMult = params.mindId === 'EMP-007' ? Number(params.candidateWeights.slAtrMultiplier ?? 1.5) : 1.5;
       const shockBars = sortedRanges.slice(0, 6);
@@ -198,22 +238,23 @@ export function runHonestStressScenarioReplay(params: {
           mc.worstDrawdown95Pct
         )
       );
-      const usesDemoBars = ordered.some((b) => b.is_demo === 1);
-      provenance = usesDemoBars ? 'BLOCK_BOOTSTRAP_MC' : 'HISTORICAL_REPLAY';
+      // Strictly HISTORICAL_REPLAY ONLY when real (non-demo), single-source verified bars were replayed
+      provenance = 'HISTORICAL_REPLAY';
       stressDetails = {
-        mode: provenance,
+        mode: archiveMeta ? 'HISTORICAL_REPLAY_CSV_ARCHIVE_SPOT' : 'HISTORICAL_REPLAY_MARKET_DATA_ISOLATED',
         barsAnalyzed: ordered.length,
-        usesDemoBars,
+        usesDemoBars: false,
         dataSources: Array.from(new Set(ordered.map((b) => b.data_source))),
+        archiveMeta,
         topShockRangesUsd: shockBars.map((x) => round2(x)),
         bootstrap95DrawdownPct: mc.worstDrawdown95Pct,
       };
     } else {
-      // 3. Fallback to CLOSED positions block bootstrap if >= 8 trades exist
+      // 3. Fallback to real CLOSED positions block bootstrap if >= 8 trades exist (handles CLOSED_SL, CLOSED_TP, CLOSED_MANUAL, CLOSED)
       const closedPositions = db
         .prepare(
           `SELECT realized_pnl FROM positions
-           WHERE status = 'CLOSED' AND realized_pnl IS NOT NULL
+           WHERE status LIKE 'CLOSED%' AND realized_pnl IS NOT NULL
            ORDER BY closed_at DESC LIMIT 60`
         )
         .all() as Array<{ realized_pnl: number }>;

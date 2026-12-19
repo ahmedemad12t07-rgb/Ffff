@@ -1,5 +1,18 @@
 import { appendAuditLog, db } from '../db.ts';
-import type { CandleBar } from './marketEngine.ts';
+import {
+  assertNonOverlappingIsOos,
+  getCsvArchiveIsOosSplit,
+  loadCsvHistoricalArchive,
+  normalizeArchiveTimeframe,
+} from './historicalCsvArchiveEngine.ts';
+import {
+  assertHomogeneousBars,
+  isDemoOrTestSource,
+  selectSingleSourceSeries,
+  type CandleBar,
+} from './marketEngine.ts';
+
+export type BacktestDataSourceScope = 'AUTO' | 'MARKET_DATA_REAL' | 'ARCHIVE_CSV_SPOT' | 'DEMO';
 
 export interface BacktestRequest {
   strategyId: string;
@@ -13,6 +26,7 @@ export interface BacktestRequest {
   swapPerNight?: number;
   riskPerTradePct?: number;
   allowDemoData?: boolean;
+  dataSourceScope?: BacktestDataSourceScope;
 }
 
 export interface StrategyParams {
@@ -282,35 +296,106 @@ export function runQuantitativeBacktest(req: BacktestRequest, actorId: string, a
     throw new Error('الاستراتيجية المحددة غير موجودة.');
   }
 
-  const allBars = db
-    .prepare(
-      `SELECT ts, open, high, low, close, volume, spread, data_source, is_demo
-       FROM market_data
-       WHERE symbol = 'XAUUSD' AND timeframe = ?
-       ORDER BY ts ASC`
-    )
-    .all(req.timeframe) as CandleBar[];
+  const scope: BacktestDataSourceScope = req.dataSourceScope ?? 'AUTO';
+  let bars: CandleBar[] = [];
+  let activeBars: CandleBar[] = [];
+  let splitMetadata: Record<string, unknown> | null = null;
 
-  const bars = req.allowDemoData ? allBars : allBars.filter((b) => b.is_demo === 0);
+  if (scope === 'ARCHIVE_CSV_SPOT') {
+    const archiveTf = normalizeArchiveTimeframe(req.timeframe);
+    if (!archiveTf) {
+      throw new Error(`الأرشيف التاريخي CSV يدعم M15 وH1 وH4 فقط (المطلوب: ${req.timeframe}).`);
+    }
+    const archive = loadCsvHistoricalArchive(archiveTf, { excludeClosedMarketFlatBars: true });
+    const split = getCsvArchiveIsOosSplit(archiveTf);
+    bars = archive.bars;
 
-  if (bars.length < 40) {
-    throw new Error(
-      req.allowDemoData
-        ? `لا توجد شموع كافية (${bars.length}/40) لإطار ${req.timeframe}. يرجى استيراد بيانات CSV أو تحميل مجموعة DEMO في استخبارات السوق أولاً.`
-        : `لا توجد بيانات تاريخية حقيقية كافية (${bars.length}/40) لإطار ${req.timeframe}. قم بمزامنة السوق أو رفع ملف CSV أو تفعيل خيار اختبار بيانات DEMO صراحةً.`
-    );
+    if (req.testType === 'Out-of-Sample') {
+      assertNonOverlappingIsOos(split.inSampleBars, split.outOfSampleBars);
+      activeBars = split.outOfSampleBars;
+    } else if (req.testType === 'In-Sample') {
+      assertNonOverlappingIsOos(split.inSampleBars, split.outOfSampleBars);
+      activeBars = split.inSampleBars;
+    } else if (req.testType === 'Walk-Forward') {
+      activeBars = split.outOfSampleBars;
+    } else {
+      activeBars = bars;
+    }
+
+    splitMetadata = {
+      dataSourceScope: 'ARCHIVE_CSV_SPOT',
+      archiveSha256: archive.sha256,
+      closedMarketFlatExcludedCount: archive.closedMarketFlatExcludedCount,
+      validFlatBarsRetainedCount: archive.validFlatBarsRetainedCount,
+      inSampleRange: split.inSampleRange,
+      embargoCount: split.embargoCount,
+      oosRange: split.oosRange,
+      oosLockedFromTraining: true,
+    };
+  } else {
+    const allBars = db
+      .prepare(
+        `SELECT ts, open, high, low, close, volume, spread, data_source, is_demo
+         FROM market_data
+         WHERE symbol = 'XAUUSD' AND timeframe = ?
+         ORDER BY ts ASC`
+      )
+      .all(req.timeframe) as CandleBar[];
+
+    const preferDemoOnly =
+      scope === 'DEMO' ||
+      (Boolean(req.allowDemoData) &&
+        req.accountType.toUpperCase() === 'DEMO' &&
+        allBars.some((b) => isDemoOrTestSource(b)));
+
+    const selected = selectSingleSourceSeries(allBars, {
+      allowDemoData: scope === 'DEMO' ? true : Boolean(req.allowDemoData),
+      preferDemoOnly,
+    });
+    bars = selected.bars;
+
+    if (bars.length < 40) {
+      throw new Error(
+        req.allowDemoData
+          ? `لا توجد شموع متجانسة كافية (${bars.length}/40) لإطار ${req.timeframe}. يرجى استخدام الأرشيف التاريخي CSV أو تحميل مجموعة DEMO صراحةً.`
+          : `لا توجد بيانات تاريخية حقيقية متجانسة كافية (${bars.length}/40) لإطار ${req.timeframe}. يمكنك تحديد ARCHIVE_CSV_SPOT أو مزامنة مصدر سوقي واحد متسق.`
+      );
+    }
+
+    const embargo = bars.length >= 100 ? Math.min(8, Math.max(2, Math.floor(bars.length * 0.03))) : 0;
+    const rawSplit = Math.floor(bars.length * 0.6);
+
+    if (req.testType === 'Out-of-Sample') {
+      const isBars = bars.slice(0, Math.max(10, rawSplit - Math.floor(embargo / 2)));
+      const oosBars = bars.slice(rawSplit + Math.ceil(embargo / 2));
+      if (isBars.length > 0 && oosBars.length > 0) {
+        assertNonOverlappingIsOos(isBars, oosBars);
+      }
+      activeBars = oosBars;
+      splitMetadata = {
+        dataSourceScope: scope,
+        sourceFamily: selected.sourceFamily,
+        embargoCount: embargo,
+        oosLockedFromTraining: true,
+      };
+    } else if (req.testType === 'In-Sample' && embargo > 0 && rawSplit - Math.floor(embargo / 2) >= 40) {
+      activeBars = bars.slice(0, rawSplit - Math.floor(embargo / 2));
+    } else if (req.testType === 'Walk-Forward') {
+      activeBars = bars.slice(Math.floor(bars.length * 0.35));
+    } else {
+      activeBars = bars;
+    }
   }
 
-  // Test-type slicing / stress adjustment
-  let activeBars = bars;
+  assertHomogeneousBars(activeBars, {
+    allowDemoData: scope === 'DEMO' || Boolean(req.allowDemoData),
+    context: 'runQuantitativeBacktest',
+  });
+
+  // Cost stress scaling by test type
   let effectiveSpread = Math.max(0, req.spreadPips);
   let effectiveSlippage = Math.max(0, req.slippagePips);
-
-  if (req.testType === 'Out-of-Sample') {
-    activeBars = bars.slice(Math.floor(bars.length * 0.6));
-  } else if (req.testType === 'Walk-Forward') {
-    activeBars = bars.slice(Math.floor(bars.length * 0.35));
-  } else if (req.testType === 'Spread Stress') {
+  if (req.testType === 'Spread Stress') {
     effectiveSpread = effectiveSpread * 2.5;
   } else if (req.testType === 'Slippage Stress') {
     effectiveSlippage = effectiveSlippage * 3.0 + 0.5;
@@ -343,7 +428,7 @@ export function runQuantitativeBacktest(req: BacktestRequest, actorId: string, a
     monthlyReturns,
   } = sim;
 
-  const isDemo = activeBars.some((b) => b.is_demo === 1) ? 1 : 0;
+  const isDemo = activeBars.some((b) => isDemoOrTestSource(b)) ? 1 : 0;
   const dataSource = activeBars[activeBars.length - 1].data_source;
   const backtestId = `BT-${Date.now()}`;
   const now = new Date().toISOString();
@@ -356,6 +441,7 @@ export function runQuantitativeBacktest(req: BacktestRequest, actorId: string, a
     grossProfitFactor: sim.grossProfitFactor,
     winLossDistribution: { wins: trades.filter((t) => t.net_pnl > 0).length, losses: trades.filter((t) => t.net_pnl <= 0).length },
     tradeDistribution: trades.map((t) => ({ no: t.trade_no, pnl: t.net_pnl, grossPnl: t.gross_pnl, direction: t.direction })),
+    splitMetadata,
   };
 
   db.prepare(
