@@ -21,6 +21,7 @@ import {
   type UnifiedPreExecutionGateResult,
 } from './preExecutionGate.ts';
 import {
+  evaluateAndPromoteEligibleShadowMinds,
   evaluateClosedTradeForMinds,
   getFastActiveWeightsSnapshot,
   recordLearningHookFailure,
@@ -161,9 +162,18 @@ function schedulePostCloseShadowLearning(input: {
         if (Math.abs(ev.netScore) >= 0.5) {
           updateShadowWeightsBounded(ev.mindId, {
             evaluationMode: 'SHADOW',
+            sourceType: 'CLOSED_TRADE',
+            sourceRefId: input.tradeId,
+            idempotencyKey: `CLOSED-TRADE-${input.tradeId}-${ev.mindId}`,
             changeReason: `تحديث ظل تلقائي بعد إغلاق الصفقة ${input.tradeId} (${input.closedReason}, PnL: ${input.realizedPnl})`,
           });
         }
+      }
+
+      try {
+        evaluateAndPromoteEligibleShadowMinds('AUTONOMOUS_PROMOTION_GATE');
+      } catch (err) {
+        recordLearningHookFailure('demoTradingEngine.evaluateAndPromoteEligibleShadowMinds', err);
       }
     } catch (err) {
       recordLearningHookFailure('demoTradingEngine.schedulePostCloseShadowLearning', err);

@@ -344,11 +344,33 @@ function createMockPool(state: MockPgState): Pool {
     }
 
     if (/^UPDATE pg_mind_weight_versions SET status = \$1, lifecycle_state = \$2/i.test(clean)) {
-      const [
-        status, lifecycle_state, validation_run_id, challenger_verdict, challenger_run_id,
-        drift_state, last_stress_sim_id, mgr003_cleared, mgr004_cleared,
-        promoted_by, promoted_at, change_reason, id,
-      ] = params;
+      let status: unknown;
+      let lifecycle_state: unknown;
+      let validation_run_id: unknown;
+      let challenger_verdict: unknown;
+      let challenger_run_id: unknown;
+      let drift_state: unknown;
+      let last_stress_sim_id: unknown;
+      let mgr003_cleared: unknown;
+      let mgr004_cleared: unknown;
+      let promoted_by: unknown;
+      let promoted_at: unknown;
+      let change_reason: unknown;
+      let id: unknown;
+
+      if (params.length >= 15) {
+        [
+          status, lifecycle_state, validation_run_id, challenger_verdict, challenger_run_id,
+          drift_state, last_stress_sim_id, mgr003_cleared, mgr004_cleared,
+          /* is_frozen */ , /* frozen_at */ , promoted_by, promoted_at, change_reason, id,
+        ] = params;
+      } else {
+        [
+          status, lifecycle_state, validation_run_id, challenger_verdict, challenger_run_id,
+          drift_state, last_stress_sim_id, mgr003_cleared, mgr004_cleared,
+          promoted_by, promoted_at, change_reason, id,
+        ] = params;
+      }
       if (
         last_stress_sim_id !== null &&
         last_stress_sim_id !== undefined &&
@@ -402,7 +424,17 @@ function createMockPool(state: MockPgState): Pool {
       let created_at: unknown;
       let promoted_at: unknown;
 
-      if (clean.includes("'ARCHIVED'") && params.length === 20) {
+      if (clean.includes("'ARCHIVED'") && params.length >= 23) {
+        [
+          id, mind_id, version_number, parent_version_id,
+          validation_run_id, challenger_verdict, challenger_run_id, drift_state, provenance,
+          weights_json, bounds_json, reward_score_at_save, last_stress_sim_id,
+          mgr003_cleared, mgr004_cleared, /* is_frozen/frozen_at/targets */ , , ,
+          sha256_hash, change_reason, promoted_by, created_at, promoted_at,
+        ] = params;
+        status = 'ARCHIVED';
+        lifecycle_state = 'ARCHIVED';
+      } else if (clean.includes("'ARCHIVED'") && params.length === 20) {
         [
           id, mind_id, version_number, parent_version_id,
           validation_run_id, challenger_verdict, challenger_run_id, drift_state, provenance,
@@ -411,6 +443,14 @@ function createMockPool(state: MockPgState): Pool {
         ] = params;
         status = 'ARCHIVED';
         lifecycle_state = 'ARCHIVED';
+      } else if (params.length >= 26) {
+        [
+          id, mind_id, version_number, parent_version_id, status,
+          lifecycle_state, validation_run_id, challenger_verdict, challenger_run_id, drift_state, provenance,
+          weights_json, bounds_json, reward_score_at_save, last_stress_sim_id,
+          mgr003_cleared, mgr004_cleared, /* is_frozen */ , /* frozen_at */ , /* targets */ , ,
+          sha256_hash, change_reason, promoted_by, created_at, promoted_at,
+        ] = params;
       } else {
         [
           id, mind_id, version_number, parent_version_id, status,

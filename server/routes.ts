@@ -97,6 +97,7 @@ import {
   listChallengerReviews,
   listDriftEvents,
   listMindLearningMemory,
+  listPendingDeltas,
   listRewardEvaluations,
   listShadowComparisons,
   listStressSimulations,
@@ -6969,6 +6970,7 @@ export function registerApiRoutes(app: Express): void {
       validationRuns: listValidationRuns(rawMindId, undefined, 20),
       challengerReviews: listChallengerReviews(rawMindId, undefined, 20),
       driftEvents: listDriftEvents(rawMindId, 20),
+      pendingDeltas: listPendingDeltas(rawMindId, undefined, 50),
       memoryRecords: listMindLearningMemory(rawMindId),
     });
   });

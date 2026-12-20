@@ -21,16 +21,23 @@ describe('PostgreSQL Production Migration & Schema Compatibility Suite', () => {
     process.cwd(),
     'server/persistence/migrations/02_corrected_production_migration.sql'
   );
+  const freezeMigrationScriptPath = path.resolve(
+    process.cwd(),
+    'server/persistence/migrations/03_shadow_candidate_freeze_and_pending_queue.sql'
+  );
 
-  it('verifies both migration and diagnostic script files exist and are non-empty', () => {
+  it('verifies all migration and diagnostic script files exist and are non-empty', () => {
     expect(fs.existsSync(diagnosticScriptPath)).toBe(true);
     expect(fs.existsSync(migrationScriptPath)).toBe(true);
+    expect(fs.existsSync(freezeMigrationScriptPath)).toBe(true);
 
     const diagnosticSql = fs.readFileSync(diagnosticScriptPath, 'utf8');
     const migrationSql = fs.readFileSync(migrationScriptPath, 'utf8');
+    const freezeMigrationSql = fs.readFileSync(freezeMigrationScriptPath, 'utf8');
 
     expect(diagnosticSql.length).toBeGreaterThan(500);
     expect(migrationSql.length).toBeGreaterThan(1500);
+    expect(freezeMigrationSql.length).toBeGreaterThan(1500);
   });
 
   describe('Diagnostic Script (01_readonly_precheck_diagnostic.sql) Safety Audits', () => {
@@ -150,6 +157,54 @@ describe('PostgreSQL Production Migration & Schema Compatibility Suite', () => {
       expect(migrationSql).toMatch(/CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+pg_mind_sync_state/i);
       expect(migrationSql).toMatch(/CREATE\s+UNIQUE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+idx_pg_mind_active_unique/i);
       expect(migrationSql).toMatch(/WHERE\s+status\s*=\s*'ACTIVE'/i);
+    });
+  });
+
+  describe('Candidate Freeze & Pending Queue Script (03_shadow_candidate_freeze_and_pending_queue.sql) Safety Audits', () => {
+    const freezeSql = fs.readFileSync(freezeMigrationScriptPath, 'utf8');
+
+    it('strictly wraps execution in a single atomic transaction (BEGIN ... COMMIT)', () => {
+      const trimmed = freezeSql.trim();
+      expect(trimmed.startsWith('BEGIN;') || trimmed.includes('\nBEGIN;')).toBe(true);
+      expect(trimmed.endsWith('COMMIT;') || trimmed.endsWith('COMMIT;\n') || trimmed.includes('COMMIT;')).toBe(true);
+    });
+
+    it('configures lock_timeout and statement_timeout for production safety', () => {
+      expect(freezeSql).toMatch(/SET\s+LOCAL\s+lock_timeout\s*=\s*'5s'/i);
+      expect(freezeSql).toMatch(/SET\s+LOCAL\s+statement_timeout\s*=\s*'60s'/i);
+    });
+
+    it('is 100% non-destructive (no DROP, TRUNCATE, or DELETE outside rollback comments)', () => {
+      const stripped = freezeSql.replace(/--.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+      expect(stripped).not.toMatch(/\bDROP\s+TABLE\b/i);
+      expect(stripped).not.toMatch(/\bDROP\s+COLUMN\b/i);
+      expect(stripped).not.toMatch(/\bTRUNCATE\b/i);
+      expect(stripped).not.toMatch(/\bDELETE\s+FROM\b/i);
+    });
+
+    it('adds additive columns to pg_mind_weight_versions with safe defaults without locking table', () => {
+      expect(freezeSql).toMatch(/ALTER\s+TABLE\s+pg_mind_weight_versions\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+is_frozen\s+BOOLEAN\s+NOT\s+NULL\s+DEFAULT\s+FALSE/i);
+      expect(freezeSql).toMatch(/ALTER\s+TABLE\s+pg_mind_weight_versions\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+frozen_at\s+TIMESTAMPTZ/i);
+      expect(freezeSql).toMatch(/ALTER\s+TABLE\s+pg_mind_weight_versions\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+evidence_target_evals\s+INTEGER\s+NOT\s+NULL\s+DEFAULT\s+15/i);
+      expect(freezeSql).toMatch(/ALTER\s+TABLE\s+pg_mind_weight_versions\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+evidence_target_comparisons\s+INTEGER\s+NOT\s+NULL\s+DEFAULT\s+10/i);
+    });
+
+    it('deliberately avoids adding a partial UNIQUE index on SHADOW status to prevent failing on historical duplicates', () => {
+      const stripped = freezeSql.replace(/--.*$/gm, '');
+      expect(stripped).not.toMatch(/CREATE\s+UNIQUE\s+INDEX.*status\s*=\s*'SHADOW'/i);
+      expect(stripped).not.toMatch(/CREATE\s+UNIQUE\s+INDEX.*status\s+IN\s*\('SHADOW'/i);
+    });
+
+    it('creates pg_mind_pending_deltas with idempotency unique constraint and lookup index', () => {
+      expect(freezeSql).toMatch(/CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+pg_mind_pending_deltas/i);
+      expect(freezeSql).toMatch(/idempotency_key\s+TEXT\s+NOT\s+NULL\s+UNIQUE/i);
+      expect(freezeSql).toMatch(/CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+idx_pg_mind_pending_deltas_lookup/i);
+    });
+
+    it('includes a verified manual rollback script in the comments at the end of the file', () => {
+      expect(freezeSql).toMatch(/MANUAL\s+ROLLBACK\s+SCRIPT/i);
+      expect(freezeSql).toMatch(/DROP\s+TABLE\s+IF\s+EXISTS\s+pg_mind_pending_deltas/i);
+      expect(freezeSql).toMatch(/ALTER\s+TABLE\s+pg_mind_weight_versions\s+DROP\s+COLUMN\s+IF\s+EXISTS\s+is_frozen/i);
     });
   });
 

@@ -65,7 +65,6 @@ import {
   evaluateMindDriftState,
   getFastActiveWeightsSnapshot,
   getFastShadowWeightsSnapshot,
-  getShadowMindWeights,
   recordInstitutionalLesson,
   recordLearningHookFailure,
   recordShadowComparison,
@@ -1420,6 +1419,12 @@ export async function runMasterAutonomousCycle(
           evaluationMode: 'SHADOW',
         });
 
+        try {
+          evaluateAndPromoteEligibleShadowMinds('AUTONOMOUS_PROMOTION_GATE');
+        } catch (err) {
+          recordLearningHookFailure('autonomousLoopEngine.evaluateAndPromotePreUpdate', err);
+        }
+
         if (backfill.waitEvaluationRecords.length > 0) {
           for (const mindId of ALLOWED_LEARNING_MINDS) {
             try {
@@ -1435,17 +1440,15 @@ export async function runMasterAutonomousCycle(
               ) {
                 continue;
               }
-              const currentShadow = getShadowMindWeights(mindId);
               const shadowEvals = listRewardEvaluations(mindId, 20, 'SHADOW');
-              const enoughTotal = shadowEvals.length >= 3;
-              const enoughSinceCandidate =
-                !currentShadow.isShadowCandidate ||
-                shadowEvals.filter((e) => e.createdAt > currentShadow.version.createdAt).length >= 3;
-              if (enoughTotal && enoughSinceCandidate) {
+              if (shadowEvals.length >= 3) {
                 updateShadowWeightsBounded(mindId, {
                   evaluationMode: 'SHADOW',
                   minEvaluationsRequired: 3,
                   lookbackEvaluations: 8,
+                  sourceType: 'AUTONOMOUS_WAIT_BACKFILL',
+                  sourceRefId: task.cycleId,
+                  idempotencyKey: `WAIT-BACKFILL-${task.cycleId}-${mindId}`,
                   changeReason: `تحديث ظل تلقائي منضبط بعد تقييم ${backfill.evaluatedWaitsCount} دورة انتظار بديلة`,
                 });
               }

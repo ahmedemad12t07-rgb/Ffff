@@ -920,6 +920,10 @@ describe('Isolated PostgreSQL & Outbox Execution Compatibility Suite', () => {
         sha256Hash: 'sha_v888',
         changeReason: 'Baseline active for strict PG lifecycle',
         promotedBy: 'SYSTEM_SEED',
+        isFrozen: false,
+        frozenAt: null,
+        evidenceTargetEvals: 15,
+        evidenceTargetComparisons: 10,
         createdAt: '2026-12-17T08:00:00.000Z',
         promotedAt: '2026-12-17T08:00:00.000Z',
       };
@@ -949,6 +953,10 @@ describe('Isolated PostgreSQL & Outbox Execution Compatibility Suite', () => {
         sha256Hash: 'sha_v889',
         changeReason: 'Candidate upgrade',
         promotedBy: null,
+        isFrozen: true,
+        frozenAt: '2026-12-17T09:00:00.000Z',
+        evidenceTargetEvals: 15,
+        evidenceTargetComparisons: 10,
         createdAt: '2026-12-17T09:00:00.000Z',
         promotedAt: null,
       };

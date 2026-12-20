@@ -4,6 +4,7 @@ import {
   assertLearningMindId,
   countLifetimeRewardEvaluationsForMind,
   countLifetimeShadowComparisonsForMind,
+  countPendingDeltas,
   countRewardEvaluationsForMind,
   countShadowComparisonsForMind,
   ensureMindLearningSqliteSchema,
@@ -15,6 +16,7 @@ import {
   getValidationRunById,
   getWeightVersionById,
   getNextWeightVersionNumber,
+  insertPendingDeltaIdempotent,
   insertShadowComparison,
   insertStressSimulation,
   insertWeightVersion,
@@ -22,11 +24,13 @@ import {
   listChallengerReviews,
   listDriftEvents,
   listMindLearningMemory,
+  listPendingDeltas,
   listRewardEvaluations,
   listShadowComparisons,
   listStressSimulations,
   listValidationRuns,
   listWeightVersions,
+  markPendingDeltasResolvedTransactional,
   promoteWeightVersionTransactional,
   recordLearningHookFailure,
   recordLearningMirrorFailure,
@@ -37,6 +41,8 @@ import {
   type MindChallengerReviewRecord,
   type MindDriftEventRecord,
   type MindEvaluationMode,
+  type MindPendingDeltaRecord,
+  type MindPendingDeltaSourceType,
   type MindRewardEvaluationRecord,
   type MindShadowComparisonRecord,
   type MindStressSimulationRecord,
@@ -111,10 +117,13 @@ export {
   computePurgedDsrAndPbo,
   computeWeightVersionHash,
   computeWilcoxonSignedRank,
+  countPendingDeltas,
   detectAndFlagMemoryConflicts,
   evaluateMindDriftState,
   getLearningErrorDiagnostics,
   getMindLearningProfileMetadata,
+  insertPendingDeltaIdempotent,
+  listPendingDeltas,
   recordInstitutionalLesson,
   recordLearningHookFailure,
   recordLearningMirrorFailure,
@@ -127,6 +136,8 @@ export {
   type LearningMindId,
   type MindComponentScores,
   type MindLearningSpec,
+  type MindPendingDeltaRecord,
+  type MindPendingDeltaSourceType,
   type MindWeightDefinition,
 };
 
@@ -203,6 +214,7 @@ export type PromotionBlockedByCode =
 export interface PromotionOrRollbackResult {
   action: 'PROMOTED' | 'BLOCKED' | 'ROLLED_BACK' | 'NO_OP';
   promoted: boolean;
+  rejected?: boolean;
   rolledBack: boolean;
   mindId: LearningMindId;
   version: MindWeightVersionRecord | null;
@@ -231,6 +243,9 @@ export interface MindPromotionEvaluationItem {
   outcome: 'PROMOTED' | 'BLOCKED' | 'STRESS_FAILED';
   promotionResult: PromotionOrRollbackResult | null;
   reason: string;
+  nextCandidateVersionId?: string | null;
+  nextCandidateVersionNumber?: number | null;
+  appliedPendingDeltasCount?: number;
 }
 
 export interface BatchShadowPromotionEvaluationResult {
@@ -527,6 +542,236 @@ export function evaluateCounterfactualWaitCycles(
   return recs;
 }
 
+function isMindDriftPausedForMutation(mindId: LearningMindId, fallbackDriftState?: string): boolean {
+  const latestDrift = listDriftEvents(mindId, 1)[0];
+  const activeDriftState = latestDrift?.driftState ?? fallbackDriftState ?? 'NORMAL';
+  return (
+    activeDriftState === 'DEGRADED_PAUSE_LEARNING' ||
+    activeDriftState === 'GOVERNANCE_BLOCKED' ||
+    activeDriftState === 'AUTO_ROLLBACK'
+  );
+}
+
+function clampCombinedDeltasForMind(
+  mindId: LearningMindId,
+  baseWeights: Record<string, number>,
+  rawDeltas: Record<string, number>
+): {
+  nextWeights: Record<string, number>;
+  clampedDetails: Array<{ key: string; requestedDelta: number; appliedDelta: number; oldValue: number; newValue: number }>;
+  queuedDeltaMap: Record<string, number>;
+  hasNumericChange: boolean;
+} {
+  const spec = MIND_WEIGHT_SPECS[mindId];
+  const nextWeights: Record<string, number> = { ...baseWeights };
+  const clampedDetails: Array<{
+    key: string;
+    requestedDelta: number;
+    appliedDelta: number;
+    oldValue: number;
+    newValue: number;
+  }> = [];
+  const queuedDeltaMap: Record<string, number> = {};
+
+  for (const [key, bound] of Object.entries(spec.bounds)) {
+    const reqDelta = Number(rawDeltas[key] ?? 0);
+    if (!Number.isFinite(reqDelta) || reqDelta === 0) continue;
+
+    const oldValue = Number(baseWeights[key] ?? spec.defaultWeights[key]);
+    const stepClampedDelta = Math.max(-bound.stepLimit, Math.min(bound.stepLimit, reqDelta));
+    const boundedStep = roundWeight(stepClampedDelta, bound.stepLimit);
+    if (boundedStep !== 0) {
+      queuedDeltaMap[key] = boundedStep;
+    }
+
+    const boundedTarget = Math.min(bound.max, Math.max(bound.min, oldValue + stepClampedDelta));
+    const newValue = roundWeight(boundedTarget, bound.stepLimit);
+    nextWeights[key] = newValue;
+    clampedDetails.push({
+      key,
+      requestedDelta: reqDelta,
+      appliedDelta: roundWeight(newValue - oldValue, bound.stepLimit),
+      oldValue,
+      newValue,
+    });
+  }
+
+  const hasNumericChange = clampedDetails.some((d) => d.appliedDelta !== 0);
+  return { nextWeights, clampedDetails, queuedDeltaMap, hasNumericChange };
+}
+
+export function materializeNextShadowCandidateFromPendingQueue(
+  mindId: LearningMindId,
+  actorId = 'AUTONOMOUS_QUEUE_DRAIN'
+): {
+  created: boolean;
+  version: MindWeightVersionRecord | null;
+  appliedCount: number;
+  discardedCount: number;
+  reason: string;
+} {
+  const safeMind = assertLearningMindId(mindId);
+  if (safeMind === 'EMP-005') {
+    assertEmp005ZeroExecutionAuthority('RESEARCH_CALIBRATION');
+  }
+  ensureMindLearningBaselines();
+
+  const activeInit = getActiveMindWeights(safeMind);
+  if (isMindDriftPausedForMutation(safeMind, activeInit.version.driftState)) {
+    return { created: false, version: null, appliedCount: 0, discardedCount: 0, reason: 'DRIFT_PAUSED' };
+  }
+
+  const pendingPrecheck = listPendingDeltas(safeMind, 'PENDING', 200);
+  if (pendingPrecheck.length === 0) {
+    return { created: false, version: null, appliedCount: 0, discardedCount: 0, reason: 'QUEUE_EMPTY' };
+  }
+
+  const result = db.transaction(() => {
+    const active = getActiveMindWeights(safeMind);
+    const existingShadow = getLatestShadowWeightVersion(safeMind);
+    if (existingShadow && existingShadow.versionNumber > active.version.versionNumber) {
+      return {
+        created: false,
+        version: existingShadow,
+        appliedCount: 0,
+        discardedCount: 0,
+        reason: 'CANDIDATE_STILL_FROZEN',
+      };
+    }
+
+    const pendingRows = listPendingDeltas(safeMind, 'PENDING', 200);
+    if (pendingRows.length === 0) {
+      return { created: false, version: null, appliedCount: 0, discardedCount: 0, reason: 'QUEUE_EMPTY' };
+    }
+
+    const combinedRaw: Record<string, number> = {};
+    let scoreSum = 0;
+    for (const row of pendingRows) {
+      scoreSum += Number(row.avgNetScore || 0);
+      for (const [k, v] of Object.entries(row.proposedDeltas || {})) {
+        const num = Number(v);
+        if (Number.isFinite(num)) {
+          combinedRaw[k] = (combinedRaw[k] ?? 0) + num;
+        }
+      }
+    }
+
+    const { nextWeights, clampedDetails, hasNumericChange } = clampCombinedDeltasForMind(
+      safeMind,
+      active.weights,
+      combinedRaw
+    );
+    const nowIso = new Date().toISOString();
+    const pendingIds = pendingRows.map((r) => r.id);
+
+    if (!hasNumericChange) {
+      const discardedCount = markPendingDeltasResolvedTransactional({
+        mindId: safeMind,
+        deltaIds: pendingIds,
+        targetStatus: 'DISCARDED',
+        appliedToVersionId: null,
+        resolutionNote: 'NET_ZERO_DELTA_CANCELLED',
+        appliedAt: nowIso,
+      });
+      return {
+        created: false,
+        version: null,
+        appliedCount: 0,
+        discardedCount,
+        reason: 'NET_ZERO_DELTA_CANCELLED',
+      };
+    }
+
+    const spec = MIND_WEIGHT_SPECS[safeMind];
+    const normalized = validateAndNormalizeWeights(safeMind, nextWeights);
+    const versionNumber = getNextWeightVersionNumber(safeMind);
+    const parentVersionId = active.version.id;
+    const avgNetScore = round2(scoreSum / pendingRows.length);
+    const sha256Hash = computeWeightVersionHash({
+      mindId: safeMind,
+      versionNumber,
+      parentVersionId,
+      weights: normalized.weights,
+      bounds: spec.bounds,
+    });
+
+    const saved = insertWeightVersion({
+      id: generateLearningRecordId(`MWV-${safeMind}-V${versionNumber}`),
+      mindId: safeMind,
+      versionNumber,
+      parentVersionId,
+      status: 'SHADOW',
+      lifecycleState: 'SHADOW',
+      validationRunId: null,
+      challengerVerdict: null,
+      challengerRunId: null,
+      driftState: 'NORMAL',
+      provenance: 'PENDING_QUEUE_DRAIN',
+      weights: normalized.weights,
+      bounds: { ...spec.bounds },
+      rewardScoreAtSave: avgNetScore,
+      lastStressSimId: null,
+      mgr003Cleared: false,
+      mgr004Cleared: false,
+      isFrozen: true,
+      frozenAt: nowIso,
+      evidenceTargetEvals: MIN_EVALUATIONS_FOR_PROMOTION,
+      evidenceTargetComparisons: MIN_SHADOW_COMPARISONS_FOR_PROMOTION,
+      sha256Hash,
+      changeReason: `تكوين مرشح الظل التالي من طابور التعديلات المؤجلة (${pendingRows.length} تعديلات مجمّعة) من v${active.version.versionNumber}`,
+      promotedBy: null,
+      createdAt: nowIso,
+      promotedAt: null,
+    });
+
+    const appliedCount = markPendingDeltasResolvedTransactional({
+      mindId: safeMind,
+      deltaIds: pendingIds,
+      targetStatus: 'APPLIED',
+      appliedToVersionId: saved.id,
+      resolutionNote: `APPLIED_TO_${saved.id}_BY_${actorId}`,
+      appliedAt: nowIso,
+    });
+
+    cachedShadowSnapshot = null;
+
+    try {
+      recordInstitutionalLesson({
+        mindId: safeMind,
+        category: 'STRATEGY_WEIGHT_LINEAGE',
+        memoryKey: `VERSION_${saved.versionNumber}`,
+        title: `سلالة أوزان ${safeMind} v${saved.versionNumber} (طابور مؤجل)`,
+        summary: saved.changeReason,
+        polarity: 'NEUTRAL',
+        versionId: saved.id,
+        evidenceId: saved.id,
+        payload: {
+          parentVersionId,
+          clampedDetails,
+          appliedPendingIds: pendingIds,
+          actorId,
+        },
+      });
+    } catch (err) {
+      recordLearningHookFailure(`mindShadowLearningEngine.queueDrainLineage.${safeMind}`, err);
+    }
+
+    console.log(
+      `[MindLearning] SHADOW materialized from queue: ${safeMind} v${saved.versionNumber} (${saved.id}) | appliedPending=${appliedCount} | delta=${clampedDetails.map((d) => `${d.key}:${d.oldValue}->${d.newValue}`).join(', ')}`
+    );
+
+    return {
+      created: true,
+      version: saved,
+      appliedCount,
+      discardedCount: 0,
+      reason: 'CREATED_FROM_PENDING_QUEUE',
+    };
+  })();
+
+  return result;
+}
+
 export function updateShadowWeightsBounded(
   mindId: LearningMindId,
   options?: {
@@ -535,12 +780,20 @@ export function updateShadowWeightsBounded(
     lookbackEvaluations?: number;
     evaluationMode?: MindEvaluationMode;
     minEvaluationsRequired?: number;
+    sourceType?: MindPendingDeltaSourceType;
+    sourceRefId?: string | null;
+    idempotencyKey?: string;
   }
 ): {
   version: MindWeightVersionRecord;
   clampedDetails: Array<{ key: string; requestedDelta: number; appliedDelta: number; oldValue: number; newValue: number }>;
   pausedByDrift?: boolean;
   algorithmUsed?: string;
+  frozen?: boolean;
+  queuedToPending?: boolean;
+  frozenCandidateId?: string | null;
+  pendingDelta?: MindPendingDeltaRecord | null;
+  appliedPendingDeltaIds?: string[];
 } {
   const safeMind = assertLearningMindId(mindId);
   if (safeMind === 'EMP-005') {
@@ -555,22 +808,19 @@ export function updateShadowWeightsBounded(
   ensureMindLearningBaselines();
 
   const currentShadow = getShadowMindWeights(safeMind);
-  const active = getActiveMindWeights(safeMind);
   const spec = MIND_WEIGHT_SPECS[safeMind];
 
   // Drift guard: pause shadow weight mutation when drift state pauses learning
-  const latestDrift = listDriftEvents(safeMind, 1)[0];
-  const activeDriftState = latestDrift?.driftState ?? currentShadow.version.driftState;
-  if (
-    activeDriftState === 'DEGRADED_PAUSE_LEARNING' ||
-    activeDriftState === 'GOVERNANCE_BLOCKED' ||
-    activeDriftState === 'AUTO_ROLLBACK'
-  ) {
+  if (isMindDriftPausedForMutation(safeMind, currentShadow.version.driftState)) {
     return {
       version: currentShadow.version,
       clampedDetails: [],
       pausedByDrift: true,
       algorithmUsed: MIND_LEARNING_PROFILES[safeMind].algorithmName,
+      frozen: currentShadow.isShadowCandidate,
+      queuedToPending: false,
+      frozenCandidateId: currentShadow.isShadowCandidate ? currentShadow.version.id : null,
+      pendingDelta: null,
     };
   }
 
@@ -584,6 +834,10 @@ export function updateShadowWeightsBounded(
     return {
       version: currentShadow.version,
       clampedDetails: [],
+      frozen: currentShadow.isShadowCandidate,
+      queuedToPending: false,
+      frozenCandidateId: currentShadow.isShadowCandidate ? currentShadow.version.id : null,
+      pendingDelta: null,
     };
   }
 
@@ -601,111 +855,251 @@ export function updateShadowWeightsBounded(
     : computeSpecializedAdaptiveDeltas(safeMind, recentEvals);
 
   const rawDeltas = specialized.deltas;
-  const nextWeights: Record<string, number> = { ...currentShadow.weights };
-  const clampedDetails: Array<{
-    key: string;
-    requestedDelta: number;
-    appliedDelta: number;
-    oldValue: number;
-    newValue: number;
-  }> = [];
 
-  for (const [key, bound] of Object.entries(spec.bounds)) {
-    const reqDelta = Number(rawDeltas[key] ?? 0);
-    if (!Number.isFinite(reqDelta) || reqDelta === 0) continue;
+  return db.transaction(() => {
+    const active = getActiveMindWeights(safeMind);
+    const latestShadow = getLatestShadowWeightVersion(safeMind);
+    const activeFrozenCandidate =
+      latestShadow && latestShadow.versionNumber > active.version.versionNumber ? latestShadow : null;
 
-    const oldValue = Number(currentShadow.weights[key] ?? spec.defaultWeights[key]);
-    const stepClampedDelta = Math.max(-bound.stepLimit, Math.min(bound.stepLimit, reqDelta));
-    const boundedTarget = Math.min(bound.max, Math.max(bound.min, oldValue + stepClampedDelta));
-    const newValue = roundWeight(boundedTarget, bound.stepLimit);
-    nextWeights[key] = newValue;
-    clampedDetails.push({
-      key,
-      requestedDelta: reqDelta,
-      appliedDelta: roundWeight(newValue - oldValue, bound.stepLimit),
-      oldValue,
-      newValue,
-    });
-  }
+    // ---------------------------------------------------------------------------
+    // CANDIDATE FREEZE PATH:
+    // While an active SHADOW / STRESS_PASSED candidate is under evaluation, its
+    // id, identity, and weights MUST stay 100% frozen. Non-zero updates enqueue
+    // cleanly into pg_mind_pending_deltas without creating a new candidate.
+    // ---------------------------------------------------------------------------
+    if (activeFrozenCandidate) {
+      const { clampedDetails, queuedDeltaMap, hasNumericChange } = clampCombinedDeltasForMind(
+        safeMind,
+        activeFrozenCandidate.weights,
+        rawDeltas
+      );
 
-  const hasNumericChange = clampedDetails.some((d) => d.appliedDelta !== 0);
-  if (!options?.proposedDeltas && (clampedDetails.length === 0 || !hasNumericChange)) {
-    return {
-      version: currentShadow.version,
-      clampedDetails,
-      algorithmUsed: specialized.algorithmUsed,
-    };
-  }
+      if (!options?.proposedDeltas && (Object.keys(queuedDeltaMap).length === 0 || !hasNumericChange)) {
+        return {
+          version: activeFrozenCandidate,
+          clampedDetails,
+          algorithmUsed: specialized.algorithmUsed,
+          frozen: true,
+          queuedToPending: false,
+          frozenCandidateId: activeFrozenCandidate.id,
+          pendingDelta: null,
+        };
+      }
 
-  const normalized = validateAndNormalizeWeights(safeMind, nextWeights);
-  const versionNumber = getNextWeightVersionNumber(safeMind);
-  const parentVersionId = currentShadow.version.id || active.version.id;
-  const sha256Hash = computeWeightVersionHash({
-    mindId: safeMind,
-    versionNumber,
-    parentVersionId,
-    weights: normalized.weights,
-    bounds: spec.bounds,
-  });
+      if (Object.keys(queuedDeltaMap).length === 0) {
+        return {
+          version: activeFrozenCandidate,
+          clampedDetails,
+          algorithmUsed: specialized.algorithmUsed,
+          frozen: true,
+          queuedToPending: false,
+          frozenCandidateId: activeFrozenCandidate.id,
+          pendingDelta: null,
+        };
+      }
 
-  const saved = insertWeightVersion({
-    id: generateLearningRecordId(`MWV-${safeMind}-V${versionNumber}`),
-    mindId: safeMind,
-    versionNumber,
-    parentVersionId,
-    status: 'SHADOW',
-    lifecycleState: 'SHADOW',
-    validationRunId: null,
-    challengerVerdict: null,
-    challengerRunId: null,
-    driftState: 'NORMAL',
-    provenance: options?.proposedDeltas ? 'BOUNDED_PROPOSED_DELTAS' : specialized.algorithmUsed,
-    weights: normalized.weights,
-    bounds: { ...spec.bounds },
-    rewardScoreAtSave: round2(avgNetScore),
-    lastStressSimId: null,
-    mgr003Cleared: false,
-    mgr004Cleared: false,
-    sha256Hash,
-    changeReason:
-      options?.changeReason?.trim() ||
-      `تحديث ظل مقيد (${specialized.algorithmUsed}) من v${currentShadow.version.versionNumber} (متوسط التقييم ${round2(avgNetScore)})`,
-    promotedBy: null,
-    createdAt: new Date().toISOString(),
-    promotedAt: null,
-  });
+      const nowIso = new Date().toISOString();
+      const sourceType: MindPendingDeltaSourceType =
+        options?.sourceType ?? (options?.proposedDeltas ? 'MANUAL_PROPOSED' : 'SYSTEM_ADJUSTMENT');
+      const sourceRefId = options?.sourceRefId ?? null;
+      const idempotencyKey =
+        options?.idempotencyKey?.trim() ||
+        (sourceRefId
+          ? `${sourceType}:${safeMind}:${sourceRefId}:${activeFrozenCandidate.id}`
+          : generateLearningRecordId(`PDK-${safeMind}`));
 
-  cachedShadowSnapshot = null;
+      const reasonText =
+        options?.changeReason?.trim() ||
+        `تعديل مؤجل أثناء تجميد المرشح ${activeFrozenCandidate.id} (${specialized.algorithmUsed}، متوسط التقييم ${round2(avgNetScore)})`;
 
-  try {
-    recordInstitutionalLesson({
-      mindId: safeMind,
-      category: 'STRATEGY_WEIGHT_LINEAGE',
-      memoryKey: `VERSION_${saved.versionNumber}`,
-      title: `سلالة أوزان ${safeMind} v${saved.versionNumber}`,
-      summary: saved.changeReason,
-      polarity: 'NEUTRAL',
-      versionId: saved.id,
-      evidenceId: saved.id,
-      payload: {
-        parentVersionId,
+      const queued = insertPendingDeltaIdempotent({
+        id: generateLearningRecordId(`MPD-${safeMind}`),
+        mindId: safeMind,
+        frozenCandidateId: activeFrozenCandidate.id,
+        sourceType,
+        sourceRefId,
+        idempotencyKey,
+        proposedDeltas: queuedDeltaMap,
+        algorithmUsed: specialized.algorithmUsed,
+        avgNetScore: round2(avgNetScore),
+        changeReason: reasonText,
+        createdAt: nowIso,
+      });
+
+      if (queued.inserted) {
+        console.log(
+          `[MindLearning] CANDIDATE FROZEN (${safeMind} ${activeFrozenCandidate.id} v${activeFrozenCandidate.versionNumber}): queued delta ${queued.record.id} -> pg_mind_pending_deltas`
+        );
+      }
+
+      return {
+        version: activeFrozenCandidate,
         clampedDetails,
         algorithmUsed: specialized.algorithmUsed,
-      },
+        frozen: true,
+        queuedToPending: queued.inserted || queued.record.status === 'PENDING',
+        frozenCandidateId: activeFrozenCandidate.id,
+        pendingDelta: queued.record,
+      };
+    }
+
+    // ---------------------------------------------------------------------------
+    // NEW CANDIDATE MATERIALIZATION PATH:
+    // No SHADOW candidate is frozen. Combine any previously queued PENDING deltas
+    // with current rawDeltas cleanly within stepLimit & bounds_json, create the
+    // new frozen SHADOW candidate, and mark claimed queue items APPLIED.
+    // ---------------------------------------------------------------------------
+    const pendingRows = listPendingDeltas(safeMind, 'PENDING', 200);
+    const mergedRawDeltas: Record<string, number> = { ...rawDeltas };
+    let pendingScoreSum = 0;
+    for (const row of pendingRows) {
+      pendingScoreSum += Number(row.avgNetScore || 0);
+      for (const [k, v] of Object.entries(row.proposedDeltas || {})) {
+        const num = Number(v);
+        if (Number.isFinite(num)) {
+          mergedRawDeltas[k] = (mergedRawDeltas[k] ?? 0) + num;
+        }
+      }
+    }
+
+    const { nextWeights, clampedDetails, hasNumericChange } = clampCombinedDeltasForMind(
+      safeMind,
+      active.weights,
+      mergedRawDeltas
+    );
+
+    if (!options?.proposedDeltas && pendingRows.length === 0 && (clampedDetails.length === 0 || !hasNumericChange)) {
+      return {
+        version: active.version,
+        clampedDetails,
+        algorithmUsed: specialized.algorithmUsed,
+        frozen: false,
+        queuedToPending: false,
+        frozenCandidateId: null,
+        pendingDelta: null,
+      };
+    }
+
+    if (!options?.proposedDeltas && pendingRows.length > 0 && !hasNumericChange) {
+      const nowIso = new Date().toISOString();
+      markPendingDeltasResolvedTransactional({
+        mindId: safeMind,
+        deltaIds: pendingRows.map((p) => p.id),
+        targetStatus: 'DISCARDED',
+        appliedToVersionId: null,
+        resolutionNote: 'NET_ZERO_DELTA_CANCELLED',
+        appliedAt: nowIso,
+      });
+      return {
+        version: active.version,
+        clampedDetails,
+        algorithmUsed: specialized.algorithmUsed,
+        frozen: false,
+        queuedToPending: false,
+        frozenCandidateId: null,
+        pendingDelta: null,
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const normalized = validateAndNormalizeWeights(safeMind, nextWeights);
+    const versionNumber = getNextWeightVersionNumber(safeMind);
+    const parentVersionId = active.version.id;
+    const effectiveAvgScore =
+      pendingRows.length > 0
+        ? (avgNetScore + pendingScoreSum) / (pendingRows.length + 1)
+        : avgNetScore;
+
+    const sha256Hash = computeWeightVersionHash({
+      mindId: safeMind,
+      versionNumber,
+      parentVersionId,
+      weights: normalized.weights,
+      bounds: spec.bounds,
     });
-  } catch (err) {
-    recordLearningHookFailure(`mindShadowLearningEngine.lineageMemory.${safeMind}`, err);
-  }
 
-  console.log(
-    `[MindLearning] SHADOW created: ${safeMind} v${saved.versionNumber} (${saved.id}) | avgScore=${round2(avgNetScore)} | mode=${explicitMode} | algo=${specialized.algorithmUsed} | delta=${clampedDetails.map((d) => `${d.key}:${d.oldValue}->${d.newValue}`).join(', ') || 'custom'}`
-  );
+    const saved = insertWeightVersion({
+      id: generateLearningRecordId(`MWV-${safeMind}-V${versionNumber}`),
+      mindId: safeMind,
+      versionNumber,
+      parentVersionId,
+      status: 'SHADOW',
+      lifecycleState: 'SHADOW',
+      validationRunId: null,
+      challengerVerdict: null,
+      challengerRunId: null,
+      driftState: 'NORMAL',
+      provenance: options?.proposedDeltas ? 'BOUNDED_PROPOSED_DELTAS' : specialized.algorithmUsed,
+      weights: normalized.weights,
+      bounds: { ...spec.bounds },
+      rewardScoreAtSave: round2(effectiveAvgScore),
+      lastStressSimId: null,
+      mgr003Cleared: false,
+      mgr004Cleared: false,
+      isFrozen: true,
+      frozenAt: nowIso,
+      evidenceTargetEvals: MIN_EVALUATIONS_FOR_PROMOTION,
+      evidenceTargetComparisons: MIN_SHADOW_COMPARISONS_FOR_PROMOTION,
+      sha256Hash,
+      changeReason:
+        options?.changeReason?.trim() ||
+        `تحديث ظل مقيد (${specialized.algorithmUsed}) من v${active.version.versionNumber} (متوسط التقييم ${round2(effectiveAvgScore)})`,
+      promotedBy: null,
+      createdAt: nowIso,
+      promotedAt: null,
+    });
 
-  return {
-    version: saved,
-    clampedDetails,
-    algorithmUsed: specialized.algorithmUsed,
-  };
+    const appliedPendingDeltaIds = pendingRows.map((p) => p.id);
+    if (appliedPendingDeltaIds.length > 0) {
+      markPendingDeltasResolvedTransactional({
+        mindId: safeMind,
+        deltaIds: appliedPendingDeltaIds,
+        targetStatus: 'APPLIED',
+        appliedToVersionId: saved.id,
+        resolutionNote: `APPLIED_ON_CREATION_${saved.id}`,
+        appliedAt: nowIso,
+      });
+    }
+
+    cachedShadowSnapshot = null;
+
+    try {
+      recordInstitutionalLesson({
+        mindId: safeMind,
+        category: 'STRATEGY_WEIGHT_LINEAGE',
+        memoryKey: `VERSION_${saved.versionNumber}`,
+        title: `سلالة أوزان ${safeMind} v${saved.versionNumber}`,
+        summary: saved.changeReason,
+        polarity: 'NEUTRAL',
+        versionId: saved.id,
+        evidenceId: saved.id,
+        payload: {
+          parentVersionId,
+          clampedDetails,
+          algorithmUsed: specialized.algorithmUsed,
+          appliedPendingDeltaIds,
+        },
+      });
+    } catch (err) {
+      recordLearningHookFailure(`mindShadowLearningEngine.lineageMemory.${safeMind}`, err);
+    }
+
+    console.log(
+      `[MindLearning] SHADOW created & frozen: ${safeMind} v${saved.versionNumber} (${saved.id}) | avgScore=${round2(effectiveAvgScore)} | mode=${explicitMode} | algo=${specialized.algorithmUsed} | appliedQueue=${appliedPendingDeltaIds.length} | delta=${clampedDetails.map((d) => `${d.key}:${d.oldValue}->${d.newValue}`).join(', ') || 'custom'}`
+    );
+
+    return {
+      version: saved,
+      clampedDetails,
+      algorithmUsed: specialized.algorithmUsed,
+      frozen: true,
+      queuedToPending: false,
+      frozenCandidateId: saved.id,
+      pendingDelta: null,
+      appliedPendingDeltaIds,
+    };
+  })();
 }
 
 export function recordShadowComparison(input: ShadowComparisonInput): MindShadowComparisonRecord {
@@ -835,11 +1229,15 @@ export function runWorstCaseStressForCandidate(
       id: candidate.id,
       status: allPassed ? 'STRESS_PASSED' : 'REJECTED',
       lifecycleState: allPassed ? 'PENDING_STATISTICAL_VALIDATION' : 'REJECTED',
+      isFrozen: allPassed,
       lastStressSimId: lastSim?.id ?? null,
       changeReason: allPassed
         ? `${candidate.changeReason} | اجتاز اختبار أسوأ السيناريوهات (${lastSim?.scenarioCode}:${lastSim?.provenance})`
         : `${candidate.changeReason} | مرفوض في اختبار الضغط: ${failureReasons.join(' ; ')}`,
     }) || candidate;
+  if (!allPassed) {
+    invalidateMindWeightsCache();
+  }
 
   console.log(
     `[MindLearning] STRESS ${allPassed ? 'PASSED' : 'FAILED'}: ${safeMind} v${candidate.versionNumber} (${candidate.id}) | sims=${simulations.length} | provenance=${lastSim?.provenance ?? 'N/A'}${allPassed ? '' : ` | reason=${failureReasons[0] ?? 'BREACH'}`}`
@@ -1100,27 +1498,69 @@ export function promoteOrRollbackMindWeights(
     weights: candidate.weights,
     bounds: candidate.bounds,
   });
-  if (candidate.sha256Hash !== expectedHash) {
+  const shaHashMismatch = candidate.sha256Hash !== expectedHash;
+  if (shaHashMismatch) {
     blockedBy.push('MGR-004/EMP-014');
     reasons.push('فشل التحقق من بصمة SHA-256 لإصدار الأوزان المرشح.');
   }
 
   if (blockedBy.length > 0) {
-    appendAuditLog(actorId, 'GOVERNANCE_GATE', 'MIND_WEIGHT_PROMOTION_BLOCKED', 'MIND_LEARNING', candidate.id, {
-      mindId: safeMind,
-      candidateVersionNumber: candidate.versionNumber,
-      blockedBy,
-      reasons,
-      sampleCounts,
-      validationRunId: validationRun?.id ?? null,
-      challengerRunId: challengerReview?.id ?? null,
-    });
+    const sampleComplete =
+      evaluationCount >= MIN_EVALUATIONS_FOR_PROMOTION &&
+      shadowComparisonCount >= MIN_SHADOW_COMPARISONS_FOR_PROMOTION;
+    const substantiveCandidateFailure =
+      blockedBy.includes('STATISTICAL_GATE') ||
+      blockedBy.includes('CHALLENGER_GATE') ||
+      blockedBy.includes('STRESS_GATE') ||
+      shaHashMismatch;
+
+    let finalCandidateRecord = candidate;
+    let rejected = false;
+
+    if (
+      sampleComplete &&
+      substantiveCandidateFailure &&
+      (candidate.status === 'SHADOW' || candidate.status === 'STRESS_PASSED')
+    ) {
+      finalCandidateRecord =
+        updateWeightVersionStatus({
+          id: candidate.id,
+          status: 'REJECTED',
+          lifecycleState: 'REJECTED',
+          isFrozen: false,
+          validationRunId: validationRun?.id ?? candidate.validationRunId,
+          challengerRunId: challengerReview?.id ?? candidate.challengerRunId,
+          challengerVerdict: challengerReview?.verdict ?? candidate.challengerVerdict,
+          changeReason: `${candidate.changeReason} | رُفض المرشح بعد استيفاء العينة (${blockedBy.join(', ')})`,
+        }) || candidate;
+      rejected = true;
+      invalidateMindWeightsCache();
+    }
+
+    appendAuditLog(
+      actorId,
+      'GOVERNANCE_GATE',
+      rejected ? 'MIND_WEIGHT_CANDIDATE_REJECTED' : 'MIND_WEIGHT_PROMOTION_BLOCKED',
+      'MIND_LEARNING',
+      candidate.id,
+      {
+        mindId: safeMind,
+        candidateVersionNumber: candidate.versionNumber,
+        blockedBy,
+        rejected,
+        reasons,
+        sampleCounts,
+        validationRunId: validationRun?.id ?? null,
+        challengerRunId: challengerReview?.id ?? null,
+      }
+    );
     return {
       action: 'BLOCKED',
       promoted: false,
+      rejected,
       rolledBack: false,
       mindId: safeMind,
-      version: candidate,
+      version: finalCandidateRecord,
       blockedBy,
       reasons,
       sampleCounts,
@@ -1194,13 +1634,10 @@ export function evaluateAndPromoteEligibleShadowMinds(
   for (const mindId of ALLOWED_LEARNING_MINDS) {
     const active = getActiveWeightVersion(mindId);
     const candidate = getLatestShadowWeightVersion(mindId);
-    if (!candidate || (active && candidate.versionNumber <= active.versionNumber)) {
-      continue;
-    }
 
     // Pause check
     const latestDrift = listDriftEvents(mindId, 1)[0];
-    const driftState = latestDrift?.driftState ?? candidate.driftState;
+    const driftState = latestDrift?.driftState ?? candidate?.driftState ?? active?.driftState ?? 'NORMAL';
     if (
       driftState === 'DEGRADED_PAUSE_LEARNING' ||
       driftState === 'AUTO_ROLLBACK' ||
@@ -1209,7 +1646,18 @@ export function evaluateAndPromoteEligibleShadowMinds(
       continue;
     }
 
-    // Candidate-scoped evidence check ONLY
+    if (!candidate || (active && candidate.versionNumber <= active.versionNumber)) {
+      if (countPendingDeltas(mindId, 'PENDING') > 0) {
+        try {
+          materializeNextShadowCandidateFromPendingQueue(mindId, actorId);
+        } catch (err) {
+          recordLearningHookFailure(`mindShadowLearningEngine.materializePending.${mindId}`, err);
+        }
+      }
+      continue;
+    }
+
+    // Candidate-scoped evidence check ONLY (Candidate remains frozen until 15/10 are accumulated)
     const evaluationCount = countRewardEvaluationsForMind(mindId, candidate.id, 'SHADOW');
     const shadowComparisonCount = countShadowComparisonsForMind(mindId, candidate.id);
     if (
@@ -1228,6 +1676,7 @@ export function evaluateAndPromoteEligibleShadowMinds(
     }
 
     if (!stressPassed) {
+      const nextFromQueue = materializeNextShadowCandidateFromPendingQueue(mindId, actorId);
       results.push({
         mindId,
         activeVersionNumber: active?.versionNumber ?? null,
@@ -1239,6 +1688,9 @@ export function evaluateAndPromoteEligibleShadowMinds(
         outcome: 'STRESS_FAILED',
         promotionResult: null,
         reason: stressReason || 'فشل اختبار الضغط لنسخة الظل المرشحة.',
+        nextCandidateVersionId: nextFromQueue.version?.id ?? null,
+        nextCandidateVersionNumber: nextFromQueue.version?.versionNumber ?? null,
+        appliedPendingDeltasCount: nextFromQueue.appliedCount,
       });
       continue;
     }
@@ -1247,6 +1699,12 @@ export function evaluateAndPromoteEligibleShadowMinds(
     if (promotionResult.promoted) {
       promotedCount++;
     }
+
+    let nextFromQueue: ReturnType<typeof materializeNextShadowCandidateFromPendingQueue> | null = null;
+    if (promotionResult.promoted || promotionResult.rejected) {
+      nextFromQueue = materializeNextShadowCandidateFromPendingQueue(mindId, actorId);
+    }
+
     results.push({
       mindId,
       activeVersionNumber: active?.versionNumber ?? null,
@@ -1260,6 +1718,9 @@ export function evaluateAndPromoteEligibleShadowMinds(
       reason: promotionResult.promoted
         ? `تمت الترقية إلى v${promotionResult.version?.versionNumber ?? candidate.versionNumber}`
         : promotionResult.reasons.join(' | '),
+      nextCandidateVersionId: nextFromQueue?.version?.id ?? null,
+      nextCandidateVersionNumber: nextFromQueue?.version?.versionNumber ?? null,
+      appliedPendingDeltasCount: nextFromQueue?.appliedCount ?? 0,
     });
   }
 
@@ -1449,6 +1910,7 @@ export function getMindLearningOverview(mindId?: LearningMindId) {
     const candidateShadowComparisonsCount = shadow.isShadowCandidate
       ? countShadowComparisonsForMind(id, shadow.version.id)
       : 0;
+    const pendingDeltas = listPendingDeltas(id, 'PENDING', 50);
 
     return {
       mindId: id,
@@ -1458,6 +1920,9 @@ export function getMindLearningOverview(mindId?: LearningMindId) {
       weightDefinitions: MIND_WEIGHT_SPECS[id].definitions,
       activeVersion: active.version,
       shadowVersion: shadow.isShadowCandidate ? shadow.version : null,
+      candidateFrozen: shadow.isShadowCandidate ? shadow.version.isFrozen : false,
+      pendingDeltasCount: pendingDeltas.length,
+      recentPendingDeltas: pendingDeltas,
       versionsCount: versions.length,
       candidateShadowEvaluationsCount,
       candidateShadowComparisonsCount,

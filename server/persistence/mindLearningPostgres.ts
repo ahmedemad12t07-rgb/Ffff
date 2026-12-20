@@ -140,6 +140,10 @@ export interface MindWeightVersionRecord {
   sha256Hash: string;
   changeReason: string;
   promotedBy: string | null;
+  isFrozen: boolean;
+  frozenAt: string | null;
+  evidenceTargetEvals: number;
+  evidenceTargetComparisons: number;
   createdAt: string;
   promotedAt: string | null;
 }
@@ -254,6 +258,27 @@ export interface MindSyncStateRecord {
   lastSyncedAt: string;
   syncMetadata: Record<string, unknown>;
   updatedAt: string;
+}
+
+export type MindPendingDeltaStatus = 'PENDING' | 'APPLIED' | 'DISCARDED';
+export type MindPendingDeltaSourceType = 'AUTONOMOUS_WAIT_BACKFILL' | 'CLOSED_TRADE' | 'MANUAL_PROPOSED' | 'SYSTEM_ADJUSTMENT';
+
+export interface MindPendingDeltaRecord {
+  id: string;
+  mindId: LearningMindId;
+  frozenCandidateId: string | null;
+  sourceType: MindPendingDeltaSourceType;
+  sourceRefId: string | null;
+  idempotencyKey: string;
+  proposedDeltas: Record<string, number>;
+  algorithmUsed: string;
+  avgNetScore: number;
+  changeReason: string;
+  status: MindPendingDeltaStatus;
+  appliedToVersionId: string | null;
+  resolutionNote: string | null;
+  createdAt: string;
+  appliedAt: string | null;
 }
 
 type PostgresPoolProvider = () => Promise<Pool | null>;
@@ -561,6 +586,31 @@ export async function ensureMindLearningPostgresSchema(pool: Pool): Promise<void
     ALTER TABLE pg_mind_learning_memory ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
     ALTER TABLE pg_mind_learning_memory ADD COLUMN IF NOT EXISTS conflict_flag BOOLEAN NOT NULL DEFAULT FALSE;
     ALTER TABLE pg_mind_learning_memory ADD COLUMN IF NOT EXISTS stale_flag BOOLEAN NOT NULL DEFAULT FALSE;
+
+    ALTER TABLE pg_mind_weight_versions ADD COLUMN IF NOT EXISTS is_frozen BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE pg_mind_weight_versions ADD COLUMN IF NOT EXISTS frozen_at TIMESTAMPTZ;
+    ALTER TABLE pg_mind_weight_versions ADD COLUMN IF NOT EXISTS evidence_target_evals INTEGER NOT NULL DEFAULT 15;
+    ALTER TABLE pg_mind_weight_versions ADD COLUMN IF NOT EXISTS evidence_target_comparisons INTEGER NOT NULL DEFAULT 10;
+
+    CREATE TABLE IF NOT EXISTS pg_mind_pending_deltas (
+      id TEXT PRIMARY KEY,
+      mind_id TEXT NOT NULL CHECK (mind_id IN ('CEO-001','MGR-001','MGR-002','EMP-005','EMP-006','EMP-007')),
+      frozen_candidate_id TEXT,
+      source_type TEXT NOT NULL DEFAULT 'SYSTEM_ADJUSTMENT',
+      source_ref_id TEXT,
+      idempotency_key TEXT NOT NULL UNIQUE,
+      proposed_deltas_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+      algorithm_used TEXT NOT NULL DEFAULT 'SYSTEM_LEARNED',
+      avg_net_score DOUBLE PRECISION NOT NULL DEFAULT 0,
+      change_reason TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','APPLIED','DISCARDED')),
+      applied_to_version_id TEXT,
+      resolution_note TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      applied_at TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_mind_pending_deltas_lookup
+      ON pg_mind_pending_deltas(mind_id, status, created_at ASC);
   `);
 }
 
@@ -628,6 +678,10 @@ const MIND_LEARNING_SQLITE_DDL = `
       sha256_hash TEXT NOT NULL,
       change_reason TEXT NOT NULL,
       promoted_by TEXT,
+      is_frozen INTEGER NOT NULL DEFAULT 0,
+      frozen_at TEXT,
+      evidence_target_evals INTEGER NOT NULL DEFAULT 15,
+      evidence_target_comparisons INTEGER NOT NULL DEFAULT 10,
       created_at TEXT NOT NULL,
       promoted_at TEXT,
       UNIQUE(mind_id, version_number)
@@ -764,6 +818,26 @@ const MIND_LEARNING_SQLITE_DDL = `
       sync_metadata TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS pg_mind_pending_deltas (
+      id TEXT PRIMARY KEY,
+      mind_id TEXT NOT NULL CHECK (mind_id IN ('CEO-001','MGR-001','MGR-002','EMP-005','EMP-006','EMP-007')),
+      frozen_candidate_id TEXT,
+      source_type TEXT NOT NULL DEFAULT 'SYSTEM_ADJUSTMENT',
+      source_ref_id TEXT,
+      idempotency_key TEXT NOT NULL UNIQUE,
+      proposed_deltas_json TEXT NOT NULL DEFAULT '{}',
+      algorithm_used TEXT NOT NULL DEFAULT 'SYSTEM_LEARNED',
+      avg_net_score REAL NOT NULL DEFAULT 0,
+      change_reason TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','APPLIED','DISCARDED')),
+      applied_to_version_id TEXT,
+      resolution_note TEXT,
+      created_at TEXT NOT NULL,
+      applied_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_mind_pending_deltas_lookup
+      ON pg_mind_pending_deltas(mind_id, status, created_at ASC);
 `;
 
 function ensureSqliteColumn(
@@ -785,6 +859,10 @@ function ensureMindLearningAdditiveSqliteColumns(targetDb: Database.Database): v
   ensureSqliteColumn(targetDb, 'pg_mind_weight_versions', 'challenger_run_id', `TEXT`);
   ensureSqliteColumn(targetDb, 'pg_mind_weight_versions', 'drift_state', `TEXT NOT NULL DEFAULT 'NORMAL'`);
   ensureSqliteColumn(targetDb, 'pg_mind_weight_versions', 'provenance', `TEXT NOT NULL DEFAULT 'SYSTEM_LEARNED'`);
+  ensureSqliteColumn(targetDb, 'pg_mind_weight_versions', 'is_frozen', `INTEGER NOT NULL DEFAULT 0`);
+  ensureSqliteColumn(targetDb, 'pg_mind_weight_versions', 'frozen_at', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_weight_versions', 'evidence_target_evals', `INTEGER NOT NULL DEFAULT 15`);
+  ensureSqliteColumn(targetDb, 'pg_mind_weight_versions', 'evidence_target_comparisons', `INTEGER NOT NULL DEFAULT 10`);
 
   ensureSqliteColumn(targetDb, 'pg_mind_reward_evaluations', 'component_scores_json', `TEXT DEFAULT '{}'`);
   ensureSqliteColumn(targetDb, 'pg_mind_reward_evaluations', 'outcome_classification', `TEXT`);
@@ -822,11 +900,12 @@ function ensureMindLearningSqliteSchemaOn(targetDb: Database.Database): void {
              'pg_mind_sync_state',
              'pg_mind_validation_runs',
              'pg_mind_challenger_reviews',
-             'pg_mind_drift_events'
+             'pg_mind_drift_events',
+             'pg_mind_pending_deltas'
            )`
       )
       .get() as { cnt?: number } | undefined;
-    if (Number(row?.cnt || 0) === 7) return;
+    if (Number(row?.cnt || 0) === 8) return;
   }
   targetDb.exec(MIND_LEARNING_SQLITE_DDL);
   ensureMindLearningAdditiveSqliteColumns(targetDb);
@@ -1099,6 +1178,10 @@ function mapWeightVersionRow(row: any): MindWeightVersionRecord {
     sha256Hash: String(row.sha256_hash),
     changeReason: String(row.change_reason),
     promotedBy: row.promoted_by ? String(row.promoted_by) : null,
+    isFrozen: Boolean(Number(row.is_frozen) === 1 || row.is_frozen === true),
+    frozenAt: row.frozen_at ? String(row.frozen_at) : null,
+    evidenceTargetEvals: Number(row.evidence_target_evals ?? 15),
+    evidenceTargetComparisons: Number(row.evidence_target_comparisons ?? 10),
     createdAt: String(row.created_at),
     promotedAt: row.promoted_at ? String(row.promoted_at) : null,
   };
@@ -1126,6 +1209,26 @@ function mapShadowComparisonRow(row: any): MindShadowComparisonRecord {
     counterfactualDetails: parseJsonSafe<Record<string, unknown>>(row.counterfactual_details_json, {}),
     details: parseJsonSafe<Record<string, unknown>>(row.details_json, {}),
     createdAt: String(row.created_at),
+  };
+}
+
+function mapPendingDeltaRow(row: any): MindPendingDeltaRecord {
+  return {
+    id: String(row.id),
+    mindId: assertLearningMindId(String(row.mind_id)),
+    frozenCandidateId: row.frozen_candidate_id ? String(row.frozen_candidate_id) : null,
+    sourceType: (row.source_type ? String(row.source_type) : 'SYSTEM_ADJUSTMENT') as MindPendingDeltaSourceType,
+    sourceRefId: row.source_ref_id ? String(row.source_ref_id) : null,
+    idempotencyKey: String(row.idempotency_key || row.id),
+    proposedDeltas: parseJsonSafe<Record<string, number>>(row.proposed_deltas_json, {}),
+    algorithmUsed: String(row.algorithm_used || 'SYSTEM_LEARNED'),
+    avgNetScore: Number(row.avg_net_score ?? 0),
+    changeReason: String(row.change_reason || ''),
+    status: (row.status ? String(row.status) : 'PENDING') as MindPendingDeltaStatus,
+    appliedToVersionId: row.applied_to_version_id ? String(row.applied_to_version_id) : null,
+    resolutionNote: row.resolution_note ? String(row.resolution_note) : null,
+    createdAt: String(row.created_at),
+    appliedAt: row.applied_at ? String(row.applied_at) : null,
   };
 }
 
@@ -1243,8 +1346,9 @@ async function processMindSyncOutboxInternal(
             lifecycle_state, validation_run_id, challenger_verdict, challenger_run_id, drift_state, provenance,
             weights_json, bounds_json,
             reward_score_at_save, last_stress_sim_id, mgr003_cleared, mgr004_cleared,
+            is_frozen, frozen_at, evidence_target_evals, evidence_target_comparisons,
             sha256_hash, change_reason, promoted_by, created_at, promoted_at
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14,$15,$16,$17,$18,$19,$20,$21::timestamptz,$22::timestamptz)
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14,$15,$16,$17,$18,$19::timestamptz,$20,$21,$22,$23,$24,$25::timestamptz,$26::timestamptz)
           ON CONFLICT DO NOTHING`,
           [
             payload.id,
@@ -1264,6 +1368,10 @@ async function processMindSyncOutboxInternal(
             safeStress,
             Boolean(payload.mgr003Cleared),
             Boolean(payload.mgr004Cleared),
+            Boolean(payload.isFrozen ?? (insertStatus === 'SHADOW' || insertStatus === 'STRESS_PASSED')),
+            toOptionalIsoTimestamp(payload.frozenAt),
+            Number(payload.evidenceTargetEvals ?? 15) || 15,
+            Number(payload.evidenceTargetComparisons ?? 10) || 10,
             String(payload.sha256Hash || ''),
             String(payload.changeReason || ''),
             payload.promotedBy ?? null,
@@ -1291,10 +1399,12 @@ async function processMindSyncOutboxInternal(
                last_stress_sim_id = COALESCE($7, last_stress_sim_id),
                mgr003_cleared = COALESCE($8, mgr003_cleared),
                mgr004_cleared = COALESCE($9, mgr004_cleared),
-               promoted_by = COALESCE($10, promoted_by),
-               promoted_at = COALESCE($11::timestamptz, promoted_at),
-               change_reason = COALESCE($12, change_reason)
-           WHERE id = $13${preventRegressionGuard}`,
+               is_frozen = COALESCE($10, is_frozen),
+               frozen_at = COALESCE($11::timestamptz, frozen_at),
+               promoted_by = COALESCE($12, promoted_by),
+               promoted_at = COALESCE($13::timestamptz, promoted_at),
+               change_reason = COALESCE($14, change_reason)
+           WHERE id = $15${preventRegressionGuard}`,
           [
             payload.status,
             payload.lifecycleState ?? null,
@@ -1305,6 +1415,8 @@ async function processMindSyncOutboxInternal(
             safeStress,
             payload.mgr003Cleared ?? null,
             payload.mgr004Cleared ?? null,
+            payload.isFrozen ?? null,
+            toOptionalIsoTimestamp(payload.frozenAt),
             payload.promotedBy ?? null,
             toOptionalIsoTimestamp(payload.promotedAt),
             payload.changeReason ?? null,
@@ -1321,7 +1433,8 @@ async function processMindSyncOutboxInternal(
           await client.query(
             `UPDATE pg_mind_weight_versions
              SET status = 'ARCHIVED',
-                 lifecycle_state = 'ARCHIVED'
+                 lifecycle_state = 'ARCHIVED',
+                 is_frozen = FALSE
              WHERE mind_id = $1 AND status = 'ACTIVE' AND id != $2`,
             [payload.mindId, pgCandidateId]
           );
@@ -1329,6 +1442,7 @@ async function processMindSyncOutboxInternal(
             `UPDATE pg_mind_weight_versions
              SET status = 'ACTIVE',
                  lifecycle_state = 'PROMOTED',
+                 is_frozen = FALSE,
                  validation_run_id = COALESCE($1, validation_run_id),
                  challenger_run_id = COALESCE($2, challenger_run_id),
                  challenger_verdict = COALESCE($3, challenger_verdict),
@@ -1657,6 +1771,52 @@ async function processMindSyncOutboxInternal(
             toIsoTimestamp(payload.createdAt),
           ]
         );
+      } else if (row.event_type === 'MIND_PENDING_DELTA_SAVED') {
+        await pool.query(
+          `INSERT INTO pg_mind_pending_deltas (
+            id, mind_id, frozen_candidate_id, source_type, source_ref_id, idempotency_key,
+            proposed_deltas_json, algorithm_used, avg_net_score, change_reason,
+            status, applied_to_version_id, resolution_note, created_at, applied_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$13,$14::timestamptz,$15::timestamptz)
+          ON CONFLICT (idempotency_key) DO NOTHING`,
+          [
+            payload.id,
+            payload.mindId,
+            payload.frozenCandidateId ?? null,
+            payload.sourceType ?? 'SYSTEM_ADJUSTMENT',
+            payload.sourceRefId ?? null,
+            String(payload.idempotencyKey || payload.id),
+            toJsonText(payload.proposedDeltas, '{}'),
+            String(payload.algorithmUsed || 'SYSTEM_LEARNED'),
+            Number(payload.avgNetScore ?? 0),
+            String(payload.changeReason || ''),
+            String(payload.status || 'PENDING'),
+            payload.appliedToVersionId ?? null,
+            payload.resolutionNote ?? null,
+            toIsoTimestamp(payload.createdAt),
+            toOptionalIsoTimestamp(payload.appliedAt),
+          ]
+        );
+      } else if (row.event_type === 'MIND_PENDING_DELTA_BATCH_UPDATED') {
+        const ids = Array.isArray(payload.deltaIds) ? payload.deltaIds.map(String) : [];
+        if (ids.length > 0) {
+          await pool.query(
+            `UPDATE pg_mind_pending_deltas
+             SET status = $1,
+                 applied_to_version_id = COALESCE($2, applied_to_version_id),
+                 resolution_note = COALESCE($3, resolution_note),
+                 applied_at = COALESCE($4::timestamptz, applied_at)
+             WHERE mind_id = $5 AND id = ANY($6::text[]) AND status = 'PENDING'`,
+            [
+              String(payload.targetStatus || 'APPLIED'),
+              payload.appliedToVersionId ?? null,
+              payload.resolutionNote ?? null,
+              toIsoTimestamp(payload.appliedAt),
+              payload.mindId,
+              ids,
+            ]
+          );
+        }
       } else {
         throw new Error(`UNKNOWN_OUTBOX_EVENT_TYPE: ${row.event_type}`);
       }
@@ -2233,12 +2393,30 @@ export function listStressSimulations(
 export function insertWeightVersion(
   record: Omit<
     MindWeightVersionRecord,
-    'lifecycleState' | 'validationRunId' | 'challengerVerdict' | 'challengerRunId' | 'driftState' | 'provenance'
+    | 'lifecycleState'
+    | 'validationRunId'
+    | 'challengerVerdict'
+    | 'challengerRunId'
+    | 'driftState'
+    | 'provenance'
+    | 'isFrozen'
+    | 'frozenAt'
+    | 'evidenceTargetEvals'
+    | 'evidenceTargetComparisons'
   > &
     Partial<
       Pick<
         MindWeightVersionRecord,
-        'lifecycleState' | 'validationRunId' | 'challengerVerdict' | 'challengerRunId' | 'driftState' | 'provenance'
+        | 'lifecycleState'
+        | 'validationRunId'
+        | 'challengerVerdict'
+        | 'challengerRunId'
+        | 'driftState'
+        | 'provenance'
+        | 'isFrozen'
+        | 'frozenAt'
+        | 'evidenceTargetEvals'
+        | 'evidenceTargetComparisons'
       >
     >
 ): MindWeightVersionRecord {
@@ -2252,6 +2430,11 @@ export function insertWeightVersion(
   const challengerRunId = record.challengerRunId ?? null;
   const driftState: MindDriftState = record.driftState ?? 'NORMAL';
   const provenance = record.provenance ?? 'SYSTEM_LEARNED';
+  const activeTesting = record.status === 'SHADOW' || record.status === 'STRESS_PASSED';
+  const isFrozen = record.isFrozen ?? activeTesting;
+  const frozenAt = record.frozenAt !== undefined ? record.frozenAt : isFrozen ? record.createdAt : null;
+  const evidenceTargetEvals = Number(record.evidenceTargetEvals ?? 15) || 15;
+  const evidenceTargetComparisons = Number(record.evidenceTargetComparisons ?? 10) || 10;
 
   const normalizedRecord: MindWeightVersionRecord = {
     ...record,
@@ -2261,6 +2444,10 @@ export function insertWeightVersion(
     challengerRunId,
     driftState,
     provenance,
+    isFrozen,
+    frozenAt,
+    evidenceTargetEvals,
+    evidenceTargetComparisons,
   };
 
   db.transaction(() => {
@@ -2269,9 +2456,9 @@ export function insertWeightVersion(
         id, mind_id, version_number, parent_version_id, status,
         lifecycle_state, validation_run_id, challenger_verdict, challenger_run_id, drift_state, provenance,
         weights_json, bounds_json, reward_score_at_save, last_stress_sim_id,
-        mgr003_cleared, mgr004_cleared, sha256_hash, change_reason,
-        promoted_by, created_at, promoted_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        mgr003_cleared, mgr004_cleared, is_frozen, frozen_at, evidence_target_evals, evidence_target_comparisons,
+        sha256_hash, change_reason, promoted_by, created_at, promoted_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       normalizedRecord.id,
       normalizedRecord.mindId,
@@ -2290,6 +2477,10 @@ export function insertWeightVersion(
       normalizedRecord.lastStressSimId ?? null,
       normalizedRecord.mgr003Cleared ? 1 : 0,
       normalizedRecord.mgr004Cleared ? 1 : 0,
+      normalizedRecord.isFrozen ? 1 : 0,
+      normalizedRecord.frozenAt,
+      normalizedRecord.evidenceTargetEvals,
+      normalizedRecord.evidenceTargetComparisons,
       normalizedRecord.sha256Hash,
       normalizedRecord.changeReason,
       normalizedRecord.promotedBy ?? null,
@@ -2307,9 +2498,9 @@ export function insertWeightVersion(
         id, mind_id, version_number, parent_version_id, status,
         lifecycle_state, validation_run_id, challenger_verdict, challenger_run_id, drift_state, provenance,
         weights_json, bounds_json, reward_score_at_save, last_stress_sim_id,
-        mgr003_cleared, mgr004_cleared, sha256_hash, change_reason,
-        promoted_by, created_at, promoted_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14,$15,$16,$17,$18,$19,$20,$21::timestamptz,$22::timestamptz)
+        mgr003_cleared, mgr004_cleared, is_frozen, frozen_at, evidence_target_evals, evidence_target_comparisons,
+        sha256_hash, change_reason, promoted_by, created_at, promoted_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14,$15,$16,$17,$18,$19::timestamptz,$20,$21,$22,$23,$24,$25::timestamptz,$26::timestamptz)
       ON CONFLICT (id) DO NOTHING`,
       [
         normalizedRecord.id,
@@ -2329,6 +2520,10 @@ export function insertWeightVersion(
         safeStressSimId,
         normalizedRecord.mgr003Cleared,
         normalizedRecord.mgr004Cleared,
+        normalizedRecord.isFrozen,
+        normalizedRecord.frozenAt,
+        normalizedRecord.evidenceTargetEvals,
+        normalizedRecord.evidenceTargetComparisons,
         normalizedRecord.sha256Hash,
         normalizedRecord.changeReason,
         normalizedRecord.promotedBy ?? null,
@@ -2352,6 +2547,8 @@ export function updateWeightVersionStatus(params: {
   lastStressSimId?: string | null;
   mgr003Cleared?: boolean;
   mgr004Cleared?: boolean;
+  isFrozen?: boolean;
+  frozenAt?: string | null;
   promotedBy?: string | null;
   promotedAt?: string | null;
   changeReason?: string;
@@ -2373,6 +2570,13 @@ export function updateWeightVersionStatus(params: {
   const nextChallengerRunId =
     params.challengerRunId !== undefined ? params.challengerRunId : existing.challengerRunId;
   const nextDriftState = params.driftState ?? existing.driftState;
+  const isTerminal =
+    params.status === 'ACTIVE' ||
+    params.status === 'ARCHIVED' ||
+    params.status === 'ROLLED_BACK' ||
+    params.status === 'REJECTED';
+  const nextIsFrozen = params.isFrozen !== undefined ? params.isFrozen : isTerminal ? false : existing.isFrozen;
+  const nextFrozenAt = params.frozenAt !== undefined ? params.frozenAt : existing.frozenAt;
 
   db.transaction(() => {
     db.prepare(
@@ -2386,6 +2590,8 @@ export function updateWeightVersionStatus(params: {
            last_stress_sim_id = ?,
            mgr003_cleared = ?,
            mgr004_cleared = ?,
+           is_frozen = ?,
+           frozen_at = ?,
            promoted_by = ?,
            promoted_at = ?,
            change_reason = ?
@@ -2400,6 +2606,8 @@ export function updateWeightVersionStatus(params: {
       nextStressId ?? null,
       nextMgr003 ? 1 : 0,
       nextMgr004 ? 1 : 0,
+      nextIsFrozen ? 1 : 0,
+      nextFrozenAt ?? null,
       nextPromotedBy ?? null,
       nextPromotedAt ?? null,
       nextReason,
@@ -2413,6 +2621,8 @@ export function updateWeightVersionStatus(params: {
       challengerVerdict: nextChallengerVerdict,
       challengerRunId: nextChallengerRunId,
       driftState: nextDriftState,
+      isFrozen: nextIsFrozen,
+      frozenAt: nextFrozenAt,
     } as unknown as Record<string, unknown>);
   })();
 
@@ -2429,10 +2639,12 @@ export function updateWeightVersionStatus(params: {
            last_stress_sim_id = $7,
            mgr003_cleared = $8,
            mgr004_cleared = $9,
-           promoted_by = $10,
-           promoted_at = $11::timestamptz,
-           change_reason = $12
-       WHERE id = $13`,
+           is_frozen = $10,
+           frozen_at = $11::timestamptz,
+           promoted_by = $12,
+           promoted_at = $13::timestamptz,
+           change_reason = $14
+       WHERE id = $15`,
       [
         params.status,
         nextLifecycle,
@@ -2443,6 +2655,8 @@ export function updateWeightVersionStatus(params: {
         safeStressSimId,
         nextMgr003,
         nextMgr004,
+        nextIsFrozen,
+        nextFrozenAt ?? null,
         nextPromotedBy ?? null,
         nextPromotedAt ?? null,
         nextReason,
@@ -2474,7 +2688,8 @@ export function promoteWeightVersionTransactional(params: {
     db.prepare(
       `UPDATE pg_mind_weight_versions
        SET status = 'ARCHIVED',
-           lifecycle_state = 'ARCHIVED'
+           lifecycle_state = 'ARCHIVED',
+           is_frozen = 0
        WHERE mind_id = ? AND status = 'ACTIVE' AND id != ?`
     ).run(params.mindId, params.candidateVersionId);
 
@@ -2482,6 +2697,7 @@ export function promoteWeightVersionTransactional(params: {
       `UPDATE pg_mind_weight_versions
        SET status = 'ACTIVE',
            lifecycle_state = 'PROMOTED',
+           is_frozen = 0,
            validation_run_id = COALESCE(?, validation_run_id),
            challenger_run_id = COALESCE(?, challenger_run_id),
            challenger_verdict = COALESCE(?, challenger_verdict),
@@ -2521,7 +2737,8 @@ export function promoteWeightVersionTransactional(params: {
       await client.query(
         `UPDATE pg_mind_weight_versions
          SET status = 'ARCHIVED',
-             lifecycle_state = 'ARCHIVED'
+             lifecycle_state = 'ARCHIVED',
+             is_frozen = FALSE
          WHERE mind_id = $1 AND status = 'ACTIVE' AND id != $2`,
         [params.mindId, pgCandidateId]
       );
@@ -2529,6 +2746,7 @@ export function promoteWeightVersionTransactional(params: {
         `UPDATE pg_mind_weight_versions
          SET status = 'ACTIVE',
              lifecycle_state = 'PROMOTED',
+             is_frozen = FALSE,
              validation_run_id = COALESCE($1, validation_run_id),
              challenger_run_id = COALESCE($2, challenger_run_id),
              challenger_verdict = COALESCE($3, challenger_verdict),
@@ -2616,6 +2834,7 @@ export function rollbackWeightVersionTransactional(params: {
       `UPDATE pg_mind_weight_versions
        SET status = 'ROLLED_BACK',
            lifecycle_state = 'ROLLED_BACK',
+           is_frozen = 0,
            change_reason = ?
        WHERE id = ? AND mind_id = ?`
     ).run(`${params.reason} [Rolled back by ${params.actorId} at ${params.nowIso}]`, params.currentActiveVersionId, params.mindId);
@@ -2624,6 +2843,7 @@ export function rollbackWeightVersionTransactional(params: {
       `UPDATE pg_mind_weight_versions
        SET status = 'ACTIVE',
            lifecycle_state = 'ACTIVE',
+           is_frozen = 0,
            promoted_by = ?,
            promoted_at = ?
        WHERE id = ? AND mind_id = ?`
@@ -3330,12 +3550,15 @@ export async function pushMindLearningToPostgres(
   sqliteDbOverride?: Database.Database
 ): Promise<{
   pushed: boolean;
+  pushedVersions: number;
+  pushedPendingDeltas: number;
   counts: {
     stressSimulations: number;
     weightVersions: number;
     rewardEvaluations: number;
     shadowComparisons: number;
     learningMemory: number;
+    pushedPendingDeltas: number;
   };
 }> {
   const counts = {
@@ -3344,12 +3567,13 @@ export async function pushMindLearningToPostgres(
     rewardEvaluations: 0,
     shadowComparisons: 0,
     learningMemory: 0,
+    pushedPendingDeltas: 0,
   };
   const targetDb = sqliteDbOverride ?? db;
   ensureMindLearningSqliteSchemaOn(targetDb);
 
   const pool = poolOverride !== undefined ? poolOverride : postgresPoolProvider ? await postgresPoolProvider() : null;
-  if (!pool) return { pushed: false, counts };
+  if (!pool) return { pushed: false, pushedVersions: 0, pushedPendingDeltas: 0, counts };
 
   try {
     const stressRows = targetDb
@@ -3422,7 +3646,7 @@ export async function pushMindLearningToPostgres(
             (Number(v.version_number) === Number(activePg.rows[0].version_number) && localTs > remoteTs);
           if (localWins) {
             await pool.query(
-              `UPDATE pg_mind_weight_versions SET status = 'ARCHIVED', lifecycle_state = 'ARCHIVED' WHERE id = $1 AND status = 'ACTIVE'`,
+              `UPDATE pg_mind_weight_versions SET status = 'ARCHIVED', lifecycle_state = 'ARCHIVED', is_frozen = FALSE WHERE id = $1 AND status = 'ACTIVE'`,
               [activePg.rows[0].id]
             );
           } else {
@@ -3431,9 +3655,9 @@ export async function pushMindLearningToPostgres(
                 id, mind_id, version_number, parent_version_id, status,
                 lifecycle_state, validation_run_id, challenger_verdict, challenger_run_id, drift_state, provenance,
                 weights_json, bounds_json, reward_score_at_save, last_stress_sim_id,
-                mgr003_cleared, mgr004_cleared, sha256_hash, change_reason,
-                promoted_by, created_at, promoted_at
-              ) VALUES ($1,$2,$3,$4,'ARCHIVED','ARCHIVED',$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13,$14,$15,$16,$17,$18,$19::timestamptz,$20::timestamptz)
+                mgr003_cleared, mgr004_cleared, is_frozen, frozen_at, evidence_target_evals, evidence_target_comparisons,
+                sha256_hash, change_reason, promoted_by, created_at, promoted_at
+              ) VALUES ($1,$2,$3,$4,'ARCHIVED','ARCHIVED',$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13,$14,$15,FALSE,$16::timestamptz,$17,$18,$19,$20,$21,$22::timestamptz,$23::timestamptz)
               ON CONFLICT (id) DO NOTHING`,
               [
                 v.id,
@@ -3451,6 +3675,9 @@ export async function pushMindLearningToPostgres(
                 safeStressId,
                 Number(v.mgr003_cleared) === 1 || v.mgr003_cleared === true,
                 Number(v.mgr004_cleared) === 1 || v.mgr004_cleared === true,
+                toOptionalIsoTimestamp(v.frozen_at),
+                Number(v.evidence_target_evals ?? 15) || 15,
+                Number(v.evidence_target_comparisons ?? 10) || 10,
                 String(v.sha256_hash),
                 String(v.change_reason),
                 v.promoted_by ?? null,
@@ -3470,9 +3697,9 @@ export async function pushMindLearningToPostgres(
           id, mind_id, version_number, parent_version_id, status,
           lifecycle_state, validation_run_id, challenger_verdict, challenger_run_id, drift_state, provenance,
           weights_json, bounds_json, reward_score_at_save, last_stress_sim_id,
-          mgr003_cleared, mgr004_cleared, sha256_hash, change_reason,
-          promoted_by, created_at, promoted_at
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14,$15,$16,$17,$18,$19,$20,$21::timestamptz,$22::timestamptz)
+          mgr003_cleared, mgr004_cleared, is_frozen, frozen_at, evidence_target_evals, evidence_target_comparisons,
+          sha256_hash, change_reason, promoted_by, created_at, promoted_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14,$15,$16,$17,$18,$19::timestamptz,$20,$21,$22,$23,$24,$25::timestamptz,$26::timestamptz)
         ON CONFLICT (id) DO UPDATE SET
           status = EXCLUDED.status,
           lifecycle_state = EXCLUDED.lifecycle_state,
@@ -3483,6 +3710,8 @@ export async function pushMindLearningToPostgres(
           last_stress_sim_id = COALESCE(EXCLUDED.last_stress_sim_id, pg_mind_weight_versions.last_stress_sim_id),
           mgr003_cleared = EXCLUDED.mgr003_cleared,
           mgr004_cleared = EXCLUDED.mgr004_cleared,
+          is_frozen = EXCLUDED.is_frozen,
+          frozen_at = COALESCE(EXCLUDED.frozen_at, pg_mind_weight_versions.frozen_at),
           change_reason = EXCLUDED.change_reason,
           promoted_by = COALESCE(EXCLUDED.promoted_by, pg_mind_weight_versions.promoted_by),
           promoted_at = COALESCE(EXCLUDED.promoted_at, pg_mind_weight_versions.promoted_at)
@@ -3506,6 +3735,10 @@ export async function pushMindLearningToPostgres(
           safeStressId,
           Number(v.mgr003_cleared) === 1 || v.mgr003_cleared === true,
           Number(v.mgr004_cleared) === 1 || v.mgr004_cleared === true,
+          Number(v.is_frozen) === 1 || v.is_frozen === true,
+          toOptionalIsoTimestamp(v.frozen_at),
+          Number(v.evidence_target_evals ?? 15) || 15,
+          Number(v.evidence_target_comparisons ?? 10) || 10,
           String(v.sha256_hash),
           String(v.change_reason),
           v.promoted_by ?? null,
@@ -3706,6 +3939,44 @@ export async function pushMindLearningToPostgres(
       );
     }
 
+    const pendingRows = targetDb.prepare(`SELECT * FROM pg_mind_pending_deltas ORDER BY created_at ASC LIMIT 1000`).all() as Array<Record<string, unknown>>;
+    for (const pd of pendingRows) {
+      await pool.query(
+        `INSERT INTO pg_mind_pending_deltas (
+          id, mind_id, frozen_candidate_id, source_type, source_ref_id, idempotency_key,
+          proposed_deltas_json, algorithm_used, avg_net_score, change_reason,
+          status, applied_to_version_id, resolution_note, created_at, applied_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$13,$14::timestamptz,$15::timestamptz)
+        ON CONFLICT (idempotency_key) DO UPDATE SET
+          status = CASE
+            WHEN pg_mind_pending_deltas.status = 'PENDING' AND EXCLUDED.status IN ('APPLIED','DISCARDED')
+              THEN EXCLUDED.status
+            ELSE pg_mind_pending_deltas.status
+          END,
+          applied_to_version_id = COALESCE(EXCLUDED.applied_to_version_id, pg_mind_pending_deltas.applied_to_version_id),
+          resolution_note = COALESCE(EXCLUDED.resolution_note, pg_mind_pending_deltas.resolution_note),
+          applied_at = COALESCE(EXCLUDED.applied_at, pg_mind_pending_deltas.applied_at)`,
+        [
+          pd.id,
+          pd.mind_id,
+          pd.frozen_candidate_id ?? null,
+          pd.source_type ?? 'SYSTEM_ADJUSTMENT',
+          pd.source_ref_id ?? null,
+          String(pd.idempotency_key),
+          toJsonText(pd.proposed_deltas_json, '{}'),
+          String(pd.algorithm_used || 'SYSTEM_LEARNED'),
+          Number(pd.avg_net_score ?? 0),
+          String(pd.change_reason || ''),
+          String(pd.status || 'PENDING'),
+          pd.applied_to_version_id ?? null,
+          pd.resolution_note ?? null,
+          toIsoTimestamp(pd.created_at),
+          toOptionalIsoTimestamp(pd.applied_at),
+        ]
+      );
+    }
+    counts.pushedPendingDeltas = pendingRows.length;
+
     // Flush pending Outbox events during push (drain up to 10 batches)
     for (let pass = 0; pass < 10; pass += 1) {
       const outboxRes = await processMindSyncOutbox(pool, targetDb, 100).catch((outboxErr) => {
@@ -3719,11 +3990,21 @@ export async function pushMindLearningToPostgres(
       `[MindLearningPostgres] Synced to PG: versions=${counts.weightVersions}, stress=${counts.stressSimulations}, evals=${counts.rewardEvaluations}, comparisons=${counts.shadowComparisons}, memory=${counts.learningMemory}`
     );
 
-    return { pushed: true, counts };
+    return {
+      pushed: true,
+      pushedVersions: counts.weightVersions,
+      pushedPendingDeltas: counts.pushedPendingDeltas,
+      counts,
+    };
   } catch (err) {
     recordLearningMirrorFailure(err);
     console.warn('[MindLearningPostgres] Push sync error:', err instanceof Error ? err.message : err);
-    return { pushed: false, counts };
+    return {
+      pushed: false,
+      pushedVersions: 0,
+      pushedPendingDeltas: 0,
+      counts,
+    };
   }
 }
 
@@ -3738,6 +4019,7 @@ export async function hydrateMindLearningFromPostgres(
     rewardEvaluations: number;
     shadowComparisons: number;
     learningMemory: number;
+    pendingDeltas?: number;
   };
 }> {
   const counts = {
@@ -3746,6 +4028,7 @@ export async function hydrateMindLearningFromPostgres(
     rewardEvaluations: 0,
     shadowComparisons: 0,
     learningMemory: 0,
+    pendingDeltas: 0,
   };
   const targetDb = sqliteDbOverride ?? db;
   ensureMindLearningSqliteSchemaOn(targetDb);
@@ -3754,7 +4037,7 @@ export async function hydrateMindLearningFromPostgres(
   if (!pool) return { hydrated: false, counts };
 
   try {
-    const [stressRes, versionsRes, evalRes, cmpRes, memoryRes, valRes, chRes, drRes] = await Promise.all([
+    const [stressRes, versionsRes, evalRes, cmpRes, memoryRes, valRes, chRes, drRes, pendingRes] = await Promise.all([
       pool.query(`SELECT * FROM pg_mind_stress_simulations ORDER BY created_at ASC`),
       pool.query(`SELECT * FROM pg_mind_weight_versions ORDER BY mind_id ASC, version_number ASC`),
       pool.query(`SELECT * FROM pg_mind_reward_evaluations ORDER BY created_at ASC`),
@@ -3763,6 +4046,7 @@ export async function hydrateMindLearningFromPostgres(
       pool.query(`SELECT * FROM pg_mind_validation_runs ORDER BY created_at ASC`).catch(() => ({ rows: [] as any[] })),
       pool.query(`SELECT * FROM pg_mind_challenger_reviews ORDER BY created_at ASC`).catch(() => ({ rows: [] as any[] })),
       pool.query(`SELECT * FROM pg_mind_drift_events ORDER BY created_at ASC`).catch(() => ({ rows: [] as any[] })),
+      pool.query(`SELECT * FROM pg_mind_pending_deltas ORDER BY created_at ASC`).catch(() => ({ rows: [] as any[] })),
     ]);
 
     const applyTx = targetDb.transaction(() => {
@@ -3815,9 +4099,9 @@ export async function hydrateMindLearningFromPostgres(
           id, mind_id, version_number, parent_version_id, status,
           lifecycle_state, validation_run_id, challenger_verdict, challenger_run_id, drift_state, provenance,
           weights_json, bounds_json, reward_score_at_save, last_stress_sim_id,
-          mgr003_cleared, mgr004_cleared, sha256_hash, change_reason,
-          promoted_by, created_at, promoted_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          mgr003_cleared, mgr004_cleared, is_frozen, frozen_at, evidence_target_evals, evidence_target_comparisons,
+          sha256_hash, change_reason, promoted_by, created_at, promoted_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
 
       for (const r of versionsRes.rows) {
@@ -3838,6 +4122,18 @@ export async function hydrateMindLearningFromPostgres(
         const safeStressId = rawStressId && hasStressId.get(rawStressId) ? rawStressId : null;
         const mgr003Cleared = Number(r.mgr003_cleared) === 1 || r.mgr003_cleared === true ? 1 : 0;
         const mgr004Cleared = Number(r.mgr004_cleared) === 1 || r.mgr004_cleared === true ? 1 : 0;
+        const activeTesting = status === 'SHADOW' || status === 'STRESS_PASSED';
+        const isFrozen =
+          r.is_frozen !== undefined && r.is_frozen !== null
+            ? (Number(r.is_frozen) === 1 || r.is_frozen === true) && activeTesting
+              ? 1
+              : 0
+            : activeTesting
+              ? 1
+              : 0;
+        const frozenAt = r.frozen_at ? toOptionalIsoTimestamp(r.frozen_at) : isFrozen ? createdAt : null;
+        const evidenceTargetEvals = Number(r.evidence_target_evals ?? 15) || 15;
+        const evidenceTargetComparisons = Number(r.evidence_target_comparisons ?? 10) || 10;
 
         const existingById = getVersionById.get(id) as Record<string, unknown> | undefined;
         if (existingById) {
@@ -3847,7 +4143,7 @@ export async function hydrateMindLearningFromPostgres(
           if (remoteStamp > localStamp || (statusChanged && existingById.status === 'SHADOW')) {
             if (status === 'ACTIVE') {
               targetDb
-                .prepare(`UPDATE pg_mind_weight_versions SET status = 'ARCHIVED', lifecycle_state = 'ARCHIVED' WHERE mind_id = ? AND status = 'ACTIVE' AND id != ?`)
+                .prepare(`UPDATE pg_mind_weight_versions SET status = 'ARCHIVED', lifecycle_state = 'ARCHIVED', is_frozen = 0 WHERE mind_id = ? AND status = 'ACTIVE' AND id != ?`)
                 .run(mindId, id);
             }
             const info = targetDb
@@ -3862,6 +4158,8 @@ export async function hydrateMindLearningFromPostgres(
                      last_stress_sim_id = COALESCE(?, last_stress_sim_id),
                      mgr003_cleared = ?,
                      mgr004_cleared = ?,
+                     is_frozen = ?,
+                     frozen_at = COALESCE(?, frozen_at),
                      change_reason = ?,
                      promoted_by = COALESCE(?, promoted_by),
                      promoted_at = COALESCE(?, promoted_at)
@@ -3877,6 +4175,8 @@ export async function hydrateMindLearningFromPostgres(
                 safeStressId,
                 mgr003Cleared,
                 mgr004Cleared,
+                isFrozen,
+                frozenAt,
                 String(r.change_reason),
                 promotedBy,
                 promotedAt,
@@ -3906,7 +4206,9 @@ export async function hydrateMindLearningFromPostgres(
 
         let insertStatus = status;
         let insertLifecycle = lifecycleState;
+        let insertFrozen = isFrozen;
         if (status === 'ACTIVE') {
+          insertFrozen = 0;
           const currentActive = getActiveForMind.get(mindId) as Record<string, unknown> | undefined;
           if (currentActive) {
             const localIsSeed = String(currentActive.promoted_by || '') === 'SYSTEM_BASELINE_SEED';
@@ -3915,7 +4217,7 @@ export async function hydrateMindLearningFromPostgres(
             const remoteStamp = promotedAt || createdAt;
             if (localIsSeed || versionNumber > localActiveVer || (versionNumber === localActiveVer && remoteStamp > localStamp)) {
               targetDb
-                .prepare(`UPDATE pg_mind_weight_versions SET status = 'ARCHIVED', lifecycle_state = 'ARCHIVED' WHERE id = ?`)
+                .prepare(`UPDATE pg_mind_weight_versions SET status = 'ARCHIVED', lifecycle_state = 'ARCHIVED', is_frozen = 0 WHERE id = ?`)
                 .run(String(currentActive.id));
             } else {
               insertStatus = 'ARCHIVED';
@@ -3942,6 +4244,10 @@ export async function hydrateMindLearningFromPostgres(
           safeStressId,
           mgr003Cleared,
           mgr004Cleared,
+          insertFrozen,
+          frozenAt,
+          evidenceTargetEvals,
+          evidenceTargetComparisons,
           String(r.sha256_hash),
           String(r.change_reason),
           promotedBy,
@@ -4120,6 +4426,43 @@ export async function hydrateMindLearningFromPostgres(
           String(dr.action_taken || ''), toJsonText(dr.details_json, '{}'), toIsoTimestamp(dr.created_at)
         );
       }
+
+      const insPending = targetDb.prepare(
+        `INSERT INTO pg_mind_pending_deltas (
+          id, mind_id, frozen_candidate_id, source_type, source_ref_id, idempotency_key,
+          proposed_deltas_json, algorithm_used, avg_net_score, change_reason,
+          status, applied_to_version_id, resolution_note, created_at, applied_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(idempotency_key) DO UPDATE SET
+          status = CASE
+            WHEN pg_mind_pending_deltas.status = 'PENDING' AND excluded.status IN ('APPLIED', 'DISCARDED')
+              THEN excluded.status
+            ELSE pg_mind_pending_deltas.status
+          END,
+          applied_to_version_id = COALESCE(excluded.applied_to_version_id, pg_mind_pending_deltas.applied_to_version_id),
+          resolution_note = COALESCE(excluded.resolution_note, pg_mind_pending_deltas.resolution_note),
+          applied_at = COALESCE(excluded.applied_at, pg_mind_pending_deltas.applied_at)`
+      );
+      for (const pd of pendingRes.rows) {
+        const info = insPending.run(
+          String(pd.id),
+          String(pd.mind_id),
+          pd.frozen_candidate_id ? String(pd.frozen_candidate_id) : null,
+          String(pd.source_type || 'SYSTEM_ADJUSTMENT'),
+          pd.source_ref_id ? String(pd.source_ref_id) : null,
+          String(pd.idempotency_key || pd.id),
+          toJsonText(pd.proposed_deltas_json, '{}'),
+          String(pd.algorithm_used || 'SYSTEM_LEARNED'),
+          Number(pd.avg_net_score ?? 0),
+          String(pd.change_reason || ''),
+          String(pd.status || 'PENDING'),
+          pd.applied_to_version_id ? String(pd.applied_to_version_id) : null,
+          pd.resolution_note ? String(pd.resolution_note) : null,
+          toIsoTimestamp(pd.created_at),
+          toOptionalIsoTimestamp(pd.applied_at)
+        );
+        counts.pendingDeltas += info.changes;
+      }
     });
 
     applyTx();
@@ -4134,3 +4477,249 @@ export async function hydrateMindLearningFromPostgres(
     return { hydrated: false, counts };
   }
 }
+
+export function insertPendingDeltaIdempotent(
+  record: Omit<MindPendingDeltaRecord, 'status' | 'appliedToVersionId' | 'resolutionNote' | 'appliedAt'> &
+    Partial<Pick<MindPendingDeltaRecord, 'status' | 'appliedToVersionId' | 'resolutionNote' | 'appliedAt'>>
+): { record: MindPendingDeltaRecord; inserted: boolean } {
+  ensureMindLearningSqliteSchema();
+  const safeMind = assertLearningMindId(record.mindId);
+  const existing = db
+    .prepare(`SELECT * FROM pg_mind_pending_deltas WHERE idempotency_key = ? LIMIT 1`)
+    .get(record.idempotencyKey);
+  if (existing) {
+    return { record: mapPendingDeltaRow(existing), inserted: false };
+  }
+
+  const normalized: MindPendingDeltaRecord = {
+    ...record,
+    mindId: safeMind,
+    status: record.status ?? 'PENDING',
+    appliedToVersionId: record.appliedToVersionId ?? null,
+    resolutionNote: record.resolutionNote ?? null,
+    appliedAt: record.appliedAt ?? null,
+  };
+  const deltasJson = JSON.stringify(normalized.proposedDeltas ?? {});
+
+  let inserted = false;
+  db.transaction(() => {
+    const info = db
+      .prepare(
+        `INSERT OR IGNORE INTO pg_mind_pending_deltas (
+          id, mind_id, frozen_candidate_id, source_type, source_ref_id, idempotency_key,
+          proposed_deltas_json, algorithm_used, avg_net_score, change_reason,
+          status, applied_to_version_id, resolution_note, created_at, applied_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        normalized.id,
+        normalized.mindId,
+        normalized.frozenCandidateId,
+        normalized.sourceType,
+        normalized.sourceRefId,
+        normalized.idempotencyKey,
+        deltasJson,
+        normalized.algorithmUsed,
+        normalized.avgNetScore,
+        normalized.changeReason,
+        normalized.status,
+        normalized.appliedToVersionId,
+        normalized.resolutionNote,
+        normalized.createdAt,
+        normalized.appliedAt
+      );
+    inserted = info.changes > 0;
+    if (inserted) {
+      queueMindSyncOutbox(
+        'MIND_PENDING_DELTA_SAVED',
+        normalized.id,
+        normalized as unknown as Record<string, unknown>
+      );
+    }
+  })();
+
+  if (!inserted) {
+    const conflictRow = db
+      .prepare(`SELECT * FROM pg_mind_pending_deltas WHERE idempotency_key = ? LIMIT 1`)
+      .get(normalized.idempotencyKey);
+    return {
+      record: conflictRow ? mapPendingDeltaRow(conflictRow) : normalized,
+      inserted: false,
+    };
+  }
+
+  mirrorToPostgresNonBlocking(async (pool) => {
+    await pool.query(
+      `INSERT INTO pg_mind_pending_deltas (
+        id, mind_id, frozen_candidate_id, source_type, source_ref_id, idempotency_key,
+        proposed_deltas_json, algorithm_used, avg_net_score, change_reason,
+        status, applied_to_version_id, resolution_note, created_at, applied_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$13,$14::timestamptz,$15::timestamptz)
+      ON CONFLICT (idempotency_key) DO NOTHING`,
+      [
+        normalized.id,
+        normalized.mindId,
+        normalized.frozenCandidateId,
+        normalized.sourceType,
+        normalized.sourceRefId,
+        normalized.idempotencyKey,
+        deltasJson,
+        normalized.algorithmUsed,
+        normalized.avgNetScore,
+        normalized.changeReason,
+        normalized.status,
+        normalized.appliedToVersionId,
+        normalized.resolutionNote,
+        normalized.createdAt,
+        normalized.appliedAt,
+      ]
+    );
+  });
+
+  return { record: normalized, inserted: true };
+}
+
+export function listPendingDeltas(
+  mindId?: LearningMindId,
+  status?: MindPendingDeltaStatus,
+  limit = 100
+): MindPendingDeltaRecord[] {
+  ensureMindLearningSqliteSchema();
+  const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+  if (mindId && status) {
+    const safeMind = assertLearningMindId(mindId);
+    const rows = db
+      .prepare(
+        `SELECT * FROM pg_mind_pending_deltas
+         WHERE mind_id = ? AND status = ?
+         ORDER BY created_at ASC, rowid ASC
+         LIMIT ?`
+      )
+      .all(safeMind, status, safeLimit);
+    return rows.map(mapPendingDeltaRow);
+  }
+  if (mindId) {
+    const safeMind = assertLearningMindId(mindId);
+    const rows = db
+      .prepare(
+        `SELECT * FROM pg_mind_pending_deltas
+         WHERE mind_id = ?
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT ?`
+      )
+      .all(safeMind, safeLimit);
+    return rows.map(mapPendingDeltaRow);
+  }
+  if (status) {
+    const rows = db
+      .prepare(
+        `SELECT * FROM pg_mind_pending_deltas
+         WHERE status = ?
+         ORDER BY created_at ASC, rowid ASC
+         LIMIT ?`
+      )
+      .all(status, safeLimit);
+    return rows.map(mapPendingDeltaRow);
+  }
+  const rows = db
+    .prepare(
+      `SELECT * FROM pg_mind_pending_deltas
+       ORDER BY created_at DESC, rowid DESC
+       LIMIT ?`
+    )
+    .all(safeLimit);
+  return rows.map(mapPendingDeltaRow);
+}
+
+export function countPendingDeltas(
+  mindId?: LearningMindId,
+  status: MindPendingDeltaStatus = 'PENDING'
+): number {
+  ensureMindLearningSqliteSchema();
+  if (mindId) {
+    const safeMind = assertLearningMindId(mindId);
+    const row = db
+      .prepare(`SELECT COUNT(*) AS cnt FROM pg_mind_pending_deltas WHERE mind_id = ? AND status = ?`)
+      .get(safeMind, status) as { cnt: number };
+    return Number(row?.cnt || 0);
+  }
+  const row = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM pg_mind_pending_deltas WHERE status = ?`)
+    .get(status) as { cnt: number };
+  return Number(row?.cnt || 0);
+}
+
+export function markPendingDeltasResolvedTransactional(params: {
+  mindId: LearningMindId;
+  deltaIds: string[];
+  targetStatus: 'APPLIED' | 'DISCARDED';
+  appliedToVersionId: string | null;
+  resolutionNote: string;
+  appliedAt: string;
+}): number {
+  ensureMindLearningSqliteSchema();
+  const safeMind = assertLearningMindId(params.mindId);
+  if (params.deltaIds.length === 0) return 0;
+
+  let changed = 0;
+  db.transaction(() => {
+    const stmt = db.prepare(
+      `UPDATE pg_mind_pending_deltas
+       SET status = ?,
+           applied_to_version_id = ?,
+           resolution_note = ?,
+           applied_at = ?
+       WHERE id = ? AND mind_id = ? AND status = 'PENDING'`
+    );
+    for (const id of params.deltaIds) {
+      const info = stmt.run(
+        params.targetStatus,
+        params.appliedToVersionId,
+        params.resolutionNote,
+        params.appliedAt,
+        id,
+        safeMind
+      );
+      changed += info.changes;
+    }
+
+    if (changed > 0) {
+      queueMindSyncOutbox(
+        'MIND_PENDING_DELTA_BATCH_UPDATED',
+        `${safeMind}-${params.appliedToVersionId || 'DISCARDED'}`,
+        {
+          mindId: safeMind,
+          deltaIds: params.deltaIds,
+          targetStatus: params.targetStatus,
+          appliedToVersionId: params.appliedToVersionId,
+          resolutionNote: params.resolutionNote,
+          appliedAt: params.appliedAt,
+        }
+      );
+    }
+  })();
+
+  if (changed > 0) {
+    mirrorToPostgresNonBlocking(async (pool) => {
+      await pool.query(
+        `UPDATE pg_mind_pending_deltas
+         SET status = $1,
+             applied_to_version_id = COALESCE($2, applied_to_version_id),
+             resolution_note = COALESCE($3, resolution_note),
+             applied_at = COALESCE($4::timestamptz, applied_at)
+         WHERE mind_id = $5 AND id = ANY($6::text[]) AND status = 'PENDING'`,
+        [
+          params.targetStatus,
+          params.appliedToVersionId,
+          params.resolutionNote,
+          params.appliedAt,
+          safeMind,
+          params.deltaIds,
+        ]
+      );
+    });
+  }
+
+  return changed;
+}
+
