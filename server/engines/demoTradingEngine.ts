@@ -303,14 +303,39 @@ export function ensureDemoAccountReady(initialBalance = 10000): DemoAccountRow {
   return db.prepare(`SELECT * FROM accounts WHERE id = 'ACC-PRIMARY'`).get() as DemoAccountRow;
 }
 
+const NON_TRADING_ROLES = new Set([
+  'VIEWER',
+  'VIEWER_TEST',
+  'CONSUMER',
+  'EMP_005',
+  'EMP-005',
+  'ROLE-EMP-005',
+]);
+
+function assertDemoTradingAuthority(roleId: string, actionLabel: string): void {
+  const normalized = String(roleId || '').trim().toUpperCase();
+  if (NON_TRADING_ROLES.has(normalized)) {
+    const isEmp005 = normalized.includes('EMP') && normalized.includes('005');
+    throw Object.assign(
+      new Error(
+        isEmp005
+          ? `محظور دستورياً: EMP-005 لا يملك صلاحية تنفيذ أو تعديل صفقات الوسيط أو الحساب (${actionLabel}).`
+          : `دور ${normalized} للعرض فقط ولا يملك صلاحية ${actionLabel}.`
+      ),
+      {
+        status: 403,
+        code: isEmp005 ? 'EMP005_NO_TRADING_AUTHORITY' : 'READ_ONLY_ROLE_FORBIDDEN',
+      }
+    );
+  }
+}
+
 export function initOrResetDemoAccount(
   balance: number,
   actorId: string,
   actorRole: string
 ): DemoAccountRow {
-  if (actorRole === 'VIEWER') {
-    throw Object.assign(new Error('دور VIEWER للعرض فقط ولا يملك صلاحية تعديل الحساب التجريبي.'), { status: 403 });
-  }
+  assertDemoTradingAuthority(actorRole, 'تعديل الحساب التجريبي');
   const cleanBalance = Number(balance);
   if (!Number.isFinite(cleanBalance) || cleanBalance < 100 || cleanBalance > 10_000_000) {
     throw Object.assign(new Error('رصيد الحساب التجريبي يجب أن يكون بين 100 و 10,000,000 دولار.'), { status: 400 });
@@ -1009,9 +1034,7 @@ export async function openDemoTrade(params: {
   tpAutoApplied: boolean;
   gateResult?: UnifiedPreExecutionGateResult;
 }> {
-  if (params.userRole === 'VIEWER') {
-    throw Object.assign(new Error('دور VIEWER للعرض فقط ولا يملك صلاحية فتح صفقات تجريبية.'), { status: 403 });
-  }
+  assertDemoTradingAuthority(params.userRole, 'فتح صفقات تجريبية');
 
   const { profile, contractSize, leverage, minLot, lotStep, maxLot, maxOpenLots, maxRiskPerTradePct } = getBrokerParameters();
   if (profile.halted === 1) {
@@ -1320,9 +1343,7 @@ export async function closeDemoTrade(params: {
   account: DemoAccountRow;
   quote: LiveGoldQuote;
 }> {
-  if (params.userRole === 'VIEWER') {
-    throw Object.assign(new Error('دور VIEWER للعرض فقط ولا يملك صلاحية إغلاق الصفقات.'), { status: 403 });
-  }
+  assertDemoTradingAuthority(params.userRole, 'إغلاق الصفقات');
 
   const pos = db.prepare(`SELECT * FROM positions WHERE id = ?`).get(params.positionId) as DemoPositionRow | undefined;
   if (!pos) {

@@ -103,10 +103,32 @@ export class Mt5BridgeEngine {
   public sanitizeUrl(raw: string): string {
     let url = raw.trim();
     if (!url) return '';
-    if (!/^https?:\/\//i.test(url)) {
-      url = `http://${url}`;
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(url) && !/^https?:\/\//i.test(url)) {
+      throw Object.assign(new Error('SSRF_BLOCKED: يُسمح ببروتوكول http أو https فقط لجسر MT5.'), { status: 400 });
     }
-    return url.replace(/\/+$/, '');
+    if (!/^https?:\/\//i.test(url)) {
+      url = `https://${url}`;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw Object.assign(new Error('INVALID_MT5_BRIDGE_URL: صيغة رابط جسر MT5 غير صالحة.'), { status: 400 });
+    }
+    if (!['http:', 'https:'].includes(parsed.protocol)) {
+      throw Object.assign(new Error('SSRF_BLOCKED: يُسمح ببروتوكول http أو https فقط لجسر MT5.'), { status: 400 });
+    }
+    const host = parsed.hostname.toLowerCase();
+    const blockedHosts = new Set([
+      '169.254.169.254',
+      'metadata.google.internal',
+      'metadata.goog',
+      '100.100.100.200',
+    ]);
+    if (blockedHosts.has(host) || host.startsWith('169.254.')) {
+      throw Object.assign(new Error('SSRF_BLOCKED: تم حظر عنوان Metadata/Link-local غير الآمن.'), { status: 400 });
+    }
+    return parsed.toString().replace(/\/+$/, '');
   }
 
   public maskUrl(url: string): string {

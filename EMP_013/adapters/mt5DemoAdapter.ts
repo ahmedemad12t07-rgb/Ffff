@@ -37,7 +37,21 @@ export class Mt5DemoAdapter implements IBrokerAdapter {
     if (!url) {
       throw new Error('ERR_MT5_BRIDGE_NOT_CONFIGURED: MT5_BRIDGE_URL is not configured; DEMO mode disabled.');
     }
-    return url.replace(/\/+$/, '');
+    const parsed = new URL(url);
+    if (!['http:', 'https:'].includes(parsed.protocol)) {
+      throw new Error('ERR_MT5_BRIDGE_SSRF_BLOCKED: Only http/https protocols are allowed.');
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === '169.254.169.254' ||
+      host === 'metadata.google.internal' ||
+      host === 'metadata.goog' ||
+      host === '100.100.100.200' ||
+      host.startsWith('169.254.')
+    ) {
+      throw new Error('ERR_MT5_BRIDGE_SSRF_BLOCKED: Metadata or link-local host is forbidden.');
+    }
+    return parsed.toString().replace(/\/+$/, '');
   }
 
   private buildSignedHeaders(bodyText: string): Record<string, string> {

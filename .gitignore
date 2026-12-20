@@ -6,3 +6,29 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Databases & backups (never commit live data or backups)
+data/supreme_gold.db
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.sqlite*
+data/backups/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.bak
+*.dump
+*.json.gz
+*.sql.gz
+EMP_008_NEWS/storage/backups/*.enc.json
+
+# Private keys, certificates & credentials
+*.pem
+*.key
+*.p12
+*.pfx
+*service-account*.json
+*credentials*.json

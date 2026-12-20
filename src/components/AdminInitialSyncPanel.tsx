@@ -320,7 +320,7 @@ export const AdminInitialSyncPanel: React.FC = () => {
           <input
             ref={fileRef}
             type="file"
-            accept=".gz,application/gzip"
+            accept=".gz,application/gzip,application/x-gzip,application/octet-stream"
             className="hidden"
             onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
           />

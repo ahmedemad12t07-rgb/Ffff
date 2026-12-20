@@ -226,7 +226,7 @@ import {
   type Mgr4ReportType,
   type ViolationType,
 } from './engines/qualityAuditDirectorEngine.ts';
-import { derivEngine } from './engines/derivEngine.ts';
+import { derivEngine, sanitizeDerivWsUrl } from './engines/derivEngine.ts';
 import { mt5BridgeEngine } from './engines/mt5BridgeEngine.ts';
 import {
   getPreservedIntegrationsStatus,
@@ -2376,36 +2376,57 @@ export function registerApiRoutes(app: Express): void {
     res.json(derivEngine.getStatus());
   });
 
-  app.post('/api/deriv/config', requireAuth, (req: Request, res: Response) => {
+  app.post('/api/deriv/config', requireAuth, requirePermission('manage_settings'), (req: Request, res: Response) => {
     const { token, wsUrl } = (req.body || {}) as { token?: string; wsUrl?: string };
     if (!token && !wsUrl) {
       res.status(400).json({ error_code: 'ERR_MISSING_CONFIG', error: 'مطلوب توفير DERIV_API_TOKEN أو رابط WebSocket.' });
       return;
     }
-    if (token) {
-      derivEngine.saveConfig(token, wsUrl, req.user!.id);
-      appendAuditLog(req.user!.id, req.user!.role_id, 'UPDATE_DERIV_CONFIG', 'institution_settings', 'deriv_api_token', {
-        wsUrl: derivEngine.getEffectiveWsUrl(),
-      });
+    try {
+      if (token) {
+        derivEngine.saveConfig(token, wsUrl, req.user!.id);
+        appendAuditLog(req.user!.id, req.user!.role_id, 'UPDATE_DERIV_CONFIG', 'institution_settings', 'deriv_api_token', {
+          wsUrl: derivEngine.getEffectiveWsUrl(),
+        });
+      } else if (wsUrl) {
+        const cleanUrl = sanitizeDerivWsUrl(wsUrl);
+        res.json({ ...derivEngine.getStatus(), wsUrl: cleanUrl });
+        return;
+      }
+      res.json(derivEngine.getStatus());
+    } catch (err) {
+      const status = typeof (err as { status?: number })?.status === 'number' ? (err as { status: number }).status : 400;
+      res.status(status).json({ error_code: 'ERR_INVALID_DERIV_CONFIG', error: err instanceof Error ? err.message : 'إعدادات Deriv غير صالحة.' });
     }
-    res.json(derivEngine.getStatus());
   });
 
   app.post('/api/deriv/connect', requireAuth, async (req: Request, res: Response) => {
     const { token, wsUrl } = (req.body || {}) as { token?: string; wsUrl?: string };
-    if (token) {
-      derivEngine.saveConfig(token, wsUrl, req.user!.id);
-    }
-    const result = await derivEngine.authorize(token, wsUrl);
-    if (result.success) {
-      appendAuditLog(req.user!.id, req.user!.role_id, 'DERIV_AUTHORIZE_SUCCESS', 'accounts', result.account?.loginid || 'ACC-PRIMARY', {
-        balance: result.account?.balance,
-        currency: result.account?.currency,
-        is_virtual: result.account?.is_virtual,
+    if ((token || wsUrl) && !getUserPermissions(req.user!.role_id).includes('manage_settings') && req.user!.role_id !== 'SUPER ADMIN') {
+      res.status(403).json({
+        error_code: 'ERR_MANAGE_SETTINGS_REQUIRED',
+        error: 'تعديل بيانات اتصال Deriv يتطلب صلاحية manage_settings.',
       });
-      res.json(result);
-    } else {
-      res.status(400).json(result);
+      return;
+    }
+    try {
+      if (token) {
+        derivEngine.saveConfig(token, wsUrl, req.user!.id);
+      }
+      const result = await derivEngine.authorize(token, wsUrl);
+      if (result.success) {
+        appendAuditLog(req.user!.id, req.user!.role_id, 'DERIV_AUTHORIZE_SUCCESS', 'accounts', result.account?.loginid || 'ACC-PRIMARY', {
+          balance: result.account?.balance,
+          currency: result.account?.currency,
+          is_virtual: result.account?.is_virtual,
+        });
+        res.json(result);
+      } else {
+        res.status(400).json(result);
+      }
+    } catch (err) {
+      const status = typeof (err as { status?: number })?.status === 'number' ? (err as { status: number }).status : 400;
+      res.status(status).json({ error_code: 'ERR_DERIV_CONNECT', error: err instanceof Error ? err.message : 'تعذر الاتصال بـ Deriv.' });
     }
   });
 
@@ -2430,6 +2451,21 @@ export function registerApiRoutes(app: Express): void {
   });
 
   app.post('/api/deriv/execute-demo-trade', requireAuth, async (req: Request, res: Response) => {
+    const actorRole = String(req.user!.role_id || '').trim().toUpperCase();
+    if (['EMP_005', 'EMP-005', 'ROLE-EMP-005'].includes(actorRole)) {
+      res.status(403).json({
+        error_code: 'EMP005_NO_TRADING_AUTHORITY',
+        error: 'محظور دستورياً: EMP-005 لا يملك أي صلاحية تنفيذ أوامر عبر الوسيط.',
+      });
+      return;
+    }
+    if (['VIEWER', 'VIEWER_TEST', 'CONSUMER'].includes(actorRole)) {
+      res.status(403).json({
+        error_code: 'READ_ONLY_ROLE_FORBIDDEN',
+        error: 'دور العرض فقط لا يملك صلاحية تنفيذ صفقات تجريبية عبر Deriv.',
+      });
+      return;
+    }
     try {
       const { direction, amount, durationMinutes, stopLossPips, takeProfitPips } = (req.body || {}) as {
         direction: 'BUY' | 'SELL';
@@ -2495,11 +2531,16 @@ export function registerApiRoutes(app: Express): void {
       res.status(400).json({ error: 'مطلوب توفير رابط الجسر MT5_BRIDGE_URL.' });
       return;
     }
-    mt5BridgeEngine.saveConfig(bridgeUrl, req.user!.id);
-    appendAuditLog(req.user!.id, req.user!.role_id, 'UPDATE_MT5_CONFIG', 'institution_settings', 'MT5_BRIDGE_URL', {
-      bridgeUrl: mt5BridgeEngine.maskUrl(bridgeUrl),
-    });
-    res.json(mt5BridgeEngine.getStatus());
+    try {
+      mt5BridgeEngine.saveConfig(bridgeUrl, req.user!.id);
+      appendAuditLog(req.user!.id, req.user!.role_id, 'UPDATE_MT5_CONFIG', 'institution_settings', 'MT5_BRIDGE_URL', {
+        bridgeUrl: mt5BridgeEngine.maskUrl(bridgeUrl),
+      });
+      res.json(mt5BridgeEngine.getStatus());
+    } catch (err) {
+      const status = typeof (err as { status?: number })?.status === 'number' ? (err as { status: number }).status : 400;
+      res.status(status).json({ error_code: 'ERR_INVALID_MT5_URL', error: err instanceof Error ? err.message : 'رابط جسر MT5 غير صالح.' });
+    }
   });
 
   app.post('/api/mt5/test-connection', requireAuth, async (_req: Request, res: Response) => {

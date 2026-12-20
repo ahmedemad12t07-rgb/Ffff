@@ -56,29 +56,52 @@ export function sanitizeDerivWsUrl(rawUrl?: string): string {
 
   // Remove duplicate/misformatted protocols (e.g. wss://https://)
   url = url.replace(/^wss:\/\/https?:\/\//i, 'wss://');
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(url) && !/^(wss?|https?):\/\//i.test(url)) {
+    throw Object.assign(new Error('DERIV_WS_INSECURE_PROTOCOL: يُسمح ببروتوكول wss:// الآمن فقط لاتصال Deriv.'), { status: 400 });
+  }
   url = url.replace(/^https?:\/\//i, 'wss://');
   if (!url.startsWith('wss://') && !url.startsWith('ws://')) {
     url = `wss://${url}`;
   }
 
+  let parsed: URL;
   try {
-    const parsed = new URL(url);
-    if (!parsed.pathname || parsed.pathname === '/') {
-      parsed.pathname = '/websockets/v3';
-    }
-    if (!parsed.searchParams.has('app_id')) {
-      const appId = process.env.DERIV_APP_ID?.trim() || '1089';
-      parsed.searchParams.set('app_id', appId);
-    }
-    return parsed.toString();
+    parsed = new URL(url);
   } catch {
-    if (!url.includes('/websockets/v3')) {
-      const clean = url.replace(/\/+$/, '');
-      const appId = process.env.DERIV_APP_ID?.trim() || '1089';
-      return `${clean}/websockets/v3?app_id=${appId}`;
-    }
-    return url;
+    throw Object.assign(new Error('INVALID_DERIV_WS_URL: صيغة رابط Deriv WebSocket غير صالحة.'), { status: 400 });
   }
+
+  if (parsed.protocol !== 'wss:') {
+    throw Object.assign(new Error('DERIV_WS_INSECURE_PROTOCOL: يُسمح ببروتوكول wss:// الآمن فقط لاتصال Deriv.'), { status: 400 });
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  const extraHosts = (process.env.DERIV_ALLOWED_HOSTS || '')
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+  const isAllowedDerivHost =
+    host === 'derivws.com' ||
+    host.endsWith('.derivws.com') ||
+    host === 'deriv.com' ||
+    host.endsWith('.deriv.com') ||
+    extraHosts.includes(host);
+
+  if (!isAllowedDerivHost) {
+    throw Object.assign(
+      new Error(`DERIV_WS_HOST_BLOCKED: النطاق ${host} غير مدرج ضمن نطاقات Deriv المسموح بها.`),
+      { status: 400 }
+    );
+  }
+
+  if (!parsed.pathname || parsed.pathname === '/') {
+    parsed.pathname = '/websockets/v3';
+  }
+  if (!parsed.searchParams.has('app_id')) {
+    const appId = process.env.DERIV_APP_ID?.trim() || '1089';
+    parsed.searchParams.set('app_id', appId);
+  }
+  return parsed.toString();
 }
 
 class DerivEngineManager {

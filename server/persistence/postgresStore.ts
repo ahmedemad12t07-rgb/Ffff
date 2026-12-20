@@ -43,6 +43,10 @@ function buildPostgresConfig(): PoolConfig | null {
   const databaseUrl = process.env.DATABASE_URL?.trim();
   const sslForced = process.env.PGSSLMODE?.trim().toLowerCase() === 'require';
 
+  const strictSsl =
+    process.env.PGSSL_REJECT_UNAUTHORIZED?.trim().toLowerCase() === 'true' ||
+    /sslmode=verify-(full|ca)/i.test(databaseUrl || '');
+
   if (databaseUrl) {
     const host = extractHostFromDatabaseUrl(databaseUrl);
     if (isUnresolvableInternalRenderHost(host)) {
@@ -57,10 +61,11 @@ function buildPostgresConfig(): PoolConfig | null {
     pgInternalHostBlocked = false;
     const needsSsl =
       sslForced ||
+      strictSsl ||
       /render\.com|sslmode=require|amazonaws\.com|neon\.tech|supabase\.co/i.test(databaseUrl);
     return {
       connectionString: databaseUrl,
-      ssl: needsSsl ? { rejectUnauthorized: false } : undefined,
+      ssl: needsSsl ? { rejectUnauthorized: strictSsl } : undefined,
       max: 8,
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 5_000,
@@ -89,7 +94,7 @@ function buildPostgresConfig(): PoolConfig | null {
   }
   pgInternalHostBlocked = false;
 
-  const needsHostSsl = sslForced || /render\.com|amazonaws\.com|neon\.tech|supabase\.co/i.test(host);
+  const needsHostSsl = sslForced || strictSsl || /render\.com|amazonaws\.com|neon\.tech|supabase\.co/i.test(host);
 
   return {
     host,
@@ -97,7 +102,7 @@ function buildPostgresConfig(): PoolConfig | null {
     password: password || undefined,
     database,
     port: Number.isFinite(port) && port > 0 ? port : 5432,
-    ssl: needsHostSsl ? { rejectUnauthorized: false } : undefined,
+    ssl: needsHostSsl ? { rejectUnauthorized: strictSsl } : undefined,
     max: 8,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 5_000,
