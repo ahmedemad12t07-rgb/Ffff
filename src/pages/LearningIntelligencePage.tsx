@@ -54,6 +54,23 @@ function provenanceLabel(prov?: string): { text: string; tone: string } {
   }
 }
 
+function memoryStatusTone(status?: string): string {
+  switch (status) {
+    case 'CONFIRMED_LESSON':
+      return 'bg-emerald-500/15 text-emerald-300';
+    case 'VERIFIED_FACT':
+      return 'bg-sky-500/15 text-sky-300';
+    case 'OBSERVATION':
+      return 'bg-indigo-500/15 text-indigo-300';
+    case 'REJECTED_LESSON':
+      return 'bg-rose-500/20 text-rose-300';
+    case 'OUTDATED_KNOWLEDGE':
+      return 'bg-slate-500/20 text-slate-300';
+    default:
+      return 'bg-amber-500/15 text-amber-300';
+  }
+}
+
 function driftTone(state: string): string {
   if (state === 'NORMAL') return 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300';
   if (state === 'DEGRADED' || state === 'VALIDATION_REQUIRED') return 'border-amber-500/40 bg-amber-500/10 text-amber-300';
@@ -124,7 +141,7 @@ export const LearningIntelligencePage: React.FC<{ userRole: string }> = ({ userR
             مركز الذكاء والتعلّم المؤسسي للعقول الستة (CEO-001 · MGR-001/002 · EMP-005/006/007)
           </h1>
           <p className="mt-1 text-xs text-[#9298A5]">
-            فصل صارم بين ACTIVE و SHADOW، التحقق الإحصائي المستقل (Wilcoxon / BH-FDR / PBO / Brier / ECE)، مراجعة Challenger، وحماية MGR-003/MGR-004.
+            بنية التعلم الحالية: <span className="font-en font-semibold text-[#F4D675]">Bounded Rule-Based / Heuristic Adjustment (NOT Deep Learning)</span> · فصل صارم بين ACTIVE و SHADOW، تحقق إحصائي مستقل (Wilcoxon / BH-FDR / PBO / Brier / ECE)، مراجعة Challenger، وحماية MGR-003/MGR-004.
           </p>
         </div>
 
@@ -259,6 +276,11 @@ export const LearningIntelligencePage: React.FC<{ userRole: string }> = ({ userR
                 <span className="rounded bg-[#08090D] px-2 py-0.5 text-emerald-300">
                   ACTIVE v{m.activeVersion.versionNumber}
                 </span>
+                {m.historicalUnverifiedPromotion && (
+                  <span className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+                    HISTORICAL_UNVERIFIED_PROMOTION
+                  </span>
+                )}
                 {m.shadowVersion ? (
                   <span className="rounded bg-[#08090D] px-2 py-0.5 text-[#F4D675]">
                     SHADOW v{m.shadowVersion.versionNumber} ({m.shadowVersion.lifecycleState})
@@ -266,10 +288,25 @@ export const LearningIntelligencePage: React.FC<{ userRole: string }> = ({ userR
                 ) : (
                   <span className="rounded bg-[#08090D] px-2 py-0.5 text-[#9298A5]">NO CANDIDATE</span>
                 )}
+                {m.shadowDirectionDivergenceCount === 0 && (
+                  <span className="rounded bg-[#08090D] px-1.5 py-0.5 text-[10px] text-[#9298A5]">
+                    NO_DIR_DIVERGENCE
+                  </span>
+                )}
               </div>
-              <div className="mt-2 flex items-center justify-between text-[11px] text-[#9298A5]">
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-1 text-[11px] text-[#9298A5]">
                 <span>أدلة المرشح: {m.candidateShadowEvaluationsCount}/15 · مقارنات: {m.candidateShadowComparisonsCount}/10</span>
-                <span>تاريخي: {m.lifetimeEvaluationsCount}</span>
+                <span>تاريخي: {m.lifetimeEvaluationsCount} · {m.rewardConfigVersion ?? 'REWARD_V3'}</span>
+              </div>
+              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 font-en text-[10px] text-[#9298A5]">
+                <span>
+                  DRIFT_CAUSE: <span className="text-[#F4D675]">{m.driftCause ?? 'NOMINAL'}</span>
+                </span>
+                {m.stressProvenanceSummary && (
+                  <span>
+                    SYN:{m.stressProvenanceSummary.synthetic} / HIST:{m.stressProvenanceSummary.historical} / MC:{m.stressProvenanceSummary.bootstrapMc}
+                  </span>
+                )}
               </div>
             </button>
           );
@@ -564,8 +601,13 @@ export const LearningIntelligencePage: React.FC<{ userRole: string }> = ({ userR
 
             {/* 8-Category Institutional Memory Explorer */}
             <div className="rounded-2xl border border-[#292E38] bg-[#11141B] p-5">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-sm font-bold text-[#F5F5F5]">الذاكرة المؤسسية (8 فئات)</h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-[#F5F5F5]">الذاكرة المؤسسية (8 فئات · 6 حالات أدلة)</h2>
+                  <div className="mt-0.5 font-en text-[10px] text-[#9298A5]">
+                    CONF:{mindSummary.memorySummary.confirmedCount} · FACT:{mindSummary.memorySummary.verifiedFactCount ?? 0} · OBS:{mindSummary.memorySummary.observationCount ?? 0} · HYP:{mindSummary.memorySummary.hypothesisCount} · REJ:{mindSummary.memorySummary.rejectedCount ?? 0} · OUT:{mindSummary.memorySummary.outdatedCount ?? 0} · REUSE:{mindSummary.memorySummary.totalRetrievals ?? 0}
+                  </div>
+                </div>
                 <select
                   value={memoryCategory}
                   onChange={(e) => setMemoryCategory(e.target.value)}
@@ -589,13 +631,7 @@ export const LearningIntelligencePage: React.FC<{ userRole: string }> = ({ userR
                           {rec.memoryCategory || rec.memoryType}
                         </span>
                         <div className="flex items-center gap-1 font-en text-[10px]">
-                          <span
-                            className={`rounded px-1.5 py-0.5 font-bold ${
-                              rec.evidenceStatus === 'CONFIRMED_LESSON'
-                                ? 'bg-emerald-500/15 text-emerald-300'
-                                : 'bg-amber-500/15 text-amber-300'
-                            }`}
-                          >
+                          <span className={`rounded px-1.5 py-0.5 font-bold ${memoryStatusTone(rec.evidenceStatus)}`}>
                             {rec.evidenceStatus || 'HYPOTHESIS'}
                           </span>
                           {rec.conflictFlag && <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-rose-300">CONFLICT</span>}

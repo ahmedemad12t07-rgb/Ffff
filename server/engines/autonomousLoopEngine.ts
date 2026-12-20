@@ -61,10 +61,12 @@ import {
 import {
   ALLOWED_LEARNING_MINDS,
   backfillUnresolvedCounterfactualWaitsAndComparisons,
+  buildMindMemoryContextHints,
   evaluateAndPromoteEligibleShadowMinds,
   evaluateMindDriftState,
   getFastActiveWeightsSnapshot,
   getFastShadowWeightsSnapshot,
+  isMarketClosedOrStaleReason,
   recordInstitutionalLesson,
   recordLearningHookFailure,
   recordShadowComparison,
@@ -119,6 +121,8 @@ export interface AutonomousCycleRecord {
 let masterLoopTimer: NodeJS.Timeout | null = null;
 let masterLoopStartupTimeout: NodeJS.Timeout | null = null;
 let cycleInFlight = false;
+let cycleStartedAtMs = 0;
+const CYCLE_STALE_TIMEOUT_MS = 10 * 60_000;
 let nextCycleAt: string | null = null;
 
 function round2(v: number): number {
@@ -478,11 +482,17 @@ export async function runMasterAutonomousCycle(
   triggerSource: 'AUTO_5M_LOOP' | 'STARTUP_SYNC' | 'MANUAL_TRIGGER' = 'AUTO_5M_LOOP'
 ): Promise<AutonomousCycleRecord & { steps: AutonomousCycleStep[] }> {
   if (cycleInFlight) {
-    throw Object.assign(new Error('توجد دورة تشغيل ذاتي قيد التنفيذ حالياً، يرجى الانتظار لحظات.'), { status: 409 });
+    if (cycleStartedAtMs > 0 && Date.now() - cycleStartedAtMs > CYCLE_STALE_TIMEOUT_MS) {
+      console.warn('[AutonomousLoop] Stale cycle lock detected (>10m) — resetting lock safely.');
+      cycleInFlight = false;
+    } else {
+      throw Object.assign(new Error('توجد دورة تشغيل ذاتي قيد التنفيذ حالياً، يرجى الانتظار لحظات.'), { status: 409 });
+    }
   }
 
   cycleInFlight = true;
   const startedMs = Date.now();
+  cycleStartedAtMs = startedMs;
   const startedAt = new Date().toISOString();
   const cycleId = `AUTO-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
   const actor = getSystemActor();
@@ -515,6 +525,8 @@ export async function runMasterAutonomousCycle(
     marketRegime: string | null;
     hardGovernanceBlocked: boolean;
     waitReason: string | null;
+    marketClosedOrStale?: boolean;
+    memoryContextByMind?: Record<string, { retrievedCount: number; confirmedCount: number; conflictCount: number; advisoryDelta: number }>;
   } | null = null;
 
   try {
@@ -1290,6 +1302,29 @@ export async function runMasterAutonomousCycle(
       completedAt: nowSync,
     });
 
+    // Connect institutional contextual memory & conflict detection directly into decision cycle telemetry
+    const memoryContextByMind: Record<string, { retrievedCount: number; confirmedCount: number; conflictCount: number; advisoryDelta: number }> = {};
+    for (const mId of ALLOWED_LEARNING_MINDS) {
+      try {
+        const hints = buildMindMemoryContextHints({
+          mindId: mId,
+          regime: marketRegime,
+          sessionName: emp010Session.activeSession ?? null,
+          trackReuse: true,
+          limit: 6,
+        });
+        memoryContextByMind[mId] = {
+          retrievedCount: hints.retrievedCount,
+          confirmedCount: hints.confirmedCount,
+          conflictCount: hints.conflictCount,
+          advisoryDelta: hints.advisoryConfidenceDelta,
+        };
+      } catch (err) {
+        recordLearningHookFailure(`autonomousLoopEngine.memoryHints.${mId}`, err);
+      }
+    }
+
+    const effectiveWaitReason = tradeSkipReason ?? unifiedGate.primaryBlockReason;
     shadowLearningTaskPayload = {
       cycleId,
       finalSignal: signal,
@@ -1306,7 +1341,9 @@ export async function runMasterAutonomousCycle(
           : null,
       marketRegime,
       hardGovernanceBlocked: unifiedGate.hardGovernanceBlocked,
-      waitReason: tradeSkipReason ?? unifiedGate.primaryBlockReason,
+      waitReason: effectiveWaitReason,
+      marketClosedOrStale: isMarketClosedOrStaleReason(effectiveWaitReason),
+      memoryContextByMind,
     };
   } catch (err) {
     status = 'FAILED';
@@ -1322,6 +1359,7 @@ export async function runMasterAutonomousCycle(
     addSystemEvent('AUTONOMOUS_ENGINE', 'WARNING', 'تعثر دورة التشغيل الذاتي', errorMessage, actor.id);
   } finally {
     cycleInFlight = false;
+    cycleStartedAtMs = 0;
   }
 
   const completedAt = new Date().toISOString();
@@ -1387,8 +1425,16 @@ export async function runMasterAutonomousCycle(
               marketRegime: task.marketRegime,
               atr14: task.atr14,
               hardGovernanceBlocked: task.hardGovernanceBlocked,
+              marketClosedOrStale: Boolean(task.marketClosedOrStale),
+              memoryContext: task.memoryContextByMind?.[mindId] ?? null,
             },
           });
+        }
+
+        // Skip recording episodic lessons and counterfactual rewards when market is closed / quote is stale
+        if (task.marketClosedOrStale) {
+          console.log(`[AutonomousCycle] ${task.cycleId} skipped learning reward/memory write (market closed/stale).`);
+          return;
         }
 
         // Episodic decision record for CEO-001
@@ -1414,7 +1460,7 @@ export async function runMasterAutonomousCycle(
           spreadUsd: task.spreadUsd,
           atr14: task.atr14,
           regimeLabel: task.marketRegime,
-          horizonMs: 5 * 60_000,
+          horizonMs: 15 * 60_000, // Match M15 candle timeframe to eliminate artificial UNRESOLVED_NO_HORIZON_BARS
           batchLimit: 25,
           evaluationMode: 'SHADOW',
         });

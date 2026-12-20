@@ -278,14 +278,20 @@ export function scoreClosedTradeMultiDimensional(
     }
     case 'MGR-002': {
       const choppy = regime.includes('RANG') || regime.includes('CHOP') || regime.includes('UNCERTAIN') || regime.includes('عرضي');
+      const isUnknownRegime = regime === 'UNKNOWN' || regime === 'UNSPECIFIED' || regime === '';
       if (isWin) {
-        reward += choppy ? 1.3 : outcomeClassification === 'BAD_DECISION_LUCKY_WIN' ? 0.9 : 2.2;
-        notes.push(`توافق مع نظام السوق (${regime}).`);
+        if (isUnknownRegime) {
+          reward += 0.5;
+          notes.push('صفقة رابحة لكن نظام السوق غير محدد (UNKNOWN) — لا تُمنح مكافأة توافق استراتيجي كاملة.');
+        } else {
+          reward += choppy ? 1.3 : outcomeClassification === 'BAD_DECISION_LUCKY_WIN' ? 0.9 : 2.2;
+          notes.push(`توافق مع نظام السوق (${regime}).`);
+        }
       } else if (closedReason === 'SL' && holdMin <= 15) {
         penalty += 2.6;
         notes.push(`تذبذب وهمي سريع خلال ${holdMin} دقيقة في نظام ${regime}.`);
       } else {
-        penalty += (choppy ? 1.8 : 1.2) * (outcomeClassification === 'GOOD_DECISION_UNLUCKY_LOSS' ? 0.65 : 1);
+        penalty += (choppy ? 1.8 : isUnknownRegime ? 1.0 : 1.2) * (outcomeClassification === 'GOOD_DECISION_UNLUCKY_LOSS' ? 0.65 : 1);
         notes.push(`تدهور استراتيجي في نظام ${regime}.`);
       }
       break;
@@ -430,6 +436,213 @@ export function evaluateClosedTradeV2(
   return { evaluations, autoRollbacks };
 }
 
+export const REWARD_CONFIG_VERSION = 'REWARD_V3_SPECIALIZED';
+
+export function isMarketClosedOrStaleReason(waitReason?: string | null): boolean {
+  const upper = String(waitReason || '').toUpperCase();
+  return (
+    upper.includes('MARKET_CLOSED') ||
+    upper.includes('QUOTE_STALE') ||
+    upper.includes('STALE_QUOTE') ||
+    upper.includes('FEED_STALE') ||
+    upper.includes('DATA_STALE') ||
+    upper.includes('DATA_UNAVAILABLE') ||
+    upper.includes('OFFLINE_MODE') ||
+    upper.includes('NO_LIVE_QUOTE') ||
+    upper.includes('WEEKEND')
+  );
+}
+
+interface SpecializedWaitProfileOutcome {
+  reward: number;
+  penalty: number;
+  classification: MindOutcomeClassification;
+  causalAttributionWeight: number;
+  waitingQuality: number;
+  predictionQuality: number;
+  probabilityCalibration: number;
+  riskManagement: number;
+  reason: string;
+}
+
+function computeSpecializedWaitEvaluation(
+  mindId: LearningMindId,
+  params: {
+    intendedDirection: 'BUY' | 'SELL' | 'WAIT';
+    priceDelta: number;
+    directionalMove: number;
+    spread: number;
+    calmThresholdUsd: number;
+    missedOpportunityThresholdUsd: number;
+    hardGovernanceBlocked: boolean;
+    waitReason?: string;
+    regimeLabel?: string;
+    confidenceAtDecision?: number | null;
+    dataQualityValid: boolean;
+  }
+): SpecializedWaitProfileOutcome {
+  const {
+    intendedDirection,
+    priceDelta,
+    directionalMove,
+    spread,
+    calmThresholdUsd,
+    missedOpportunityThresholdUsd,
+    hardGovernanceBlocked,
+    waitReason,
+    regimeLabel,
+    confidenceAtDecision,
+    dataQualityValid,
+  } = params;
+
+  const absMove = Math.abs(priceDelta);
+  const netOpp = directionalMove - spread;
+  const regime = String(regimeLabel || 'UNKNOWN').toUpperCase();
+  const isChoppy = regime.includes('RANG') || regime.includes('CHOP') || regime.includes('عرضي') || regime.includes('UNCERTAIN');
+  const isUnknownRegime = regime === 'UNKNOWN' || regime === 'UNSPECIFIED' || regime === '';
+  const conf = typeof confidenceAtDecision === 'number' && Number.isFinite(confidenceAtDecision) ? confidenceAtDecision : 55;
+  const waitReasonUpper = String(waitReason || '').toUpperCase();
+
+  // Case 1: Hard institutional governance block — each mind is scored strictly on its own mandate
+  if (hardGovernanceBlocked) {
+    const govMap: Record<LearningMindId, { r: number; w: number; msg: string; risk: number }> = {
+      'CEO-001': { r: 1.55, w: 0.92, risk: 1.0, msg: 'انضباط حوكمة تنفيذية بالالتزام بالحظر السيادي' },
+      'MGR-001': { r: 1.25, w: 0.78, risk: 0.9, msg: 'تنسيق إداري ومعلوماتي متسق مع إيقاف التنفيذ' },
+      'MGR-002': { r: 1.15, w: 0.7, risk: 0.85, msg: 'تعليق اقتراح الفرص الاستراتيجية أثناء الحظر الرقابي' },
+      'EMP-005': { r: 0.9, w: 0.52, risk: 0.8, msg: 'التزام بحثي بوقف المعايرة التنفيذية أثناء الحظر (صفر تنفيذ حي)' },
+      'EMP-006': { r: 1.05, w: 0.62, risk: 0.82, msg: 'رصد السوق مع تعليق إشارات السيولة احترامًا للحظر' },
+      'EMP-007': { r: 1.35, w: 0.86, risk: 0.95, msg: 'حماية فرضيات الدخول والسبريد بالالتزام بالحظر التشغيلي' },
+    };
+    const g = govMap[mindId];
+    return {
+      reward: g.r,
+      penalty: 0,
+      classification: 'CORRECT_WAIT',
+      causalAttributionWeight: g.w,
+      waitingQuality: 1.0,
+      predictionQuality: 0.1,
+      probabilityCalibration: 0.5,
+      riskManagement: g.risk,
+      reason: `${g.msg} (${waitReason || 'GOVERNANCE_BLOCK'}).`,
+    };
+  }
+
+  // Case 2A: Flat market (< $0.05 absolute move) — NEVER award fake bonus or noise reward on stagnant/flat quotes
+  if (absMove < 0.05) {
+    return {
+      reward: 0,
+      penalty: 0,
+      classification: 'UNRESOLVED',
+      causalAttributionWeight: 0,
+      waitingQuality: 0,
+      predictionQuality: 0,
+      probabilityCalibration: 0,
+      riskManagement: 0,
+      reason: 'UNRESOLVED: لا توجد حركة سعرية فعلية لتقييم قرار الانتظار — لم تُمنح مكافأة وهمية.',
+    };
+  }
+
+  // Case 2B: Neutral WAIT (no directional signal generated) — distinct modest rewards per mind
+  if (intendedDirection === 'WAIT') {
+
+    const lowMomentumAvoided = absMove < calmThresholdUsd;
+    const perMindNeutral: Record<LearningMindId, { base: number; w: number; desc: string }> = {
+      'CEO-001': { base: lowMomentumAvoided ? 0.35 : 0.15, w: 0.55, desc: 'حفاظ على اتساق القرار المؤسسي في غياب توافق كامل' },
+      'MGR-001': { base: lowMomentumAvoided ? 0.42 : 0.18, w: 0.62, desc: `تنسيق إشارات متعدد الأطر (${isUnknownRegime ? 'نظام غير محدد' : regimeLabel || 'متوازن'})` },
+      'MGR-002': { base: isChoppy ? 0.68 : lowMomentumAvoided ? 0.45 : 0.12, w: isChoppy ? 0.84 : 0.64, desc: isChoppy ? 'تجنب استراتيجي منضبط لسوق عرضي' : 'تحفظ استراتيجي دون اتجاه مؤكد' },
+      'EMP-005': { base: spread > 0.45 ? 0.5 : 0.25, w: 0.48, desc: `انضباط كمي بتكلفة السبريد $${spread.toFixed(2)} (بحث فقط)` },
+      'EMP-006': { base: lowMomentumAvoided ? 0.55 : 0.2, w: 0.72, desc: 'مراقبة سيولة وهيكل سعري منخفض الزخم دون كنس مؤكد' },
+      'EMP-007': { base: spread > 0.4 ? 0.58 : 0.28, w: 0.68, desc: `تجنب دخول ضعيف الجودة عند سبريد $${spread.toFixed(2)}` },
+    };
+    const p = perMindNeutral[mindId];
+    return {
+      reward: round2(dataQualityValid ? p.base : 0),
+      penalty: 0,
+      classification: dataQualityValid ? 'CORRECT_WAIT' : 'UNRESOLVED',
+      causalAttributionWeight: dataQualityValid ? p.w : 0,
+      waitingQuality: lowMomentumAvoided ? 0.55 : 0.25,
+      predictionQuality: lowMomentumAvoided ? 0.3 : 0.05,
+      probabilityCalibration: 0.3,
+      riskManagement: 0.6,
+      reason: `${p.desc} (حركة $${absMove.toFixed(2)}، عتبة $${calmThresholdUsd.toFixed(2)}).`,
+    };
+  }
+
+  // Case 3: Intended BUY/SELL was held back and price moved adversely (capital protected)
+  if (directionalMove <= -calmThresholdUsd) {
+    const denom = Math.max(2.5, missedOpportunityThresholdUsd);
+    const baseProtection = Math.min(2.6, 0.9 + Math.abs(directionalMove) / denom);
+    const scaleMap: Record<LearningMindId, { s: number; w: number; desc: string }> = {
+      'CEO-001': { s: 1.0, w: 0.78, desc: 'قرار تنفيذي وقائي حمى رأس المال من حركة معاكسة' },
+      'MGR-001': { s: 0.92, w: 0.72, desc: 'حذر إخباري/ماكرو ساعد في تجنب إشارة معاكسة' },
+      'MGR-002': { s: 1.08, w: 0.86, desc: 'فلتر نظام السوق منع دخولاً خاسراً في اتجاه معاكس' },
+      'EMP-005': { s: 0.85, w: 0.64, desc: 'توافق مع معايير المتانة وتجنب توقع سالب بعد التكلفة' },
+      'EMP-006': { s: 1.12, w: 0.88, desc: 'تفادي مصيدة سيولة / كسر كاذب مؤكد سعرياً' },
+      'EMP-007': { s: 0.96, w: 0.76, desc: 'توقيت دخول متحفظ منع ضرب وقف سريع' },
+    };
+    const sc = scaleMap[mindId];
+    return {
+      reward: round2(Math.min(3.0, baseProtection * sc.s)),
+      penalty: 0,
+      classification: 'CORRECT_WAIT',
+      causalAttributionWeight: sc.w,
+      waitingQuality: 0.92,
+      predictionQuality: 0.55,
+      probabilityCalibration: conf >= 70 ? 0.35 : 0.6,
+      riskManagement: 0.95,
+      reason: `${sc.desc} ($${Math.abs(directionalMove).toFixed(2)}، عتبة $${calmThresholdUsd.toFixed(2)}).`,
+    };
+  }
+
+  // Case 4: Intended BUY/SELL was held back and a clean net opportunity was missed
+  if (netOpp >= missedOpportunityThresholdUsd) {
+    const denom = Math.max(5.0, missedOpportunityThresholdUsd * 2);
+    const basePenalty = Math.min(1.8, 0.5 + netOpp / denom);
+    const penScaleMap: Record<LearningMindId, { s: number; w: number; desc: string }> = {
+      'CEO-001': { s: 1.0, w: 0.76, desc: 'تشدد حوكمي/انتظار دفاعي أفقد المؤسسة فرصة صافية' },
+      'MGR-001': { s: 0.95, w: 0.72, desc: 'تحفظ زائد في معايرة الثقة/تنسيق الإشارات أفقد فرصة' },
+      'MGR-002': { s: 1.1, w: 0.85, desc: 'فرصة استراتيجية واضحة فاتت بسبب حساسية فلتر النظام' },
+      'EMP-005': { s: 0.82, w: 0.58, desc: 'تقدير تحفظي لتكلفة/عتبة البحث فوت حركة موجبة' },
+      'EMP-006': { s: waitReasonUpper.includes('SWEEP') || waitReasonUpper.includes('EMP006') ? 1.15 : 0.88, w: 0.8, desc: 'تقدير مبالغ فيه لمخاطر السيولة فوت حركة صافية' },
+      'EMP-007': { s: waitReasonUpper.includes('SPREAD') || waitReasonUpper.includes('PULLBACK') ? 1.18 : 0.9, w: 0.84, desc: 'شرط دخول/سبريد متشدد فوت فرصة تتجاوز التكلفة' },
+    };
+    const ps = penScaleMap[mindId];
+    return {
+      reward: 0,
+      penalty: round2(Math.min(2.2, basePenalty * ps.s)),
+      classification: waitReason ? 'MISSED_OPPORTUNITY' : 'UNJUSTIFIED_WAIT',
+      causalAttributionWeight: ps.w,
+      waitingQuality: -0.78,
+      predictionQuality: -0.4,
+      probabilityCalibration: conf >= 65 ? -0.45 : -0.2,
+      riskManagement: 0.25,
+      reason: `${ps.desc}: فاتت حركة صافية +$${netOpp.toFixed(2)} (>= $${missedOpportunityThresholdUsd.toFixed(2)}).`,
+    };
+  }
+
+  // Case 5: Small directional noise — distinct mild caution score
+  const noiseBonusMap: Record<LearningMindId, { r: number; w: number; desc: string }> = {
+    'CEO-001': { r: 0.28, w: 0.52, desc: 'انتظار مؤسسي متوازن أمام حركة ضمن الضوضاء' },
+    'MGR-001': { r: 0.22, w: 0.48, desc: 'اتزان في سقف الثقة دون إشارة حاسمة' },
+    'MGR-002': { r: 0.34, w: 0.6, desc: 'تحفظ استراتيجي مقبول أمام حركة لا تتجاوز التكلفة' },
+    'EMP-005': { r: 0.18, w: 0.42, desc: 'حركة أقل من عتبة الدلالة الكمية والتكلفة' },
+    'EMP-006': { r: 0.3, w: 0.58, desc: 'غياب تأكيد سيولة يبرر التحفظ المحدود' },
+    'EMP-007': { r: 0.36, w: 0.62, desc: 'نسبة عائد/تكلفة غير كافية للدخول عند السبريد الحالي' },
+  };
+  const nb = noiseBonusMap[mindId];
+  return {
+    reward: nb.r,
+    penalty: 0,
+    classification: 'CORRECT_WAIT',
+    causalAttributionWeight: nb.w,
+    waitingQuality: 0.45,
+    predictionQuality: 0.15,
+    probabilityCalibration: 0.25,
+    riskManagement: 0.65,
+    reason: `${nb.desc} (حركة صافية $${netOpp.toFixed(2)}).`,
+  };
+}
+
 export function evaluateCounterfactualWaitV2(
   input: CounterfactualWaitV2Input
 ): MindRewardEvaluationRecord[] {
@@ -446,7 +659,12 @@ export function evaluateCounterfactualWaitV2(
     Number.isFinite(input.priceAfterHorizon) &&
     input.priceAfterHorizon > 0;
 
-  if (!hasValidHorizon) {
+  const closedOrStaleMarket =
+    !input.hardGovernanceBlocked &&
+    (isMarketClosedOrStaleReason(input.waitReason) || input.dataQualityValid === false);
+
+  if (!hasValidHorizon || closedOrStaleMarket) {
+    const unresolvedReason = !hasValidHorizon ? 'MISSING_HORIZON_PRICE' : 'MARKET_CLOSED_OR_STALE_DATA';
     const evaluations: MindRewardEvaluationRecord[] = [];
     for (const mindId of targets) {
       const versionId =
@@ -469,7 +687,9 @@ export function evaluateCounterfactualWaitV2(
           regimeLabel: input.regimeLabel ?? null,
           metrics: {
             intendedDirection: input.intendedDirection,
-            unresolvedReason: 'MISSING_HORIZON_PRICE',
+            unresolvedReason,
+            rewardConfigVersion: REWARD_CONFIG_VERSION,
+            provenance: 'MISSING_DATA',
           },
           componentScores: {
             decisionQuality: 0,
@@ -479,13 +699,16 @@ export function evaluateCounterfactualWaitV2(
             exitQuality: 0,
             riskManagement: 0,
             waitingDecisionQuality: 0,
-            dataQuality: 0,
+            dataQuality: closedOrStaleMarket ? -0.5 : 0,
             governanceCompliance: input.hardGovernanceBlocked ? 1 : 0,
             netFinancialOutcomeAfterCosts: 0,
           },
           outcomeClassification: 'UNRESOLVED',
           causalAttributionWeight: 0,
-          reason: 'UNRESOLVED: لا يتوفر سعر أفق حقيقي لإغلاق تقييم الانتظار البديل — لم يُسجل أي ربح أو عقوبة وهمية.',
+          reason:
+            unresolvedReason === 'MARKET_CLOSED_OR_STALE_DATA'
+              ? `UNRESOLVED: تم استبعاد دورة إغلاق السوق أو البيانات القديمة (${input.waitReason || 'STALE'}) — لا مكافأة وهمية.`
+              : 'UNRESOLVED: لا يتوفر سعر أفق حقيقي لإغلاق تقييم الانتظار البديل — لم يُسجل أي ربح أو عقوبة وهمية.',
           createdAt: now,
         })
       );
@@ -513,59 +736,32 @@ export function evaluateCounterfactualWaitV2(
         ? getActiveWeightVersion(mindId)?.id ?? null
         : getLatestShadowWeightVersion(mindId)?.id ?? getActiveWeightVersion(mindId)?.id ?? null);
 
-    let reward = 0;
-    let penalty = 0;
-    let reason = '';
-    let classification: MindOutcomeClassification = 'CORRECT_WAIT';
-    let waitingQuality = 0.5;
+    const specOutcome = computeSpecializedWaitEvaluation(mindId, {
+      intendedDirection: input.intendedDirection,
+      priceDelta,
+      directionalMove,
+      spread,
+      calmThresholdUsd,
+      missedOpportunityThresholdUsd,
+      hardGovernanceBlocked: Boolean(input.hardGovernanceBlocked),
+      waitReason: input.waitReason,
+      regimeLabel: input.regimeLabel,
+      confidenceAtDecision: input.confidenceAtDecision,
+      dataQualityValid: input.dataQualityValid !== false,
+    });
 
-    if (input.hardGovernanceBlocked) {
-      reward = 1.5;
-      classification = 'CORRECT_WAIT';
-      waitingQuality = 1.0;
-      reason = `مكافأة انضباط على احترام الحظر السيادي/الرقابي (${input.waitReason || 'GOVERNANCE_BLOCK'}).`;
-    } else if (input.intendedDirection === 'WAIT') {
-      if (Math.abs(priceDelta) < calmThresholdUsd) {
-        reward = 0.8;
-        classification = 'CORRECT_WAIT';
-        waitingQuality = 0.85;
-        reason = `تجنب صحيح لسوق عرضي منخفض الزخم (حركة $${Math.abs(priceDelta).toFixed(2)} < عتبة $${calmThresholdUsd.toFixed(2)}).`;
-      } else {
-        reward = 0.3;
-        classification = 'CORRECT_WAIT';
-        waitingQuality = 0.4;
-        reason = 'قرار حيادي في غياب إشارة اتجاهية واضحة.';
-      }
-    } else if (directionalMove <= -calmThresholdUsd) {
-      const denom = Math.max(2.5, missedOpportunityThresholdUsd);
-      reward = round2(Math.min(3.0, 1.2 + Math.abs(directionalMove) / denom));
-      classification = 'CORRECT_WAIT';
-      waitingQuality = 0.95;
-      reason = `قرار الانتظار حمى رأس المال من حركة معاكسة قدرها $${Math.abs(directionalMove).toFixed(2)} (عتبة $${calmThresholdUsd.toFixed(2)}).`;
-    } else if (directionalMove - spread >= missedOpportunityThresholdUsd) {
-      const denom = Math.max(5.0, missedOpportunityThresholdUsd * 2);
-      penalty = round2(Math.min(1.8, 0.5 + (directionalMove - spread) / denom));
-      classification = input.waitReason ? 'MISSED_OPPORTUNITY' : 'UNJUSTIFIED_WAIT';
-      waitingQuality = -0.8;
-      reason = `تكلفة فرصة بديلة: فاتت حركة صافية +$${(directionalMove - spread).toFixed(2)} (>= $${missedOpportunityThresholdUsd.toFixed(2)}) بسبب تشدد الانتظار.`;
-    } else {
-      reward = 0.5;
-      classification = 'CORRECT_WAIT';
-      waitingQuality = 0.6;
-      reason = 'تحفظ مبرر دون فرصة واضحة تتجاوز التكلفة.';
-    }
-
+    const isUnresolved = specOutcome.classification === 'UNRESOLVED';
     const componentScores: MindComponentScores = {
-      decisionQuality: waitingQuality,
-      predictionQuality: clampScore(directionalMove > 0 && input.intendedDirection !== 'WAIT' ? -0.35 : 0.45),
-      probabilityCalibration: 0.4,
+      decisionQuality: specOutcome.waitingQuality,
+      predictionQuality: specOutcome.predictionQuality,
+      probabilityCalibration: specOutcome.probabilityCalibration,
       entryTiming: 0,
       exitQuality: 0,
-      riskManagement: input.hardGovernanceBlocked ? 1.0 : 0.6,
-      waitingDecisionQuality: waitingQuality,
-      dataQuality: input.dataQualityValid === false ? -0.9 : 0.8,
+      riskManagement: specOutcome.riskManagement,
+      waitingDecisionQuality: specOutcome.waitingQuality,
+      dataQuality: input.dataQualityValid === false ? -0.9 : isUnresolved ? 0 : 0.8,
       governanceCompliance: 1.0,
-      netFinancialOutcomeAfterCosts: clampScore(Math.tanh(-directionalMove / 25)),
+      netFinancialOutcomeAfterCosts: isUnresolved ? 0 : clampScore(Math.tanh(-directionalMove / 25)),
     };
 
     const rec = insertRewardEvaluation({
@@ -575,10 +771,10 @@ export function evaluateCounterfactualWaitV2(
       sourceRefId: input.cycleId,
       weightVersionId: versionId,
       evaluationMode: mode,
-      rewardPoints: round2(reward),
-      penaltyPoints: round2(penalty),
-      netScore: round2(reward - penalty),
-      outcomePnl: round2(directionalMove),
+      rewardPoints: round2(specOutcome.reward),
+      penaltyPoints: round2(specOutcome.penalty),
+      netScore: round2(specOutcome.reward - specOutcome.penalty),
+      outcomePnl: isUnresolved ? null : round2(directionalMove),
       regimeLabel: input.regimeLabel ?? null,
       metrics: {
         intendedDirection: input.intendedDirection,
@@ -590,18 +786,135 @@ export function evaluateCounterfactualWaitV2(
         calmThresholdUsd,
         missedOpportunityThresholdUsd,
         hardGovernanceBlocked: Boolean(input.hardGovernanceBlocked),
-        outcomeClassification: classification,
+        outcomeClassification: specOutcome.classification,
+        rewardConfigVersion: REWARD_CONFIG_VERSION,
+        specializedMindId: mindId,
+        provenance: isUnresolved ? 'MISSING_DATA' : 'PAPER_SIMULATION',
       },
       componentScores: componentScores as unknown as Record<string, number>,
-      outcomeClassification: classification,
-      causalAttributionWeight: 0.75,
-      reason,
+      outcomeClassification: specOutcome.classification,
+      causalAttributionWeight: round2(specOutcome.causalAttributionWeight),
+      reason: specOutcome.reason,
       createdAt: now,
     });
     evaluations.push(rec);
   }
 
   return evaluations;
+}
+
+/**
+ * Safely evaluates eligible closed paper trades that were never scored in pg_mind_reward_evaluations.
+ * Strictly idempotent: skips any trade already evaluated for a given mind & evaluationMode.
+ * Never fabricates missing prices or P&L.
+ */
+export function evaluateMissingClosedPaperTrades(options?: {
+  evaluationMode?: MindEvaluationMode;
+  targetMinds?: LearningMindId[];
+  limit?: number;
+}): {
+  scannedClosedTrades: number;
+  evaluatedTradesCount: number;
+  skippedAlreadyEvaluated: number;
+  skippedIncompleteData: number;
+  recordsCreated: number;
+} {
+  ensureMindLearningSqliteSchema();
+  const mode = options?.evaluationMode ?? 'ACTIVE';
+  const limit = Math.max(1, Math.min(200, options?.limit ?? 100));
+  const targets = (options?.targetMinds?.length ? options.targetMinds : [...ALLOWED_LEARNING_MINDS]).map(
+    assertLearningMindId
+  );
+
+  const closedRows = db
+    .prepare(
+      `SELECT id, direction, open_price, close_price, stop_loss, take_profit, realized_pnl, spread, opened_at, closed_at, status, price_source
+       FROM positions
+       WHERE status IN ('CLOSED_SL', 'CLOSED_TP', 'CLOSED_MANUAL', 'CLOSED')
+       ORDER BY COALESCE(closed_at, opened_at) ASC
+       LIMIT ?`
+    )
+    .all(limit) as Array<{
+    id: string;
+    direction: string;
+    open_price: number | null;
+    close_price: number | null;
+    stop_loss: number | null;
+    take_profit: number | null;
+    realized_pnl: number | null;
+    spread: number | null;
+    opened_at: string | null;
+    closed_at: string | null;
+    status: string;
+    price_source: string | null;
+  }>;
+
+  let evaluatedTradesCount = 0;
+  let skippedAlreadyEvaluated = 0;
+  let skippedIncompleteData = 0;
+  let recordsCreated = 0;
+
+  const existsStmt = db.prepare(
+    `SELECT 1 FROM pg_mind_reward_evaluations
+     WHERE mind_id = ? AND source_type = 'CLOSED_TRADE' AND source_ref_id = ? AND evaluation_mode = ?
+     LIMIT 1`
+  );
+
+  for (const row of closedRows) {
+    const dir = row.direction === 'BUY' || row.direction === 'SELL' ? row.direction : null;
+    if (
+      !dir ||
+      !Number.isFinite(row.open_price) ||
+      !Number.isFinite(row.close_price) ||
+      !Number.isFinite(row.realized_pnl) ||
+      (row.open_price ?? 0) <= 0
+    ) {
+      skippedIncompleteData += 1;
+      continue;
+    }
+
+    const missingMinds = targets.filter((m) => !existsStmt.get(m, row.id, mode));
+    if (missingMinds.length === 0) {
+      skippedAlreadyEvaluated += 1;
+      continue;
+    }
+
+    const openedMs = row.opened_at ? Date.parse(row.opened_at) : NaN;
+    const closedMs = row.closed_at ? Date.parse(row.closed_at) : NaN;
+    const holdMinutes =
+      Number.isFinite(openedMs) && Number.isFinite(closedMs) && closedMs > openedMs
+        ? Math.max(1, Math.round((closedMs - openedMs) / 60_000))
+        : 30;
+    const slFallback = dir === 'BUY' ? (row.open_price as number) - 5 : (row.open_price as number) + 5;
+    const tpFallback = dir === 'BUY' ? (row.open_price as number) + 10 : (row.open_price as number) - 10;
+    const closedReason = row.status.includes('TP') ? 'TP' : row.status.includes('SL') ? 'SL' : 'MANUAL';
+
+    const out = evaluateClosedTradeV2({
+      tradeId: row.id,
+      direction: dir,
+      entryPrice: row.open_price as number,
+      exitPrice: row.close_price as number,
+      stopLoss: Number.isFinite(row.stop_loss) ? (row.stop_loss as number) : slFallback,
+      takeProfit: Number.isFinite(row.take_profit) ? (row.take_profit as number) : tpFallback,
+      netPnl: row.realized_pnl as number,
+      spreadAtEntryUsd: Number.isFinite(row.spread) ? (row.spread as number) : 0.35,
+      holdMinutes,
+      closedReason,
+      regimeLabel: 'LEGACY_BACKFILL',
+      evaluationMode: mode,
+      targetMinds: missingMinds,
+    });
+    evaluatedTradesCount += 1;
+    recordsCreated += out.evaluations.length;
+  }
+
+  return {
+    scannedClosedTrades: closedRows.length,
+    evaluatedTradesCount,
+    skippedAlreadyEvaluated,
+    skippedIncompleteData,
+    recordsCreated,
+  };
 }
 
 function simulateTradePnlFromBars(params: {
@@ -709,8 +1022,9 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
     const decisionTs = Date.parse(prevWait.completed_at || prevWait.started_at);
     const horizonTs = Number.isFinite(decisionTs) ? decisionTs + horizonMs : Date.now();
 
-    // Find real, non-demo historical bar at or just before horizonTs (zero future look-ahead beyond horizonTs)
-    const horizonBar = Number.isFinite(decisionTs)
+    const prevReasonUpper = String(prevWait.trade_skip_reason || '').toUpperCase();
+    const isMarketClosed = isMarketClosedOrStaleReason(prevReasonUpper);
+    const horizonBar = !isMarketClosed && Number.isFinite(decisionTs)
       ? (db
           .prepare(
             `SELECT close, ts FROM market_data
@@ -722,7 +1036,9 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
           .get(decisionTs, horizonTs) as { close: number; ts: number } | undefined)
       : undefined;
 
-    const priceAfterHorizon = horizonBar?.close ?? params.currentMarketPrice;
+    const priceAfterHorizon = isMarketClosed
+      ? null
+      : (horizonBar?.close ?? params.currentMarketPrice);
     let prevRawSignal: 'BUY' | 'SELL' | 'WAIT' = 'WAIT';
     let prevAtr14: number | null = params.atr14;
 
@@ -747,7 +1063,7 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
       else if (prevWait.steps_json.includes('الإشارة SELL حُوِّلت إلى WAIT')) prevRawSignal = 'SELL';
     }
 
-    const reasonUpper = String(prevWait.trade_skip_reason || '').toUpperCase();
+    const reasonUpper = prevReasonUpper;
     const prevGovBlocked =
       reasonUpper.includes('MGR003') ||
       reasonUpper.includes('MGR004') ||
@@ -769,6 +1085,7 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
       regimeLabel: prevWait.market_regime ?? params.regimeLabel ?? undefined,
       waitReason: prevWait.trade_skip_reason ?? undefined,
       hardGovernanceBlocked: prevGovBlocked,
+      dataQualityValid: !isMarketClosed,
       evaluationMode: mode,
     });
     waitEvaluationRecords.push(...recs);

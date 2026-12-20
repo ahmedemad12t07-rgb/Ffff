@@ -40,14 +40,16 @@ import {
 
 const MARKET_OPEN_MS = Date.parse('2026-12-15T14:00:00.000Z');
 
-function buildTestQuote(nowMs: number): freeGoldFeed.LiveGoldQuote {
+function buildTestQuote(nowMs: number, midOverride = 3705.18): freeGoldFeed.LiveGoldQuote {
+  const bid = Number((midOverride - 0.175).toFixed(2));
+  const ask = Number((midOverride + 0.175).toFixed(2));
   return {
     symbol: 'XAUUSD',
-    bid: 3705.0,
-    ask: 3705.35,
-    mid: 3705.18,
+    bid,
+    ask,
+    mid: Number(midOverride.toFixed(2)),
     spread: 0.35,
-    last: 3705.18,
+    last: Number(midOverride.toFixed(2)),
     open: 3700.0,
     high: 3706.0,
     low: 3699.0,
@@ -355,11 +357,11 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
       db.prepare(`SELECT * FROM connectivity_checks ORDER BY service_key ASC`).all() as any
     );
 
-    // Run 5 autonomous WAIT cycles separated by 5 minutes -> cycles get evaluated (>= 3 SHADOW evals)
+    // Run 5 autonomous WAIT cycles separated by 15 minutes (matching M15 horizon) -> >= 3 SHADOW evals mature
     for (let i = 0; i < 5; i++) {
-      const tsMs = MARKET_OPEN_MS + i * 5 * 60_000;
+      const tsMs = MARKET_OPEN_MS + i * 15 * 60_000;
       vi.setSystemTime(new Date(tsMs));
-      const q = buildTestQuote(tsMs);
+      const q = buildTestQuote(tsMs, 3705.18 + i * 1.1);
       vi.spyOn(freeGoldFeed, 'fetchFreeLiveGoldQuote').mockResolvedValue(q);
       vi.spyOn(freeGoldFeed, 'syncFreeGoldCandlesToDb').mockResolvedValue({
         connected: true,
@@ -375,11 +377,16 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
       await flushImmediate();
     }
 
-    // With 3 SHADOW WAIT evaluations completed & calm WAIT rewards (+0.8 >= 0.4), SHADOW v2 should be created while ACTIVE stays at v1
+    // With 3+ matured M15 SHADOW WAIT evaluations and V3 specialized per-mind scoring:
+    // ACTIVE must remain strictly at v1 for all minds, and specialized minds with qualifying signal create frozen SHADOW v2+ independently.
+    let shadowCreatedCount = 0;
     for (const mindId of ['CEO-001', 'MGR-001', 'MGR-002', 'EMP-006', 'EMP-007'] as LearningMindId[]) {
       expect(getActiveMindWeights(mindId).version.versionNumber).toBe(1);
-      expect(getShadowMindWeights(mindId).version.versionNumber).toBeGreaterThanOrEqual(2);
+      if (getShadowMindWeights(mindId).version.versionNumber >= 2) {
+        shadowCreatedCount += 1;
+      }
     }
+    expect(shadowCreatedCount).toBeGreaterThanOrEqual(3);
 
     // Verify isolated EMP-006 / EMP-005 override does not mutate DB or active snapshot
     const beforeEmp6 = getActiveMindWeights('EMP-006').weights.breakoutCloseBufferUsd;

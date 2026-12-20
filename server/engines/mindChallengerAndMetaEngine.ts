@@ -252,7 +252,24 @@ export function evaluateMindDriftState(
   const shadow = getLatestShadowWeightVersion(safeMind);
 
   const activeEvals = active ? listRewardEvaluations(safeMind, 60, 'ACTIVE', active.id).reverse() : [];
-  const evals = activeEvals.length >= 6 ? activeEvals : listRewardEvaluations(safeMind, 60, undefined).reverse();
+  const rawEvals = activeEvals.length >= 6 ? activeEvals : listRewardEvaluations(safeMind, 60, undefined).reverse();
+  // Prefer mind-specialized / non-UNRESOLVED evaluations so legacy identical WAIT rows are explicitly flagged
+  const resolvedEvals = rawEvals.filter((e) => e.outcomeClassification !== 'UNRESOLVED');
+  const legacySharedWaitCount = resolvedEvals.filter(
+    (e) =>
+      e.sourceType === 'COUNTERFACTUAL_WAIT' &&
+      e.metrics?.rewardConfigVersion !== 'REWARD_V3_SPECIALIZED'
+  ).length;
+  const specializedOrTradeEvals = resolvedEvals.filter(
+    (e) =>
+      e.sourceType === 'CLOSED_TRADE' ||
+      e.metrics?.rewardConfigVersion === 'REWARD_V3_SPECIALIZED'
+  );
+  const evals = specializedOrTradeEvals.length >= 6 ? specializedOrTradeEvals : resolvedEvals;
+  const sharedWaitContamination =
+    specializedOrTradeEvals.length < 6 &&
+    resolvedEvals.length > 0 &&
+    legacySharedWaitCount / resolvedEvals.length >= 0.5;
 
   // Fail-closed rule: missing/corrupted telemetry must NEVER return NORMAL
   if (options?.dataQualityCorrupted || options?.missingTelemetry) {
@@ -364,6 +381,17 @@ export function evaluateMindDriftState(
     actionTaken = 'WARN_MODERATE_DRIFT';
   }
 
+  const driftCause =
+    driftState === 'NORMAL'
+      ? 'NOMINAL'
+      : sharedWaitContamination
+        ? 'LEGACY_SHARED_WAIT_CONTAMINATION'
+        : driftState === 'AUTO_ROLLBACK'
+          ? 'CONSECUTIVE_NEGATIVE_PERFORMANCE'
+          : driftState === 'VALIDATION_REQUIRED'
+            ? 'CALIBRATION_DECAY'
+            : 'REAL_DISTRIBUTION_SHIFT';
+
   const ev: MindDriftEventRecord = {
     id: generateLearningRecordId(`MDR-${safeMind}`),
     mindId: safeMind,
@@ -372,7 +400,7 @@ export function evaluateMindDriftState(
     ksStat,
     rewardDriftZ,
     calibrationDecay,
-    dataQualityScore: 1,
+    dataQualityScore: sharedWaitContamination ? 0.45 : 1,
     actionTaken,
     details: {
       baselineCount: baseScores.length,
@@ -380,6 +408,10 @@ export function evaluateMindDriftState(
       baseMean: round2(baseMean),
       recentMean: round2(recentMean),
       consecutiveActiveNeg,
+      driftCause,
+      sharedWaitContamination,
+      legacySharedWaitCount,
+      specializedOrTradeCount: specializedOrTradeEvals.length,
     },
     createdAt: new Date().toISOString(),
   };
@@ -412,6 +444,52 @@ export function evaluateMindDriftState(
   return ev;
 }
 
+export function evaluateDriftRecoveryEligibility(mindId: LearningMindId): {
+  mindId: LearningMindId;
+  currentState: MindDriftState;
+  eligibleForManualRecovery: boolean;
+  blockers: string[];
+  specializedOrTradeCount: number;
+  latestDriftCause: string;
+} {
+  ensureMindLearningSqliteSchema();
+  const safeMind = assertLearningMindId(mindId);
+  const latestDrift = listDriftEvents(safeMind, 1)[0] ?? null;
+  const currentState: MindDriftState = latestDrift?.driftState ?? 'NORMAL';
+  const latestDriftCause = String(latestDrift?.details?.driftCause ?? 'UNKNOWN');
+
+  const evals = listRewardEvaluations(safeMind, 60, undefined);
+  const malformed = evals.filter((e) => !Number.isFinite(e.netScore)).length;
+  const specializedOrTrade = evals.filter(
+    (e) =>
+      e.outcomeClassification !== 'UNRESOLVED' &&
+      (e.sourceType === 'CLOSED_TRADE' || e.metrics?.rewardConfigVersion === 'REWARD_V3_SPECIALIZED')
+  );
+
+  const blockers: string[] = [];
+  if (malformed > 0) blockers.push(`MALFORMED_EVALUATIONS:${malformed}`);
+  if (specializedOrTrade.length < 6) {
+    blockers.push(`INSUFFICIENT_SPECIALIZED_EVIDENCE:${specializedOrTrade.length}/6`);
+  }
+  if (latestDrift?.details?.failClosed === true) {
+    blockers.push('FAIL_CLOSED_TELEMETRY_ACTIVE');
+  }
+  if (currentState === 'GOVERNANCE_BLOCKED') {
+    blockers.push('GOVERNANCE_BLOCK_REQUIRES_ADMIN_CLEARANCE');
+  }
+
+  return {
+    mindId: safeMind,
+    currentState,
+    eligibleForManualRecovery:
+      (currentState === 'DEGRADED_PAUSE_LEARNING' || currentState === 'VALIDATION_REQUIRED') &&
+      blockers.length === 0,
+    blockers,
+    specializedOrTradeCount: specializedOrTrade.length,
+    latestDriftCause,
+  };
+}
+
 export function computeMetaLearningMetrics() {
   ensureMindLearningSqliteSchema();
   const perMind = ALLOWED_LEARNING_MINDS.map((mindId) => {
@@ -421,7 +499,11 @@ export function computeMetaLearningMetrics() {
     const driftEvents = listDriftEvents(mindId, 20);
     const active = getActiveWeightVersion(mindId);
 
-    const promotedCount = versions.filter((v) => v.versionNumber > 1 && (v.status === 'ACTIVE' || v.status === 'ARCHIVED' || v.status === 'ROLLED_BACK')).length;
+    const promotedVersions = versions.filter((v) => v.versionNumber > 1 && (v.status === 'ACTIVE' || v.status === 'ARCHIVED' || v.status === 'ROLLED_BACK'));
+    const promotedCount = promotedVersions.length;
+    const historicalUnverifiedPromotionsCount = promotedVersions.filter(
+      (v) => !v.validationRunId || !v.challengerRunId
+    ).length;
     const rolledBackCount = versions.filter((v) => v.status === 'ROLLED_BACK').length;
     const rejectedCount = versions.filter((v) => v.status === 'REJECTED').length;
 
@@ -437,8 +519,10 @@ export function computeMetaLearningMetrics() {
       mindId,
       activeVersionNumber: active?.versionNumber ?? 1,
       driftState: latestDrift?.driftState ?? active?.driftState ?? 'NORMAL',
+      latestDriftCause: String(latestDrift?.details?.driftCause ?? (latestDrift ? 'UNKNOWN' : 'NOMINAL')),
       totalVersions: versions.length,
       promotedCount,
+      historicalUnverifiedPromotionsCount,
       rolledBackCount,
       rejectedCount,
       validationRunsCount: valRuns.length,
@@ -460,6 +544,10 @@ export function computeMetaLearningMetrics() {
   const pausedOrRolledBackCount = perMind.filter(
     (m) => m.driftState === 'DEGRADED_PAUSE_LEARNING' || m.driftState === 'AUTO_ROLLBACK' || m.driftState === 'GOVERNANCE_BLOCKED'
   ).length;
+  const totalHistoricalUnverifiedPromotions = perMind.reduce(
+    (s, m) => s + m.historicalUnverifiedPromotionsCount,
+    0
+  );
 
   return {
     computedAt: new Date().toISOString(),
@@ -468,6 +556,7 @@ export function computeMetaLearningMetrics() {
       avgFalsePromotionRate: Number(avgFalsePromo.toFixed(3)),
       avgVersionStabilityScore: Number(avgStability.toFixed(3)),
       pausedOrRolledBackMinds: pausedOrRolledBackCount,
+      totalHistoricalUnverifiedPromotions,
       learningInstabilityScore: Number(
         Math.min(1, avgFalsePromo * 0.6 + (pausedOrRolledBackCount / ALLOWED_LEARNING_MINDS.length) * 0.4).toFixed(3)
       ),

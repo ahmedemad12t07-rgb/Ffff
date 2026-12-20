@@ -49,6 +49,8 @@ import {
   type MindValidationRunRecord,
   type MindWeightVersionRecord,
   type WeightBoundSpec,
+  ALL_MEMORY_EVIDENCE_STATUSES,
+  isValidMemoryEvidenceStatus,
 } from '../persistence/mindLearningPostgres.ts';
 import { ensureEmp011Database, getActiveEmergencyHalt } from '../../EMP_011/database/sqliteStore.ts';
 import { ensureEmp014Database, listAuditFindings } from '../../EMP_014/repositories/sqliteEmp014Repo.ts';
@@ -65,10 +67,13 @@ import {
   type MindWeightDefinition,
 } from './mindWeightSpecs.ts';
 import {
+  REWARD_CONFIG_VERSION,
   assertExplicitEvaluationMode,
   backfillUnresolvedCounterfactualWaitsAndComparisons,
   evaluateClosedTradeV2,
   evaluateCounterfactualWaitV2,
+  evaluateMissingClosedPaperTrades,
+  isMarketClosedOrStaleReason,
   scoreClosedTradeMultiDimensional,
   type MindComponentScores,
 } from './mindRewardAndCounterfactualEngine.ts';
@@ -82,9 +87,12 @@ import {
 } from './learningStatisticalValidator.ts';
 import {
   ALL_MIND_MEMORY_CATEGORIES,
+  buildMindMemoryContextHints,
   detectAndFlagMemoryConflicts,
+  reclassifyMindMemoryStatus,
   recordInstitutionalLesson,
   retrieveContextualMindMemory,
+  type MindMemoryContextHints,
 } from './mindMemoryService.ts';
 import {
   MIND_LEARNING_PROFILES,
@@ -98,18 +106,22 @@ import {
 } from './mindStressReplayEngine.ts';
 import {
   computeMetaLearningMetrics,
+  evaluateDriftRecoveryEligibility,
   evaluateMindDriftState,
   runIndependentChallengerReview,
 } from './mindChallengerAndMetaEngine.ts';
 
 export {
+  ALL_MEMORY_EVIDENCE_STATUSES,
   ALL_MIND_MEMORY_CATEGORIES,
   ALLOWED_LEARNING_MINDS,
   MIND_LEARNING_PROFILES,
   MIND_WEIGHT_SPECS,
+  REWARD_CONFIG_VERSION,
   assertEmp005ZeroExecutionAuthority,
   assertExplicitEvaluationMode,
   backfillUnresolvedCounterfactualWaitsAndComparisons,
+  buildMindMemoryContextHints,
   computeBenjaminiHochbergQValue,
   computeBootstrapCI,
   computeCalibrationBrierAndEce,
@@ -119,11 +131,16 @@ export {
   computeWilcoxonSignedRank,
   countPendingDeltas,
   detectAndFlagMemoryConflicts,
+  evaluateDriftRecoveryEligibility,
   evaluateMindDriftState,
+  evaluateMissingClosedPaperTrades,
   getLearningErrorDiagnostics,
   getMindLearningProfileMetadata,
   insertPendingDeltaIdempotent,
+  isMarketClosedOrStaleReason,
+  isValidMemoryEvidenceStatus,
   listPendingDeltas,
+  reclassifyMindMemoryStatus,
   recordInstitutionalLesson,
   recordLearningHookFailure,
   recordLearningMirrorFailure,
@@ -136,6 +153,7 @@ export {
   type LearningMindId,
   type MindComponentScores,
   type MindLearningSpec,
+  type MindMemoryContextHints,
   type MindPendingDeltaRecord,
   type MindPendingDeltaSourceType,
   type MindWeightDefinition,
@@ -1888,6 +1906,55 @@ export function checkAndTriggerAutoRollback(
   );
 }
 
+export function auditHistoricalLearningIntegrity() {
+  ensureMindLearningSqliteSchema();
+  const pendingOutboxCount = (() => {
+    try {
+      return (
+        db.prepare(`SELECT COUNT(*) AS cnt FROM pg_mind_sync_outbox WHERE status = 'PENDING'`).get() as {
+          cnt: number;
+        }
+      ).cnt;
+    } catch {
+      return 0;
+    }
+  })();
+
+  const perMind = ALLOWED_LEARNING_MINDS.map((mindId) => {
+    const versions = listWeightVersions(mindId, 200);
+    const active = getActiveWeightVersion(mindId);
+    const historicalUnverifiedPromotions = versions.filter(
+      (v) => v.versionNumber > 1 && (v.status === 'ACTIVE' || v.status === 'ARCHIVED') && (!v.validationRunId || !v.challengerRunId)
+    ).length;
+    const unfrozenCount = versions.filter((v) => !v.isFrozen).length;
+    const activeUnverified = Boolean(
+      active && active.versionNumber > 1 && (!active.validationRunId || !active.challengerRunId)
+    );
+    const stressSims = listStressSimulations(mindId, undefined, 200);
+    const syntheticStress = stressSims.filter((s) => s.provenance === 'SYNTHETIC_SCENARIO').length;
+    const historicalStress = stressSims.filter((s) => s.provenance === 'HISTORICAL_REPLAY').length;
+    const bootstrapStress = stressSims.filter((s) => s.provenance === 'BLOCK_BOOTSTRAP_MC').length;
+    return {
+      mindId,
+      activeVersionNumber: active?.versionNumber ?? 1,
+      activeUnverified,
+      historicalUnverifiedPromotions,
+      unfrozenVersionsCount: unfrozenCount,
+      syntheticStress,
+      historicalStress,
+      bootstrapStress,
+    };
+  });
+
+  return {
+    architectureType: 'BOUNDED_RULE_BASED_HEURISTIC_ADJUSTMENT',
+    isDeepLearning: false,
+    pendingOutboxCount,
+    totalHistoricalUnverifiedPromotions: perMind.reduce((s, m) => s + m.historicalUnverifiedPromotions, 0),
+    perMind,
+  };
+}
+
 export function getMindLearningOverview(mindId?: LearningMindId) {
   ensureMindLearningBaselines();
   const targets = mindId ? [assertLearningMindId(mindId)] : [...ALLOWED_LEARNING_MINDS];
@@ -1897,8 +1964,8 @@ export function getMindLearningOverview(mindId?: LearningMindId) {
     const shadow = getShadowMindWeights(id);
     const versions = listWeightVersions(id, 15);
     const evaluations = listRewardEvaluations(id, 15);
-    const stressSimulations = listStressSimulations(id, undefined, 10);
-    const comparisons = listShadowComparisons(id, 10);
+    const stressSimulations = listStressSimulations(id, undefined, 30);
+    const comparisons = listShadowComparisons(id, 40);
     const validationRuns = listValidationRuns(id, shadow.isShadowCandidate ? shadow.version.id : undefined, 5);
     const challengerReviews = listChallengerReviews(id, shadow.isShadowCandidate ? shadow.version.id : undefined, 5);
     const driftEvents = listDriftEvents(id, 5);
@@ -1912,6 +1979,33 @@ export function getMindLearningOverview(mindId?: LearningMindId) {
       : 0;
     const pendingDeltas = listPendingDeltas(id, 'PENDING', 50);
 
+    const allVersions = listWeightVersions(id, 100);
+    const historicalUnverifiedPromotionsCount = allVersions.filter(
+      (v) => v.versionNumber > 1 && (v.status === 'ACTIVE' || v.status === 'ARCHIVED') && (!v.validationRunId || !v.challengerRunId)
+    ).length;
+    const historicalUnverifiedPromotion = Boolean(
+      active.version.versionNumber > 1 && (!active.version.validationRunId || !active.version.challengerRunId)
+    );
+
+    const syntheticStress = stressSimulations.filter((s) => s.provenance === 'SYNTHETIC_SCENARIO').length;
+    const historicalStress = stressSimulations.filter((s) => s.provenance === 'HISTORICAL_REPLAY').length;
+    const bootstrapMcStress = stressSimulations.filter((s) => s.provenance === 'BLOCK_BOOTSTRAP_MC').length;
+
+    const shadowDirectionDivergenceCount = comparisons.filter(
+      (c) => c.activeDecision !== c.shadowDecision
+    ).length;
+    const unresolvedShadowComparisonsCount = comparisons.filter(
+      (c) => c.simulatedPnlDelta === null
+    ).length;
+
+    const latestDrift = driftEvents[0] ?? null;
+    const driftState = latestDrift?.driftState ?? active.version.driftState ?? 'NORMAL';
+    const driftCause = String(latestDrift?.details?.driftCause ?? (latestDrift ? 'UNKNOWN' : 'NOMINAL'));
+    const totalRetrievals = memoryRecords.reduce(
+      (sum, m) => sum + Number((m.memoryValue as Record<string, unknown>)?.retrievalCount ?? 0),
+      0
+    );
+
     return {
       mindId: id,
       titleAr: MIND_WEIGHT_SPECS[id].titleAr,
@@ -1921,6 +2015,9 @@ export function getMindLearningOverview(mindId?: LearningMindId) {
       activeVersion: active.version,
       shadowVersion: shadow.isShadowCandidate ? shadow.version : null,
       candidateFrozen: shadow.isShadowCandidate ? shadow.version.isFrozen : false,
+      historicalUnverifiedPromotion,
+      historicalUnverifiedPromotionsCount,
+      rewardConfigVersion: REWARD_CONFIG_VERSION,
       pendingDeltasCount: pendingDeltas.length,
       recentPendingDeltas: pendingDeltas,
       versionsCount: versions.length,
@@ -1928,20 +2025,33 @@ export function getMindLearningOverview(mindId?: LearningMindId) {
       candidateShadowComparisonsCount,
       lifetimeEvaluationsCount: countLifetimeRewardEvaluationsForMind(id),
       lifetimeShadowComparisonsCount: countLifetimeShadowComparisonsForMind(id),
+      shadowDirectionDivergenceCount,
+      unresolvedShadowComparisonsCount,
+      stressProvenanceSummary: {
+        synthetic: syntheticStress,
+        historical: historicalStress,
+        bootstrapMc: bootstrapMcStress,
+      },
       latestValidationRun: validationRuns[0] ?? null,
       latestChallengerReview: challengerReviews[0] ?? null,
-      latestDriftEvent: driftEvents[0] ?? null,
-      driftState: driftEvents[0]?.driftState ?? active.version.driftState ?? 'NORMAL',
+      latestDriftEvent: latestDrift,
+      driftState,
+      driftCause,
       memorySummary: {
         totalRecords: memoryRecords.length,
         confirmedCount: memoryRecords.filter((m) => m.evidenceStatus === 'CONFIRMED_LESSON').length,
-        hypothesisCount: memoryRecords.filter((m) => m.evidenceStatus !== 'CONFIRMED_LESSON').length,
+        verifiedFactCount: memoryRecords.filter((m) => m.evidenceStatus === 'VERIFIED_FACT').length,
+        observationCount: memoryRecords.filter((m) => m.evidenceStatus === 'OBSERVATION').length,
+        hypothesisCount: memoryRecords.filter((m) => m.evidenceStatus === 'HYPOTHESIS').length,
+        rejectedCount: memoryRecords.filter((m) => m.evidenceStatus === 'REJECTED_LESSON').length,
+        outdatedCount: memoryRecords.filter((m) => m.evidenceStatus === 'OUTDATED_KNOWLEDGE').length,
         conflictCount: memoryRecords.filter((m) => m.conflictFlag).length,
         staleCount: memoryRecords.filter((m) => m.staleFlag).length,
+        totalRetrievals,
       },
       recentEvaluations: evaluations,
-      recentStressSimulations: stressSimulations,
-      recentShadowComparisons: comparisons,
+      recentStressSimulations: stressSimulations.slice(0, 10),
+      recentShadowComparisons: comparisons.slice(0, 10),
     };
   });
 }

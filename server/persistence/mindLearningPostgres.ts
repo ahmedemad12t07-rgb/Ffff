@@ -63,7 +63,26 @@ export type MindMemoryCategory =
   | 'STRATEGY_WEIGHT_LINEAGE'
   | 'GOVERNANCE_SAFETY';
 
-export type MindMemoryEvidenceStatus = 'HYPOTHESIS' | 'CONFIRMED_LESSON';
+export type MindMemoryEvidenceStatus =
+  | 'HYPOTHESIS'
+  | 'OBSERVATION'
+  | 'VERIFIED_FACT'
+  | 'CONFIRMED_LESSON'
+  | 'REJECTED_LESSON'
+  | 'OUTDATED_KNOWLEDGE';
+
+export const ALL_MEMORY_EVIDENCE_STATUSES: readonly MindMemoryEvidenceStatus[] = [
+  'HYPOTHESIS',
+  'OBSERVATION',
+  'VERIFIED_FACT',
+  'CONFIRMED_LESSON',
+  'REJECTED_LESSON',
+  'OUTDATED_KNOWLEDGE',
+] as const;
+
+export function isValidMemoryEvidenceStatus(value: unknown): value is MindMemoryEvidenceStatus {
+  return typeof value === 'string' && (ALL_MEMORY_EVIDENCE_STATUSES as readonly string[]).includes(value);
+}
 
 export type MindStressProvenance =
   | 'HISTORICAL_REPLAY'

@@ -61,14 +61,23 @@ export function recordInstitutionalLesson(input: RecordLessonInput): MindLearnin
   if (input.versionId) versionSet.add(input.versionId);
   const relatedVersionIds = Array.from(versionSet);
 
-  // Confirm lesson ONLY after >= 3 replications AND verified evidence/validation linkage
+  // Confirm lesson ONLY after >= 3 replications AND verified evidence/validation linkage.
+  // Explicit OBSERVATION stays OBSERVATION; REJECTED_LESSON / OUTDATED_KNOWLEDGE are never auto-confirmed.
   const hasValidationLink = Boolean(input.validationRunId || prevPayload.validationRunId || evidenceIds.length >= 3);
-  const evidenceStatus: MindMemoryEvidenceStatus =
-    replicationCount >= 3 && hasValidationLink ? 'CONFIRMED_LESSON' : 'HYPOTHESIS';
+  const existingStatus = existing?.evidenceStatus;
+  let evidenceStatus: MindMemoryEvidenceStatus =
+    existingStatus === 'REJECTED_LESSON' || existingStatus === 'OUTDATED_KNOWLEDGE'
+      ? existingStatus
+      : replicationCount >= 3 && hasValidationLink
+        ? 'CONFIRMED_LESSON'
+        : 'HYPOTHESIS';
 
   const nowIso = new Date().toISOString();
   const expiresAt = input.expiresAt !== undefined ? input.expiresAt : existing?.expiresAt ?? null;
   const staleFlag = Boolean(expiresAt && Date.parse(expiresAt) < Date.parse(nowIso));
+  if (staleFlag && evidenceStatus !== 'REJECTED_LESSON') {
+    evidenceStatus = 'OUTDATED_KNOWLEDGE';
+  }
 
   const nextPolarity = input.polarity ?? (prevPayload.polarity as string) ?? 'NEUTRAL';
 
@@ -197,9 +206,12 @@ export function detectAndFlagMemoryConflicts(mindId?: LearningMindId): {
       if (expired) staleFlagged += 1;
 
       if (hasConflict !== Boolean(a.conflictFlag) || expired !== Boolean(a.staleFlag)) {
+        const currentStatus: MindMemoryEvidenceStatus = a.evidenceStatus ?? 'HYPOTHESIS';
+        const nextStatus: MindMemoryEvidenceStatus =
+          expired && currentStatus !== 'REJECTED_LESSON' ? 'OUTDATED_KNOWLEDGE' : currentStatus;
         saveMindLearningMemory(m, a.memoryType, a.memoryKey, a.memoryValue, undefined, {
           memoryCategory: a.memoryCategory,
-          evidenceStatus: a.evidenceStatus,
+          evidenceStatus: nextStatus,
           confidence: a.confidence,
           regime: a.regime,
           sessionName: a.sessionName,
@@ -218,6 +230,72 @@ export function detectAndFlagMemoryConflicts(mindId?: LearningMindId): {
   return { scannedCount, conflictsFlagged, staleFlagged };
 }
 
+export function reclassifyMindMemoryStatus(params: {
+  mindId: LearningMindId;
+  category: MindMemoryCategory;
+  memoryKey: string;
+  targetStatus: MindMemoryEvidenceStatus;
+  reason: string;
+  actorId: string;
+  validationRunId?: string | null;
+}): MindLearningMemoryRecord | null {
+  ensureMindLearningSqliteSchema();
+  const safeMind = assertLearningMindId(params.mindId);
+  const existing = getMindLearningMemory(safeMind, params.category, params.memoryKey);
+  if (!existing) return null;
+
+  // Prevent promoting HYPOTHESIS directly to CONFIRMED_LESSON without verifiable evidence
+  if (
+    params.targetStatus === 'CONFIRMED_LESSON' &&
+    !params.validationRunId &&
+    (existing.evidenceIds?.length ?? 0) < 3
+  ) {
+    throw new Error(
+      'MEMORY_CONFIRMATION_BLOCKED: لا يمكن ترقية الذاكرة إلى CONFIRMED_LESSON دون validationRunId أو >=3 أدلة موثقة.'
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const nextVal = {
+    ...(existing.memoryValue ?? {}),
+    reclassificationHistory: [
+      ...(Array.isArray(existing.memoryValue?.reclassificationHistory)
+        ? (existing.memoryValue.reclassificationHistory as unknown[])
+        : []),
+      {
+        from: existing.evidenceStatus,
+        to: params.targetStatus,
+        reason: params.reason,
+        actorId: params.actorId,
+        at: nowIso,
+      },
+    ].slice(-20),
+    validationRunId: params.validationRunId ?? existing.memoryValue?.validationRunId ?? null,
+  };
+
+  return saveMindLearningMemory(safeMind, existing.memoryType, existing.memoryKey, nextVal, undefined, {
+    memoryCategory: existing.memoryCategory,
+    evidenceStatus: params.targetStatus,
+    confidence:
+      params.targetStatus === 'REJECTED_LESSON' || params.targetStatus === 'OUTDATED_KNOWLEDGE'
+        ? Math.min(existing.confidence ?? 0.5, 0.25)
+        : params.targetStatus === 'CONFIRMED_LESSON' || params.targetStatus === 'VERIFIED_FACT'
+          ? Math.max(existing.confidence ?? 0.5, 0.8)
+          : existing.confidence,
+    regime: existing.regime,
+    sessionName: existing.sessionName,
+    errorClass: existing.errorClass,
+    sourceDecisionId: existing.sourceDecisionId,
+    relatedVersionIds: existing.relatedVersionIds,
+    evidenceIds: params.validationRunId
+      ? Array.from(new Set([...(existing.evidenceIds ?? []), params.validationRunId]))
+      : existing.evidenceIds,
+    expiresAt: existing.expiresAt,
+    conflictFlag: existing.conflictFlag,
+    staleFlag: params.targetStatus === 'OUTDATED_KNOWLEDGE' ? true : existing.staleFlag,
+  });
+}
+
 export function retrieveContextualMindMemory(query: {
   mindId: LearningMindId;
   category?: MindMemoryCategory;
@@ -227,6 +305,8 @@ export function retrieveContextualMindMemory(query: {
   evidenceStatus?: MindMemoryEvidenceStatus;
   includeConflicted?: boolean;
   includeStale?: boolean;
+  includeRejected?: boolean;
+  trackReuse?: boolean;
   limit?: number;
 }): MindLearningMemoryRecord[] {
   ensureMindLearningSqliteSchema();
@@ -236,15 +316,26 @@ export function retrieveContextualMindMemory(query: {
 
   type ScoredMemory = { item: MindLearningMemoryRecord; relevance: number };
 
+  const statusRank: Record<MindMemoryEvidenceStatus, number> = {
+    CONFIRMED_LESSON: 45,
+    VERIFIED_FACT: 40,
+    OBSERVATION: 22,
+    HYPOTHESIS: 15,
+    OUTDATED_KNOWLEDGE: 2,
+    REJECTED_LESSON: 0,
+  };
+
   const scored = raw
     .map((item): ScoredMemory | null => {
       if (query.evidenceStatus && item.evidenceStatus !== query.evidenceStatus) return null;
+      if (item.evidenceStatus === 'REJECTED_LESSON' && !query.includeRejected && !query.evidenceStatus) return null;
       if (query.includeConflicted === false && item.conflictFlag) return null;
       const isExpired = Boolean(item.expiresAt && Date.parse(item.expiresAt) < nowMs);
-      const stale = Boolean(item.staleFlag || isExpired);
-      if (stale && !query.includeStale) return null;
+      const stale = Boolean(item.staleFlag || isExpired || item.evidenceStatus === 'OUTDATED_KNOWLEDGE');
+      if (stale && !query.includeStale && !query.evidenceStatus) return null;
 
-      let relevance = item.evidenceStatus === 'CONFIRMED_LESSON' ? 40 : 15;
+      const effectiveStatus: MindMemoryEvidenceStatus = item.evidenceStatus ?? 'HYPOTHESIS';
+      let relevance = statusRank[effectiveStatus] ?? 10;
       relevance += Math.round((item.confidence ?? 0.5) * 20);
       if (query.regime && item.regime === query.regime) relevance += 25;
       if (query.sessionName && item.sessionName === query.sessionName) relevance += 15;
@@ -257,5 +348,101 @@ export function retrieveContextualMindMemory(query: {
     .filter((x): x is ScoredMemory => x !== null)
     .sort((a, b) => b.relevance - a.relevance);
 
-  return scored.slice(0, Math.max(1, Math.min(100, query.limit ?? 20))).map((s) => s.item);
+  const selected = scored.slice(0, Math.max(1, Math.min(100, query.limit ?? 20))).map((s) => s.item);
+
+  if (query.trackReuse && selected.length > 0) {
+    const nowIso = new Date(nowMs).toISOString();
+    for (const item of selected) {
+      try {
+        const prevCount = Number(item.memoryValue?.retrievalCount ?? 0);
+        const updatedVal = {
+          ...(item.memoryValue ?? {}),
+          retrievalCount: prevCount + 1,
+          lastRetrievedAt: nowIso,
+        };
+        saveMindLearningMemory(safeMind, item.memoryType, item.memoryKey, updatedVal, undefined, {
+          memoryCategory: item.memoryCategory,
+          evidenceStatus: item.evidenceStatus,
+          confidence: item.confidence,
+          regime: item.regime,
+          sessionName: item.sessionName,
+          errorClass: item.errorClass,
+          sourceDecisionId: item.sourceDecisionId,
+          relatedVersionIds: item.relatedVersionIds,
+          evidenceIds: item.evidenceIds,
+          expiresAt: item.expiresAt,
+          conflictFlag: item.conflictFlag,
+          staleFlag: item.staleFlag,
+        });
+      } catch {
+        // non-fatal reuse tracking error
+      }
+    }
+  }
+
+  return selected;
+}
+
+export interface MindMemoryContextHints {
+  mindId: LearningMindId;
+  retrievedCount: number;
+  confirmedCount: number;
+  verifiedFactCount: number;
+  conflictCount: number;
+  staleCount: number;
+  /** Bounded advisory confidence nudge strictly from verified CONFIRMED_LESSON / VERIFIED_FACT records */
+  advisoryConfidenceDelta: number;
+  appliedMemoryIds: string[];
+  hasBlockingConflict: boolean;
+}
+
+/**
+ * Connects institutional mind memory directly into active decision pipelines.
+ * Never bypasses MGR-003/MGR-004 hard governance; hypotheses never alter decision confidence.
+ */
+export function buildMindMemoryContextHints(params: {
+  mindId: LearningMindId;
+  regime?: string | null;
+  sessionName?: string | null;
+  limit?: number;
+  trackReuse?: boolean;
+}): MindMemoryContextHints {
+  ensureMindLearningSqliteSchema();
+  const safeMind = assertLearningMindId(params.mindId);
+  const scan = detectAndFlagMemoryConflicts(safeMind);
+  const retrieved = retrieveContextualMindMemory({
+    mindId: safeMind,
+    regime: params.regime ?? null,
+    sessionName: params.sessionName ?? null,
+    includeConflicted: true,
+    includeStale: false,
+    includeRejected: false,
+    trackReuse: params.trackReuse ?? false,
+    limit: params.limit ?? 8,
+  });
+
+  const confirmed = retrieved.filter((r) => r.evidenceStatus === 'CONFIRMED_LESSON' && !r.conflictFlag && !r.staleFlag);
+  const verifiedFacts = retrieved.filter((r) => r.evidenceStatus === 'VERIFIED_FACT' && !r.conflictFlag && !r.staleFlag);
+  const conflicts = retrieved.filter((r) => r.conflictFlag);
+
+  let delta = 0;
+  for (const item of [...confirmed, ...verifiedFacts]) {
+    const pol = String(item.memoryValue?.polarity || 'NEUTRAL');
+    const weight = item.evidenceStatus === 'CONFIRMED_LESSON' ? 1.5 : 1.0;
+    if (pol === 'NEGATIVE') delta -= weight;
+    else if (pol === 'POSITIVE') delta += weight * 0.75;
+  }
+  const advisoryConfidenceDelta = Number(Math.max(-4, Math.min(3, delta)).toFixed(2));
+
+  return {
+    mindId: safeMind,
+    retrievedCount: retrieved.length,
+    confirmedCount: confirmed.length,
+    verifiedFactCount: verifiedFacts.length,
+    conflictCount: conflicts.length,
+    staleCount: scan.staleFlagged,
+    advisoryConfidenceDelta,
+    appliedMemoryIds: retrieved.map((r) => r.id),
+    hasBlockingConflict: conflicts.some((c) => c.evidenceStatus === 'CONFIRMED_LESSON'),
+  };
 }

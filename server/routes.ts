@@ -88,6 +88,7 @@ import {
   ALLOWED_LEARNING_MINDS,
   MIND_LEARNING_PROFILES,
   MIND_WEIGHT_SPECS,
+  auditHistoricalLearningIntegrity,
   computeMetaLearningMetrics,
   detectAndFlagMemoryConflicts,
   evaluateAndPromoteEligibleShadowMinds,
@@ -7312,6 +7313,8 @@ export function registerApiRoutes(app: Express): void {
     const minds = getMindLearningOverview(targetMind);
     res.json({
       allowedMinds: ALLOWED_LEARNING_MINDS,
+      architectureType: 'BOUNDED_RULE_BASED_HEURISTIC_ADJUSTMENT',
+      isDeepLearning: false,
       activeCache: {
         loadedAtMs: activeCache.loadedAtMs,
         source: activeCache.source,
@@ -7319,6 +7322,7 @@ export function registerApiRoutes(app: Express): void {
       },
       diagnostics: getLearningErrorDiagnostics(),
       metaLearning: computeMetaLearningMetrics(),
+      historicalIntegrity: auditHistoricalLearningIntegrity(),
       profiles: getMindLearningProfileMetadata(),
       minds,
     });
@@ -7510,8 +7514,16 @@ export function registerApiRoutes(app: Express): void {
         ? (req.query.category as MindMemoryCategory)
         : undefined;
     const regime = typeof req.query.regime === 'string' && req.query.regime.trim() ? req.query.regime.trim() : undefined;
+    const allowedStatuses = new Set<string>([
+      'HYPOTHESIS',
+      'OBSERVATION',
+      'VERIFIED_FACT',
+      'CONFIRMED_LESSON',
+      'REJECTED_LESSON',
+      'OUTDATED_KNOWLEDGE',
+    ]);
     const evidenceStatus =
-      req.query.evidenceStatus === 'HYPOTHESIS' || req.query.evidenceStatus === 'CONFIRMED_LESSON'
+      typeof req.query.evidenceStatus === 'string' && allowedStatuses.has(req.query.evidenceStatus)
         ? (req.query.evidenceStatus as MindMemoryEvidenceStatus)
         : undefined;
 

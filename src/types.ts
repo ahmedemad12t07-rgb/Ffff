@@ -444,7 +444,13 @@ export interface MindLearningMemoryUi {
   memoryType: string;
   memoryKey: string;
   memoryCategory?: string;
-  evidenceStatus?: 'HYPOTHESIS' | 'CONFIRMED_LESSON';
+  evidenceStatus?:
+    | 'HYPOTHESIS'
+    | 'OBSERVATION'
+    | 'VERIFIED_FACT'
+    | 'CONFIRMED_LESSON'
+    | 'REJECTED_LESSON'
+    | 'OUTDATED_KNOWLEDGE';
   confidence?: number;
   regime?: string | null;
   errorClass?: string | null;
@@ -480,27 +486,46 @@ export interface LearningMindSummaryUi {
   weightDefinitions: Record<string, MindWeightDefinitionUi>;
   activeVersion: MindWeightVersionUi;
   shadowVersion: MindWeightVersionUi | null;
+  candidateFrozen?: boolean;
+  historicalUnverifiedPromotion?: boolean;
+  historicalUnverifiedPromotionsCount?: number;
+  rewardConfigVersion?: string;
   versionsCount: number;
   candidateShadowEvaluationsCount: number;
   candidateShadowComparisonsCount: number;
   lifetimeEvaluationsCount: number;
   lifetimeShadowComparisonsCount: number;
+  shadowDirectionDivergenceCount?: number;
+  unresolvedShadowComparisonsCount?: number;
+  stressProvenanceSummary?: {
+    synthetic: number;
+    historical: number;
+    bootstrapMc: number;
+  };
   latestValidationRun: MindValidationRunUi | null;
   latestChallengerReview: MindChallengerReviewUi | null;
   latestDriftEvent: MindDriftEventUi | null;
   driftState: string;
+  driftCause?: string;
   memorySummary: {
     totalRecords: number;
     confirmedCount: number;
+    verifiedFactCount?: number;
+    observationCount?: number;
     hypothesisCount: number;
+    rejectedCount?: number;
+    outdatedCount?: number;
     conflictCount: number;
     staleCount: number;
+    totalRetrievals?: number;
   };
   recentStressSimulations: MindStressSimulationUi[];
 }
 
 export interface LearningOverviewResponse {
   allowedMinds: LearningMindId[];
+  architectureType?: string;
+  isDeepLearning?: boolean;
   activeCache: {
     loadedAtMs: number;
     source: string;
@@ -520,7 +545,14 @@ export interface LearningOverviewResponse {
       avgVersionStabilityScore: number;
       pausedOrRolledBackMinds: number;
       learningInstabilityScore: number;
+      totalHistoricalUnverifiedPromotions?: number;
     };
+  };
+  historicalIntegrity?: {
+    architectureType: string;
+    isDeepLearning: boolean;
+    pendingOutboxCount: number;
+    totalHistoricalUnverifiedPromotions: number;
   };
   minds: LearningMindSummaryUi[];
 }
