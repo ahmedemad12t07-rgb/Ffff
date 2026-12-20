@@ -1,3 +1,4 @@
+import zlib from 'node:zlib';
 import { Pool, type PoolConfig } from 'pg';
 import type Database from 'better-sqlite3';
 import {
@@ -16,12 +17,44 @@ let snapshotTimer: NodeJS.Timeout | null = null;
 let lastScheduledSqliteDb: Database.Database | null = null;
 let activeSnapshotSyncPromise: Promise<boolean> | null = null;
 let pgConnectedLogged = false;
+let pgNextRetryAt = 0;
+let pgLastWarnedDnsHost: string | null = null;
+let pgInternalHostBlocked = false;
+
+const BARE_RENDER_INTERNAL_HOST_RE = /^dpg-[a-z0-9]+-[a-z]$/i;
+const DNS_FAILURE_RE = /ENOTFOUND|EAI_AGAIN|getaddrinfo/i;
+const DNS_BACKOFF_MS = 5 * 60_000;
+
+function extractHostFromDatabaseUrl(rawUrl: string): string | null {
+  try {
+    return new URL(rawUrl).hostname || null;
+  } catch {
+    return null;
+  }
+}
+
+function isUnresolvableInternalRenderHost(host: string | null): boolean {
+  if (!host) return false;
+  if (process.env.RENDER === 'true') return false;
+  return BARE_RENDER_INTERNAL_HOST_RE.test(host);
+}
 
 function buildPostgresConfig(): PoolConfig | null {
   const databaseUrl = process.env.DATABASE_URL?.trim();
   const sslForced = process.env.PGSSLMODE?.trim().toLowerCase() === 'require';
 
   if (databaseUrl) {
+    const host = extractHostFromDatabaseUrl(databaseUrl);
+    if (isUnresolvableInternalRenderHost(host)) {
+      pgInternalHostBlocked = true;
+      pgLastError = `PostgreSQL hostname "${host}" is a Render internal-only address that cannot resolve outside Render. Use the External Database URL when connecting from outside Render's private network.`;
+      if (pgLastWarnedDnsHost !== host) {
+        pgLastWarnedDnsHost = host;
+        console.warn(`[PostgresStore] ${pgLastError} Continuing on local SQLite.`);
+      }
+      return null;
+    }
+    pgInternalHostBlocked = false;
     const needsSsl =
       sslForced ||
       /render\.com|sslmode=require|amazonaws\.com|neon\.tech|supabase\.co/i.test(databaseUrl);
@@ -41,8 +74,20 @@ function buildPostgresConfig(): PoolConfig | null {
   const port = Number(process.env.SQL_PORT || '5432');
 
   if (!host || !user || !database) {
+    pgInternalHostBlocked = false;
     return null;
   }
+
+  if (isUnresolvableInternalRenderHost(host)) {
+    pgInternalHostBlocked = true;
+    pgLastError = `PostgreSQL hostname "${host}" is a Render internal-only address that cannot resolve outside Render. Use the External Database URL when connecting from outside Render's private network.`;
+    if (pgLastWarnedDnsHost !== host) {
+      pgLastWarnedDnsHost = host;
+      console.warn(`[PostgresStore] ${pgLastError} Continuing on local SQLite.`);
+    }
+    return null;
+  }
+  pgInternalHostBlocked = false;
 
   const needsHostSsl = sslForced || /render\.com|amazonaws\.com|neon\.tech|supabase\.co/i.test(host);
 
@@ -79,20 +124,36 @@ export async function getPostgresPool(): Promise<Pool | null> {
   }
 
   if (!pgInitAttempted || !pgSchemaReady) {
+    if (pgNextRetryAt > Date.now()) {
+      return null;
+    }
     pgInitAttempted = true;
     try {
       await ensurePostgresSchema(pgPool);
       pgSchemaReady = true;
       pgLastError = null;
+      pgNextRetryAt = 0;
+      pgLastWarnedDnsHost = null;
       if (!pgConnectedLogged) {
         pgConnectedLogged = true;
         console.log('[PostgresStore] Connected and PostgreSQL schema verified.');
       }
     } catch (err) {
-      pgLastError = err instanceof Error ? err.message : String(err);
+      const msg = err instanceof Error ? err.message : String(err);
+      pgLastError = msg;
       pgSchemaReady = false;
       pgConnectedLogged = false;
-      console.error('[PostgresStore] Connection/schema error:', pgLastError);
+      if (DNS_FAILURE_RE.test(msg)) {
+        pgNextRetryAt = Date.now() + DNS_BACKOFF_MS;
+        if (pgLastWarnedDnsHost !== msg) {
+          pgLastWarnedDnsHost = msg;
+          console.warn(
+            `[PostgresStore] PostgreSQL DNS lookup failed (${msg}). Backing off for 5 minutes and continuing on local SQLite. If using Render Postgres, verify the External Database URL or same-region Internal URL.`
+          );
+        }
+      } else {
+        console.error('[PostgresStore] Connection/schema error:', msg);
+      }
       return null;
     }
   }
@@ -895,7 +956,7 @@ export async function syncTradingReportToPostgres(rep: {
 function runSnapshotSyncTracked(sqliteDb: Database.Database): Promise<boolean> {
   const promise = pushInstitutionSnapshotToPostgres(sqliteDb)
     .then((ok) => {
-      if (!ok && pgLastError) {
+      if (!ok && pgLastError && !pgInternalHostBlocked && pgNextRetryAt <= Date.now()) {
         console.warn('[PostgresStore] Snapshot sync finished with section error:', pgLastError);
       }
       return ok;
@@ -952,6 +1013,228 @@ export async function flushPostgresSync(
   ]);
 }
 
+const isSensitiveSettingKey = (key: string): boolean =>
+  key === 'internal_session_signing_key' ||
+  /(?:signing_key|secret|private_key|api_key|api_token|password)/i.test(key);
+
+export const EXTENDED_SNAPSHOT_KEY = 'EXTENDED_SQLITE_TABLES_GZ_V1';
+
+const SAFE_SQLITE_IDENT_RE = /^[a-zA-Z0-9_]+$/;
+
+const EXCLUDED_FROM_EXTENDED_SNAPSHOT = new Set<string>([
+  'users',
+  'user_sessions',
+  'user_workspace_state',
+  'institution_transactions',
+  'trading_sessions',
+  'trading_session_operations',
+  'trading_session_reports',
+  'accounts',
+  'strategies',
+  'strategy_versions',
+  'opportunities',
+  'positions',
+  'orders',
+  'autonomous_cycles',
+  'decisions',
+  'market_data',
+  'risk_profiles',
+  'risk_events',
+  'audit_logs',
+  'system_events',
+  'institution_settings',
+  'password_resets',
+  'email_verifications',
+]);
+
+interface ExtendedSnapshotEnvelope {
+  format: 'gzip-base64-json-v1';
+  tableCount: number;
+  totalRows: number;
+  createdAt: string;
+  data: string;
+}
+
+function shouldIncludeInExtendedSnapshot(tableName: string): boolean {
+  if (!SAFE_SQLITE_IDENT_RE.test(tableName)) return false;
+  if (tableName.startsWith('sqlite_') || tableName.startsWith('pg_')) return false;
+  if (EXCLUDED_FROM_EXTENDED_SNAPSHOT.has(tableName)) return false;
+  return true;
+}
+
+export async function pushExtendedSqliteSnapshotToPostgres(
+  sqliteDb: Database.Database,
+  poolOverride?: Pool | null,
+  options?: { force?: boolean }
+): Promise<{ pushed: boolean; skippedReason?: string; tableCount: number; totalRows: number; gzipBytes: number }> {
+  const pool = poolOverride !== undefined ? poolOverride : await getPostgresPool();
+  if (!pool) {
+    return { pushed: false, skippedReason: 'PG_UNAVAILABLE', tableCount: 0, totalRows: 0, gzipBytes: 0 };
+  }
+
+  const allTables = sqliteDb
+    .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`)
+    .all() as Array<{ name: string }>;
+
+  const snapshotTables: Record<string, Array<Record<string, unknown>>> = {};
+  let tableCount = 0;
+  let totalRows = 0;
+
+  for (const { name } of allTables) {
+    if (!shouldIncludeInExtendedSnapshot(name)) continue;
+    try {
+      const rows = sqliteDb.prepare(`SELECT * FROM "${name}"`).all() as Array<Record<string, unknown>>;
+      if (rows.length > 0) {
+        snapshotTables[name] = rows;
+        tableCount += 1;
+        totalRows += rows.length;
+      }
+    } catch {
+      // Skip unreadable virtual/transient tables
+    }
+  }
+
+  if (totalRows === 0) {
+    return { pushed: false, skippedReason: 'LOCAL_EMPTY', tableCount: 0, totalRows: 0, gzipBytes: 0 };
+  }
+
+  if (!options?.force) {
+    try {
+      const remoteRes = await pool.query(
+        `SELECT payload_json FROM pg_institution_snapshots WHERE snapshot_key = $1`,
+        [EXTENDED_SNAPSHOT_KEY]
+      );
+      if (remoteRes.rows.length > 0 && remoteRes.rows[0]?.payload_json) {
+        const raw = remoteRes.rows[0].payload_json;
+        const parsed = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Partial<ExtendedSnapshotEnvelope>;
+        const remoteRows = Number(parsed?.totalRows || 0);
+        if (remoteRows > 0 && totalRows < Math.floor(remoteRows * 0.95)) {
+          console.warn(
+            `[PostgresStore] Skipped extended snapshot push to prevent overwriting richer remote state (localRows=${totalRows}, remoteRows=${remoteRows})`
+          );
+          return {
+            pushed: false,
+            skippedReason: 'REMOTE_RICHER_GUARD',
+            tableCount,
+            totalRows,
+            gzipBytes: 0,
+          };
+        }
+      }
+    } catch (err) {
+      console.warn('[PostgresStore] Extended snapshot remote pre-check warning:', err instanceof Error ? err.message : err);
+    }
+  }
+
+  const now = new Date().toISOString();
+  const gz = zlib.gzipSync(Buffer.from(JSON.stringify(snapshotTables), 'utf8'));
+  const envelope: ExtendedSnapshotEnvelope = {
+    format: 'gzip-base64-json-v1',
+    tableCount,
+    totalRows,
+    createdAt: now,
+    data: gz.toString('base64'),
+  };
+
+  await pool.query(
+    `INSERT INTO pg_institution_snapshots (snapshot_key, payload_json, updated_at)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (snapshot_key) DO UPDATE SET
+       payload_json = EXCLUDED.payload_json,
+       updated_at = EXCLUDED.updated_at`,
+    [EXTENDED_SNAPSHOT_KEY, JSON.stringify(envelope), now]
+  );
+
+  return { pushed: true, tableCount, totalRows, gzipBytes: gz.length };
+}
+
+export async function hydrateExtendedSqliteSnapshotFromPostgres(
+  sqliteDb: Database.Database,
+  poolOverride?: Pool | null
+): Promise<{ hydrated: boolean; tablesRestored: number; rowsRestored: number }> {
+  const pool = poolOverride !== undefined ? poolOverride : await getPostgresPool();
+  if (!pool) return { hydrated: false, tablesRestored: 0, rowsRestored: 0 };
+
+  const remoteRes = await pool.query(
+    `SELECT payload_json FROM pg_institution_snapshots WHERE snapshot_key = $1`,
+    [EXTENDED_SNAPSHOT_KEY]
+  );
+  if (remoteRes.rows.length === 0 || !remoteRes.rows[0]?.payload_json) {
+    return { hydrated: false, tablesRestored: 0, rowsRestored: 0 };
+  }
+
+  const raw = remoteRes.rows[0].payload_json;
+  const envelope = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Partial<ExtendedSnapshotEnvelope>;
+  if (envelope?.format !== 'gzip-base64-json-v1' || typeof envelope.data !== 'string' || !envelope.data) {
+    return { hydrated: false, tablesRestored: 0, rowsRestored: 0 };
+  }
+
+  const decompressed = zlib.gunzipSync(Buffer.from(envelope.data, 'base64')).toString('utf8');
+  const parsedTables = JSON.parse(decompressed) as Record<string, Array<Record<string, unknown>>>;
+  if (!parsedTables || typeof parsedTables !== 'object') {
+    return { hydrated: false, tablesRestored: 0, rowsRestored: 0 };
+  }
+
+  const existingTables = new Set(
+    (sqliteDb.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all() as Array<{ name: string }>).map(
+      (r) => r.name
+    )
+  );
+
+  let tablesRestored = 0;
+  let rowsRestored = 0;
+
+  const prevFk = Number(sqliteDb.pragma('foreign_keys', { simple: true }) || 0);
+  if (prevFk) {
+    sqliteDb.pragma('foreign_keys = OFF');
+  }
+  try {
+    const restoreTx = sqliteDb.transaction(() => {
+      for (const [tableName, rows] of Object.entries(parsedTables)) {
+        if (!shouldIncludeInExtendedSnapshot(tableName)) continue;
+        if (!existingTables.has(tableName) || !Array.isArray(rows) || rows.length === 0) continue;
+
+        const tableCols = (sqliteDb.prepare(`PRAGMA table_info("${tableName}")`).all() as Array<{ name: string }>).map(
+          (c) => c.name
+        );
+        const colSet = new Set(tableCols);
+        const sampleKeys = Object.keys(rows[0] || {}).filter((k) => SAFE_SQLITE_IDENT_RE.test(k) && colSet.has(k));
+        if (sampleKeys.length === 0) continue;
+
+        const quotedCols = sampleKeys.map((c) => `"${c}"`).join(', ');
+        const placeholders = sampleKeys.map(() => '?').join(', ');
+        const stmt = sqliteDb.prepare(
+          `INSERT OR IGNORE INTO "${tableName}" (${quotedCols}) VALUES (${placeholders})`
+        );
+
+        let insertedForTable = 0;
+        for (const row of rows) {
+          if (!row || typeof row !== 'object') continue;
+          const values = sampleKeys.map((col) => {
+            const v = row[col];
+            if (v === undefined) return null;
+            if (v !== null && typeof v === 'object') return JSON.stringify(v);
+            return v;
+          });
+          const info = stmt.run(...values);
+          insertedForTable += info.changes;
+        }
+        if (insertedForTable > 0) {
+          tablesRestored += 1;
+          rowsRestored += insertedForTable;
+        }
+      }
+    });
+    restoreTx();
+  } finally {
+    if (prevFk) {
+      sqliteDb.pragma('foreign_keys = ON');
+    }
+  }
+
+  return { hydrated: true, tablesRestored, rowsRestored };
+}
+
 export async function pushInstitutionSnapshotToPostgres(
   sqliteDb: Database.Database,
   poolOverride?: Pool | null
@@ -967,12 +1250,17 @@ export async function pushInstitutionSnapshotToPostgres(
   };
 
   try {
+    const rawSettings = sqliteDb.prepare(`SELECT * FROM institution_settings`).all() as Array<{
+      key?: string;
+      [k: string]: unknown;
+    }>;
+    const safeSettings = rawSettings.filter((row) => !row?.key || !isSensitiveSettingKey(String(row.key)));
     const payload = {
       strategies: sqliteDb.prepare(`SELECT * FROM strategies`).all(),
       decisions: sqliteDb.prepare(`SELECT * FROM decisions ORDER BY created_at DESC LIMIT 200`).all(),
       tasks: sqliteDb.prepare(`SELECT * FROM tasks ORDER BY created_at DESC LIMIT 200`).all(),
       memory_records: sqliteDb.prepare(`SELECT * FROM memory_records ORDER BY created_at DESC LIMIT 200`).all(),
-      institution_settings: sqliteDb.prepare(`SELECT * FROM institution_settings`).all(),
+      institution_settings: safeSettings,
     };
     await pool.query(
       `INSERT INTO pg_institution_snapshots (snapshot_key, payload_json, updated_at)
@@ -1643,6 +1931,13 @@ export async function pushInstitutionSnapshotToPostgres(
     recordSectionError(err);
   }
 
+  // Extended institutional SQLite tables snapshot (gzipped in pg_institution_snapshots)
+  try {
+    await pushExtendedSqliteSnapshotToPostgres(sqliteDb, pool);
+  } catch (err) {
+    recordSectionError(err);
+  }
+
   if (!hasAnyError) {
     pgLastError = null;
   }
@@ -1682,6 +1977,8 @@ export async function hydrateFromPostgresOnDemand(
     mindWeightVersions: 0,
     mindRewardEvaluations: 0,
     mindShadowComparisons: 0,
+    extendedTables: 0,
+    extendedRows: 0,
   };
 
   const pool = poolOverride !== undefined ? poolOverride : await getPostgresPool();
@@ -2532,7 +2829,7 @@ export async function hydrateFromPostgresOnDemand(
            ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`
         );
         for (const st of parsed.institution_settings) {
-          if (!st?.key) continue;
+          if (!st?.key || isSensitiveSettingKey(st.key)) continue;
           const local = getLocalSetting.get(st.key) as { updated_at?: string } | undefined;
           const remoteUpdatedAt = toIsoTimestamp(st.updated_at);
           if (!local || (remoteUpdatedAt && (!local.updated_at || remoteUpdatedAt > local.updated_at))) {
@@ -2567,9 +2864,21 @@ export async function hydrateFromPostgresOnDemand(
     pgLastError = err instanceof Error ? err.message : String(err);
   }
 
+  // 16. Extended institutional SQLite tables snapshot (Render Free ephemeral recovery)
+  try {
+    const extHydration = await hydrateExtendedSqliteSnapshotFromPostgres(sqliteDb, pool);
+    if (extHydration.hydrated) {
+      restoredCounts.extendedTables = extHydration.tablesRestored;
+      restoredCounts.extendedRows = extHydration.rowsRestored;
+      anySectionSucceeded = true;
+    }
+  } catch (err) {
+    pgLastError = err instanceof Error ? err.message : String(err);
+  }
+
   if (anySectionSucceeded) {
     console.log(
-      `[PostgresStore] Startup hydration completed: users=${restoredCounts.users}, cycles=${restoredCounts.autonomousCycles}, positions=${restoredCounts.positions}, mindVersions=${restoredCounts.mindWeightVersions}, mindEvals=${restoredCounts.mindRewardEvaluations}`
+      `[PostgresStore] Startup hydration completed: users=${restoredCounts.users}, cycles=${restoredCounts.autonomousCycles}, positions=${restoredCounts.positions}, mindVersions=${restoredCounts.mindWeightVersions}, mindEvals=${restoredCounts.mindRewardEvaluations}, extendedTables=${restoredCounts.extendedTables}, extendedRows=${restoredCounts.extendedRows}`
     );
   }
 
@@ -2624,13 +2933,22 @@ export async function getPersistenceStatus(sqliteDb: Database.Database, dbFilePa
       active: true,
       dbPath: dbFilePath,
       nonDestructiveStartup: true,
+      ephemeralCacheOnRenderFree: true,
     },
     postgresql: {
       configured,
       connected: pgConnected,
-      mode: pgConnected ? 'ACTIVE_DUAL_PERSISTENCE' : configured ? 'CONNECTION_ERROR' : 'NOT_CONFIGURED_ENV_VARS_NEEDED',
+      mode: pgConnected
+        ? 'ACTIVE_DUAL_PERSISTENCE'
+        : pgInternalHostBlocked
+          ? 'UNREACHABLE_INTERNAL_RENDER_HOST'
+          : configured
+            ? 'CONNECTION_ERROR'
+            : 'NOT_CONFIGURED_ENV_VARS_NEEDED',
       error: pgLastError,
+      extendedSnapshotKey: EXTENDED_SNAPSHOT_KEY,
     },
+    renderFreeCompatible: pgConnected,
     firestoreCloudSync: {
       enabled: true,
       projectId: 'gen-lang-client-0145742209',

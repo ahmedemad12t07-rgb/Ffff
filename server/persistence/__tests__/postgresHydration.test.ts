@@ -19,9 +19,14 @@ import {
   registerMindLearningPostgresPoolProvider,
   updateWeightVersionStatus,
 } from '../mindLearningPostgres.ts';
+import zlib from 'node:zlib';
 import {
+  EXTENDED_SNAPSHOT_KEY,
   getPersistenceStatus,
+  hydrateExtendedSqliteSnapshotFromPostgres,
   hydrateFromPostgresOnDemand,
+  isPostgresConfigured,
+  pushExtendedSqliteSnapshotToPostgres,
   pushInstitutionSnapshotToPostgres,
 } from '../postgresStore.ts';
 
@@ -110,7 +115,9 @@ function createMockPool(state: MockPgState): Pool {
     }
 
     if (/^SELECT payload_json FROM pg_institution_snapshots/i.test(clean)) {
-      const row = state.pg_institution_snapshots.find((r) => r.snapshot_key === 'CORE_STATE');
+      const keyMatch = clean.match(/snapshot_key\s*=\s*'([^']+)'/i);
+      const targetKey = keyMatch ? keyMatch[1] : String(params[0] ?? 'CORE_STATE');
+      const row = state.pg_institution_snapshots.find((r) => r.snapshot_key === targetKey);
       return { rows: row ? [row] : [] };
     }
 
@@ -142,9 +149,12 @@ function createMockPool(state: MockPgState): Pool {
     }
 
     if (/^INSERT INTO pg_institution_snapshots/i.test(clean)) {
-      const [payloadJson, updatedAt] = params;
-      const idx = state.pg_institution_snapshots.findIndex((r) => r.snapshot_key === 'CORE_STATE');
-      const rec = { snapshot_key: 'CORE_STATE', payload_json: payloadJson, updated_at: updatedAt };
+      const hasExplicitKey = params.length >= 3;
+      const snapshotKey = hasExplicitKey ? String(params[0]) : 'CORE_STATE';
+      const payloadJson = hasExplicitKey ? params[1] : params[0];
+      const updatedAt = hasExplicitKey ? params[2] : params[1];
+      const idx = state.pg_institution_snapshots.findIndex((r) => r.snapshot_key === snapshotKey);
+      const rec = { snapshot_key: snapshotKey, payload_json: payloadJson, updated_at: updatedAt };
       if (idx >= 0) state.pg_institution_snapshots[idx] = rec;
       else state.pg_institution_snapshots.push(rec);
       return { rows: [] };
@@ -1313,5 +1323,106 @@ describe('PostgreSQL Hydration & Sync Layer', () => {
       legacyDb.close();
     }
   });
+
+  it('round-trips extended SQLite institutional tables via gzipped PostgreSQL snapshot with secret exclusion, anti-clobber guard, and immutable trigger safety', async () => {
+    const srcDb = new Database(':memory:');
+    const sparseDb = new Database(':memory:');
+    const dstDb = new Database(':memory:');
+    const schemaSql = `
+      CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT, password_hash TEXT);
+      CREATE TABLE institution_settings (key TEXT PRIMARY KEY, value_json TEXT);
+      CREATE TABLE emp006_events (id TEXT PRIMARY KEY, label TEXT NOT NULL);
+      CREATE TABLE mgr4_immutable_log (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+      CREATE TRIGGER trg_mgr4_no_update BEFORE UPDATE ON mgr4_immutable_log
+        BEGIN SELECT RAISE(ABORT, 'IMMUTABLE'); END;
+      CREATE TRIGGER trg_mgr4_no_delete BEFORE DELETE ON mgr4_immutable_log
+        BEGIN SELECT RAISE(ABORT, 'IMMUTABLE'); END;
+    `;
+    try {
+      srcDb.exec(schemaSql);
+      sparseDb.exec(schemaSql);
+      dstDb.exec(schemaSql);
+
+      // Populate secrets + institutional records
+      srcDb.prepare(`INSERT INTO users VALUES ('U1', 'admin@example.com', 'secret-hash')`).run();
+      srcDb.prepare(`INSERT INTO institution_settings VALUES ('internal_session_signing_key', '"super-secret-value"')`).run();
+      srcDb.prepare(`INSERT INTO institution_settings VALUES ('deriv_api_token', '"token-value"')`).run();
+      for (let i = 1; i <= 10; i++) {
+        srcDb.prepare(`INSERT INTO emp006_events VALUES (?, ?)`).run(`EVT-${i}`, `Liquidity event ${i}`);
+      }
+      srcDb.prepare(`INSERT INTO mgr4_immutable_log VALUES ('LOG-1', 'immutable audit entry')`).run();
+
+      const pgState = createEmptyMockState();
+      const mockPool = createMockPool(pgState);
+
+      // 1. Push full snapshot
+      const pushRes = await pushExtendedSqliteSnapshotToPostgres(srcDb, mockPool);
+      expect(pushRes.pushed).toBe(true);
+      expect(pushRes.tableCount).toBe(2);
+      expect(pushRes.totalRows).toBe(11);
+      expect(pushRes.gzipBytes).toBeGreaterThan(0);
+
+      // Verify sensitive/mirrored tables are excluded from compressed payload
+      const snapRow = pgState.pg_institution_snapshots.find((r) => r.snapshot_key === EXTENDED_SNAPSHOT_KEY);
+      expect(snapRow).toBeDefined();
+      const envelope = JSON.parse(String(snapRow!.payload_json));
+      const rawJson = zlib.gunzipSync(Buffer.from(envelope.data, 'base64')).toString('utf8');
+      const decoded = JSON.parse(rawJson) as Record<string, unknown>;
+      expect(decoded.users).toBeUndefined();
+      expect(decoded.institution_settings).toBeUndefined();
+      expect(rawJson).not.toContain('super-secret-value');
+      expect(rawJson).not.toContain('token-value');
+      expect(decoded.emp006_events).toHaveLength(10);
+      expect(decoded.mgr4_immutable_log).toHaveLength(1);
+
+      // 2. Anti-clobber guard refuses sparse fresh DB overwrite
+      sparseDb.prepare(`INSERT INTO emp006_events VALUES ('EVT-SEED', 'seed only')`).run();
+      const guardedRes = await pushExtendedSqliteSnapshotToPostgres(sparseDb, mockPool);
+      expect(guardedRes.pushed).toBe(false);
+      expect(guardedRes.skippedReason).toBe('REMOTE_RICHER_GUARD');
+
+      // 3. Restore into fresh empty DB (including table with immutable triggers)
+      const hydrateRes = await hydrateExtendedSqliteSnapshotFromPostgres(dstDb, mockPool);
+      expect(hydrateRes.hydrated).toBe(true);
+      expect(hydrateRes.tablesRestored).toBe(2);
+      expect(hydrateRes.rowsRestored).toBe(11);
+      expect((dstDb.prepare(`SELECT COUNT(*) AS c FROM emp006_events`).get() as { c: number }).c).toBe(10);
+      expect((dstDb.prepare(`SELECT COUNT(*) AS c FROM mgr4_immutable_log`).get() as { c: number }).c).toBe(1);
+      expect((dstDb.prepare(`SELECT COUNT(*) AS c FROM users`).get() as { c: number }).c).toBe(0);
+      expect((dstDb.prepare(`SELECT COUNT(*) AS c FROM institution_settings`).get() as { c: number }).c).toBe(0);
+
+      // 4. Re-running hydrate is idempotent and respects immutable triggers
+      const hydrateAgain = await hydrateExtendedSqliteSnapshotFromPostgres(dstDb, mockPool);
+      expect(hydrateAgain.hydrated).toBe(true);
+      expect(hydrateAgain.rowsRestored).toBe(0);
+    } finally {
+      srcDb.close();
+      sparseDb.close();
+      dstDb.close();
+    }
+  });
+
+  it('guards against bare Render internal DB hostnames outside Render while accepting external URLs and in-Render connections', () => {
+    const prevUrl = process.env.DATABASE_URL;
+    const prevRender = process.env.RENDER;
+    try {
+      delete process.env.RENDER;
+      process.env.DATABASE_URL = 'postgres://user:pass@dpg-test12345678-a/db';
+      expect(isPostgresConfigured()).toBe(false);
+
+      process.env.RENDER = 'true';
+      expect(isPostgresConfigured()).toBe(true);
+
+      delete process.env.RENDER;
+      process.env.DATABASE_URL = 'postgres://user:pass@dpg-test12345678-a.oregon-postgres.render.com/db';
+      expect(isPostgresConfigured()).toBe(true);
+    } finally {
+      if (prevUrl === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = prevUrl;
+      if (prevRender === undefined) delete process.env.RENDER;
+      else process.env.RENDER = prevRender;
+    }
+  });
 });
+
 

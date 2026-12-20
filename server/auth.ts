@@ -390,7 +390,10 @@ export function isValidCookieCsrfRequest(req: Request): boolean {
   try {
     const parsed = new URL(originHeader);
     const originHost = parsed.hostname.toLowerCase();
-    return originHost === hostHeader || originHost === 'localhost' || originHost === '127.0.0.1';
+    const isDevLocalhost =
+      process.env.NODE_ENV !== 'production' &&
+      (originHost === 'localhost' || originHost === '127.0.0.1');
+    return originHost === hostHeader || isDevLocalhost;
   } catch {
     return false;
   }

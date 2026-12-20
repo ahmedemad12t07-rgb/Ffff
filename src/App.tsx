@@ -401,7 +401,7 @@ export default function App() {
           {activePage === 'memory' && <MemoryPage />}
           {activePage === 'audit' && <AuditPage />}
           {activePage === 'reports' && <ReportsPage />}
-          {activePage === 'settings' && <SettingsPage />}
+          {activePage === 'settings' && <SettingsPage userRole={user.role_id} />}
           {activePage === 'connectivity' && <ConnectivityPage />}
           {activePage === 'alerts' && <AlertsPage />}
         </main>

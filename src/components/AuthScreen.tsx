@@ -1,12 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { Crown, KeyRound, Lock, Mail, ShieldAlert, ShieldCheck, UserPlus } from 'lucide-react';
+import { KeyRound, Lock, Mail, ShieldAlert, ShieldCheck, UserPlus } from 'lucide-react';
 import { apiRequest, setSessionToken } from '../lib/api';
 import { signInWithFirebaseGooglePopup } from '../firebase';
 import type { AuthSessionResponse } from '../types';
 import { BrandLogo } from './BrandLogo';
 import { ThreeGoldEmblem } from './ThreeGoldEmblem';
-
-const OWNER_EMAIL = 'ahmedemad12t07@gmail.com';
 
 interface AuthScreenProps {
   onAuthenticated: (payload: AuthSessionResponse) => void;
@@ -24,9 +22,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [loadingStatus, setLoadingStatus] = useState(!isReauthOverlay);
   const [initialized, setInitialized] = useState(true);
   const [allowRegistration, setAllowRegistration] = useState(false);
-  const [mode, setMode] = useState<'login' | 'register' | 'recover'>('login');
+  const [mode, setMode] = useState<'login' | 'bootstrap' | 'register' | 'recover'>('login');
 
-  const [email, setEmail] = useState(defaultEmail || OWNER_EMAIL);
+  const [email, setEmail] = useState(defaultEmail);
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [rememberMe, setRememberMe] = useState(true);
@@ -46,34 +44,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       .then((res) => {
         setInitialized(res.initialized);
         setAllowRegistration(res.allowRegistration);
+        if (!res.initialized) {
+          setMode('bootstrap');
+        }
       })
       .catch((err) => setError(err instanceof Error ? err.message : 'تعذر الاتصال بالخادم'))
       .finally(() => setLoadingStatus(false));
   }, [isReauthOverlay]);
 
   const cleanEmail = email.trim().toLowerCase();
-  const isOwnerEmail = cleanEmail === OWNER_EMAIL;
 
   const completeAuth = (res: AuthSessionResponse) => {
     setSessionToken(res.token, res.expiresAt);
     onAuthenticated(res);
-  };
-
-  const handleOwnerDirectLogin = async () => {
-    setError(null);
-    setNotice(null);
-    setSubmitting(true);
-    try {
-      const res = await apiRequest<AuthSessionResponse>('/api/auth/owner-auto', {
-        method: 'POST',
-        body: JSON.stringify({ rememberMe }),
-      });
-      completeAuth(res);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر تسجيل الدخول بصلاحيات المالك');
-    } finally {
-      setSubmitting(false);
-    }
   };
 
   const handleFirebaseGoogleSignIn = async () => {
@@ -103,19 +86,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
     try {
       if (mode === 'login') {
-        if (isOwnerEmail) {
-          const res = await apiRequest<AuthSessionResponse>('/api/auth/login', {
-            method: 'POST',
-            body: JSON.stringify({ email: cleanEmail, rememberMe }),
-          });
-          completeAuth(res);
-        } else {
-          const res = await apiRequest<AuthSessionResponse>('/api/auth/login', {
-            method: 'POST',
-            body: JSON.stringify({ email: cleanEmail, password, rememberMe }),
-          });
-          completeAuth(res);
-        }
+        const res = await apiRequest<AuthSessionResponse>('/api/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({ email: cleanEmail, password, rememberMe }),
+        });
+        completeAuth(res);
+      } else if (mode === 'bootstrap') {
+        const res = await apiRequest<AuthSessionResponse>('/api/auth/bootstrap', {
+          method: 'POST',
+          body: JSON.stringify({ email: cleanEmail, password, fullName, rememberMe }),
+        });
+        completeAuth(res);
       } else if (mode === 'register') {
         const res = await apiRequest<AuthSessionResponse>('/api/auth/register', {
           method: 'POST',
@@ -197,21 +178,25 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   <span>
                     {isReauthOverlay
                       ? 'إعادة توثيق الجلسة مع حفظ الصفحة والبيانات الحالية'
-                      : mode === 'register'
-                        ? 'تسجيل حساب مراقب جديد'
-                        : mode === 'recover'
-                          ? 'استعادة كلمة المرور المؤسسية'
-                          : 'بوابة الدخول الآمن والمستمر للمؤسسة'}
+                      : mode === 'bootstrap'
+                        ? 'التهيئة الأولى لحساب المدير الأعلى'
+                        : mode === 'register'
+                          ? 'تسجيل حساب مراقب جديد'
+                          : mode === 'recover'
+                            ? 'استعادة كلمة المرور المؤسسية'
+                            : 'بوابة الدخول الآمن والمستمر للمؤسسة'}
                   </span>
                 </div>
                 <h1 className="mt-2 text-2xl font-bold text-[#F5F5F5]">
                   {isReauthOverlay
                     ? 'تجديد جلسة العمل'
-                    : mode === 'register'
-                      ? 'إنشاء حساب جديد'
-                      : mode === 'recover'
-                        ? 'استعادة الحساب'
-                        : 'تسجيل الدخول إلى المنصة'}
+                    : mode === 'bootstrap'
+                      ? 'إنشاء حساب المدير الأول'
+                      : mode === 'register'
+                        ? 'إنشاء حساب جديد'
+                        : mode === 'recover'
+                          ? 'استعادة الحساب'
+                          : 'تسجيل الدخول إلى المنصة'}
                 </h1>
                 <p className="mt-1 text-xs text-[#9298A5]">
                   يمتلك كل مستخدم حسابه المستقل ومساحة عمله المحفوظة ومعاملاته وجلسات تداوله الدائمة.
@@ -243,7 +228,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               )}
 
               <form onSubmit={handleSubmit} className="space-y-4">
-                {mode === 'register' && (
+                {(mode === 'register' || mode === 'bootstrap') && (
                   <div>
                     <label className="mb-1.5 block text-xs font-medium text-[#9298A5]">الاسم الكامل</label>
                     <input
@@ -273,7 +258,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   </div>
                 </div>
 
-                {((mode === 'login' && !isOwnerEmail) || mode === 'register') && (
+                {(mode === 'login' || mode === 'bootstrap' || mode === 'register') && (
                   <div>
                     <label className="mb-1.5 block text-xs font-medium text-[#9298A5]">كلمة المرور</label>
                     <div className="relative">
@@ -340,42 +325,33 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   disabled={submitting}
                   className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#D4AF37] px-5 py-3 text-sm font-bold text-[#08090D] transition-colors hover:bg-[#F4D675] disabled:opacity-60"
                 >
-                  {isOwnerEmail && mode === 'login' ? <Crown className="h-4 w-4" /> : <KeyRound className="h-4 w-4" />}
+                  <KeyRound className="h-4 w-4" />
                   <span>
                     {submitting
                       ? 'جارٍ التوثيق واستعادة مساحة العمل...'
-                      : mode === 'register'
-                        ? 'إنشاء الحساب والدخول'
-                        : mode === 'recover'
-                          ? resetToken.trim()
-                            ? 'تعيين كلمة المرور الجديدة'
-                            : 'إرسال طلب استعادة كلمة المرور'
-                          : isOwnerEmail
-                            ? 'دخول مباشر بصلاحيات المالك (Admin / Owner)'
+                      : mode === 'bootstrap'
+                        ? 'تهيئة حساب المدير والدخول'
+                        : mode === 'register'
+                          ? 'إنشاء الحساب والدخول'
+                          : mode === 'recover'
+                            ? resetToken.trim()
+                              ? 'تعيين كلمة المرور الجديدة'
+                              : 'إرسال طلب استعادة كلمة المرور'
                             : 'تسجيل الدخول لحساب المؤسسة'}
                   </span>
                 </button>
               </form>
 
-              {mode === 'login' && (
-                <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={handleOwnerDirectLogin}
-                    className="flex items-center justify-center gap-2 rounded-lg border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-4 py-2.5 text-xs font-bold text-[#F4D675] hover:bg-[#D4AF37]/20 disabled:opacity-60"
-                  >
-                    <Crown className="h-3.5 w-3.5" />
-                    <span>دخول سريع للمالك</span>
-                  </button>
+              {(mode === 'login' || mode === 'bootstrap') && (
+                <div className="mt-4">
                   <button
                     type="button"
                     disabled={submitting}
                     onClick={handleFirebaseGoogleSignIn}
-                    className="flex items-center justify-center gap-2 rounded-lg border border-[#292E38] bg-[#08090D] px-4 py-2.5 text-xs font-bold text-[#F5F5F5] hover:border-[#D4AF37]/50 disabled:opacity-60"
+                    className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#292E38] bg-[#08090D] px-4 py-2.5 text-xs font-bold text-[#F5F5F5] hover:border-[#D4AF37]/50 disabled:opacity-60"
                   >
                     <ShieldCheck className="h-3.5 w-3.5 text-[#20B486]" />
-                    <span>دخول Google (مزامنة سحابية)</span>
+                    <span>دخول Google الموثّق (مزامنة سحابية)</span>
                   </button>
                 </div>
               )}

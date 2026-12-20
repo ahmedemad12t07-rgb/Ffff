@@ -5,6 +5,7 @@ import { useAutonomousSync } from '../lib/useAutonomousSync';
 import type { PersistenceStatusResponse } from '../types';
 import { DerivBrokerPanel } from '../components/DerivBrokerPanel';
 import { Mt5BridgePanel } from '../components/Mt5BridgePanel';
+import { AdminInitialSyncPanel } from '../components/AdminInitialSyncPanel';
 
 // ==========================================
 // 1. CONNECTIVITY MONITOR PAGE (9 SERVICES)
@@ -284,7 +285,7 @@ const SETTING_SECTIONS = [
   '15. Version Management',
 ] as const;
 
-export const SettingsPage: React.FC = () => {
+export const SettingsPage: React.FC<{ userRole?: string }> = ({ userRole }) => {
   const [sec, setSec] = useState<(typeof SETTING_SECTIONS)[number]>('1. Institution Profile');
   const [settings, setSettings] = useState<Record<string, unknown>>({});
   const [offlineBuildMode, setOfflineBuildMode] = useState<boolean>(true);
@@ -846,6 +847,7 @@ export const SettingsPage: React.FC = () => {
               ) : (
                 <div className="text-[#9298A5]">جارٍ تحميل حالة قاعدة البيانات...</div>
               )}
+              {userRole === 'SUPER ADMIN' && <AdminInitialSyncPanel />}
             </div>
           )}
 

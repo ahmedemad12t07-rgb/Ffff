@@ -21,6 +21,19 @@ import { requireAuth, requirePermission } from './server/auth.ts';
 import { mindStatusHandler, registerApiRoutes } from './server/routes.ts';
 
 const app = express();
+app.disable('x-powered-by');
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  const isHttps = req.secure || String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https';
+  if (process.env.NODE_ENV === 'production' && isHttps) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  next();
+});
+if (process.env.NODE_ENV === 'production' && !process.env.SESSION_SECRET?.trim()) {
+  console.warn('[Security] WARNING: SESSION_SECRET env var is unset in production. Set a strong SESSION_SECRET in Render environment settings.');
+}
 
 // Register GET /health and GET /api/health at the top of the main server before any global middleware, 404 handler, or SPA fallback
 app.get('/health', (_req, res) => {
@@ -93,7 +106,11 @@ async function startServer() {
     });
   }
 
-  const PORT = Number(process.env.PORT) || 3000;
+  const portArgIdx = process.argv.indexOf('--port');
+  const rawPortArg = portArgIdx !== -1 && process.argv[portArgIdx + 1] ? Number(process.argv[portArgIdx + 1]) : NaN;
+  const portFromArg = Number.isFinite(rawPortArg) && rawPortArg > 0 ? rawPortArg : null;
+  const envPort = Number(process.env.PORT);
+  const PORT = portFromArg ?? (Number.isFinite(envPort) && envPort > 0 ? envPort : 3000);
   let retriesLeft = 20;
 
   const listenWithRetry = () => {

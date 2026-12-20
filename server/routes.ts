@@ -9,6 +9,7 @@ import {
   db,
   getDatabaseFilePath,
 } from './db.ts';
+import { getTwelveDataKeyInfo } from './engines/twelveDataEngine.ts';
 import {
   ACCESS_TOKEN_TTL_MS,
   REFRESH_SESSION_TTL_MS,
@@ -44,6 +45,17 @@ import {
   syncUserToPostgres,
   syncWorkspaceToPostgres,
 } from './persistence/postgresStore.ts';
+import { runPostgresInternalSelfTest } from './persistence/postgresSelfTest.ts';
+import {
+  acquireSyncLock,
+  applyMigration03Safely,
+  exportSafeSyncBundle,
+  getActiveSyncOperation,
+  getLastVerifiedBackupInfo,
+  importSafeBundleResumably,
+  releaseSyncLock,
+  runBackupAndCheckInPostgres,
+} from './persistence/adminSyncManager.ts';
 import {
   analyzeTimeframeStructure,
   fetchIsolatedMarketBars,
@@ -395,13 +407,7 @@ export function registerApiRoutes(app: Express): void {
     next();
   });
 
-  // Lightweight public healthcheck (registered before Vite / SPA fallback)
-  app.get('/api/health', (_req: Request, res: Response) => {
-    res.status(200).json({
-      status: 'ok',
-      timestamp: new Date().toISOString(),
-    });
-  });
+  // Healthcheck is served canonically at top of server.ts (/health and /api/health with live DB probe).
 
   app.get('/api/autonomous/status', requireAuth, (_req: Request, res: Response) => {
     res.json(getAutonomousHealthAndStatus());
@@ -582,13 +588,18 @@ export function registerApiRoutes(app: Express): void {
     res.json({
       initialized: row.cnt > 0,
       allowRegistration,
-      ownerEmail: OWNER_EMAIL,
-      passwordlessOwnerEnabled: true,
+      passwordlessOwnerEnabled: false,
     });
   });
 
   app.post('/api/auth/owner-auto', (req: Request, res: Response) => {
-    res.json(issueOwnerSession(req, res, true));
+    appendAuditLog('ANONYMOUS', 'ANONYMOUS', 'OWNER_AUTO_BLOCKED', 'users', null, {
+      ip: req.ip || 'unknown',
+    });
+    res.status(403).json({
+      error_code: 'PASSWORDLESS_OWNER_DISABLED',
+      error: 'تم تعطيل الدخول المباشر دون تحقق أمني. يرجى تسجيل الدخول بكلمة المرور أو عبر حساب Google الموثّق.',
+    });
   });
 
   app.post('/api/auth/bootstrap', (req: Request, res: Response) => {
@@ -606,10 +617,6 @@ export function registerApiRoutes(app: Express): void {
     };
     const cleanEmail = (email || '').trim().toLowerCase();
     const keepSignedIn = rememberMe !== false;
-    if (cleanEmail === OWNER_EMAIL) {
-      res.status(201).json(issueOwnerSession(req, res, keepSignedIn));
-      return;
-    }
     if (!cleanEmail || !cleanEmail.includes('@') || !password || password.length < 8) {
       res.status(400).json({ error: 'يرجى إدخال بريد إلكتروني صالح وكلمة مرور لا تقل عن 8 أحرف.' });
       return;
@@ -667,14 +674,8 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
 
-    // Direct passwordless Owner / Super Admin login
-    if (cleanEmail === OWNER_EMAIL) {
-      res.json(issueOwnerSession(req, res, keepSignedIn));
-      return;
-    }
-
     if (!password) {
-      res.status(401).json({ error: 'كلمة المرور مطلوبة لحسابات الموظفين والمستخدمين.' });
+      res.status(401).json({ error: 'كلمة المرور مطلوبة لتسجيل الدخول.' });
       return;
     }
 
@@ -1028,7 +1029,7 @@ export function registerApiRoutes(app: Express): void {
     });
   });
 
-  app.post('/api/auth/reset', (req: Request, res: Response) => {
+  app.post('/api/auth/reset', async (req: Request, res: Response) => {
     const { email, token, newPassword } = req.body as { email?: string; token?: string; newPassword?: string };
     const cleanEmail = (email || '').trim().toLowerCase();
     if (!cleanEmail || !token || !newPassword || newPassword.length < 8) {
@@ -1054,10 +1055,38 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
 
-    db.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`).run(hashPassword(newPassword), user.id);
-    db.prepare(`UPDATE password_resets SET used_at = ? WHERE id = ?`).run(new Date().toISOString(), resetRow.id);
-    appendAuditLog(user.id, user.role_id, 'PASSWORD_RESET_COMPLETED', 'users', user.id, {});
-    res.json({ ok: true, message: 'تم تحديث كلمة المرور بنجاح.' });
+    const now = new Date().toISOString();
+    const newHash = hashPassword(newPassword);
+    const tx = db.transaction(() => {
+      db.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`).run(newHash, user.id);
+      db.prepare(`UPDATE password_resets SET used_at = ? WHERE id = ?`).run(now, resetRow.id);
+      db.prepare(`UPDATE user_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`).run(now, user.id);
+    });
+    tx();
+
+    await revokeUserSessionsInPostgres(user.id, now);
+    const updatedRow = db
+      .prepare(`SELECT id, email, full_name, password_hash, role_id, status, firebase_uid, created_at, last_login_at FROM users WHERE id = ?`)
+      .get(user.id) as
+      | {
+          id: string;
+          email: string;
+          full_name: string;
+          password_hash: string;
+          role_id: string;
+          status: string;
+          firebase_uid: string | null;
+          created_at: string;
+          last_login_at: string | null;
+        }
+      | undefined;
+    if (updatedRow) {
+      await syncUserToPostgres(updatedRow);
+    }
+    schedulePostgresSnapshotSync(db);
+
+    appendAuditLog(user.id, user.role_id, 'PASSWORD_RESET_COMPLETED', 'users', user.id, { sessionsRevoked: true });
+    res.json({ ok: true, message: 'تم تحديث كلمة المرور بنجاح وإبطال الجلسات السابقة.' });
   });
 
   app.get('/api/auth/me', requireAuth, (req: Request, res: Response) => {
@@ -1484,6 +1513,21 @@ export function registerApiRoutes(app: Express): void {
     const result = await syncRealGoldMarketFeed(timeframe);
     appendAuditLog(req.user!.id, req.user!.role_id, 'SYNC_MARKET_FEED', 'market_data', timeframe, result);
     res.status(result.connected || result.offlineMode ? 200 : 503).json(result);
+  });
+
+  app.get('/api/market/providers/twelvedata', requireAuth, (_req: Request, res: Response) => {
+    const keyInfo = getTwelveDataKeyInfo();
+    const stored = getStoredLatestGoldQuote();
+    res.json({
+      provider: 'TWELVE_DATA',
+      configured: keyInfo.configured,
+      envVar: keyInfo.envVar,
+      offlineBuildMode: isOfflineBuildMode(),
+      mode: keyInfo.configured ? (isOfflineBuildMode() ? 'PAUSED_OFFLINE' : 'READY_LIVE') : 'NOT_CONFIGURED',
+      hasStoredQuote: Boolean(stored),
+      storedQuoteSource: stored?.dataSource ?? null,
+      storedQuoteTimestamp: stored?.timestamp ?? null,
+    });
   });
 
   app.get('/api/market/historical/status', requireAuth, (_req: Request, res: Response) => {
@@ -2596,6 +2640,10 @@ export function registerApiRoutes(app: Express): void {
     }
   });
 
+  const isSensitiveSettingKey = (key: string): boolean =>
+    key === 'internal_session_signing_key' ||
+    /(?:signing_key|secret|private_key|api_key|api_token|password)/i.test(key);
+
   app.get('/api/settings', requireAuth, (_req: Request, res: Response) => {
     const rows = db.prepare(`SELECT key, value_json, updated_at FROM institution_settings`).all() as Array<{
       key: string;
@@ -2604,6 +2652,7 @@ export function registerApiRoutes(app: Express): void {
     }>;
     const map: Record<string, unknown> = {};
     for (const r of rows) {
+      if (isSensitiveSettingKey(r.key)) continue;
       try {
         map[r.key] = JSON.parse(r.value_json);
       } catch {
@@ -2650,7 +2699,15 @@ export function registerApiRoutes(app: Express): void {
   });
 
   app.put('/api/settings', requireAuth, requirePermission('manage_settings'), (req: Request, res: Response) => {
-    const updates = req.body as Record<string, unknown>;
+    const updates = (req.body || {}) as Record<string, unknown>;
+    const blockedKeys = Object.keys(updates).filter((k) => k === 'internal_session_signing_key');
+    if (blockedKeys.length > 0) {
+      res.status(403).json({
+        error_code: 'PROTECTED_SETTING_FORBIDDEN',
+        error: 'لا يمكن تعديل مفتاح توقيع الجلسات الداخلي عبر واجهة الإعدادات.',
+      });
+      return;
+    }
     const now = new Date().toISOString();
     const upsert = db.prepare(
       `INSERT INTO institution_settings (key, value_json, updated_by, updated_at)
@@ -2936,24 +2993,55 @@ export function registerApiRoutes(app: Express): void {
     res.json({ resetToken: rawToken, expiresAt });
   });
 
-  app.post('/api/backups', requireAuth, requirePermission('manage_settings'), (req: Request, res: Response) => {
-    const backupDir = path.resolve(process.cwd(), 'data', 'backups');
-    if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir, { recursive: true });
-    const fileName = `supreme_gold_backup_${Date.now()}.db`;
-    const destPath = path.join(backupDir, fileName);
-    const srcPath = path.resolve(process.cwd(), 'data', 'supreme_gold.db');
-    fs.copyFileSync(srcPath, destPath);
-    const buf = fs.readFileSync(destPath);
-    const checksum = crypto.createHash('sha256').update(buf).digest('hex');
-    const id = `BKP-${Date.now()}`;
-    const now = new Date().toISOString();
+  app.post('/api/backups', requireAuth, requirePermission('manage_settings'), async (req: Request, res: Response) => {
+    try {
+      const backupDir = path.resolve(path.dirname(getDatabaseFilePath()), 'backups');
+      if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir, { recursive: true });
+      const fileName = `supreme_gold_backup_${Date.now()}.db`;
+      const destPath = path.join(backupDir, fileName);
+      // Atomic online SQLite backup prevents torn/corrupt snapshots during concurrent writes
+      await db.backup(destPath);
+      const DatabaseCtor = db.constructor as new (p: string, opts?: { readonly?: boolean }) => typeof db;
+      const verifyConn = new DatabaseCtor(destPath, { readonly: true });
+      let checkOk = false;
+      try {
+        const resCheck = verifyConn.pragma('quick_check(1)') as Array<{ quick_check?: string }>;
+        checkOk = resCheck.length > 0 && resCheck[0]?.quick_check === 'ok';
+      } finally {
+        verifyConn.close();
+      }
+      if (!checkOk) {
+        fs.unlinkSync(destPath);
+        res.status(500).json({ error_code: 'BACKUP_INTEGRITY_FAILED', error: 'فشل فحص سلامة النسخة الاحتياطية.' });
+        return;
+      }
+      const stat = fs.statSync(destPath);
+      const checksum = await new Promise<string>((resolve, reject) => {
+        const hash = crypto.createHash('sha256');
+        const stream = fs.createReadStream(destPath);
+        stream.on('data', (chunk) => hash.update(chunk));
+        stream.on('end', () => resolve(hash.digest('hex')));
+        stream.on('error', reject);
+      });
+      const id = `BKP-${Date.now()}`;
+      const now = new Date().toISOString();
 
-    db.prepare(
-      `INSERT INTO backup_records (id, backup_type, file_path, size_bytes, checksum, status, created_by, created_at)
-       VALUES (?, 'SQLITE_SNAPSHOT', ?, ?, ?, 'COMPLETED', ?, ?)`
-    ).run(id, `data/backups/${fileName}`, buf.length, checksum, req.user!.id, now);
-    appendAuditLog(req.user!.id, req.user!.role_id, 'CREATE_BACKUP', 'backup_records', id, { size: buf.length });
-    res.status(201).json(db.prepare(`SELECT * FROM backup_records WHERE id = ?`).get(id));
+      db.prepare(
+        `INSERT INTO backup_records (id, backup_type, file_path, size_bytes, checksum, status, created_by, created_at)
+         VALUES (?, 'SQLITE_ATOMIC_BACKUP', ?, ?, ?, 'COMPLETED', ?, ?)`
+      ).run(id, `data/backups/${fileName}`, stat.size, checksum, req.user!.id, now);
+      appendAuditLog(req.user!.id, req.user!.role_id, 'CREATE_BACKUP', 'backup_records', id, {
+        size: stat.size,
+        method: 'db.backup',
+        integrity: 'ok',
+      });
+      res.status(201).json(db.prepare(`SELECT * FROM backup_records WHERE id = ?`).get(id));
+    } catch (err) {
+      res.status(500).json({
+        error_code: 'BACKUP_FAILED',
+        error: err instanceof Error ? err.message : 'تعذر إنشاء نسخة احتياطية ذرية لقاعدة البيانات.',
+      });
+    }
   });
 
   // ==========================
@@ -3674,9 +3762,8 @@ export function registerApiRoutes(app: Express): void {
       console.error('[Mgr2Tests] Error running MGR-002 acceptance suite:', err);
       res.status(500).json({
         ok: false,
-        error: err instanceof Error ? err.message : 'Unknown error during MGR-002 test suite execution',
+        error: 'حدث خطأ داخلي أثناء تنفيذ حزمة اختبارات MGR-002.',
         code: 'MGR2_TEST_EXECUTION_ERROR',
-        details: err instanceof Error ? err.stack : String(err),
       });
     }
   });
@@ -6242,6 +6329,255 @@ export function registerApiRoutes(app: Express): void {
     }
   );
 
+  app.get(
+    '/api/persistence/postgres-selftest',
+    requireAuth,
+    requireRole(['SUPER ADMIN', 'CEO', 'AUDITOR']),
+    async (req: Request, res: Response) => {
+      try {
+        const report = await runPostgresInternalSelfTest(db);
+        appendAuditLog(
+          req.user!.id,
+          req.user!.role_id,
+          'POSTGRES_INTERNAL_SELFTEST',
+          'database',
+          'postgresql',
+          {
+            overallOk: report.overallOk,
+            connected: report.postgresql.connected,
+            missingPgTablesCount: report.postgresql.missingPgTables.length,
+            blockersCount: report.blockers.length,
+          }
+        );
+        res.status(report.overallOk ? 200 : 503).json(report);
+      } catch (err) {
+        console.error('[PostgresSelfTest] Unexpected error:', err);
+        res.status(500).json({ error: 'تعذر تنفيذ الفحص الداخلي لقاعدة PostgreSQL.' });
+      }
+    }
+  );
+
+  // ==========================
+  // SUPER ADMIN · ANDROID/MOBILE-SAFE INITIAL SYNC TO RENDER POSTGRESQL
+  // Strictly protected by SUPER ADMIN + CSRF + Concurrency Mutex (zero secrets exposed)
+  // ==========================
+  const requireAdminSyncCsrf = (req: Request, res: Response, next: NextFunction) => {
+    const hasCustomHeader = req.headers['x-requested-with'] === 'SupremeGoldClient';
+    const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(':')[0].toLowerCase();
+    const originHeader = String(req.headers.origin || req.headers.referer || '').trim();
+    let originOk = false;
+    if (!originHeader) {
+      originOk = Boolean(req.headers.authorization?.startsWith('Bearer '));
+    } else {
+      try {
+        const originHost = new URL(originHeader).hostname.toLowerCase();
+        const isDevLocalhost =
+          process.env.NODE_ENV !== 'production' &&
+          (originHost === 'localhost' || originHost === '127.0.0.1');
+        originOk = originHost === hostHeader || isDevLocalhost;
+      } catch {
+        originOk = false;
+      }
+    }
+    if (!hasCustomHeader || !originOk || !isValidCookieCsrfRequest(req)) {
+      res.status(403).json({
+        error: 'تم رفض الطلب: فشل التحقق الأمني من المصدر (CSRF).',
+        code: 'SYNC_CSRF_REJECTED',
+      });
+      return;
+    }
+    next();
+  };
+
+  app.get(
+    '/api/admin/sync/export-safe-bundle',
+    requireAuth,
+    requireRole(['SUPER ADMIN']),
+    requireAdminSyncCsrf,
+    (req: Request, res: Response) => {
+      try {
+        const exported = exportSafeSyncBundle(db, {
+          id: req.user!.id,
+          roleId: req.user!.role_id,
+        });
+        appendAuditLog(
+          req.user!.id,
+          req.user!.role_id,
+          'ADMIN_SYNC_EXPORT_BUNDLE',
+          'database',
+          'safe-sync-bundle',
+          {
+            payloadSha256: exported.payloadSha256,
+            meta: exported.meta,
+            gzipBytes: exported.gzipBytes,
+          }
+        );
+        res.json({
+          ok: true,
+          fileName: `supreme-gold-safe-bundle-${exported.exportedAt.slice(0, 10)}.json.gz`,
+          exportedAt: exported.exportedAt,
+          payloadSha256: exported.payloadSha256,
+          gzipBytes: exported.gzipBytes,
+          meta: exported.meta,
+          bundleBase64: exported.bundleBase64,
+        });
+      } catch (err) {
+        console.error('[AdminSync] Export error:', err instanceof Error ? err.message : err);
+        res.status(500).json({ error: 'تعذر تجهيز الحزمة الآمنة للتصدير.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/sync/backup-and-check',
+    requireAuth,
+    requireRole(['SUPER ADMIN']),
+    requireAdminSyncCsrf,
+    async (req: Request, res: Response) => {
+      const lockName = 'backup-and-check';
+      if (!acquireSyncLock(lockName, req.user!.id)) {
+        res.status(409).json({
+          error: 'توجد عملية مزامنة أو نسخة احتياطية قيد التنفيذ حالياً.',
+          code: 'SYNC_OPERATION_IN_PROGRESS',
+          activeOperation: getActiveSyncOperation(),
+        });
+        return;
+      }
+      try {
+        const result = await runBackupAndCheckInPostgres(db, {
+          id: req.user!.id,
+          roleId: req.user!.role_id,
+        });
+        appendAuditLog(
+          req.user!.id,
+          req.user!.role_id,
+          'ADMIN_SYNC_BACKUP_CHECK',
+          'database',
+          result.backupKey || 'postgresql',
+          {
+            ok: result.ok,
+            backupKey: result.backupKey,
+            backupSha256: result.backupSha256,
+            rowCounts: result.rowCounts,
+          }
+        );
+        res.status(result.ok ? 200 : 503).json(result);
+      } catch (err) {
+        console.error('[AdminSync] Backup error:', err instanceof Error ? err.message : err);
+        res.status(500).json({ error: 'تعذر إنشاء النسخة الاحتياطية القابلة للتحقق.' });
+      } finally {
+        releaseSyncLock(lockName);
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/sync/apply-migration-03',
+    requireAuth,
+    requireRole(['SUPER ADMIN']),
+    requireAdminSyncCsrf,
+    async (req: Request, res: Response) => {
+      const lockName = 'apply-migration-03';
+      if (!acquireSyncLock(lockName, req.user!.id)) {
+        res.status(409).json({
+          error: 'توجد عملية مزامنة أو ترقية مخطط قيد التنفيذ حالياً.',
+          code: 'SYNC_OPERATION_IN_PROGRESS',
+          activeOperation: getActiveSyncOperation(),
+        });
+        return;
+      }
+      try {
+        const result = await applyMigration03Safely();
+        appendAuditLog(
+          req.user!.id,
+          req.user!.role_id,
+          'ADMIN_SYNC_APPLY_MIGRATION_03',
+          'database',
+          '03_shadow_candidate_freeze_and_pending_queue.sql',
+          {
+            ok: result.ok,
+            alreadyApplied: result.alreadyApplied,
+            status: result.status,
+          }
+        );
+        res.status(result.ok ? 200 : 503).json(result);
+      } catch (err) {
+        console.error('[AdminSync] Migration 03 error:', err instanceof Error ? err.message : err);
+        res.status(500).json({ error: 'تعذر تطبيق Migration 03 بأمان.' });
+      } finally {
+        releaseSyncLock(lockName);
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/sync/import-and-verify',
+    requireAuth,
+    requireRole(['SUPER ADMIN']),
+    requireAdminSyncCsrf,
+    async (req: Request, res: Response) => {
+      const lockName = 'import-and-verify';
+      if (!acquireSyncLock(lockName, req.user!.id)) {
+        res.status(409).json({
+          error: 'توجد عملية استيراد أو مزامنة قيد التنفيذ حالياً.',
+          code: 'SYNC_OPERATION_IN_PROGRESS',
+          activeOperation: getActiveSyncOperation(),
+        });
+        return;
+      }
+      try {
+        const body = (req.body || {}) as {
+          bundleBase64?: string;
+          expectedSha256?: string;
+          stage?: 'IMPORT_BUNDLE' | 'DRAIN_OUTBOX' | 'PUSH_AND_VERIFY';
+          outboxBatchSize?: number;
+        };
+        const stage = body.stage;
+        if (stage !== 'IMPORT_BUNDLE' && stage !== 'DRAIN_OUTBOX' && stage !== 'PUSH_AND_VERIFY') {
+          res.status(400).json({ error: 'مرحلة المزامنة غير صالحة.' });
+          return;
+        }
+        if (stage === 'IMPORT_BUNDLE' && !getLastVerifiedBackupInfo()) {
+          res.status(409).json({
+            error: 'يجب تنفيذ خطوة النسخة الاحتياطية الموثقة أولاً قبل الاستيراد.',
+            code: 'BACKUP_REQUIRED_FIRST',
+          });
+          return;
+        }
+
+        const result = await importSafeBundleResumably(db, {
+          bundleBase64: body.bundleBase64,
+          expectedSha256: body.expectedSha256,
+          stage,
+          outboxBatchSize: body.outboxBatchSize,
+        });
+
+        appendAuditLog(
+          req.user!.id,
+          req.user!.role_id,
+          `ADMIN_SYNC_${stage}`,
+          'database',
+          'postgresql',
+          {
+            ok: result.ok,
+            imported: result.imported,
+            outbox: result.outbox,
+            snapshotOk: result.snapshotOk,
+            overallOk: result.selfTest?.overallOk ?? null,
+          }
+        );
+
+        res.status(result.ok ? 200 : 503).json(result);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'تعذر تنفيذ مرحلة الاستيراد والمزامنة.';
+        console.error('[AdminSync] Import stage error:', msg);
+        res.status(400).json({ error: msg });
+      } finally {
+        releaseSyncLock(lockName);
+      }
+    }
+  );
+
   // ==========================
   // TRADING SESSIONS MANAGEMENT (NO AUTO-EXPIRY · MANUAL OPEN & CONFIRMED MANUAL CLOSE)
   // ==========================
@@ -6972,6 +7308,21 @@ export function registerApiRoutes(app: Express): void {
       driftEvents: listDriftEvents(rawMindId, 20),
       pendingDeltas: listPendingDeltas(rawMindId, undefined, 50),
       memoryRecords: listMindLearningMemory(rawMindId),
+    });
+  });
+
+  app.get('/api/mind-learning/pending-deltas', requireAuth, (req: Request, res: Response) => {
+    const rawMind = req.query.mindId ? String(req.query.mindId).trim().toUpperCase() : undefined;
+    const safeMind = rawMind && isAllowedLearningMind(rawMind) ? rawMind : undefined;
+    const rawStatus = req.query.status ? String(req.query.status).trim().toUpperCase() : undefined;
+    const safeStatus = rawStatus === 'PENDING' || rawStatus === 'APPLIED' || rawStatus === 'DISCARDED' ? rawStatus : undefined;
+    const limit = Math.max(1, Math.min(200, Number(req.query.limit) || 50));
+    const items = listPendingDeltas(safeMind, safeStatus, limit);
+    res.json({
+      status: 'ok',
+      total: items.length,
+      pendingDeltas: items,
+      timestamp: new Date().toISOString(),
     });
   });
 
