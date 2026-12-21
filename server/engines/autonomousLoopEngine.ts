@@ -45,6 +45,10 @@ import {
   selectIntelligentStrategies,
   syncStrategyApprovalGate,
 } from './strategyDirectorEngine.ts';
+import {
+  runGroup1SpecialistTelemetry,
+  type Group1MindStatus,
+} from './group1LiveTelemetry.ts';
 import { runAll20Emp009Engines } from '../../EMP_009/src/engines/index.ts';
 import { ensureEmp011Database, getActiveEmergencyHalt } from '../../EMP_011/database/sqliteStore.ts';
 import { ensureEmp014Database, listAuditFindings } from '../../EMP_014/repositories/sqliteEmp014Repo.ts';
@@ -756,13 +760,13 @@ export async function runMasterAutonomousCycle(
         ? `دورة ذاتية ${cycleId}: ${rawSignal}->WAIT (${unifiedGate.primaryBlockCode}) @ $${liveQuote.mid}`
         : `دورة ذاتية ${cycleId}: ${signal} @ $${liveQuote.mid}`;
 
+    // NOTE: Do NOT blindly stamp Group 1 (CEO-001, MGR-001..004, EMP-001..005) as ACTIVE here;
+    // their real per-mind status is computed strictly from engine execution results below (Step F).
+    // Group 2 (EMP-006..EMP-015) retains existing cycle behavior untouched (out of scope for Group 1).
     db.prepare(
       `UPDATE agents
        SET status = 'ACTIVE', last_report = ?, last_updated = ?
        WHERE id IN (
-         'CEO-001',
-         'MGR-001', 'MGR-002', 'MGR-003', 'MGR-004',
-         'EMP-001', 'EMP-002', 'EMP-003', 'EMP-004', 'EMP-005',
          'EMP-006', 'EMP-007', 'EMP-008', 'EMP-009', 'EMP-010',
          'EMP-011', 'EMP-012', 'EMP-013', 'EMP-014', 'EMP-015'
        )`
@@ -894,9 +898,8 @@ export async function runMasterAutonomousCycle(
 
     db.prepare(`UPDATE mgr1_intelligence_reports SET sent_to_ceo = 1 WHERE id = ?`).run(mgr1Report.id);
 
-    if (!unifiedGate.hardGovernanceBlocked) {
-      db.prepare(`UPDATE agents SET approval_status = 'APPROVED', last_updated = ? WHERE id = 'CEO-001'`).run(nowC);
-    }
+    // Do NOT grant CEO-001 self-approval during an autonomous loop cycle;
+    // approval_status must be controlled explicitly through governance verification.
 
     db.prepare(
       `INSERT INTO memory_records (
@@ -1136,11 +1139,26 @@ export async function runMasterAutonomousCycle(
       // non-fatal
     }
 
+    // Track truthful per-mind status for ALL 10 Group 1 minds (CEO-001, MGR-001..004, EMP-001..005)
+    const group1Statuses: Record<string, Group1MindStatus> = {
+      'CEO-001': leadershipCycleId ? 'ACTIVE' : 'DEGRADED',
+      'MGR-001': 'DEGRADED',
+      'MGR-002': 'DEGRADED',
+      'MGR-003': 'DEGRADED',
+      'MGR-004': 'DEGRADED',
+      'EMP-001': 'IDLE',
+      'EMP-002': 'IDLE',
+      'EMP-003': 'IDLE',
+      'EMP-004': 'IDLE',
+      'EMP-005': 'IDLE',
+    };
+
     try {
       refreshMgr1LifecycleStages(nowSync);
+      group1Statuses['MGR-001'] = mgr1Report?.id ? 'ACTIVE' : 'DEGRADED';
       syncNotes.push('MGR-001');
     } catch {
-      // non-fatal
+      group1Statuses['MGR-001'] = 'ERROR';
     }
 
     let mgr2SummaryTask = `نظام السوق: ${unifiedGate.mgr002.regime} | ${unifiedGate.mgr002.strategySelectionVerdict}`;
@@ -1151,13 +1169,14 @@ export async function runMasterAutonomousCycle(
         syncStrategyApprovalGate(strategyRow.id);
       }
       mgr2SummaryTask = `نظام السوق: ${mgr2Regime.regime} | ${mgr2Selection.selectionVerdict}`;
+      group1Statuses['MGR-002'] = 'ACTIVE';
       db.prepare(`UPDATE agents SET status = 'ACTIVE', last_task = ?, last_updated = ? WHERE id = 'MGR-002'`).run(
         mgr2SummaryTask,
         nowSync
       );
       syncNotes.push('MGR-002');
     } catch {
-      // non-fatal
+      group1Statuses['MGR-002'] = 'ERROR';
     }
 
     let emp011HaltedLabel = 'مستقر';
@@ -1187,13 +1206,14 @@ export async function runMasterAutonomousCycle(
       } catch {
         emp011HaltedLabel = 'LOCAL_OK';
       }
+      group1Statuses['MGR-003'] = 'ACTIVE';
       db.prepare(`UPDATE agents SET status = 'ACTIVE', last_task = ?, last_updated = ? WHERE id = 'MGR-003'`).run(
         `حماية رأس المال: ${capProt.action} | ثقة البيانات: ${confGrade.grade} | Equity $${acctSnap.equity ?? '—'} | EMP-011=${emp011HaltedLabel}`,
         nowSync
       );
       syncNotes.push('MGR-003');
     } catch {
-      // non-fatal
+      group1Statuses['MGR-003'] = 'ERROR';
     }
 
     let emp014OpenBlockers = unifiedGate.mgr004.emp014BlockingFindings;
@@ -1211,14 +1231,28 @@ export async function runMasterAutonomousCycle(
       } catch {
         // keep value from unified gate
       }
+      group1Statuses['MGR-004'] = 'ACTIVE';
       db.prepare(`UPDATE agents SET status = 'ACTIVE', last_task = ?, last_updated = ? WHERE id = 'MGR-004'`).run(
         `تدقيق MGR-004: ${workforce.length} وحدة مقيمة · ${warnings.length} إنذار مبكر · EMP-014 مخالفات حرجة=${emp014OpenBlockers}`,
         nowSync
       );
       syncNotes.push(`MGR-004 (${workforce.length} وحدة)`);
     } catch {
-      // non-fatal
+      group1Statuses['MGR-004'] = 'ERROR';
     }
+
+    // Run real pure causal deterministic engines for EMP-001..EMP-005 (EMP-005 strictly RESEARCH_ONLY)
+    const g1Telemetry = runGroup1SpecialistTelemetry({
+      nowMs,
+      marketPrice: liveQuote.mid,
+      spreadUsd: liveQuote.spread,
+    });
+    for (const id of ['EMP-001', 'EMP-002', 'EMP-003', 'EMP-004', 'EMP-005'] as const) {
+      group1Statuses[id] = g1Telemetry.outcomes[id].status;
+    }
+    syncNotes.push(
+      `G1-Specialists (${g1Telemetry.activeCount}/5 ACTIVE, ${g1Telemetry.barsAnalyzed} M15 bars, ${g1Telemetry.durationMs}ms)`
+    );
 
     try {
       const emp009Results = runAll20Emp009Engines(nowSync);
@@ -1246,14 +1280,29 @@ export async function runMasterAutonomousCycle(
       emp015PassedCount = 0;
     }
 
-    const unitTaskMap: Record<string, string> = {
+    // Group 1 updates (truthful per-mind status & real engine output — ZERO static fake strings)
+    const group1TaskMap: Record<string, string> = {
       'CEO-001': `قيادة الدورة ${cycleId} · الأولوية: ${topPriorityText} · القرار: ${signal}`,
       'MGR-001': `تقرير ${mgr1Report.id} (${mgr1Report.primary_regime}) · ثقة ${confidence}%`,
-      'EMP-001': `بنية XAUUSD M15 (${m15Struct.bias || 'NEUTRAL'}) · آخر سعر $${liveQuote.mid}`,
-      'EMP-002': `سلوك الشموع (${unifiedGate.mgr002.priceActionPattern}) @ $${liveQuote.mid}`,
-      'EMP-003': `مستويات السيولة والدعوم والمقاومات على H1/H4/M15`,
-      'EMP-004': `مؤشرات M5/M15/H1/H4/D1 وتذبذب ${mgr2Preview.indicators.volatilityClassification}`,
-      'EMP-005': `توافق الاستراتيجيات (${unifiedGate.mgr002.coldStartMode ? 'Cold-Start منضبط' : unifiedGate.mgr002.strategySelectionVerdict})`,
+      'MGR-002': mgr2SummaryTask,
+      'MGR-003': `حماية رأس المال: ${unifiedGate.mgr003.capitalAction} · ثقة=${unifiedGate.mgr003.dataConfidenceGrade} · EMP-011=${emp011HaltedLabel}`,
+      'MGR-004': `تدقيق MGR-004 · مخالفات EMP-014 الحرجة=${emp014OpenBlockers} · حالة=${auditApprovalStatus}`,
+      'EMP-001': g1Telemetry.outcomes['EMP-001'].summaryText,
+      'EMP-002': g1Telemetry.outcomes['EMP-002'].summaryText,
+      'EMP-003': g1Telemetry.outcomes['EMP-003'].summaryText,
+      'EMP-004': g1Telemetry.outcomes['EMP-004'].summaryText,
+      'EMP-005': g1Telemetry.outcomes['EMP-005'].summaryText,
+    };
+
+    const updAgentTruthful = db.prepare(
+      `UPDATE agents SET status = ?, last_task = COALESCE(?, last_task), last_report = ?, last_updated = ? WHERE id = ?`
+    );
+    for (const [unitId, taskText] of Object.entries(group1TaskMap)) {
+      updAgentTruthful.run(group1Statuses[unitId] ?? 'IDLE', taskText, cycleHeadline, nowSync, unitId);
+    }
+
+    // Group 2 (EMP-006..EMP-015) — untouched behavior, strictly out of scope for Group 1
+    const group2TaskMap: Record<string, string> = {
       'EMP-006': `مسح السيولة (${emp006Snap.sweepBehavior}) · إشارة ${signal} (${confidence}%)`,
       'EMP-007': `جاهزية التنفيذ (${openCount}/${AUTO_MAX_OPEN_POSITIONS} صفقات · حجم مقترح ${unifiedGate.finalLots || AUTO_DEFAULT_LOTS} Lots)`,
       'EMP-008': `مراقبة الأخبار الاقتصادية: ${emp008Risk.status} (${emp008Risk.activeEvents.length} حدث نشط)`,
@@ -1265,13 +1314,33 @@ export async function runMasterAutonomousCycle(
       'EMP-014': `التدقيق المستقل وبوابة التحقق (${auditApprovalStatus} · مخالفات مفتوحة=${emp014OpenBlockers})`,
       'EMP-015': `مصفوفة الاختبارات والأداء (${emp015PassedCount} تشغيل اختباري · بوابات المراجعة نشطة)`,
     };
-
-    const updAgentTask = db.prepare(
-      `UPDATE agents SET status = 'ACTIVE', last_task = COALESCE(?, last_task), last_report = ?, last_updated = ? WHERE id = ?`
-    );
-    for (const [unitId, taskText] of Object.entries(unitTaskMap)) {
-      updAgentTask.run(taskText, cycleHeadline, nowSync, unitId);
+    for (const [unitId, taskText] of Object.entries(group2TaskMap)) {
+      updAgentTruthful.run('ACTIVE', taskText, cycleHeadline, nowSync, unitId);
     }
+
+    const group1Values = Object.entries(group1Statuses);
+    const group1ActiveCount = group1Values.filter(([, s]) => s === 'ACTIVE').length;
+    const group1NonActive = group1Values.filter(([, s]) => s !== 'ACTIVE').map(([id, s]) => `${id}:${s}`);
+
+    if (group1ActiveCount < 10) {
+      addSystemEvent(
+        'AUTONOMOUS_ENGINE',
+        'WARNING',
+        `انخفاض العقول النشطة في المجموعة الأولى (${group1ActiveCount}/10)`,
+        `الوحدات غير النشطة: ${group1NonActive.join(', ')}`,
+        actor.id
+      );
+    }
+
+    const group1Summary = {
+      activeCount: group1ActiveCount,
+      totalCount: 10,
+      nonActive: group1NonActive,
+      barsAnalyzed: g1Telemetry.barsAnalyzed,
+      durationMs: g1Telemetry.durationMs,
+      zeroLiveExecutionEmp005: true,
+      statuses: group1Statuses,
+    };
 
     db.prepare(
       `INSERT INTO institution_settings (key, value_json, updated_by, updated_at)
@@ -1292,6 +1361,7 @@ export async function runMasterAutonomousCycle(
         emp010Session: emp010Session.activeSession,
         mgr002Regime: unifiedGate.mgr002.regime,
         mgr003Action: unifiedGate.mgr003.capitalAction,
+        group1Summary,
         syncedModules: syncNotes,
       }),
       actor.id,
@@ -1300,9 +1370,9 @@ export async function runMasterAutonomousCycle(
 
     steps.push({
       stepKey: 'F_FULL_SYSTEM_SYNC',
-      titleAr: 'مزامنة وتحديث المؤسسة بالكامل (المدراء + 15 وحدة + الاتصالات)',
+      titleAr: 'مزامنة وتحديث المؤسسة بالكامل (المجموعة الأولى فعلياً + مزامنة الاتصالات)',
       status: 'COMPLETED',
-      detail: `تم تحديث ${syncNotes.join(' · ')} وجميع الوحدات الـ 20 وحفظ اللقطة الدائمة.`,
+      detail: `تم تحديث ${syncNotes.join(' · ')} (المجموعة الأولى نشطة فعلياً: ${group1ActiveCount}/10) وحفظ اللقطة الدائمة.`,
       completedAt: nowSync,
     });
 
@@ -1695,6 +1765,7 @@ export function getAutonomousHealthAndStatus() {
       offlineMode: isOfflineBuildMode(),
     },
     lastFullSync,
+    group1Summary: (lastFullSync as { group1Summary?: Record<string, unknown> } | null)?.group1Summary ?? null,
     lastCycle: lastCycleRow ? parseCycle(lastCycleRow) : null,
     lastTrade: lastTradeRow
       ? {

@@ -71,6 +71,24 @@ describe('Autonomous 5-Minute Full Institution Synchronization', () => {
       db.prepare(`SELECT * FROM connectivity_checks ORDER BY service_key ASC`).all() as any
     );
 
+    // Seed 60 valid non-demo M15 bars in isolated test DB so EMP-001..EMP-005 execute real engines
+    const stepMs = 15 * 60 * 1000;
+    const baseTs = Date.now() - 62 * stepMs;
+    const insBar = db.prepare(
+      `INSERT OR IGNORE INTO market_data (
+         symbol, timeframe, ts, open, high, low, close, volume, spread, data_source, is_demo
+       ) VALUES ('XAUUSD', 'M15', ?, ?, ?, ?, ?, ?, 0.35, 'Yahoo Finance (GC=F)', 0)`
+    );
+    let p = 2648.0;
+    for (let i = 0; i < 60; i++) {
+      const open = Number(p.toFixed(2));
+      const close = Number((open + Math.sin(i * 0.5) * 2.1 + 0.1).toFixed(2));
+      const high = Number((Math.max(open, close) + 1.2).toFixed(2));
+      const low = Number((Math.min(open, close) - 1.1).toFixed(2));
+      p = close;
+      insBar.run(baseTs + i * stepMs, open, high, low, close, 200 + i * 3);
+    }
+
     const cycleBefore = new Date(Date.now() - 1000).toISOString();
     const cycle = await runMasterAutonomousCycle('MANUAL_TRIGGER');
 

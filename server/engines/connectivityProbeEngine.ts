@@ -243,27 +243,101 @@ export async function runFullConnectivityProbe(
     ).run(msg, Date.now() - newsStart, now);
   }
 
-  // 8. Institutional Agent Services readiness probe (CEO-001, MGR-001..004, EMP-001..015)
-  const agentsRow = db.prepare(`SELECT COUNT(*) as total FROM agents`).get() as { total: number };
-  db.prepare(
-    `UPDATE connectivity_checks
-     SET connection_status = 'CONNECTED',
-         last_successful_check = ?,
-         last_error = NULL,
-         latency_ms = 1,
-         data_freshness = ?,
-         health_status = 'HEALTHY',
-         updated_at = ?
-     WHERE service_key = 'agent_services'`
-  ).run(now, `${agentsRow.total}_UNITS_ACTIVE`, now);
+  // 8. Honest internal readiness probes for message_queue, monitoring_service, and agent_services metadata
+  // NOTE: Do NOT overwrite agent_services connection_status/health_status/latency_ms — preserve real probeGeminiConnectivity() result!
+  const mqStart = Date.now();
+  try {
+    const hasOutbox = Boolean(
+      db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pg_mind_sync_outbox'`).get()
+    );
+    const hasDlq = Boolean(
+      db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dead_letter_queue'`).get()
+    );
+    const outboxPending = hasOutbox
+      ? (db.prepare(`SELECT COUNT(*) as c FROM pg_mind_sync_outbox WHERE status = 'PENDING'`).get() as { c: number }).c
+      : 0;
+    const dlqCount = hasDlq
+      ? (db.prepare(`SELECT COUNT(*) as c FROM dead_letter_queue`).get() as { c: number }).c
+      : 0;
+    const mqLatency = Date.now() - mqStart;
+    const mqStatus = dlqCount > 100 || outboxPending > 5000 ? 'DEGRADED' : 'HEALTHY';
+    const freshness = hasOutbox
+      ? `OUTBOX_PENDING=${outboxPending}|DLQ=${dlqCount}`
+      : `OUTBOX_UNINITIALIZED|DLQ=${dlqCount}`;
+    db.prepare(
+      `UPDATE connectivity_checks
+       SET connection_status = 'CONNECTED',
+           last_successful_check = ?,
+           last_error = NULL,
+           latency_ms = ?,
+           data_freshness = ?,
+           health_status = ?,
+           updated_at = ?
+       WHERE service_key = 'message_queue'`
+    ).run(now, mqLatency, freshness, mqStatus, now);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'فشل فحص طابور الرسائل';
+    db.prepare(
+      `UPDATE connectivity_checks
+       SET connection_status = 'ERROR', last_error = ?, latency_ms = ?, health_status = 'DEGRADED', updated_at = ?
+       WHERE service_key = 'message_queue'`
+    ).run(msg, Date.now() - mqStart, now);
+  }
 
-  db.prepare(
-    `UPDATE agents
-     SET status = 'ACTIVE',
-         last_task = 'مزامنة بيانات XAUUSD الحية والتاريخية عبر Deriv WS / Yahoo Finance (GC=F)',
-         last_updated = ?
-     WHERE id = 'EMP-004'`
-  ).run(now);
+  const monStart = Date.now();
+  try {
+    const agentCounts = db
+      .prepare(`SELECT status, COUNT(*) as c FROM agents GROUP BY status`)
+      .all() as Array<{ status: string; c: number }>;
+    const totalUnits = agentCounts.reduce((s, r) => s + r.c, 0);
+    const activeUnits = agentCounts.find((r) => r.status === 'ACTIVE')?.c ?? 0;
+    const errorUnits = agentCounts.find((r) => r.status === 'ERROR')?.c ?? 0;
+    const latestEvent = db
+      .prepare(`SELECT COUNT(*) as c FROM system_events WHERE severity IN ('CRITICAL', 'ERROR') AND created_at >= ?`)
+      .get(new Date(Date.now() - 60 * 60 * 1000).toISOString()) as { c: number };
+    const monLatency = Date.now() - monStart;
+    const monHealth = errorUnits > 0 ? 'DEGRADED' : latestEvent.c > 0 ? 'WARNING' : 'HEALTHY';
+    db.prepare(
+      `UPDATE connectivity_checks
+       SET connection_status = 'CONNECTED',
+           last_successful_check = ?,
+           last_error = NULL,
+           latency_ms = ?,
+           data_freshness = ?,
+           health_status = ?,
+           updated_at = ?
+       WHERE service_key = 'monitoring_service'`
+    ).run(
+      now,
+      monLatency,
+      `AGENTS_ACTIVE=${activeUnits}/${totalUnits}|ERR_1H=${latestEvent.c}`,
+      monHealth,
+      now
+    );
+
+    // Enrich agent_services freshness with truthful unit count WITHOUT altering real Gemini connection_status/health_status/latency_ms
+    const svcRow = db
+      .prepare(`SELECT connection_status, data_freshness FROM connectivity_checks WHERE service_key = 'agent_services'`)
+      .get() as { connection_status?: string; data_freshness?: string | null } | undefined;
+    if (svcRow) {
+      const baseFreshness = String(svcRow.data_freshness || 'UNKNOWN').split('|UNITS=')[0];
+      db.prepare(
+        `UPDATE connectivity_checks
+         SET data_freshness = ?, updated_at = ?
+         WHERE service_key = 'agent_services'`
+      ).run(`${baseFreshness}|UNITS=${activeUnits}/${totalUnits}`, now);
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'فشل فحص خدمة المراقبة';
+    db.prepare(
+      `UPDATE connectivity_checks
+       SET connection_status = 'ERROR', last_error = ?, latency_ms = ?, health_status = 'DEGRADED', updated_at = ?
+       WHERE service_key = 'monitoring_service'`
+    ).run(msg, Date.now() - monStart, now);
+  }
+
+  // NOTE: EMP-004 status is updated strictly by its own engine (group1LiveTelemetry / autonomousLoopEngine),
+  // never stamped ACTIVE blindly during a connectivity probe.
 
   if (!options.skipAuditLog) {
     appendAuditLog(actorId, actorRole, 'PROBE_CONNECTIVITY', 'connectivity_checks', 'ALL', { reason });

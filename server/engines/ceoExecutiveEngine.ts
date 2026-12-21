@@ -158,34 +158,47 @@ export function approveAllCeoWorkforceAndEngines(actorId: string, actorRole: str
   const now = new Date().toISOString();
   let updatedAgents = 0;
   let updatedEngines = 0;
+  let skippedUntestedAgents = 0;
+  let skippedUntestedEngines = 0;
 
   const tx = db.transaction(() => {
+    const untestedAgentsRow = db
+      .prepare(
+        `SELECT COUNT(*) as c FROM agents
+         WHERE approval_status != 'APPROVED'
+           AND COALESCE(test_status, 'NOT_TESTED') NOT IN ('TESTED', 'PASSED')`
+      )
+      .get() as { c: number };
+    skippedUntestedAgents = untestedAgentsRow?.c ?? 0;
+
+    // Never fabricate test_status='TESTED'; only approve agents with actual test evidence.
     const agentRes = db
       .prepare(
         `UPDATE agents
          SET approval_status = 'APPROVED',
-             implementation_status = CASE WHEN implementation_status = 'DESIGNED' THEN 'IMPLEMENTED' ELSE implementation_status END,
-             test_status = CASE WHEN test_status = 'NOT_TESTED' THEN 'TESTED' ELSE test_status END,
              last_updated = ?
-         WHERE approval_status != 'APPROVED' OR implementation_status = 'DESIGNED'`
+         WHERE approval_status != 'APPROVED'
+           AND test_status IN ('TESTED', 'PASSED')`
       )
       .run(now);
     updatedAgents = agentRes.changes;
 
+    const untestedEnginesRow = db
+      .prepare(`SELECT COUNT(*) as c FROM ceo_engines WHERE (approved = 0 OR status != 'APPROVED') AND tested = 0`)
+      .get() as { c: number };
+    skippedUntestedEngines = untestedEnginesRow?.c ?? 0;
+
+    // Never fabricate tested=1; only approve engines that already passed testing.
     const engineRes = db
       .prepare(
         `UPDATE ceo_engines
-         SET designed = 1,
-             implemented = 1,
-             connected = 1,
-             tested = 1,
-             approved = 1,
+         SET approved = 1,
              status = 'APPROVED',
-             last_run_at = COALESCE(last_run_at, ?),
              updated_at = ?
-         WHERE approved = 0 OR status != 'APPROVED'`
+         WHERE (approved = 0 OR status != 'APPROVED')
+           AND tested = 1`
       )
-      .run(now, now);
+      .run(now);
     updatedEngines = engineRes.changes;
   });
   tx();
@@ -193,12 +206,14 @@ export function approveAllCeoWorkforceAndEngines(actorId: string, actorRole: str
   appendAuditLog(actorId, actorRole, 'CEO_APPROVE_ALL_WORKFORCE_AND_ENGINES', 'ceo_engines', 'ALL', {
     updatedAgents,
     updatedEngines,
+    skippedUntestedAgents,
+    skippedUntestedEngines,
   });
   addSystemEvent(
     'CEO_COMMAND',
-    'INFO',
-    'اعتماد شامل للموظفين والمحركات (CEO Approve All)',
-    `تم اعتماد ${updatedAgents} وكيلاً و${updatedEngines} محركاً إلى حالة APPROVED (Appr:1) بواسطة ${actorId}.`,
+    skippedUntestedAgents > 0 || skippedUntestedEngines > 0 ? 'WARNING' : 'INFO',
+    'اعتماد الوحدات والمحركات المختبرة فقط (CEO Verified Approval)',
+    `تم اعتماد ${updatedAgents} وكيلاً و${updatedEngines} محركاً مختبراً فعلياً؛ تم تخطي ${skippedUntestedAgents} وحدة و${skippedUntestedEngines} محرك لغياب دليل الاختبار.`,
     actorId
   );
   schedulePostgresSnapshotSync(db);
@@ -212,6 +227,8 @@ export function approveAllCeoWorkforceAndEngines(actorId: string, actorRole: str
     approvedAt: now,
     updatedAgents,
     updatedEngines,
+    skippedUntestedAgents,
+    skippedUntestedEngines,
     totalApprovedAgents: totalAgents,
     totalApprovedEngines: totalEngines,
   };

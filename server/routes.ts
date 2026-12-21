@@ -1104,8 +1104,26 @@ export function registerApiRoutes(app: Express): void {
   // ==========================
   app.get('/api/dashboard', requireAuth, requirePermission('view_dashboard'), (_req: Request, res: Response) => {
     const riskProfile = getRiskProfile();
-    const agents = db.prepare(`SELECT status FROM agents`).all() as Array<{ status: string }>;
+    const agents = db.prepare(`SELECT id, status FROM agents`).all() as Array<{ id: string; status: string }>;
     const activeAgents = agents.filter((a) => a.status === 'ACTIVE').length;
+    const standbyAgents = agents.filter((a) => a.status === 'STANDBY').length;
+    const idleAgents = agents.filter((a) => a.status === 'IDLE').length;
+    const degradedAgents = agents.filter((a) => a.status === 'DEGRADED').length;
+    const errorAgents = agents.filter((a) => a.status === 'ERROR').length;
+    const group1Ids = new Set([
+      'CEO-001',
+      'MGR-001',
+      'MGR-002',
+      'MGR-003',
+      'MGR-004',
+      'EMP-001',
+      'EMP-002',
+      'EMP-003',
+      'EMP-004',
+      'EMP-005',
+    ]);
+    const group1ActiveCount = agents.filter((a) => group1Ids.has(a.id) && a.status === 'ACTIVE').length;
+    const group1TotalCount = agents.filter((a) => group1Ids.has(a.id)).length;
     const tasks = db.prepare(`SELECT status, verification_status, deadline FROM tasks`).all() as Array<{
       status: string;
       verification_status: string;
@@ -1219,6 +1237,12 @@ export function registerApiRoutes(app: Express): void {
       institution: {
         systemStatus: riskProfile.halted ? 'HALTED_EMERGENCY' : 'OPERATIONAL',
         activeAgents,
+        standbyAgents,
+        idleAgents,
+        degradedAgents,
+        errorAgents,
+        group1ActiveCount,
+        group1TotalCount,
         totalAgents: agents.length,
         activeTasksCount,
         overdueTasksCount,
