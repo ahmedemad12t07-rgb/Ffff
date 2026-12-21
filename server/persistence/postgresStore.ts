@@ -6,10 +6,12 @@ import {
   flushMindLearningMirrorQueue,
   hydrateMindLearningFromPostgres,
   pushMindLearningToPostgres,
+  registerMindLearningPostgresHealthProvider,
   registerMindLearningPostgresPoolProvider,
 } from './mindLearningPostgres.ts';
 
 let pgPool: Pool | null = null;
+let pgPoolInitPromise: Promise<Pool | null> | null = null;
 let pgInitAttempted = false;
 let pgSchemaReady = false;
 let pgLastError: string | null = null;
@@ -18,12 +20,16 @@ let lastScheduledSqliteDb: Database.Database | null = null;
 let activeSnapshotSyncPromise: Promise<boolean> | null = null;
 let pgConnectedLogged = false;
 let pgNextRetryAt = 0;
+let pgBackoffReason: string | null = null;
 let pgLastWarnedDnsHost: string | null = null;
 let pgInternalHostBlocked = false;
 
 const BARE_RENDER_INTERNAL_HOST_RE = /^dpg-[a-z0-9]+-[a-z]$/i;
 const DNS_FAILURE_RE = /ENOTFOUND|EAI_AGAIN|getaddrinfo/i;
+const TRANSIENT_TERMINATION_RE =
+  /Connection terminated|connection timeout|timeout expired|57P01|ECONNRESET|ETIMEDOUT|ECONNREFUSED|terminating connection/i;
 const DNS_BACKOFF_MS = 5 * 60_000;
+const TRANSIENT_BACKOFF_MS = 15_000;
 
 function extractHostFromDatabaseUrl(rawUrl: string): string | null {
   try {
@@ -63,12 +69,25 @@ function buildPostgresConfig(): PoolConfig | null {
       sslForced ||
       strictSsl ||
       /render\.com|sslmode=require|amazonaws\.com|neon\.tech|supabase\.co/i.test(databaseUrl);
+    const connectTimeoutMs = Math.max(
+      5_000,
+      Math.min(60_000, Number(process.env.PG_CONNECT_TIMEOUT_MS || 15_000))
+    );
+    const statementTimeoutMs = Math.max(
+      10_000,
+      Math.min(120_000, Number(process.env.PG_STATEMENT_TIMEOUT_MS || 30_000))
+    );
     return {
       connectionString: databaseUrl,
       ssl: needsSsl ? { rejectUnauthorized: strictSsl } : undefined,
       max: 8,
       idleTimeoutMillis: 30_000,
-      connectionTimeoutMillis: 5_000,
+      connectionTimeoutMillis: connectTimeoutMs,
+      statement_timeout: statementTimeoutMs,
+      query_timeout: statementTimeoutMs,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10_000,
+      allowExitOnIdle: false,
     };
   }
 
@@ -95,6 +114,14 @@ function buildPostgresConfig(): PoolConfig | null {
   pgInternalHostBlocked = false;
 
   const needsHostSsl = sslForced || strictSsl || /render\.com|amazonaws\.com|neon\.tech|supabase\.co/i.test(host);
+  const connectTimeoutMs = Math.max(
+    5_000,
+    Math.min(60_000, Number(process.env.PG_CONNECT_TIMEOUT_MS || 15_000))
+  );
+  const statementTimeoutMs = Math.max(
+    10_000,
+    Math.min(120_000, Number(process.env.PG_STATEMENT_TIMEOUT_MS || 30_000))
+  );
 
   return {
     host,
@@ -105,12 +132,61 @@ function buildPostgresConfig(): PoolConfig | null {
     ssl: needsHostSsl ? { rejectUnauthorized: strictSsl } : undefined,
     max: 8,
     idleTimeoutMillis: 30_000,
-    connectionTimeoutMillis: 5_000,
+    connectionTimeoutMillis: connectTimeoutMs,
+    statement_timeout: statementTimeoutMs,
+    query_timeout: statementTimeoutMs,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10_000,
+    allowExitOnIdle: false,
   };
 }
 
 export function isPostgresConfigured(): boolean {
   return buildPostgresConfig() !== null;
+}
+
+export interface PostgresPoolHealthSnapshot {
+  configured: boolean;
+  connected: boolean;
+  schemaReady: boolean;
+  inBackoff: boolean;
+  backoffReason: string | null;
+  backoffRemainingMs: number;
+  lastError: string | null;
+  poolTotalCount: number;
+  poolIdleCount: number;
+  poolWaitingCount: number;
+}
+
+export function getPostgresPoolHealth(): PostgresPoolHealthSnapshot {
+  const configured = isPostgresConfigured();
+  const remaining = Math.max(0, pgNextRetryAt - Date.now());
+  return {
+    configured,
+    connected: Boolean(configured && pgPool && pgSchemaReady && remaining === 0),
+    schemaReady: pgSchemaReady,
+    inBackoff: remaining > 0,
+    backoffReason: remaining > 0 ? pgBackoffReason : null,
+    backoffRemainingMs: remaining,
+    lastError: pgLastError,
+    poolTotalCount: pgPool?.totalCount ?? 0,
+    poolIdleCount: pgPool?.idleCount ?? 0,
+    poolWaitingCount: pgPool?.waitingCount ?? 0,
+  };
+}
+
+function resetDeadPostgresPool(reasonMsg: string, backoffMs: number, backoffReason: string): void {
+  pgLastError = reasonMsg;
+  pgSchemaReady = false;
+  pgConnectedLogged = false;
+  pgNextRetryAt = Date.now() + backoffMs;
+  pgBackoffReason = backoffReason;
+  const stale = pgPool;
+  pgPool = null;
+  pgInitAttempted = false;
+  if (stale) {
+    void stale.end().catch(() => undefined);
+  }
 }
 
 export async function getPostgresPool(): Promise<Pool | null> {
@@ -120,53 +196,81 @@ export async function getPostgresPool(): Promise<Pool | null> {
     return null;
   }
 
-  if (!pgPool) {
-    pgPool = new Pool(cfg);
-    pgPool.on('error', (err) => {
-      pgLastError = err.message;
-      pgSchemaReady = false;
-    });
+  if (pgNextRetryAt > Date.now()) {
+    return null;
   }
 
-  if (!pgInitAttempted || !pgSchemaReady) {
-    if (pgNextRetryAt > Date.now()) {
-      return null;
-    }
-    pgInitAttempted = true;
+  if (pgPool && pgInitAttempted && pgSchemaReady) {
+    return pgPool;
+  }
+
+  if (pgPoolInitPromise) {
+    return pgPoolInitPromise;
+  }
+
+  pgPoolInitPromise = (async (): Promise<Pool | null> => {
     try {
-      await ensurePostgresSchema(pgPool);
-      pgSchemaReady = true;
-      pgLastError = null;
-      pgNextRetryAt = 0;
-      pgLastWarnedDnsHost = null;
-      if (!pgConnectedLogged) {
-        pgConnectedLogged = true;
-        console.log('[PostgresStore] Connected and PostgreSQL schema verified.');
+      if (!pgPool) {
+        const created = new Pool(cfg);
+        created.on('error', (err) => {
+          const msg = err?.message || String(err);
+          if (TRANSIENT_TERMINATION_RE.test(msg)) {
+            resetDeadPostgresPool(msg, TRANSIENT_BACKOFF_MS, 'POOL_TRANSIENT_ERROR');
+          } else {
+            pgLastError = msg;
+            pgSchemaReady = false;
+          }
+        });
+        pgPool = created;
       }
+
+      if (!pgInitAttempted || !pgSchemaReady) {
+        pgInitAttempted = true;
+        await ensurePostgresSchema(pgPool);
+        pgSchemaReady = true;
+        pgLastError = null;
+        pgNextRetryAt = 0;
+        pgBackoffReason = null;
+        pgLastWarnedDnsHost = null;
+        if (!pgConnectedLogged) {
+          pgConnectedLogged = true;
+          console.log('[PostgresStore] Connected and PostgreSQL schema verified.');
+        }
+      }
+
+      return pgPool;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      pgLastError = msg;
-      pgSchemaReady = false;
-      pgConnectedLogged = false;
       if (DNS_FAILURE_RE.test(msg)) {
-        pgNextRetryAt = Date.now() + DNS_BACKOFF_MS;
+        resetDeadPostgresPool(msg, DNS_BACKOFF_MS, 'DNS_RESOLUTION_FAILED');
         if (pgLastWarnedDnsHost !== msg) {
           pgLastWarnedDnsHost = msg;
           console.warn(
-            `[PostgresStore] PostgreSQL DNS lookup failed (${msg}). Backing off for 5 minutes and continuing on local SQLite. If using Render Postgres, verify the External Database URL or same-region Internal URL.`
+            `[PostgresStore] PostgreSQL DNS lookup failed (${msg}). Backing off for 5 minutes and continuing on local SQLite.`
           );
         }
+      } else if (TRANSIENT_TERMINATION_RE.test(msg)) {
+        resetDeadPostgresPool(msg, TRANSIENT_BACKOFF_MS, 'CONNECTION_TIMEOUT_OR_TERMINATED');
+        console.warn(`[PostgresStore] Transient PG connection termination (${msg}); backing off 15s and resetting pool.`);
       } else {
+        pgLastError = msg;
+        pgSchemaReady = false;
+        pgConnectedLogged = false;
+        pgNextRetryAt = Date.now() + TRANSIENT_BACKOFF_MS;
+        pgBackoffReason = 'SCHEMA_OR_CONNECT_ERROR';
         console.error('[PostgresStore] Connection/schema error:', msg);
       }
       return null;
+    } finally {
+      pgPoolInitPromise = null;
     }
-  }
+  })();
 
-  return pgPool;
+  return pgPoolInitPromise;
 }
 
 registerMindLearningPostgresPoolProvider(getPostgresPool);
+registerMindLearningPostgresHealthProvider(getPostgresPoolHealth);
 
 function toIsoTimestamp(value: unknown, fallback = new Date().toISOString()): string {
   if (value instanceof Date) return value.toISOString();

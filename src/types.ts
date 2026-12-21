@@ -548,10 +548,14 @@ export interface LearningSyncStatusUi {
   lastSyncMetadata: Record<string, unknown> | null;
   outboxStats: {
     pending: number;
+    processing?: number;
     retrying?: number;
     processed: number;
     failed: number;
     deadLetter?: number;
+    oldestPendingAgeSec?: number | null;
+    avgSyncDurationMs?: number | null;
+    successRatePct?: number | null;
   };
   unresolvedComparisonsCount: number;
 }

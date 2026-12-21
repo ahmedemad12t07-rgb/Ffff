@@ -192,12 +192,15 @@ export interface MindSyncOutboxRecord {
   eventType: string;
   aggregateId: string;
   payloadJson: Record<string, unknown>;
-  status: 'PENDING' | 'PROCESSED' | 'FAILED' | 'DEAD_LETTER';
+  status: 'PENDING' | 'PROCESSING' | 'PROCESSED' | 'FAILED' | 'DEAD_LETTER';
   attempts: number;
   errorMessage: string | null;
   lastErrorCode: string | null;
   nextRetryAt: string | null;
   lastAttemptAt: string | null;
+  processingStartedAt?: string | null;
+  processingWorkerId?: string | null;
+  syncDurationMs?: number | null;
   createdAt: string;
   processedAt: string | null;
 }
@@ -306,7 +309,17 @@ export interface MindPendingDeltaRecord {
 }
 
 type PostgresPoolProvider = () => Promise<Pool | null>;
+export interface MindLearningPostgresHealth {
+  configured: boolean;
+  connected: boolean;
+  inBackoff: boolean;
+  backoffReason: string | null;
+  backoffRemainingMs: number;
+  lastError: string | null;
+}
+type PostgresHealthProvider = () => MindLearningPostgresHealth;
 let postgresPoolProvider: PostgresPoolProvider | null = null;
+let postgresHealthProvider: PostgresHealthProvider | null = null;
 let mindCacheInvalidator: (() => void) | null = null;
 let sqliteSchemaInitialized = false;
 
@@ -465,6 +478,14 @@ export function getLearningErrorDiagnostics(): {
 
 export function registerMindLearningPostgresPoolProvider(provider: PostgresPoolProvider): void {
   postgresPoolProvider = provider;
+}
+
+export function registerMindLearningPostgresHealthProvider(provider: PostgresHealthProvider): void {
+  postgresHealthProvider = provider;
+}
+
+export function getRegisteredPostgresHealth(): MindLearningPostgresHealth | null {
+  return postgresHealthProvider ? postgresHealthProvider() : null;
 }
 
 export function registerMindCacheInvalidator(invalidator: () => void): void {
@@ -627,12 +648,15 @@ export async function ensureMindLearningPostgresSchema(pool: Pool): Promise<void
       event_type TEXT NOT NULL,
       aggregate_id TEXT NOT NULL,
       payload_json JSONB NOT NULL,
-      status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'PROCESSED', 'FAILED', 'DEAD_LETTER')),
+      status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'PROCESSING', 'PROCESSED', 'FAILED', 'DEAD_LETTER')),
       attempts INTEGER NOT NULL DEFAULT 0,
       error_message TEXT,
       next_retry_at TIMESTAMPTZ,
       last_error_code TEXT,
       last_attempt_at TIMESTAMPTZ,
+      processing_started_at TIMESTAMPTZ,
+      processing_worker_id TEXT,
+      sync_duration_ms INTEGER,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       processed_at TIMESTAMPTZ
     );
@@ -642,6 +666,31 @@ export async function ensureMindLearningPostgresSchema(pool: Pool): Promise<void
     ALTER TABLE pg_mind_sync_outbox ADD COLUMN IF NOT EXISTS next_retry_at TIMESTAMPTZ;
     ALTER TABLE pg_mind_sync_outbox ADD COLUMN IF NOT EXISTS last_error_code TEXT;
     ALTER TABLE pg_mind_sync_outbox ADD COLUMN IF NOT EXISTS last_attempt_at TIMESTAMPTZ;
+    ALTER TABLE pg_mind_sync_outbox ADD COLUMN IF NOT EXISTS processing_started_at TIMESTAMPTZ;
+    ALTER TABLE pg_mind_sync_outbox ADD COLUMN IF NOT EXISTS processing_worker_id TEXT;
+    ALTER TABLE pg_mind_sync_outbox ADD COLUMN IF NOT EXISTS sync_duration_ms INTEGER;
+    CREATE INDEX IF NOT EXISTS idx_pg_mind_sync_outbox_processing
+      ON pg_mind_sync_outbox(status, processing_started_at ASC)
+      WHERE status = 'PROCESSING';
+    DO $$
+    DECLARE
+      v_conname TEXT;
+      v_condef TEXT;
+    BEGIN
+      SELECT c.conname, pg_get_constraintdef(c.oid)
+        INTO v_conname, v_condef
+        FROM pg_constraint c
+       WHERE c.conrelid = 'pg_mind_sync_outbox'::regclass
+         AND c.contype = 'c'
+         AND pg_get_constraintdef(c.oid) ILIKE '%status%'
+       LIMIT 1;
+      IF v_conname IS NOT NULL AND v_condef NOT ILIKE '%PROCESSING%' THEN
+        EXECUTE format('ALTER TABLE pg_mind_sync_outbox DROP CONSTRAINT %I', v_conname);
+        ALTER TABLE pg_mind_sync_outbox
+          ADD CONSTRAINT pg_mind_sync_outbox_status_check
+          CHECK (status IN ('PENDING', 'PROCESSING', 'PROCESSED', 'FAILED', 'DEAD_LETTER'));
+      END IF;
+    END $$;
 
     CREATE TABLE IF NOT EXISTS pg_mind_sync_state (
       id TEXT PRIMARY KEY,
@@ -966,12 +1015,15 @@ const MIND_LEARNING_SQLITE_DDL = `
       event_type TEXT NOT NULL,
       aggregate_id TEXT NOT NULL,
       payload_json TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'PROCESSED', 'FAILED', 'DEAD_LETTER')),
+      status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'PROCESSING', 'PROCESSED', 'FAILED', 'DEAD_LETTER')),
       attempts INTEGER NOT NULL DEFAULT 0,
       error_message TEXT,
       next_retry_at TEXT,
       last_error_code TEXT,
       last_attempt_at TEXT,
+      processing_started_at TEXT,
+      processing_worker_id TEXT,
+      sync_duration_ms INTEGER,
       created_at TEXT NOT NULL,
       processed_at TEXT
     );
@@ -1068,6 +1120,67 @@ function ensureMindLearningAdditiveSqliteColumns(targetDb: Database.Database): v
   ensureSqliteColumn(targetDb, 'pg_mind_sync_outbox', 'next_retry_at', `TEXT`);
   ensureSqliteColumn(targetDb, 'pg_mind_sync_outbox', 'last_error_code', `TEXT`);
   ensureSqliteColumn(targetDb, 'pg_mind_sync_outbox', 'last_attempt_at', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_sync_outbox', 'processing_started_at', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_sync_outbox', 'processing_worker_id', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_sync_outbox', 'sync_duration_ms', `INTEGER`);
+}
+
+function upgradeSqliteOutboxTableForProcessingState(targetDb: Database.Database): void {
+  const row = targetDb
+    .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'pg_mind_sync_outbox' LIMIT 1`)
+    .get() as { sql?: string } | undefined;
+  const tableSql = row?.sql || '';
+  if (!tableSql) return;
+  if (/CHECK\s*\([^)]*status/i.test(tableSql) && !/PROCESSING/i.test(tableSql)) {
+    const existingCols = new Set(
+      (targetDb.prepare(`PRAGMA table_info(pg_mind_sync_outbox)`).all() as Array<{ name: string }>).map(
+        (c) => c.name
+      )
+    );
+    const colExpr = (name: string, fallbackSql: string) => (existingCols.has(name) ? name : `${fallbackSql} AS ${name}`);
+    targetDb.transaction(() => {
+      targetDb.exec(`
+        CREATE TABLE pg_mind_sync_outbox_v7 (
+          id TEXT PRIMARY KEY,
+          event_type TEXT NOT NULL,
+          aggregate_id TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'PROCESSING', 'PROCESSED', 'FAILED', 'DEAD_LETTER')),
+          attempts INTEGER NOT NULL DEFAULT 0,
+          error_message TEXT,
+          next_retry_at TEXT,
+          last_error_code TEXT,
+          last_attempt_at TEXT,
+          processing_started_at TEXT,
+          processing_worker_id TEXT,
+          sync_duration_ms INTEGER,
+          created_at TEXT NOT NULL,
+          processed_at TEXT
+        );
+        INSERT INTO pg_mind_sync_outbox_v7 (
+          id, event_type, aggregate_id, payload_json, status, attempts,
+          error_message, next_retry_at, last_error_code, last_attempt_at,
+          processing_started_at, processing_worker_id, sync_duration_ms,
+          created_at, processed_at
+        )
+        SELECT
+          id, event_type, aggregate_id, payload_json, status, attempts,
+          error_message,
+          ${colExpr('next_retry_at', 'NULL')},
+          ${colExpr('last_error_code', 'NULL')},
+          ${colExpr('last_attempt_at', 'NULL')},
+          ${colExpr('processing_started_at', 'NULL')},
+          ${colExpr('processing_worker_id', 'NULL')},
+          ${colExpr('sync_duration_ms', 'NULL')},
+          created_at, processed_at
+        FROM pg_mind_sync_outbox;
+        DROP TABLE pg_mind_sync_outbox;
+        ALTER TABLE pg_mind_sync_outbox_v7 RENAME TO pg_mind_sync_outbox;
+        CREATE INDEX IF NOT EXISTS idx_pg_mind_sync_outbox_pending
+          ON pg_mind_sync_outbox(status, created_at ASC);
+      `);
+    })();
+  }
 }
 
 function repairLegacyLifecycleStatesOn(targetDb: Database.Database): void {
@@ -1105,9 +1218,13 @@ export function ensureMindLearningSqliteSchemaOn(targetDb: Database.Database): v
            )`
       )
       .get() as { cnt?: number } | undefined;
-    if (Number(row?.cnt || 0) === 9) return;
+    if (Number(row?.cnt || 0) === 9) {
+      const cols = targetDb.prepare(`PRAGMA table_info(pg_mind_sync_outbox)`).all() as Array<{ name: string }>;
+      if (cols.some((c) => c.name === 'processing_started_at')) return;
+    }
   }
   targetDb.exec(MIND_LEARNING_SQLITE_DDL);
+  upgradeSqliteOutboxTableForProcessingState(targetDb);
   ensureMindLearningAdditiveSqliteColumns(targetDb);
   repairLegacyLifecycleStatesOn(targetDb);
   if (targetDb === db) {
@@ -1123,9 +1240,14 @@ let mirrorWriteQueue: Promise<void> = Promise.resolve();
 
 function mirrorToPostgresNonBlocking(task: (pool: Pool) => Promise<void>): void {
   if (!postgresPoolProvider) return;
+  const health = postgresHealthProvider ? postgresHealthProvider() : null;
+  // Durable outbox already holds the event atomically; avoid flooding PG pool during active backoff
+  if (health?.inBackoff) return;
   const provider = postgresPoolProvider;
   mirrorWriteQueue = mirrorWriteQueue
     .then(async () => {
+      const h2 = postgresHealthProvider ? postgresHealthProvider() : null;
+      if (h2?.inBackoff) return;
       const pool = await provider();
       if (!pool) return;
       await task(pool);
@@ -1471,21 +1593,45 @@ export function queueMindSyncOutbox(
 
 export function getMindSyncOutboxStats(targetDb: Database.Database = db): {
   pending: number;
+  processing: number;
   retrying: number;
   processed: number;
   failed: number;
   deadLetter: number;
+  oldestPendingCreatedAt: string | null;
+  oldestPendingAgeSec: number | null;
+  avgSyncDurationMs: number | null;
+  lastSyncDurationMs: number | null;
+  successRatePct: number | null;
 } {
   ensureMindLearningSqliteSchemaOn(targetDb);
   const rows = targetDb
-    .prepare(`SELECT status, attempts, COUNT(*) as cnt FROM pg_mind_sync_outbox GROUP BY status, CASE WHEN attempts > 0 THEN 1 ELSE 0 END`)
-    .all() as Array<{ status: string; attempts: number; cnt: number }>;
-  const stats = { pending: 0, retrying: 0, processed: 0, failed: 0, deadLetter: 0 };
+    .prepare(
+      `SELECT status, CASE WHEN attempts > 0 THEN 1 ELSE 0 END AS has_attempts, COUNT(*) AS cnt
+       FROM pg_mind_sync_outbox
+       GROUP BY status, CASE WHEN attempts > 0 THEN 1 ELSE 0 END`
+    )
+    .all() as Array<{ status: string; has_attempts: number; cnt: number }>;
+  const stats = {
+    pending: 0,
+    processing: 0,
+    retrying: 0,
+    processed: 0,
+    failed: 0,
+    deadLetter: 0,
+    oldestPendingCreatedAt: null as string | null,
+    oldestPendingAgeSec: null as number | null,
+    avgSyncDurationMs: null as number | null,
+    lastSyncDurationMs: null as number | null,
+    successRatePct: null as number | null,
+  };
   for (const r of rows) {
     const cnt = Number(r.cnt || 0);
     if (r.status === 'PENDING') {
       stats.pending += cnt;
-      if (Number(r.attempts || 0) > 0) stats.retrying += cnt;
+      if (Number(r.has_attempts || 0) > 0) stats.retrying += cnt;
+    } else if (r.status === 'PROCESSING') {
+      stats.processing += cnt;
     } else if (r.status === 'PROCESSED') {
       stats.processed += cnt;
     } else if (r.status === 'DEAD_LETTER') {
@@ -1495,6 +1641,44 @@ export function getMindSyncOutboxStats(targetDb: Database.Database = db): {
       stats.failed += cnt;
     }
   }
+
+  const oldestRow = targetDb
+    .prepare(
+      `SELECT created_at FROM pg_mind_sync_outbox
+       WHERE status IN ('PENDING', 'PROCESSING')
+       ORDER BY created_at ASC LIMIT 1`
+    )
+    .get() as { created_at?: string } | undefined;
+  if (oldestRow?.created_at) {
+    stats.oldestPendingCreatedAt = String(oldestRow.created_at);
+    const parsedMs = Date.parse(stats.oldestPendingCreatedAt);
+    if (Number.isFinite(parsedMs)) {
+      stats.oldestPendingAgeSec = Math.max(0, Math.round((Date.now() - parsedMs) / 1000));
+    }
+  }
+
+  const latencyRow = targetDb
+    .prepare(
+      `SELECT AVG(sync_duration_ms) AS avg_ms,
+              (SELECT sync_duration_ms FROM pg_mind_sync_outbox
+               WHERE status = 'PROCESSED' AND sync_duration_ms IS NOT NULL
+               ORDER BY processed_at DESC LIMIT 1) AS last_ms
+       FROM pg_mind_sync_outbox
+       WHERE status = 'PROCESSED' AND sync_duration_ms IS NOT NULL`
+    )
+    .get() as { avg_ms?: number | null; last_ms?: number | null } | undefined;
+  if (latencyRow && latencyRow.avg_ms !== null && latencyRow.avg_ms !== undefined && Number.isFinite(Number(latencyRow.avg_ms))) {
+    stats.avgSyncDurationMs = Math.round(Number(latencyRow.avg_ms));
+  }
+  if (latencyRow && latencyRow.last_ms !== null && latencyRow.last_ms !== undefined && Number.isFinite(Number(latencyRow.last_ms))) {
+    stats.lastSyncDurationMs = Math.round(Number(latencyRow.last_ms));
+  }
+
+  const terminalTotal = stats.processed + stats.failed;
+  if (terminalTotal > 0) {
+    stats.successRatePct = Number(((stats.processed / terminalTotal) * 100).toFixed(1));
+  }
+
   return stats;
 }
 
@@ -1541,6 +1725,10 @@ export function listOutboxFailures(limit = 50, targetDb: Database.Database = db)
     lastErrorCode: r.last_error_code ? String(r.last_error_code) : null,
     nextRetryAt: r.next_retry_at ? String(r.next_retry_at) : null,
     lastAttemptAt: r.last_attempt_at ? String(r.last_attempt_at) : null,
+    processingStartedAt: r.processing_started_at ? String(r.processing_started_at) : null,
+    processingWorkerId: r.processing_worker_id ? String(r.processing_worker_id) : null,
+    syncDurationMs:
+      r.sync_duration_ms !== null && r.sync_duration_ms !== undefined ? Number(r.sync_duration_ms) : null,
     createdAt: String(r.created_at),
     processedAt: r.processed_at ? String(r.processed_at) : null,
   }));
@@ -1552,7 +1740,7 @@ export function requeueFailedOutboxEntries(limit = 50, targetDb: Database.Databa
   const info = targetDb
     .prepare(
       `UPDATE pg_mind_sync_outbox
-       SET status = 'PENDING', next_retry_at = NULL
+       SET status = 'PENDING', next_retry_at = NULL, processing_started_at = NULL, processing_worker_id = NULL
        WHERE id IN (
          SELECT id FROM pg_mind_sync_outbox
          WHERE status IN ('FAILED', 'DEAD_LETTER')
@@ -1564,9 +1752,94 @@ export function requeueFailedOutboxEntries(limit = 50, targetDb: Database.Databa
   return info.changes;
 }
 
-export function computeOutboxBackoffMs(attemptCount: number): number {
+export function recoverStaleProcessingOutboxEntries(
+  staleAfterMs = 120_000,
+  targetDb: Database.Database = db,
+  nowMs = Date.now()
+): number {
+  ensureMindLearningSqliteSchemaOn(targetDb);
+  const cutoffIso = new Date(nowMs - Math.max(5_000, staleAfterMs)).toISOString();
+  const info = targetDb
+    .prepare(
+      `UPDATE pg_mind_sync_outbox
+       SET status = 'PENDING',
+           next_retry_at = NULL,
+           processing_started_at = NULL,
+           processing_worker_id = NULL,
+           error_message = COALESCE(error_message, 'RECOVERED_FROM_STALE_PROCESSING_LEASE')
+       WHERE status = 'PROCESSING'
+         AND (processing_started_at IS NULL OR processing_started_at <= ?)`
+    )
+    .run(cutoffIso);
+  return info.changes;
+}
+
+export function computeOutboxBackoffMs(
+  attemptCount: number,
+  options?: { jitter?: boolean; deterministicRandom?: number }
+): number {
   const safeAttempt = Math.max(1, Math.min(10, Math.floor(attemptCount)));
-  return Math.min(300_000, 5_000 * 2 ** (safeAttempt - 1));
+  const base = Math.min(300_000, 5_000 * 2 ** (safeAttempt - 1));
+  if (options?.jitter === false) return base;
+  const rand =
+    typeof options?.deterministicRandom === 'number' && Number.isFinite(options.deterministicRandom)
+      ? Math.max(0, Math.min(1, options.deterministicRandom))
+      : Math.random();
+  // Bounded ±20% decorrelated jitter to prevent synchronized thundering herd retries
+  const jitterFactor = 0.8 + rand * 0.4;
+  return Math.max(1_000, Math.min(300_000, Math.round(base * jitterFactor)));
+}
+
+export function getLearningMigrationStatus(targetDb: Database.Database = db): {
+  sqliteSchemaVersion: string;
+  sqliteOutboxProcessingReady: boolean;
+  missingSqliteTables: string[];
+  migrationScripts: string[];
+} {
+  ensureMindLearningSqliteSchemaOn(targetDb);
+  const expectedTables = [
+    'pg_mind_weight_versions',
+    'pg_mind_reward_evaluations',
+    'pg_mind_shadow_comparisons',
+    'pg_mind_stress_simulations',
+    'pg_mind_learning_memory',
+    'pg_mind_sync_outbox',
+    'pg_mind_sync_state',
+    'pg_mind_validation_runs',
+    'pg_mind_challenger_reviews',
+    'pg_mind_drift_events',
+    'pg_mind_pending_deltas',
+    'pg_mind_mirror_errors',
+  ];
+  const existing = new Set(
+    (
+      targetDb
+        .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'pg_mind_%'`)
+        .all() as Array<{ name: string }>
+    ).map((r) => r.name)
+  );
+  const missingSqliteTables = expectedTables.filter((t) => !existing.has(t));
+  const outboxCols = new Set(
+    (targetDb.prepare(`PRAGMA table_info(pg_mind_sync_outbox)`).all() as Array<{ name: string }>).map(
+      (c) => c.name
+    )
+  );
+  const sqliteOutboxProcessingReady =
+    outboxCols.has('processing_started_at') &&
+    outboxCols.has('processing_worker_id') &&
+    outboxCols.has('sync_duration_ms');
+  return {
+    sqliteSchemaVersion: sqliteOutboxProcessingReady ? 'V7_05_OUTBOX_PROCESSING' : 'V6_04_LEGACY',
+    sqliteOutboxProcessingReady,
+    missingSqliteTables,
+    migrationScripts: [
+      '01_readonly_precheck_diagnostic.sql',
+      '02_corrected_production_migration.sql',
+      '03_shadow_candidate_freeze_and_pending_queue.sql',
+      '04_v6_outbox_calibration_lifecycle_hardening.sql',
+      '05_v7_outbox_processing_state_and_metrics.sql',
+    ],
+  };
 }
 
 function extractPgErrorCode(err: unknown): string {
@@ -1584,6 +1857,7 @@ export interface ProcessOutboxOptions {
   respectBackoff?: boolean;
   nowMs?: number;
   deadLetterOnExhaustion?: boolean;
+  workerId?: string;
 }
 
 let outboxProcessingChain: Promise<void> = Promise.resolve();
@@ -1613,6 +1887,11 @@ async function processMindSyncOutboxInternal(
   ensureMindLearningSqliteSchemaOn(targetDb);
   const nowMs = options?.nowMs ?? Date.now();
   const nowIso = new Date(nowMs).toISOString();
+  const workerId = options?.workerId || `OUTBOX-WORKER-${process.pid}`;
+
+  // Recover any stale mid-flight PROCESSING leases left over from an unexpected crash or restart
+  recoverStaleProcessingOutboxEntries(120_000, targetDb, nowMs);
+
   const rows = (
     options?.respectBackoff
       ? targetDb
@@ -1642,8 +1921,23 @@ async function processMindSyncOutboxInternal(
 
   let processed = 0;
   let failed = 0;
+  let totalDurationMs = 0;
 
   for (const row of rows) {
+    const claimStartIso = new Date().toISOString();
+    const opStartedMs = Date.now();
+    const claimInfo = targetDb
+      .prepare(
+        `UPDATE pg_mind_sync_outbox
+         SET status = 'PROCESSING',
+             processing_started_at = ?,
+             processing_worker_id = ?,
+             last_attempt_at = ?
+         WHERE id = ? AND status = 'PENDING'`
+      )
+      .run(claimStartIso, workerId, claimStartIso, row.id);
+    if (claimInfo.changes !== 1) continue;
+
     try {
       const payload = parseJsonSafe<Record<string, unknown>>(row.payload_json, {});
 
@@ -1989,9 +2283,10 @@ async function processMindSyncOutboxInternal(
           ]
         );
       } else if (row.event_type === 'MIND_SHADOW_CMP_COUNTERFACTUAL_UPDATED') {
-        await pool.query(
+        const targetId = String(payload.id || row.aggregate_id);
+        const updRes = await pool.query(
           `UPDATE pg_mind_shadow_comparisons
-           SET simulated_pnl_delta = $1,
+           SET simulated_pnl_delta = COALESCE($1, simulated_pnl_delta),
                counterfactual_details_json = $2::jsonb,
                provenance = $3
            WHERE id = $4`,
@@ -1999,9 +2294,52 @@ async function processMindSyncOutboxInternal(
             payload.simulatedPnlDelta ?? null,
             toJsonText(payload.counterfactualDetails ?? {}, '{}'),
             String(payload.provenance ?? 'DETERMINISTIC_BAR_REPLAY'),
-            String(payload.id || row.aggregate_id),
+            targetId,
           ]
         );
+        if ((updRes.rowCount ?? 0) === 0) {
+          const localCmp = targetDb
+            .prepare(`SELECT * FROM pg_mind_shadow_comparisons WHERE id = ? LIMIT 1`)
+            .get(targetId) as Record<string, unknown> | undefined;
+          if (localCmp) {
+            const pgActiveId = await ensureWeightVersionInPg(pool, String(localCmp.active_version_id), targetDb);
+            const pgShadowId = await ensureWeightVersionInPg(pool, String(localCmp.shadow_version_id), targetDb);
+            if (pgActiveId && pgShadowId) {
+              await pool.query(
+                `INSERT INTO pg_mind_shadow_comparisons (
+                  id, mind_id, cycle_or_trade_id, active_version_id, shadow_version_id,
+                  active_decision, shadow_decision, diverged, active_confidence,
+                  shadow_confidence, simulated_pnl_delta, provenance, counterfactual_details_json, details_json, created_at
+                ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,$15::timestamptz)
+                ON CONFLICT (id) DO UPDATE SET
+                  simulated_pnl_delta = COALESCE(EXCLUDED.simulated_pnl_delta, pg_mind_shadow_comparisons.simulated_pnl_delta),
+                  counterfactual_details_json = EXCLUDED.counterfactual_details_json,
+                  provenance = EXCLUDED.provenance`,
+                [
+                  String(localCmp.id),
+                  String(localCmp.mind_id),
+                  String(localCmp.cycle_or_trade_id),
+                  pgActiveId,
+                  pgShadowId,
+                  String(localCmp.active_decision),
+                  String(localCmp.shadow_decision),
+                  Number(localCmp.diverged) === 1 || localCmp.diverged === true,
+                  localCmp.active_confidence !== null && localCmp.active_confidence !== undefined
+                    ? Number(localCmp.active_confidence)
+                    : null,
+                  localCmp.shadow_confidence !== null && localCmp.shadow_confidence !== undefined
+                    ? Number(localCmp.shadow_confidence)
+                    : null,
+                  payload.simulatedPnlDelta ?? localCmp.simulated_pnl_delta ?? null,
+                  String(payload.provenance ?? localCmp.provenance ?? 'DETERMINISTIC_BAR_REPLAY'),
+                  toJsonText(payload.counterfactualDetails ?? localCmp.counterfactual_details_json ?? {}, '{}'),
+                  toJsonText(localCmp.details_json ?? '{}', '{}'),
+                  toIsoTimestamp(localCmp.created_at),
+                ]
+              );
+            }
+          }
+        }
       } else if (row.event_type === 'MIND_MEMORY_SAVED') {
         await pool.query(
           `INSERT INTO pg_mind_learning_memory (
@@ -2165,25 +2503,30 @@ async function processMindSyncOutboxInternal(
         throw new Error(`UNKNOWN_OUTBOX_EVENT_TYPE: ${row.event_type}`);
       }
 
-      // Mark local outbox as PROCESSED
+      // Mark local outbox as PROCESSED strictly AFTER PostgreSQL confirmation
       const processedAtIso = new Date().toISOString();
+      const syncDurationMs = Math.max(1, Date.now() - opStartedMs);
+      totalDurationMs += syncDurationMs;
       targetDb
         .prepare(
           `UPDATE pg_mind_sync_outbox
            SET status = 'PROCESSED', processed_at = ?, attempts = attempts + 1, error_message = NULL,
-               last_error_code = NULL, next_retry_at = NULL, last_attempt_at = ?
-           WHERE id = ? AND status = 'PENDING'`
+               last_error_code = NULL, next_retry_at = NULL, last_attempt_at = ?,
+               processing_started_at = NULL, processing_worker_id = NULL, sync_duration_ms = ?
+           WHERE id = ? AND status = 'PROCESSING'`
         )
-        .run(processedAtIso, processedAtIso, row.id);
+        .run(processedAtIso, processedAtIso, syncDurationMs, row.id);
 
       // Mirror processed outbox record to PostgreSQL
       await pool
         .query(
           `INSERT INTO pg_mind_sync_outbox (
-            id, event_type, aggregate_id, payload_json, status, attempts, error_message, created_at, processed_at
-          ) VALUES ($1,$2,$3,$4::jsonb,'PROCESSED',$5,NULL,$6::timestamptz,$7::timestamptz)
+            id, event_type, aggregate_id, payload_json, status, attempts, error_message,
+            processing_started_at, processing_worker_id, sync_duration_ms, created_at, processed_at
+          ) VALUES ($1,$2,$3,$4::jsonb,'PROCESSED',$5,NULL,NULL,NULL,$6,$7::timestamptz,$8::timestamptz)
           ON CONFLICT (id) DO UPDATE SET
             status = 'PROCESSED',
+            sync_duration_ms = COALESCE(EXCLUDED.sync_duration_ms, pg_mind_sync_outbox.sync_duration_ms),
             processed_at = EXCLUDED.processed_at`,
           [
             row.id,
@@ -2191,6 +2534,7 @@ async function processMindSyncOutboxInternal(
             row.aggregate_id,
             row.payload_json,
             row.attempts + 1,
+            syncDurationMs,
             toIsoTimestamp(row.created_at),
             processedAtIso,
           ]
@@ -2204,6 +2548,7 @@ async function processMindSyncOutboxInternal(
       const errCode = extractPgErrorCode(err);
       const newAttempts = row.attempts + 1;
       const attemptAtIso = new Date(nowMs).toISOString();
+      const failDurationMs = Math.max(1, Date.now() - opStartedMs);
       const exhaustStatus = options?.deadLetterOnExhaustion ? 'DEAD_LETTER' : newAttempts >= 6 ? 'DEAD_LETTER' : 'FAILED';
       const nextStatus = newAttempts >= 5 ? exhaustStatus : 'PENDING';
       const nextRetryAtIso =
@@ -2212,10 +2557,21 @@ async function processMindSyncOutboxInternal(
       targetDb
         .prepare(
           `UPDATE pg_mind_sync_outbox
-           SET attempts = ?, error_message = ?, last_error_code = ?, last_attempt_at = ?, next_retry_at = ?, status = ?
+           SET attempts = ?, error_message = ?, last_error_code = ?, last_attempt_at = ?,
+               next_retry_at = ?, status = ?, processing_started_at = NULL, processing_worker_id = NULL,
+               sync_duration_ms = ?
            WHERE id = ?`
         )
-        .run(newAttempts, errMsg, errCode, attemptAtIso, nextRetryAtIso, nextStatus, row.id);
+        .run(
+          newAttempts,
+          errMsg,
+          errCode,
+          attemptAtIso,
+          nextRetryAtIso,
+          nextStatus,
+          failDurationMs,
+          row.id
+        );
 
       if (nextStatus === 'FAILED' || nextStatus === 'DEAD_LETTER') {
         recordLearningMirrorFailure(
@@ -2237,31 +2593,41 @@ async function processMindSyncOutboxInternal(
     }
   }
 
-  // Update sync watermark
-  if (processed > 0) {
+  // Update sync watermark with latency & success rate telemetry
+  if (processed > 0 || failed > 0) {
     const nowIso = new Date().toISOString();
-    targetDb
-      .prepare(
-        `INSERT INTO pg_mind_sync_state (id, state_key, last_synced_at, sync_metadata, updated_at)
-         VALUES (?, 'MIND_LEARNING_WATERMARK', ?, ?, ?)
-         ON CONFLICT(state_key) DO UPDATE SET
-           last_synced_at = excluded.last_synced_at,
-           sync_metadata = excluded.sync_metadata,
-           updated_at = excluded.updated_at`
-      )
-      .run('STATE-MIND-WATERMARK', nowIso, JSON.stringify({ processedCount: processed }), nowIso);
+    const outboxSnapshot = getMindSyncOutboxStats(targetDb);
+    const metaJson = JSON.stringify({
+      processedCount: processed,
+      failedCount: failed,
+      avgBatchLatencyMs: processed > 0 ? Math.round(totalDurationMs / processed) : null,
+      successRatePct: outboxSnapshot.successRatePct,
+      pendingRemaining: outboxSnapshot.pending,
+    });
+    if (processed > 0) {
+      targetDb
+        .prepare(
+          `INSERT INTO pg_mind_sync_state (id, state_key, last_synced_at, sync_metadata, updated_at)
+           VALUES (?, 'MIND_LEARNING_WATERMARK', ?, ?, ?)
+           ON CONFLICT(state_key) DO UPDATE SET
+             last_synced_at = excluded.last_synced_at,
+             sync_metadata = excluded.sync_metadata,
+             updated_at = excluded.updated_at`
+        )
+        .run('STATE-MIND-WATERMARK', nowIso, metaJson, nowIso);
 
-    await pool
-      .query(
-        `INSERT INTO pg_mind_sync_state (id, state_key, last_synced_at, sync_metadata, updated_at)
-         VALUES ($1, 'MIND_LEARNING_WATERMARK', $2::timestamptz, $3::jsonb, $4::timestamptz)
-         ON CONFLICT (state_key) DO UPDATE SET
-           last_synced_at = EXCLUDED.last_synced_at,
-           sync_metadata = EXCLUDED.sync_metadata,
-           updated_at = EXCLUDED.updated_at`,
-        ['STATE-MIND-WATERMARK', nowIso, JSON.stringify({ processedCount: processed }), nowIso]
-      )
-      .catch(() => undefined);
+      await pool
+        .query(
+          `INSERT INTO pg_mind_sync_state (id, state_key, last_synced_at, sync_metadata, updated_at)
+           VALUES ($1, 'MIND_LEARNING_WATERMARK', $2::timestamptz, $3::jsonb, $4::timestamptz)
+           ON CONFLICT (state_key) DO UPDATE SET
+             last_synced_at = EXCLUDED.last_synced_at,
+             sync_metadata = EXCLUDED.sync_metadata,
+             updated_at = EXCLUDED.updated_at`,
+          ['STATE-MIND-WATERMARK', nowIso, metaJson, nowIso]
+        )
+        .catch(() => undefined);
+    }
   }
 
   return { processed, failed };

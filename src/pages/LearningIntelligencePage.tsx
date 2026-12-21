@@ -19,6 +19,7 @@ import {
   fetchLearningMemory,
   fetchLearningMindDetail,
   fetchLearningOverview,
+  requeueOutboxEntries,
   resumeLearningCandidate,
   rollbackLearningMind,
   runLearningDriftCheck,
@@ -298,9 +299,19 @@ export const LearningIntelligencePage: React.FC<{ userRole: string }> = ({ userR
                 <span>
                   حالة Outbox:{' '}
                   <span className="font-en font-semibold tabular-nums text-[#F5F5F5]">
-                    P:{overview.syncStatus.outboxStats.pending} · R:{overview.syncStatus.outboxStats.retrying ?? 0} · OK:{overview.syncStatus.outboxStats.processed} · F:{overview.syncStatus.outboxStats.failed} · DL:{overview.syncStatus.outboxStats.deadLetter ?? 0}
+                    P:{overview.syncStatus.outboxStats.pending} · PRC:{overview.syncStatus.outboxStats.processing ?? 0} · R:{overview.syncStatus.outboxStats.retrying ?? 0} · OK:{overview.syncStatus.outboxStats.processed} · F:{overview.syncStatus.outboxStats.failed} · DL:{overview.syncStatus.outboxStats.deadLetter ?? 0}
                   </span>
                 </span>
+                {overview.syncStatus.outboxStats.oldestPendingAgeSec != null && overview.syncStatus.outboxStats.oldestPendingAgeSec > 0 && (
+                  <span className="text-amber-300">
+                    أقدم PENDING: <span className="font-en tabular-nums">{overview.syncStatus.outboxStats.oldestPendingAgeSec}s</span>
+                  </span>
+                )}
+                {overview.syncStatus.outboxStats.successRatePct != null && (
+                  <span className="text-emerald-300">
+                    نسبة النجاح: <span className="font-en tabular-nums">{overview.syncStatus.outboxStats.successRatePct}%</span>
+                  </span>
+                )}
                 <span>
                   مقارنات غير محسومة:{' '}
                   <span className="font-en font-semibold tabular-nums text-amber-300">
@@ -308,8 +319,25 @@ export const LearningIntelligencePage: React.FC<{ userRole: string }> = ({ userR
                   </span>
                 </span>
               </div>
-              <div className="font-en tabular-nums text-[#9298A5]">
-                LAST SYNC: <span className="text-[#F4D675]">{overview.syncStatus.lastSyncedAt ? new Date(overview.syncStatus.lastSyncedAt).toLocaleString() : 'LOCAL_PRIMARY_NO_PG_SYNC_YET'}</span>
+              <div className="flex items-center gap-3">
+                {canGovern && (overview.syncStatus.outboxStats.failed > 0 || (overview.syncStatus.outboxStats.deadLetter ?? 0) > 0) && (
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() =>
+                      runAction('requeue', async () => {
+                        const res = await requeueOutboxEntries();
+                        setBanner({ kind: 'ok', text: `تم إعادة إدراج ${res.requeuedCount} رسالة فاشلة إلى الصف بنجاح.` });
+                      })
+                    }
+                    className="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[10px] font-bold text-amber-300 hover:bg-amber-500/20"
+                  >
+                    إعادة محاولة الرسائل الفاشلة (Requeue)
+                  </button>
+                )}
+                <div className="font-en tabular-nums text-[#9298A5]">
+                  LAST SYNC: <span className="text-[#F4D675]">{overview.syncStatus.lastSyncedAt ? new Date(overview.syncStatus.lastSyncedAt).toLocaleString() : 'LOCAL_PRIMARY_NO_PG_SYNC_YET'}</span>
+                </div>
               </div>
             </div>
           )}

@@ -98,7 +98,15 @@ export function runHonestStressScenarioReplay(params: {
   preferHistoricalArchive?: boolean;
   disableCsvArchiveFallback?: boolean;
 }): StressScenarioReplayResult {
-  const costMultiplier = 3.0;
+  const scenarioUpper = params.scenarioCode.toUpperCase();
+  let defaultCostMult = 3.0;
+  if (scenarioUpper.includes('FLASH_CRASH') || scenarioUpper.includes('LIQUIDITY_VOID')) defaultCostMult = 3.25;
+  else if (scenarioUpper.includes('SLIPPAGE_GAP')) defaultCostMult = 3.8;
+  else if (scenarioUpper.includes('WHIPSAW') || scenarioUpper.includes('REGIME') || scenarioUpper.includes('CHOP')) defaultCostMult = 3.0;
+  else if (scenarioUpper.includes('SWEEP') || scenarioUpper.includes('STOP_HUNT')) defaultCostMult = 3.35;
+  else if (scenarioUpper.includes('WORST') || scenarioUpper.includes('MONTE_CARLO')) defaultCostMult = 3.1;
+
+  const costMultiplier = defaultCostMult;
   const baseLots = 0.05;
   const riskAppetite =
     params.mindId === 'CEO-001' ? Number(params.candidateWeights.riskAppetiteMultiplier ?? 0.85) : 0.85;

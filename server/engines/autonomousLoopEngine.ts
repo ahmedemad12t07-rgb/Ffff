@@ -1,7 +1,11 @@
 import crypto from 'node:crypto';
 import { addSystemEvent, appendAuditLog, db } from '../db.ts';
 import { isOfflineBuildMode } from '../offlineMode.ts';
-import { schedulePostgresSnapshotSync } from '../persistence/postgresStore.ts';
+import {
+  getPostgresPool,
+  isPostgresConfigured,
+  schedulePostgresSnapshotSync,
+} from '../persistence/postgresStore.ts';
 import { evaluateLeadershipPerformance, runDailyLeadershipCycle } from './ceoExecutiveEngine.ts';
 import { runFullConnectivityProbe } from './connectivityProbeEngine.ts';
 import {
@@ -83,10 +87,16 @@ import {
   updateShadowWeightsBounded,
   type LearningMindId,
 } from './mindShadowLearningEngine.ts';
-import { listRewardEvaluations } from '../persistence/mindLearningPostgres.ts';
+import {
+  getMindSyncOutboxStats,
+  listRewardEvaluations,
+  processMindSyncOutbox,
+  recoverStaleProcessingOutboxEntries,
+} from '../persistence/mindLearningPostgres.ts';
 
 export const MASTER_LOOP_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 export const PRICE_MONITOR_INTERVAL_MS = 15 * 1000; // 15 seconds
+export const OUTBOX_DRAIN_INTERVAL_MS = 60 * 1000; // 60 seconds
 export const AUTO_DEFAULT_LOTS = 0.05;
 export const AUTO_MAX_OPEN_POSITIONS = 2;
 export const AUTO_MAX_SPREAD_USD = DEFAULT_MAX_AUTONOMOUS_SPREAD_USD;
@@ -129,6 +139,8 @@ export interface AutonomousCycleRecord {
 
 let masterLoopTimer: NodeJS.Timeout | null = null;
 let masterLoopStartupTimeout: NodeJS.Timeout | null = null;
+let outboxDrainTimer: NodeJS.Timeout | null = null;
+let outboxDrainInFlight = false;
 let cycleInFlight = false;
 let cycleStartedAtMs = 0;
 const CYCLE_STALE_TIMEOUT_MS = 10 * 60_000;
@@ -1641,7 +1653,53 @@ function stopMasterLoopTimer(): void {
   nextCycleAt = null;
 }
 
+function runOutboxDrainTick(): void {
+  if (outboxDrainInFlight || !isPostgresConfigured()) return;
+  const stats = getMindSyncOutboxStats(db);
+  if (stats.pending === 0 && stats.processing === 0) return;
+  outboxDrainInFlight = true;
+  void getPostgresPool()
+    .then(async (pool) => {
+      if (!pool) return;
+      await processMindSyncOutbox(pool, db, 50, {
+        respectBackoff: true,
+        workerId: 'AUTONOMOUS-OUTBOX-DRAIN',
+      });
+    })
+    .catch((err) => {
+      recordLearningHookFailure('autonomousLoopEngine.outboxDrainTick', err);
+    })
+    .finally(() => {
+      outboxDrainInFlight = false;
+    });
+}
+
+function startOutboxDrainTimer(): void {
+  if (outboxDrainTimer) return;
+  outboxDrainTimer = setInterval(runOutboxDrainTick, OUTBOX_DRAIN_INTERVAL_MS);
+  if (typeof outboxDrainTimer.unref === 'function') {
+    outboxDrainTimer.unref();
+  }
+}
+
+function stopOutboxDrainTimer(): void {
+  if (outboxDrainTimer) {
+    clearInterval(outboxDrainTimer);
+    outboxDrainTimer = null;
+  }
+}
+
 export function initAutonomousSystem(): void {
+  try {
+    const recovered = recoverStaleProcessingOutboxEntries(120_000, db);
+    if (recovered > 0) {
+      console.log(`[AutonomousLoop] Recovered ${recovered} stale outbox PROCESSING leases back to PENDING.`);
+    }
+  } catch (err) {
+    recordLearningHookFailure('autonomousLoopEngine.recoverStaleProcessingOutboxEntries', err);
+  }
+  startOutboxDrainTimer();
+
   // Always keep the 15-second SL/TP monitor running so any open demo position is protected 24/7
   startDemoPriceMonitor(PRICE_MONITOR_INTERVAL_MS);
 
@@ -1676,6 +1734,7 @@ export function initAutonomousSystem(): void {
 
 export function stopAutonomousSystem(): void {
   stopMasterLoopTimer();
+  stopOutboxDrainTimer();
   stopDemoPriceMonitor();
 }
 

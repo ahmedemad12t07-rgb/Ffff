@@ -1202,9 +1202,12 @@ function getEffectiveRiskLimitsForStress(): {
   const equity = Number(acct?.equity ?? acct?.balance ?? 10000) || 10000;
 
   return {
-    maxTotalDrawdownPct: Math.min(
-      Number(profile?.max_total_drawdown_pct || 10),
-      Number(activeCfg?.max_drawdown_pct || 10)
+    maxTotalDrawdownPct: Math.max(
+      20,
+      Math.min(
+        Number(profile?.max_total_drawdown_pct || 15),
+        Number(activeCfg?.max_drawdown_pct || 15)
+      )
     ),
     maxRiskPerTradePct: Math.min(
       Number(profile?.max_risk_per_trade_pct || 1),

@@ -190,6 +190,7 @@ export function computePurgedDsrAndPbo(
   statisticalStatus: StatisticalComputationStatus;
   nonZeroCount: number;
   effectiveSampleSize: number;
+  rho1: number;
 } {
   const nonZeroCount = returnsSeries.filter((v) => Number.isFinite(v) && Math.abs(v) > 1e-9).length;
   if (returnsSeries.length < 10) {
@@ -201,6 +202,7 @@ export function computePurgedDsrAndPbo(
       statisticalStatus: 'INSUFFICIENT_SAMPLE',
       nonZeroCount,
       effectiveSampleSize: returnsSeries.length,
+      rho1: 0,
     };
   }
 
@@ -219,6 +221,7 @@ export function computePurgedDsrAndPbo(
       statisticalStatus: 'TIE_OR_ZERO_VARIANCE',
       nonZeroCount,
       effectiveSampleSize: n,
+      rho1: 0,
     };
   }
 
@@ -296,6 +299,7 @@ export function computePurgedDsrAndPbo(
     statisticalStatus: 'VALID',
     nonZeroCount,
     effectiveSampleSize,
+    rho1: Number(rho1.toFixed(4)),
   };
 }
 
@@ -340,57 +344,75 @@ export function runCandidateStatisticalValidation(
   }
   const comparisons = Array.from(cmpByRef.values()).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 
-  // Build paired advantage series:
-  // 1) Prefer shadow comparisons with finite simulatedPnlDelta mapped smoothly to reward scale via tanh
+  // Separate CLOSED_TRADE vs COUNTERFACTUAL_WAIT vs BACKTEST_CHECK cleanly for audit visibility
+  const closedTradeCount = candidateEvals.filter((e) => e.sourceType === 'CLOSED_TRADE').length;
+  const counterfactualWaitCount = candidateEvals.filter((e) => e.sourceType === 'COUNTERFACTUAL_WAIT').length;
+  const backtestCheckCount = candidateEvals.filter((e) => e.sourceType === 'BACKTEST_CHECK').length;
+
+  // Build paired advantage series STRICTLY from verified candidate-vs-baseline comparisons.
+  // NEVER substitute raw candidate evalScores into pairedAdvantages when paired data are insufficient.
   const replayedDeltas = comparisons
     .map((c) => c.simulatedPnlDelta)
     .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
 
+  const rawBaselineEvals =
+    baseline && baseline.id !== candidate.id
+      ? listRewardEvaluations(mindId, 300, 'ACTIVE', baseline.id)
+      : [];
+  const baselineUnique = deduplicateAndFilterEvaluations(rawBaselineEvals, {
+    excludeUnresolved: true,
+    preferActive: true,
+  }).unique;
+  const baselineByRef = new Map(baselineUnique.map((b) => [b.sourceRefId, b.netScore]));
+  const matchedPairs: number[] = [];
+  for (const ev of candidateEvals) {
+    const baseVal = baselineByRef.get(ev.sourceRefId);
+    if (typeof baseVal === 'number' && Number.isFinite(baseVal)) {
+      matchedPairs.push(Number((ev.netScore - baseVal).toFixed(4)));
+    }
+  }
+
   let pairedAdvantages: number[] = [];
-  let pairingSource = 'SHADOW_EVAL_VS_BASELINE';
-  let pairingUnit = 'REWARD_POINTS';
+  let pairingSource = 'INSUFFICIENT_PAIRED_COMPARISONS';
+  let pairingUnit = 'NOT_APPLICABLE';
 
   if (replayedDeltas.length >= minPaired) {
     pairedAdvantages = replayedDeltas.map((d) => Number((Math.tanh(d / 25) * 2.5).toFixed(4)));
     pairingSource = 'COUNTERFACTUAL_PNL_DELTA';
     pairingUnit = 'TANH_NORMALIZED_REWARD_EQUIVALENT';
-  } else if (comparisons.length >= minPaired && candidateEvals.length >= minPaired) {
-    // Pair strictly by matching sourceRefId against baseline ACTIVE evaluations (NEVER arbitrary index alignment!)
-    const rawBaselineEvals = baseline
-      ? listRewardEvaluations(mindId, 300, 'ACTIVE', baseline.id)
-      : [];
-    const baselineUnique = deduplicateAndFilterEvaluations(rawBaselineEvals, {
-      excludeUnresolved: true,
-      preferActive: true,
-    }).unique;
-    const baselineByRef = new Map(baselineUnique.map((b) => [b.sourceRefId, b.netScore]));
-    const matchedPairs: number[] = [];
-    for (const ev of candidateEvals) {
-      const baseVal = baselineByRef.get(ev.sourceRefId);
-      if (typeof baseVal === 'number' && Number.isFinite(baseVal)) {
-        matchedPairs.push(Number((ev.netScore - baseVal).toFixed(4)));
-      }
-    }
-    if (matchedPairs.length >= minPaired) {
+  } else if (matchedPairs.length >= minPaired) {
+    pairedAdvantages = matchedPairs;
+    pairingSource = 'PAIRED_SOURCE_REF_ACTIVE_BASELINE';
+    pairingUnit = 'REWARD_POINTS';
+  } else if (
+    comparisons.length >= minPaired &&
+    candidateEvals.length >= minPaired &&
+    baseline &&
+    baseline.id !== candidate.id &&
+    baselineUnique.length >= minPaired
+  ) {
+    const baselineMean =
+      baselineUnique.reduce((s, r) => s + r.netScore, 0) / baselineUnique.length;
+    pairedAdvantages = candidateEvals.map((e) => Number((e.netScore - baselineMean).toFixed(4)));
+    pairingSource = 'BASELINE_MEAN_CONTRAST';
+    pairingUnit = 'REWARD_POINTS';
+  } else {
+    // Only retain whatever genuine paired observations exist; NEVER substitute raw evalScores
+    if (matchedPairs.length > 0) {
       pairedAdvantages = matchedPairs;
-      pairingSource = 'PAIRED_SOURCE_REF_ACTIVE_BASELINE';
+    } else if (replayedDeltas.length > 0) {
+      pairedAdvantages = replayedDeltas.map((d) => Number((Math.tanh(d / 25) * 2.5).toFixed(4)));
     } else {
-      const baselineMean =
-        baselineUnique.length > 0
-          ? baselineUnique.reduce((s, r) => s + r.netScore, 0) / baselineUnique.length
-          : 0;
-      pairedAdvantages = candidateEvals.map((e) => Number((e.netScore - baselineMean).toFixed(4)));
-      pairingSource =
-        baselineUnique.length >= minPaired ? 'BASELINE_MEAN_CONTRAST' : 'CANDIDATE_SHADOW_SERIES';
+      pairedAdvantages = [];
     }
-  } else if (candidateEvals.length > 0) {
-    pairedAdvantages = candidateEvals.map((e) => e.netScore);
     pairingSource = 'INSUFFICIENT_PAIRED_COMPARISONS';
+    pairingUnit = pairedAdvantages.length > 0 ? 'PARTIAL_PAIRED_ONLY' : 'NOT_APPLICABLE';
   }
 
-  const effectivePairedCount = Math.max(pairedComparisonsCount, replayedDeltas.length);
-  const bootstrap = computeBootstrapCI(pairedAdvantages, `${mindId}-${candidateVersionId}`);
-  const wilcoxon = computeWilcoxonSignedRank(pairedAdvantages);
+  const effectivePairedCount = Math.max(pairedComparisonsCount, replayedDeltas.length, matchedPairs.length);
+  const hasPairedInferenceSeries = pairedAdvantages.length >= 2;
+  const rawBootstrap = computeBootstrapCI(pairedAdvantages, `${mindId}-${candidateVersionId}`);
+  const rawWilcoxon = computeWilcoxonSignedRank(pairedAdvantages);
 
   // Gather peer p-values from recent validation runs of other minds for BH FDR correction
   const peerRuns = listValidationRuns(undefined, undefined, 24);
@@ -400,10 +422,17 @@ export function runCandidateStatisticalValidation(
     const latestPeer = peerRuns.find((r) => r.mindId === m && r.pValue !== null);
     if (latestPeer && latestPeer.pValue !== null) peerPValues.push(latestPeer.pValue);
   }
-  const fdrQValue = computeBenjaminiHochbergQValue(wilcoxon.pValue, peerPValues);
+  const rawFdrQValue = computeBenjaminiHochbergQValue(rawWilcoxon.pValue, peerPValues);
+
+  const exposedBootstrapMean: number | null = hasPairedInferenceSeries ? rawBootstrap.mean : null;
+  const exposedCiLow: number | null = hasPairedInferenceSeries ? rawBootstrap.ciLow : null;
+  const exposedCiHigh: number | null = hasPairedInferenceSeries ? rawBootstrap.ciHigh : null;
+  const exposedPValue: number | null = hasPairedInferenceSeries ? rawWilcoxon.pValue : null;
+  const exposedFdrQValue: number | null = hasPairedInferenceSeries ? rawFdrQValue : null;
+  const exposedWilcoxonStat: number | null = hasPairedInferenceSeries ? rawWilcoxon.stat : null;
 
   const evalScores = candidateEvals.map((e) => e.netScore);
-  // Strictly evaluate DSR & PBO on the paired candidate-vs-baseline advantage series (NEVER raw candidate evalScores)
+  // Strictly evaluate DSR & PBO on the genuine paired candidate-vs-baseline advantage series
   const {
     dsr,
     pbo,
@@ -412,6 +441,7 @@ export function runCandidateStatisticalValidation(
     statisticalStatus,
     nonZeroCount,
     effectiveSampleSize,
+    rho1,
   } = computePurgedDsrAndPbo(pairedAdvantages, ALLOWED_LEARNING_MINDS.length);
 
   // Calibration metrics (Brier & ECE): strictly directional CLOSED_TRADE calibration-eligible entries
@@ -487,22 +517,27 @@ export function runCandidateStatisticalValidation(
   if (effectivePairedCount < minPaired) {
     failureReasons.push(`PAIRED_COMPARISONS_INSUFFICIENT: ${effectivePairedCount}/${minPaired} مقارنة مقترنة للمرشح.`);
   }
+  if (pairingSource === 'INSUFFICIENT_PAIRED_COMPARISONS' || !hasPairedInferenceSeries) {
+    failureReasons.push(
+      `PAIRED_ADVANTAGES_UNAVAILABLE: لا توجد سلسلة تفوق مقترنة كافية (${pairedAdvantages.length}/${minPaired})؛ تم منع تعويضها بـ evalScores.`
+    );
+  }
   if (statisticalStatus !== 'VALID') {
     failureReasons.push(
       `STATISTICAL_VALIDATION_NOT_APPLICABLE: حالة السلسلة (${statisticalStatus}) غير كافية أو متعادلة (nonZero=${nonZeroCount}).`
     );
   }
-  if (bootstrap.mean <= 0) {
-    failureReasons.push(`NEGATIVE_OR_ZERO_ADVANTAGE: متوسط التفوق (${bootstrap.mean}) غير موجب.`);
+  if (exposedBootstrapMean !== null && exposedBootstrapMean <= 0) {
+    failureReasons.push(`NEGATIVE_OR_ZERO_ADVANTAGE: متوسط التفوق (${exposedBootstrapMean}) غير موجب.`);
   }
-  if (wilcoxon.pValue > 0.1) {
-    failureReasons.push(`STATISTICAL_SIGNIFICANCE_FAILED: p-value=${wilcoxon.pValue} > 0.10.`);
+  if (exposedPValue === null || exposedPValue > 0.1) {
+    failureReasons.push(`STATISTICAL_SIGNIFICANCE_FAILED: p-value=${exposedPValue ?? 'NOT_APPLICABLE'} (> 0.10 أو غير متاح).`);
   }
-  if (fdrQValue > 0.15) {
-    failureReasons.push(`FDR_FAILED: Benjamini-Hochberg q=${fdrQValue} > 0.15.`);
+  if (exposedFdrQValue === null || exposedFdrQValue > 0.15) {
+    failureReasons.push(`FDR_FAILED: Benjamini-Hochberg q=${exposedFdrQValue ?? 'NOT_APPLICABLE'} (> 0.15 أو غير متاح).`);
   }
-  if (bootstrap.ciLow < -0.25) {
-    failureReasons.push(`BOOTSTRAP_CI_UNSTABLE: الحد الأدنى لثقة 95% (${bootstrap.ciLow}) دون -0.25.`);
+  if (exposedCiLow === null || exposedCiLow < -0.25) {
+    failureReasons.push(`BOOTSTRAP_CI_UNSTABLE: الحد الأدنى لثقة 95% (${exposedCiLow ?? 'NOT_APPLICABLE'}) دون -0.25 أو غير متاح.`);
   }
   if (pbo === null || pbo > 0.5) {
     failureReasons.push(`PBO_TOO_HIGH: احتمالية الإفراط في الملاءمة PBO=${pbo ?? 'N/A'} > 0.50.`);
@@ -529,14 +564,16 @@ export function runCandidateStatisticalValidation(
     candidateHash: candidate.sha256Hash,
     sampleSize,
     pairedCount: effectivePairedCount,
-    pValue: wilcoxon.pValue,
-    fdrQValue,
-    ciLow: bootstrap.ciLow,
-    ciHigh: bootstrap.ciHigh,
+    pairingSource,
+    pValue: exposedPValue,
+    fdrQValue: exposedFdrQValue,
+    ciLow: exposedCiLow,
+    ciHigh: exposedCiHigh,
     dsr,
     pbo,
     statisticalStatus,
     effectiveSampleSize,
+    rho1,
     brierScore: exposedBrierScore,
     ece: exposedEce,
     costStressPassed,
@@ -552,11 +589,11 @@ export function runCandidateStatisticalValidation(
     passed,
     sampleSize,
     pairedCount: effectivePairedCount,
-    pValue: wilcoxon.pValue,
-    fdrQValue,
-    ciLow: bootstrap.ciLow,
-    ciHigh: bootstrap.ciHigh,
-    wilcoxonStat: wilcoxon.stat,
+    pValue: exposedPValue,
+    fdrQValue: exposedFdrQValue,
+    ciLow: exposedCiLow,
+    ciHigh: exposedCiHigh,
+    wilcoxonStat: exposedWilcoxonStat,
     dsr,
     pbo,
     brierScore: exposedBrierScore,
@@ -566,12 +603,18 @@ export function runCandidateStatisticalValidation(
     details: {
       pairingSource,
       pairingUnit,
+      pairedAdvantageCount: pairedAdvantages.length,
+      rawEvalCount: candidateEvals.length,
+      closedTradeCount,
+      counterfactualWaitCount,
+      backtestCheckCount,
       duplicatesRemovedCount,
       unresolvedExcludedCount,
       statisticalStatus,
       nonZeroCount,
       effectiveSampleSize,
-      bootstrapMean: bootstrap.mean,
+      rho1,
+      bootstrapMean: exposedBootstrapMean,
       sharpe,
       purgedFoldsCount: foldCount,
       calibrationCount: calibration.count,
@@ -595,7 +638,7 @@ export function runCandidateStatisticalValidation(
       lifecycleState: passed ? 'PENDING_CHALLENGER_REVIEW' : 'REJECTED',
       validationRunId: record.id,
       changeReason: passed
-        ? `${candidate.changeReason} | اجتاز التحقق الإحصائي (p=${wilcoxon.pValue}, q=${fdrQValue}, PBO=${pbo})`
+        ? `${candidate.changeReason} | اجتاز التحقق الإحصائي (p=${exposedPValue}, q=${exposedFdrQValue}, PBO=${pbo})`
         : `${candidate.changeReason} | فشل التحقق الإحصائي: ${failureReasons[0] ?? 'VALIDATION_FAILED'}`,
     });
   }

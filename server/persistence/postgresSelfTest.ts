@@ -103,7 +103,10 @@ export interface PostgresInternalSelfTestReport {
     integrity: string;
     tableCount: number;
     pendingOutboxCount: number;
+    processingOutboxCount: number;
     failedOutboxCount: number;
+    deadLetterOutboxCount: number;
+    outboxV7ColumnsReady: boolean;
     activeMindsCount: number;
     pendingDeltasTableExists: boolean;
   };
@@ -133,7 +136,9 @@ export interface PostgresInternalSelfTestReport {
       incompatibleTables: string[];
     };
     remoteOutboxPending: number | null;
+    remoteOutboxProcessing: number | null;
     remoteOutboxFailed: number | null;
+    remoteOutboxV7ColumnsReady: boolean | null;
   };
   minds: Array<{
     mindId: string;
@@ -171,10 +176,29 @@ export async function runPostgresInternalSelfTest(
     sqliteDb,
     `SELECT COUNT(*) AS c FROM pg_mind_sync_outbox WHERE status = 'PENDING'`
   );
+  const processingOutboxCount = safeSqliteCount(
+    sqliteDb,
+    `SELECT COUNT(*) AS c FROM pg_mind_sync_outbox WHERE status = 'PROCESSING'`
+  );
   const failedOutboxCount = safeSqliteCount(
     sqliteDb,
     `SELECT COUNT(*) AS c FROM pg_mind_sync_outbox WHERE status = 'FAILED'`
   );
+  const deadLetterOutboxCount = safeSqliteCount(
+    sqliteDb,
+    `SELECT COUNT(*) AS c FROM pg_mind_sync_outbox WHERE status = 'DEAD_LETTER'`
+  );
+  const outboxCols = sqliteTableSet.has('pg_mind_sync_outbox')
+    ? new Set(
+        (sqliteDb.prepare(`PRAGMA table_info(pg_mind_sync_outbox)`).all() as Array<{ name: string }>).map(
+          (c) => c.name
+        )
+      )
+    : new Set<string>();
+  const outboxV7ColumnsReady =
+    outboxCols.has('processing_started_at') &&
+    outboxCols.has('processing_worker_id') &&
+    outboxCols.has('sync_duration_ms');
   const pendingDeltasTableExists = sqliteTableSet.has('pg_mind_pending_deltas');
 
   const minds = SIX_MIND_IDS.map((mindId) => ({
@@ -210,7 +234,10 @@ export async function runPostgresInternalSelfTest(
       integrity,
       tableCount: sqliteTableNames.length,
       pendingOutboxCount,
+      processingOutboxCount,
       failedOutboxCount,
+      deadLetterOutboxCount,
+      outboxV7ColumnsReady,
       activeMindsCount,
       pendingDeltasTableExists,
     },
@@ -240,7 +267,9 @@ export async function runPostgresInternalSelfTest(
         incompatibleTables: [],
       },
       remoteOutboxPending: null,
+      remoteOutboxProcessing: null,
       remoteOutboxFailed: null,
+      remoteOutboxV7ColumnsReady: null,
     },
     minds,
     learningDiagnostics: getLearningErrorDiagnostics(),
@@ -333,12 +362,22 @@ export async function runPostgresInternalSelfTest(
       report.postgresql.coreRowCounts[t] = Number(cRes.rows[0]?.c ?? 0);
     }
 
-    // Remote outbox pending/failed counts
+    // Remote outbox pending/processing/failed counts & V7 column check
     if (existingPgTables.has('pg_mind_sync_outbox')) {
       const pRes = await client.query(`SELECT COUNT(*)::int AS c FROM pg_mind_sync_outbox WHERE status = 'PENDING'`);
-      const fRes = await client.query(`SELECT COUNT(*)::int AS c FROM pg_mind_sync_outbox WHERE status = 'FAILED'`);
+      const prRes = await client.query(`SELECT COUNT(*)::int AS c FROM pg_mind_sync_outbox WHERE status = 'PROCESSING'`);
+      const fRes = await client.query(`SELECT COUNT(*)::int AS c FROM pg_mind_sync_outbox WHERE status IN ('FAILED', 'DEAD_LETTER')`);
+      const colRes = await client.query(
+        `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'pg_mind_sync_outbox'`
+      );
+      const pgOutboxCols = new Set(colRes.rows.map((r) => String(r.column_name)));
       report.postgresql.remoteOutboxPending = Number(pRes.rows[0]?.c ?? 0);
+      report.postgresql.remoteOutboxProcessing = Number(prRes.rows[0]?.c ?? 0);
       report.postgresql.remoteOutboxFailed = Number(fRes.rows[0]?.c ?? 0);
+      report.postgresql.remoteOutboxV7ColumnsReady =
+        pgOutboxCols.has('processing_started_at') &&
+        pgOutboxCols.has('processing_worker_id') &&
+        pgOutboxCols.has('sync_duration_ms');
     }
 
     // 4. Snapshot integrity + secret-free + dry-run restore compatibility

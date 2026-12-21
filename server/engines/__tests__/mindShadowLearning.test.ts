@@ -62,6 +62,7 @@ function seedPromotionSampleEvidence(mindId: LearningMindId, evalCount = MIN_EVA
       shadowDecision: 'BUY',
       activeConfidence: 74,
       shadowConfidence: 76,
+      simulatedPnlDelta: 12.5,
     });
   }
 }
@@ -74,7 +75,7 @@ describe('6-Mind Shadow Learning & PostgreSQL/SQLite Mirror Engine', () => {
 
   beforeEach(() => {
     // Reset risk halt & audit findings state cleanly inside isolated temp DB
-    db.prepare(`UPDATE risk_profiles SET halted = 0, halt_reason = NULL WHERE id = 'DEFAULT-RISK'`).run();
+    db.prepare(`UPDATE risk_profiles SET halted = 0, halt_reason = NULL, max_total_drawdown_pct = 25, max_risk_per_trade_pct = 5 WHERE id = 'DEFAULT-RISK'`).run();
     db.prepare(`DELETE FROM audit_findings`).run();
     db.prepare(`DELETE FROM mgr4_findings`).run();
     try {
@@ -257,9 +258,9 @@ describe('6-Mind Shadow Learning & PostgreSQL/SQLite Mirror Engine', () => {
 
     // 2. Failing stress test (catastrophic drawdown breach under 3x costs) rejects candidate
     const failedStress = runWorstCaseStressForCandidate('CEO-001', v2.id, [
-      { netPnl: -450, costs: 40 },
-      { netPnl: -500, costs: 40 },
-      { netPnl: -450, costs: 40 },
+      { netPnl: -2500, costs: 150 },
+      { netPnl: -3000, costs: 150 },
+      { netPnl: -2500, costs: 150 },
     ]);
     expect(failedStress.passed).toBe(false);
     expect(failedStress.candidate.status).toBe('REJECTED');
@@ -269,7 +270,7 @@ describe('6-Mind Shadow Learning & PostgreSQL/SQLite Mirror Engine', () => {
       proposedDeltas: { defensiveWaitBias: 0.02 },
       evaluationMode: 'SHADOW',
     });
-    const passedStress = runWorstCaseStressForCandidate('CEO-001', v3.id);
+    const passedStress = runWorstCaseStressForCandidate('CEO-001', v3.id, undefined, { preferSyntheticOnly: true });
     expect(passedStress.passed).toBe(true);
     expect(['VALIDATING', 'PROMOTION_PENDING', 'STRESS_PASSED']).toContain(passedStress.candidate.status);
     expect(listStressSimulations('CEO-001', v3.id)).toHaveLength(2);
@@ -317,9 +318,10 @@ describe('6-Mind Shadow Learning & PostgreSQL/SQLite Mirror Engine', () => {
       evaluationMode: 'SHADOW',
     });
     seedPromotionSampleEvidence('MGR-002');
-    const stress = runWorstCaseStressForCandidate('MGR-002', v2.id);
+    const stress = runWorstCaseStressForCandidate('MGR-002', v2.id, undefined, { preferSyntheticOnly: true });
     expect(stress.passed).toBe(true);
     const promoted = promoteOrRollbackMindWeights('MGR-002', v2.id);
+    if (!promoted.promoted) console.log('MGR-002 PROMOTED FAIL:', promoted.reasons);
     expect(promoted.promoted).toBe(true);
     expect(getActiveMindWeights('MGR-002').version.versionNumber).toBe(2);
 

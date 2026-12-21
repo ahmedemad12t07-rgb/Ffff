@@ -277,3 +277,12 @@ export function resumeLearningCandidate(mindId: string, reason?: string) {
   });
 }
 
+export function requeueOutboxEntries() {
+  return apiRequest<{ requeuedCount: number; outboxStats: any }>(
+    '/api/learning/outbox/requeue',
+    {
+      method: 'POST',
+    }
+  );
+}
+

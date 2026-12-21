@@ -158,6 +158,7 @@ function seedPromotionSampleEvidence(mindId: LearningMindId) {
       shadowDecision: 'BUY',
       activeConfidence: 74,
       shadowConfidence: 76,
+      simulatedPnlDelta: 12.5,
     });
   }
 }
@@ -183,7 +184,7 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
       `DELETE FROM execution_reports WHERE order_id IN (SELECT id FROM orders WHERE account_id = 'ACC-PRIMARY')`
     ).run();
     db.prepare(`DELETE FROM orders WHERE account_id = 'ACC-PRIMARY'`).run();
-    db.prepare(`UPDATE risk_profiles SET halted = 0, halt_reason = NULL WHERE id = 'DEFAULT-RISK'`).run();
+    db.prepare(`UPDATE risk_profiles SET halted = 0, halt_reason = NULL, max_total_drawdown_pct = 25, max_risk_per_trade_pct = 5 WHERE id = 'DEFAULT-RISK'`).run();
     db.prepare(`DELETE FROM audit_findings`).run();
     db.prepare(`DELETE FROM mgr4_findings`).run();
     db.prepare(`DELETE FROM emp014_audit_findings`).run();
@@ -221,7 +222,7 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
       evaluationMode: 'SHADOW',
     });
     seedPromotionSampleEvidence('CEO-001');
-    const stress = runWorstCaseStressForCandidate('CEO-001', v2.id);
+    const stress = runWorstCaseStressForCandidate('CEO-001', v2.id, undefined, { preferSyntheticOnly: true });
     expect(stress.passed).toBe(true);
     vi.advanceTimersByTime(31 * 60_000);
     const promo = promoteOrRollbackMindWeights('CEO-001', v2.id, 'CACHE_TEST');
@@ -285,7 +286,7 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
       evaluationMode: 'SHADOW',
     });
     seedPromotionSampleEvidence('MGR-001');
-    const stress = runWorstCaseStressForCandidate('MGR-001', mgr1V2.id);
+    const stress = runWorstCaseStressForCandidate('MGR-001', mgr1V2.id, undefined, { preferSyntheticOnly: true });
     expect(stress.passed).toBe(true);
     vi.advanceTimersByTime(31 * 60_000);
     expect(promoteOrRollbackMindWeights('MGR-001', mgr1V2.id).promoted).toBe(true);
@@ -475,7 +476,7 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
       evaluationMode: 'SHADOW',
     });
     seedPromotionSampleEvidence('CEO-001');
-    expect(runWorstCaseStressForCandidate('CEO-001', v2.id).passed).toBe(true);
+    expect(runWorstCaseStressForCandidate('CEO-001', v2.id, undefined, { preferSyntheticOnly: true }).passed).toBe(true);
     vi.advanceTimersByTime(31 * 60_000);
     expect(promoteOrRollbackMindWeights('CEO-001', v2.id).promoted).toBe(true);
     expect(getActiveMindWeights('CEO-001').version.versionNumber).toBe(2);

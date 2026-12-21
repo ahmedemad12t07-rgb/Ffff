@@ -328,6 +328,15 @@ describe('SUPREME GOLD AI — V6 Six-Mind Root Defect Repair Suite', () => {
     const nowIso = new Date().toISOString();
     const errCode = '57P01';
 
+    testDb.prepare(
+      `INSERT INTO pg_mind_weight_versions (id, mind_id, version_number, status, lifecycle_state, weights_json, bounds_json, sha256_hash, change_reason, created_at)
+       VALUES ('MWV-CEO-001-V1', 'CEO-001', 1, 'ACTIVE', 'ACTIVE', '{}', '{}', 'abc', 'baseline', ?)`
+    ).run(nowIso);
+    testDb.prepare(
+      `INSERT INTO pg_mind_shadow_comparisons (id, mind_id, cycle_or_trade_id, active_version_id, shadow_version_id, active_decision, shadow_decision, diverged, details_json, created_at)
+       VALUES ('MSC-V6-1', 'CEO-001', 'CYC-V6-1', 'MWV-CEO-001-V1', 'MWV-CEO-001-V1', 'WAIT', 'BUY', 1, '{}', ?)`
+    ).run(nowIso);
+
     // 4A. Failure increments attempts, records lastErrorCode & nextRetryAt, and respects backoff
     const evId = queueMindSyncOutbox(
       'MIND_SHADOW_CMP_COUNTERFACTUAL_UPDATED',
@@ -412,7 +421,7 @@ describe('SUPREME GOLD AI — V6 Six-Mind Root Defect Repair Suite', () => {
     expect(getMindSyncOutboxStats(testDb).processed).toBe(1);
 
     const cmpCounterfactualUpdate = capturedSql.find(
-      (q) => q.text.includes('UPDATE pg_mind_shadow_comparisons') && q.text.includes('simulated_pnl_delta = $1')
+      (q) => q.text.includes('INSERT INTO pg_mind_shadow_comparisons') && q.text.includes('ON CONFLICT (id) DO UPDATE')
     );
     expect(cmpCounterfactualUpdate).toBeDefined();
 
