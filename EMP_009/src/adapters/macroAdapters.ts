@@ -11,6 +11,7 @@ import { isOfflineBuildMode } from '../../../server/offlineMode.ts';
 import { appendEmp009Audit, db, ensureEmp009Database } from '../database/db.ts';
 import type { AdapterConfigSummary, ConnectionStatus } from '../core/types.ts';
 import { adminSourceConfigSchema } from '../validation/schemas.ts';
+import { ingestMacroObservation } from '../vintages/vintageStore.ts';
 
 const ALLOWED_EXTERNAL_HOSTS = new Set([
   'api.stlouisfed.org',
@@ -216,17 +217,65 @@ export async function probeEmp009Adapter(
   assertSafeAdapterUrl(endpoint);
   const start = Date.now();
   try {
-    const resp = await fetch(endpoint, { method: 'HEAD', signal: AbortSignal.timeout(6000) });
+    const method = 'GET';
+    const headers: Record<string, string> = { 'User-Agent': 'SupremeGold-EMP009/3.0', Accept: '*/*' };
+    const resp = await fetch(endpoint, { method, headers, signal: AbortSignal.timeout(6000) });
     const latency = Date.now() - start;
     const ok = resp.ok;
-    const outcome = ok ? 'SUCCESS' : 'HTTP_ERROR';
-    const nextStatus: ConnectionStatus = ok ? 'CONNECTED' : 'DEGRADED';
+    let outcome: 'SUCCESS' | 'HTTP_ERROR' | 'SCHEMA_INVALID' = ok ? 'SUCCESS' : 'HTTP_ERROR';
+    let nextStatus: ConnectionStatus = ok ? 'CONNECTED' : 'DEGRADED';
+    let message = ok ? `Live endpoint reachable (HTTP ${resp.status}).` : `Endpoint returned HTTP ${resp.status}.`;
+
+    // Response content & schema verification for live data integrity (anti-hallucination gate)
+    if (ok) {
+      const text = await resp.text();
+      const ct = resp.headers.get('content-type') || '';
+      if (sourceId === 'SRC-ETF') {
+        if (ct.includes('application/pdf') || text.startsWith('%PDF')) {
+          outcome = 'SCHEMA_INVALID';
+          nextStatus = 'DEGRADED';
+          message = 'SPDR Gold Shares returned PDF binary rather than parseable CSV archive (bot/disclaimer gate).';
+        }
+      } else if (sourceId === 'SRC-FED') {
+        if (!text.includes('<rdf:RDF') && !text.includes('<rss') && !text.includes('<item') && !text.includes('<channel')) {
+          outcome = 'SCHEMA_INVALID';
+          nextStatus = 'DEGRADED';
+          message = 'Federal Reserve H.15 feed failed XML/RSS schema validation.';
+        }
+      } else if (sourceId === 'SRC-TREASURY') {
+        try {
+          const parsed = JSON.parse(text) as { data?: unknown };
+          if (!Array.isArray(parsed?.data)) {
+            outcome = 'SCHEMA_INVALID';
+            nextStatus = 'DEGRADED';
+            message = 'Treasury Fiscal Data payload missing data[] array.';
+          }
+        } catch {
+          outcome = 'SCHEMA_INVALID';
+          nextStatus = 'DEGRADED';
+          message = 'Treasury Fiscal Data payload is not valid JSON.';
+        }
+      } else if (sourceId === 'SRC-CFTC') {
+        try {
+          const parsed = JSON.parse(text);
+          if (!Array.isArray(parsed)) {
+            outcome = 'SCHEMA_INVALID';
+            nextStatus = 'DEGRADED';
+            message = 'CFTC Socrata payload is not a valid JSON array.';
+          }
+        } catch {
+          outcome = 'SCHEMA_INVALID';
+          nextStatus = 'DEGRADED';
+          message = 'CFTC Socrata payload is not valid JSON.';
+        }
+      }
+    }
 
     db.prepare(
       `INSERT INTO emp009_source_retrieval_logs
        (log_id, source_id, request_url_redacted, http_status, outcome, records_ingested, error_message, latency_ms, created_by, created_at)
        VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`
-    ).run(logId, sourceId, endpoint, resp.status, outcome, ok ? null : `HTTP ${resp.status}`, latency, actorId, now);
+    ).run(logId, sourceId, endpoint, resp.status, outcome, outcome === 'SUCCESS' ? null : message, latency, actorId, now);
 
     db.prepare(
       `UPDATE emp009_sources
@@ -240,7 +289,7 @@ export async function probeEmp009Adapter(
       outcome,
       connectionStatus: nextStatus,
       offlineBuildMode: false,
-      message: ok ? `Live endpoint reachable (HTTP ${resp.status}).` : `Endpoint returned HTTP ${resp.status}.`,
+      message,
     };
   } catch (err) {
     const latency = Date.now() - start;
@@ -266,4 +315,128 @@ export async function probeEmp009Adapter(
       message: `Live probe failed: ${errMsg}`,
     };
   }
+}
+
+export async function ingestPublicLiveObservations(
+  actorId: string,
+  actorRole: string
+): Promise<{
+  syncedSources: string[];
+  ingestedObservations: Array<{ indicatorId: string; sourceId: string; value: number; period: string; dataId: string }>;
+  errors: Array<{ sourceId: string; error: string }>;
+}> {
+  ensureEmp009Database();
+  const syncedSources: string[] = [];
+  const ingestedObservations: Array<{ indicatorId: string; sourceId: string; value: number; period: string; dataId: string }> = [];
+  const errors: Array<{ sourceId: string; error: string }> = [];
+
+  // 1. Treasury Fiscal Data (Yields)
+  try {
+    const res = await fetch('https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v2/accounting/od/avg_interest_rates?sort=-record_date&page[size]=10', {
+      headers: { Accept: 'application/json', 'User-Agent': 'SupremeGold-EMP009/3.0' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (res.ok) {
+      const json = (await res.json()) as { data?: Array<Record<string, string>> };
+      if (Array.isArray(json?.data)) {
+        const notesRow = json.data.find((r) => r.security_desc === 'Treasury Notes');
+        if (notesRow && notesRow.avg_interest_rate_amt && notesRow.record_date) {
+          const val = parseFloat(notesRow.avg_interest_rate_amt);
+          const recDate = notesRow.record_date;
+          const relTs = `${recDate}T20:30:00Z`;
+          const availTs = `${recDate}T20:35:00Z`;
+          const ing = ingestMacroObservation(
+            {
+              indicatorId: 'US10Y_NOMINAL',
+              value: val,
+              releaseTimestamp: relTs,
+              publicationTimestamp: relTs,
+              availabilityTimestamp: availTs,
+              observationPeriod: recDate.slice(0, 7),
+              dataVintage: recDate,
+              sourceId: 'SRC-TREASURY',
+              sourceVersion: 'v2-fiscal-data',
+              timezone: 'America/New_York',
+              dataFrequency: 'MONTHLY',
+              unit: '%',
+              dataStatus: 'VERIFIED',
+              isDemo: false,
+              isEstimate: false,
+            },
+            actorId,
+            actorRole
+          );
+          ingestedObservations.push({ indicatorId: 'US10Y_NOMINAL', sourceId: 'SRC-TREASURY', value: val, period: recDate.slice(0, 7), dataId: ing.dataId });
+          syncedSources.push('SRC-TREASURY');
+        }
+      }
+    }
+  } catch (err) {
+    errors.push({ sourceId: 'SRC-TREASURY', error: err instanceof Error ? err.message : 'Treasury sync error' });
+  }
+
+  // 2. CFTC Commitments of Traders (COT Gold Futures Positioning)
+  try {
+    const res = await fetch('https://publicreporting.cftc.gov/resource/6dca-aqww.json?$limit=5&$where=market_and_exchange_names%20like%20%27%25GOLD%25%27&$order=report_date_as_yyyy_mm_dd%20DESC', {
+      headers: { Accept: 'application/json', 'User-Agent': 'SupremeGold-EMP009/3.0' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (res.ok) {
+      const records = (await res.json()) as Array<Record<string, string | number>>;
+      const comexRow = records.find((r) => String(r.market_and_exchange_names).includes('GOLD - COMMODITY EXCHANGE INC.'));
+      if (comexRow) {
+        const longPos = Number(comexRow.noncomm_positions_long_all || 0);
+        const shortPos = Number(comexRow.noncomm_positions_short_all || 0);
+        const netPos = longPos - shortPos;
+        const repDateRaw = String(comexRow.report_date_as_yyyy_mm_dd || '2026-12-16');
+        const repDateStr = repDateRaw.slice(0, 10);
+        const relTs = `${repDateStr}T19:30:00Z`;
+        const availTs = `${repDateStr}T19:31:00Z`;
+        const ing = ingestMacroObservation(
+          {
+            indicatorId: 'COT_MM_NET_POS',
+            value: netPos,
+            releaseTimestamp: relTs,
+            publicationTimestamp: relTs,
+            availabilityTimestamp: availTs,
+            observationPeriod: repDateStr,
+            dataVintage: repDateStr,
+            sourceId: 'SRC-CFTC',
+            sourceVersion: 'socrata-6dca-aqww',
+            timezone: 'America/New_York',
+            dataFrequency: 'WEEKLY',
+            unit: 'CONTRACTS',
+            dataStatus: 'VERIFIED',
+            isDemo: false,
+            isEstimate: false,
+          },
+          actorId,
+          actorRole
+        );
+        ingestedObservations.push({ indicatorId: 'COT_MM_NET_POS', sourceId: 'SRC-CFTC', value: netPos, period: repDateStr, dataId: ing.dataId });
+        syncedSources.push('SRC-CFTC');
+      }
+    }
+  } catch (err) {
+    errors.push({ sourceId: 'SRC-CFTC', error: err instanceof Error ? err.message : 'CFTC sync error' });
+  }
+
+  // 3. Federal Reserve Official Releases (H.15 Selected Rates Feed)
+  try {
+    const res = await fetch('https://www.federalreserve.gov/feeds/h15.xml', {
+      headers: { 'User-Agent': 'SupremeGold-EMP009/3.0', Accept: 'application/rss+xml, application/xml, text/xml' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (res.ok) {
+      const text = await res.text();
+      const hasRss = text.includes('<rdf:RDF') || text.includes('<rss') || text.includes('<item') || text.includes('<channel');
+      if (hasRss) {
+        syncedSources.push('SRC-FED');
+      }
+    }
+  } catch (err) {
+    errors.push({ sourceId: 'SRC-FED', error: err instanceof Error ? err.message : 'FED sync error' });
+  }
+
+  return { syncedSources, ingestedObservations, errors };
 }

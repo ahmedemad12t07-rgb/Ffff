@@ -8,7 +8,7 @@ import { isOfflineBuildMode } from '../../../server/offlineMode.ts';
 import { EMP009_IDENTITY, type Emp009EngineId } from '../core/types.ts';
 import { runUnifiedEmp009RepairTestsAndGates, submitIndependentReviewDecision } from '../core/acceptanceRunner.ts';
 import { appendEmp009Audit, db, ensureEmp009Database, verifyEmp009AuditChain } from '../database/db.ts';
-import { listEmp009Adapters, probeEmp009Adapter, updateAdminSourceConfig } from '../adapters/macroAdapters.ts';
+import { ingestPublicLiveObservations, listEmp009Adapters, probeEmp009Adapter, updateAdminSourceConfig } from '../adapters/macroAdapters.ts';
 import { EMP009_ENGINE_CATALOG, listEmp009EngineCatalog, runAll20Emp009Engines, runEmp009EngineById } from '../engines/index.ts';
 import { computeAndPersistSurprise } from '../engines/engine-016/index.ts';
 import { computeAndPersistMacroRegime } from '../engines/engine-017/index.ts';
@@ -290,6 +290,19 @@ export function registerEmp009Routes(app: Express): void {
       res.json(result);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Adapter probe failed' });
+    }
+  });
+
+  app.post('/api/emp009/sources/sync-public', requireAuth, async (req: Request, res: Response) => {
+    try {
+      if (!canOperateEmp009(req.user!.role_id)) {
+        res.status(403).json({ error_code: 'RBAC_DENIED', error: 'Operator permission required.' });
+        return;
+      }
+      const syncResult = await ingestPublicLiveObservations(req.user!.id, req.user!.role_id);
+      res.json(syncResult);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Sync failed' });
     }
   });
 
