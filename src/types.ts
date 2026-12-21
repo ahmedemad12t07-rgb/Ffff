@@ -488,6 +488,7 @@ export interface LearningMindSummaryUi {
   activeVersion: MindWeightVersionUi;
   shadowVersion: MindWeightVersionUi | null;
   candidateFrozen?: boolean;
+  candidateAcceptingEvidence?: boolean;
   historicalUnverifiedPromotion?: boolean;
   historicalUnverifiedPromotionsCount?: number;
   rewardConfigVersion?: string;
@@ -507,6 +508,8 @@ export interface LearningMindSummaryUi {
   };
   latestValidationRun: MindValidationRunUi | null;
   brierEceAvailable?: boolean;
+  calibrationStatus?: string;
+  statisticalStatus?: string;
   validationStatusReason?: string;
   latestChallengerReview: MindChallengerReviewUi | null;
   latestDriftEvent: MindDriftEventUi | null;
@@ -523,6 +526,7 @@ export interface LearningMindSummaryUi {
     conflictCount: number;
     staleCount: number;
     totalRetrievals?: number;
+    decisionUsageCount?: number;
   };
   recentStressSimulations: MindStressSimulationUi[];
 }
@@ -537,8 +541,24 @@ export interface MindMirrorErrorUi {
   createdAt: string;
 }
 
+export interface LearningSyncStatusUi {
+  pgConfigured: boolean;
+  activeSource: 'POSTGRESQL' | 'SQLITE' | string;
+  lastSyncedAt: string | null;
+  lastSyncMetadata: Record<string, unknown> | null;
+  outboxStats: {
+    pending: number;
+    retrying?: number;
+    processed: number;
+    failed: number;
+    deadLetter?: number;
+  };
+  unresolvedComparisonsCount: number;
+}
+
 export interface LearningOverviewResponse {
   allowedMinds: LearningMindId[];
+  dataSource?: 'POSTGRESQL' | 'SQLITE' | string;
   architectureType?: string;
   isDeepLearning?: boolean;
   activeCache: {
@@ -546,6 +566,7 @@ export interface LearningOverviewResponse {
     source: string;
     versionsByMind: Record<string, number>;
   };
+  syncStatus?: LearningSyncStatusUi;
   diagnostics: {
     learningMirrorFailures: number;
     learningHookFailures: number;

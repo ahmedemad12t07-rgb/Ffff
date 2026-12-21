@@ -18,6 +18,7 @@ import {
   getValidationRunById,
   getWeightVersionById,
   getNextWeightVersionNumber,
+  insertDriftEvent,
   insertPendingDeltaIdempotent,
   insertShadowComparison,
   insertStressSimulation,
@@ -1144,6 +1145,22 @@ export function updateShadowWeightsBounded(
   })();
 }
 
+export function isCandidateAcceptingShadowEvidence(
+  candidate: MindWeightVersionRecord | null | undefined,
+  counts?: { evals?: number; comparisons?: number }
+): boolean {
+  if (!candidate) return false;
+  if (candidate.status !== 'SHADOW' && candidate.status !== 'STRESS_PASSED') return false;
+  if (candidate.lifecycleState === 'PAUSED' || candidate.lifecycleState === 'GOVERNANCE_BLOCKED') {
+    return false;
+  }
+  const maxEvalsCap = Math.max(45, (candidate.evidenceTargetEvals || 15) * 3);
+  const maxCmpCap = Math.max(30, (candidate.evidenceTargetComparisons || 10) * 3);
+  const evalsCount = counts?.evals ?? countRewardEvaluationsForMind(candidate.mindId, candidate.id, 'SHADOW');
+  const cmpCount = counts?.comparisons ?? countShadowComparisonsForMind(candidate.mindId, candidate.id);
+  return evalsCount < maxEvalsCap && cmpCount < maxCmpCap;
+}
+
 export function recordShadowComparison(input: ShadowComparisonInput): MindShadowComparisonRecord {
   const safeMind = assertLearningMindId(input.mindId);
   ensureMindLearningBaselines();
@@ -1577,6 +1594,33 @@ export function promoteOrRollbackMindWeights(
         }) || candidate;
       rejected = true;
       invalidateMindWeightsCache();
+    } else if (
+      sampleComplete &&
+      !substantiveCandidateFailure &&
+      (blockedBy.includes('MGR-003/EMP-011') || blockedBy.includes('MGR-004/EMP-014')) &&
+      candidate.lifecycleState !== 'GOVERNANCE_BLOCKED'
+    ) {
+      finalCandidateRecord =
+        updateWeightVersionStatus({
+          id: candidate.id,
+          status: candidate.status,
+          lifecycleState: 'GOVERNANCE_BLOCKED',
+          validationRunId: validationRun?.id ?? candidate.validationRunId,
+          challengerRunId: challengerReview?.id ?? candidate.challengerRunId,
+          challengerVerdict: challengerReview?.verdict ?? candidate.challengerVerdict,
+        }) || candidate;
+    } else if (
+      blockedBy.includes('DRIFT_GATE') &&
+      (driftState === 'DEGRADED_PAUSE_LEARNING' || driftState === 'AUTO_ROLLBACK') &&
+      candidate.lifecycleState !== 'PAUSED'
+    ) {
+      finalCandidateRecord =
+        updateWeightVersionStatus({
+          id: candidate.id,
+          status: candidate.status,
+          lifecycleState: 'PAUSED',
+          driftState,
+        }) || candidate;
     }
 
     appendAuditLog(
@@ -1677,7 +1721,7 @@ export function evaluateAndPromoteEligibleShadowMinds(
     const active = getActiveWeightVersion(mindId);
     const candidate = getLatestShadowWeightVersion(mindId);
 
-    // Pause check
+    // Pause / governance halt check: mark frozen candidate explicitly PAUSED / GOVERNANCE_BLOCKED so it stops accepting noisy cycles
     const latestDrift = listDriftEvents(mindId, 1)[0];
     const driftState = latestDrift?.driftState ?? candidate?.driftState ?? active?.driftState ?? 'NORMAL';
     if (
@@ -1685,6 +1729,17 @@ export function evaluateAndPromoteEligibleShadowMinds(
       driftState === 'AUTO_ROLLBACK' ||
       driftState === 'GOVERNANCE_BLOCKED'
     ) {
+      if (candidate) {
+        const pausedLifecycle = driftState === 'GOVERNANCE_BLOCKED' ? 'GOVERNANCE_BLOCKED' : 'PAUSED';
+        if (candidate.lifecycleState !== pausedLifecycle || candidate.driftState !== driftState) {
+          updateWeightVersionStatus({
+            id: candidate.id,
+            status: candidate.status,
+            lifecycleState: pausedLifecycle,
+            driftState,
+          });
+        }
+      }
       continue;
     }
 
@@ -1695,6 +1750,34 @@ export function evaluateAndPromoteEligibleShadowMinds(
         } catch (err) {
           recordLearningHookFailure(`mindShadowLearningEngine.materializePending.${mindId}`, err);
         }
+      }
+      continue;
+    }
+
+    if (candidate.lifecycleState === 'PAUSED' || candidate.lifecycleState === 'GOVERNANCE_BLOCKED') {
+      // Check whether transient governance block cleared automatically while remaining conservative on drift PAUSED
+      if (candidate.lifecycleState === 'GOVERNANCE_BLOCKED') {
+        const promotionResult = promoteOrRollbackMindWeights(mindId, candidate.id, actorId);
+        if (promotionResult.promoted) {
+          promotedCount++;
+        }
+        results.push({
+          mindId,
+          activeVersionNumber: active?.versionNumber ?? null,
+          candidateVersionId: candidate.id,
+          candidateVersionNumber: candidate.versionNumber,
+          evaluationCount: countRewardEvaluationsForMind(mindId, candidate.id, 'SHADOW'),
+          shadowComparisonCount: countShadowComparisonsForMind(mindId, candidate.id),
+          stressPassed: candidate.status === 'STRESS_PASSED',
+          outcome: promotionResult.promoted ? 'PROMOTED' : 'BLOCKED',
+          promotionResult,
+          reason: promotionResult.promoted
+            ? `تمت الترقية بعد زوال الحظر إلى v${promotionResult.version?.versionNumber ?? candidate.versionNumber}`
+            : promotionResult.reasons.join(' | '),
+          nextCandidateVersionId: null,
+          nextCandidateVersionNumber: null,
+          appliedPendingDeltasCount: 0,
+        });
       }
       continue;
     }
@@ -2014,6 +2097,94 @@ export function auditHistoricalLearningIntegrity() {
   };
 }
 
+export function resumePausedOrBlockedCandidate(
+  mindId: LearningMindId,
+  actorId = 'GOVERNANCE_OPERATOR',
+  reason = 'استئناف صريح للمرشح المعلق بعد التحقق من الجاهزية'
+): {
+  resumed: boolean;
+  mindId: LearningMindId;
+  candidate: MindWeightVersionRecord | null;
+  reason: string;
+} {
+  const safeMind = assertLearningMindId(mindId);
+  ensureMindLearningBaselines();
+
+  const mgr004 = checkMgr004AndEmp014PromotionClearance();
+  if (!mgr004.cleared) {
+    return {
+      resumed: false,
+      mindId: safeMind,
+      candidate: getLatestShadowWeightVersion(safeMind),
+      reason: `MGR004_NOT_CLEARED: ${mgr004.reasons.join(' | ')}`,
+    };
+  }
+
+  const profile = getRiskProfile();
+  const emp011 = getActiveEmergencyHalt();
+  if (profile.halted === 1 || emp011.halted) {
+    return {
+      resumed: false,
+      mindId: safeMind,
+      candidate: getLatestShadowWeightVersion(safeMind),
+      reason: `MGR003_EMERGENCY_HALT_ACTIVE: ${profile.halt_reason || emp011.protectionLevel}`,
+    };
+  }
+
+  const active = getActiveWeightVersion(safeMind);
+  const candidate = getLatestShadowWeightVersion(safeMind);
+
+  insertDriftEvent({
+    id: generateLearningRecordId(`MDR-${safeMind}`),
+    mindId: safeMind,
+    driftState: 'NORMAL',
+    psiScore: 0,
+    ksStat: 0,
+    rewardDriftZ: 0,
+    calibrationDecay: 0,
+    dataQualityScore: 1,
+    actionTaken: 'MANUAL_OR_GOVERNANCE_RESUME',
+    details: { actorId, reason, driftCause: 'RESUMED_NOMINAL' },
+    createdAt: new Date().toISOString(),
+  });
+
+  if (active && active.driftState !== 'NORMAL') {
+    updateWeightVersionStatus({
+      id: active.id,
+      status: active.status,
+      lifecycleState: active.lifecycleState,
+      driftState: 'NORMAL',
+    });
+  }
+
+  let updatedCandidate = candidate;
+  if (candidate && (candidate.status === 'SHADOW' || candidate.status === 'STRESS_PASSED')) {
+    const restoredLifecycle = candidate.status === 'STRESS_PASSED' ? 'PENDING_STATISTICAL_VALIDATION' : 'SHADOW';
+    updatedCandidate =
+      updateWeightVersionStatus({
+        id: candidate.id,
+        status: candidate.status,
+        lifecycleState: restoredLifecycle,
+        driftState: 'NORMAL',
+        changeReason: `${candidate.changeReason} | ${reason}`,
+      }) || candidate;
+  }
+
+  invalidateMindWeightsCache();
+  appendAuditLog(actorId, 'MIND_LEARNING_CONTROL', 'CANDIDATE_RESUMED', 'MIND_LEARNING', updatedCandidate?.id ?? active?.id ?? safeMind, {
+    mindId: safeMind,
+    actorId,
+    reason,
+  });
+
+  return {
+    resumed: true,
+    mindId: safeMind,
+    candidate: updatedCandidate,
+    reason: 'RESUMED_TO_ACTIVE_EVALUATION',
+  };
+}
+
 export function getMindLearningOverview(mindId?: LearningMindId) {
   ensureMindLearningBaselines();
   const targets = mindId ? [assertLearningMindId(mindId)] : [...ALLOWED_LEARNING_MINDS];
@@ -2073,7 +2244,9 @@ export function getMindLearningOverview(mindId?: LearningMindId) {
     const validationStatusReason = latestVal
       ? latestVal.passed
         ? 'VALIDATED'
-        : 'VALIDATION_FAILED'
+        : String(latestVal.details?.statisticalStatus || '') === 'TIE_OR_ZERO_VARIANCE'
+          ? 'TIE_OR_ZERO_VARIANCE_NOT_APPLICABLE'
+          : 'VALIDATION_FAILED'
       : 'NO_VALIDATION_RUN_YET_REQUIRES_CANDIDATE_EVIDENCE';
 
     const latestDrift = driftEvents[0] ?? null;
@@ -2081,6 +2254,10 @@ export function getMindLearningOverview(mindId?: LearningMindId) {
     const driftCause = String(latestDrift?.details?.driftCause ?? (latestDrift ? 'UNKNOWN' : 'NOMINAL'));
     const totalRetrievals = memoryRecords.reduce(
       (sum, m) => sum + Number((m.memoryValue as Record<string, unknown>)?.retrievalCount ?? 0),
+      0
+    );
+    const totalDecisionUsages = memoryRecords.reduce(
+      (sum, m) => sum + Number((m.memoryValue as Record<string, unknown>)?.decisionUsageCount ?? 0),
       0
     );
 
@@ -2093,6 +2270,12 @@ export function getMindLearningOverview(mindId?: LearningMindId) {
       activeVersion: active.version,
       shadowVersion: shadow.isShadowCandidate ? shadow.version : null,
       candidateFrozen: shadow.isShadowCandidate ? shadow.version.isFrozen : false,
+      candidateAcceptingEvidence: shadow.isShadowCandidate
+        ? isCandidateAcceptingShadowEvidence(shadow.version, {
+            evals: candidateShadowEvaluationsCount,
+            comparisons: candidateShadowComparisonsCount,
+          })
+        : false,
       historicalUnverifiedPromotion,
       historicalUnverifiedPromotionsCount,
       rewardConfigVersion: REWARD_CONFIG_VERSION,
@@ -2114,6 +2297,8 @@ export function getMindLearningOverview(mindId?: LearningMindId) {
       },
       latestValidationRun: latestVal,
       brierEceAvailable,
+      calibrationStatus: String(latestVal?.details?.calibrationStatus || (brierEceAvailable ? 'CALIBRATED' : 'NOT_APPLICABLE')),
+      statisticalStatus: String(latestVal?.details?.statisticalStatus || (latestVal ? 'VALID' : 'NOT_APPLICABLE')),
       validationStatusReason,
       latestChallengerReview: challengerReviews[0] ?? null,
       latestDriftEvent: latestDrift,
@@ -2130,6 +2315,7 @@ export function getMindLearningOverview(mindId?: LearningMindId) {
         conflictCount: memoryRecords.filter((m) => m.conflictFlag).length,
         staleCount: memoryRecords.filter((m) => m.staleFlag).length,
         totalRetrievals,
+        decisionUsageCount: totalDecisionUsages,
       },
       recentEvaluations: evaluations,
       recentStressSimulations: stressSimulations.slice(0, 10),

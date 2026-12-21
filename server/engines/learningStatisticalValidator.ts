@@ -174,24 +174,74 @@ export function computeCalibrationBrierAndEce(
   };
 }
 
+export type StatisticalComputationStatus =
+  | 'VALID'
+  | 'INSUFFICIENT_SAMPLE'
+  | 'TIE_OR_ZERO_VARIANCE';
+
 export function computePurgedDsrAndPbo(
   returnsSeries: number[],
   numTrials = 6
-): { dsr: number; pbo: number; foldCount: number; sharpe: number } {
+): {
+  dsr: number | null;
+  pbo: number | null;
+  foldCount: number;
+  sharpe: number;
+  statisticalStatus: StatisticalComputationStatus;
+  nonZeroCount: number;
+  effectiveSampleSize: number;
+} {
+  const nonZeroCount = returnsSeries.filter((v) => Number.isFinite(v) && Math.abs(v) > 1e-9).length;
   if (returnsSeries.length < 10) {
-    return { dsr: 0, pbo: 1, foldCount: 0, sharpe: 0 };
+    return {
+      dsr: null,
+      pbo: null,
+      foldCount: 0,
+      sharpe: 0,
+      statisticalStatus: 'INSUFFICIENT_SAMPLE',
+      nonZeroCount,
+      effectiveSampleSize: returnsSeries.length,
+    };
   }
+
   const n = returnsSeries.length;
   const mean = returnsSeries.reduce((a, b) => a + b, 0) / n;
   const variance = returnsSeries.reduce((s, r) => s + (r - mean) ** 2, 0) / Math.max(1, n - 1);
   const std = Math.sqrt(variance);
+
+  // Zero-variance ties or near-all-zero (< 3 non-zero values) CANNOT claim statistical superiority
+  if (nonZeroCount < 3 || (std <= 1e-9 && Math.abs(mean) <= 1e-9)) {
+    return {
+      dsr: null,
+      pbo: null,
+      foldCount: 0,
+      sharpe: 0,
+      statisticalStatus: 'TIE_OR_ZERO_VARIANCE',
+      nonZeroCount,
+      effectiveSampleSize: n,
+    };
+  }
+
+  const effectiveStd = std > 1e-9 ? std : Math.max(0.05, Math.abs(mean) * 0.25);
+
+  // Lag-1 autocorrelation adjustment for effective independent sample size
+  let cov1 = 0;
+  for (let i = 1; i < n; i++) {
+    cov1 += (returnsSeries[i] - mean) * (returnsSeries[i - 1] - mean);
+  }
+  cov1 /= Math.max(1, n - 1);
+  const rho1 = std > 1e-9 ? Math.max(-0.5, Math.min(0.95, variance > 1e-12 ? cov1 / variance : 0)) : 0;
+  const effectiveSampleSize =
+    rho1 > 0.05 ? Math.max(2, Math.min(n, Math.round((n * (1 - rho1)) / (1 + rho1)))) : n;
+
   // Per-observation Sharpe ratio (NOT t-stat inflated by sqrt(n))
-  const sr = std > 1e-9 ? mean / std : mean > 0 ? 1.5 : mean < 0 ? -1.5 : 0;
+  const sr = mean / effectiveStd;
 
   // Sample skewness & kurtosis (excess + 3) for Bailey & López de Prado (2014) DSR SE
   let m3 = 0;
-  let m4 = 0;
+  let m4 = 3;
   if (std > 1e-9) {
+    m4 = 0;
     for (const r of returnsSeries) {
       const z = (r - mean) / std;
       m3 += z ** 3;
@@ -199,9 +249,8 @@ export function computePurgedDsrAndPbo(
     }
     m3 /= n;
     m4 /= n;
-  } else {
-    m4 = 3;
   }
+
   const EULER_GAMMA = 0.5772156649;
   const trials = Math.max(2, numTrials);
   const srStdCross = Math.max(0.15, Math.abs(sr) * 0.35 + 0.25);
@@ -209,7 +258,7 @@ export function computePurgedDsrAndPbo(
   const z2 = Math.sqrt(Math.max(0, 2 * Math.log(trials / Math.E)));
   const expectedMaxSr = srStdCross * ((1 - EULER_GAMMA) * z1 + EULER_GAMMA * z2) * 0.35;
   const varianceTerm = Math.max(1e-4, 1 - m3 * sr + ((m4 - 1) / 4) * sr * sr);
-  const srStdErr = Math.sqrt(varianceTerm / Math.max(2, n - 1));
+  const srStdErr = Math.sqrt(varianceTerm / Math.max(2, effectiveSampleSize - 1));
   const dsrZ = srStdErr > 1e-9 ? (sr - expectedMaxSr) / srStdErr : sr;
   const dsr = Number(Math.max(-1, Math.min(1, normalCdf(dsrZ) * 2 - 1)).toFixed(4));
 
@@ -226,7 +275,6 @@ export function computePurgedDsrAndPbo(
       if (oosMean <= 0) underperformingOosFolds += 1;
     }
   } else {
-    // Use 3 sequential purged chunks with 1-observation embargo for smaller evaluation sets (15..49)
     const k = 3;
     const step = Math.floor(n / k);
     foldCount = k;
@@ -245,6 +293,9 @@ export function computePurgedDsrAndPbo(
     pbo,
     foldCount,
     sharpe: Number(sr.toFixed(4)),
+    statisticalStatus: 'VALID',
+    nonZeroCount,
+    effectiveSampleSize,
   };
 }
 
@@ -352,14 +403,22 @@ export function runCandidateStatisticalValidation(
   const fdrQValue = computeBenjaminiHochbergQValue(wilcoxon.pValue, peerPValues);
 
   const evalScores = candidateEvals.map((e) => e.netScore);
-  const { dsr, pbo, foldCount, sharpe } = computePurgedDsrAndPbo(
-    evalScores.length >= 10 ? evalScores : pairedAdvantages,
-    ALLOWED_LEARNING_MINDS.length
-  );
+  // Strictly evaluate DSR & PBO on the paired candidate-vs-baseline advantage series (NEVER raw candidate evalScores)
+  const {
+    dsr,
+    pbo,
+    foldCount,
+    sharpe,
+    statisticalStatus,
+    nonZeroCount,
+    effectiveSampleSize,
+  } = computePurgedDsrAndPbo(pairedAdvantages, ALLOWED_LEARNING_MINDS.length);
 
-  // Calibration metrics (Brier & ECE) with honest unavailability status
+  // Calibration metrics (Brier & ECE): strictly directional CLOSED_TRADE calibration-eligible entries
   const calPairs: Array<{ prob: number; won: boolean }> = [];
   for (const ev of candidateEvals) {
+    if (ev.sourceType !== 'CLOSED_TRADE') continue;
+    if (ev.metrics?.calibrationEligible === false) continue;
     const conf = ev.metrics?.confidenceAtEntry;
     const won = ev.metrics?.won;
     if (typeof conf === 'number' && Number.isFinite(conf) && typeof won === 'boolean') {
@@ -374,10 +433,12 @@ export function runCandidateStatisticalValidation(
       : calibration.count >= 5
         ? 'CALIBRATED'
         : 'INSUFFICIENT_CALIBRATION_PAIRS';
+  const exposedBrierScore = calibrationStatus === 'CALIBRATED' ? calibration.brierScore : null;
+  const exposedEce = calibrationStatus === 'CALIBRATED' ? calibration.ece : null;
   const calibrationPassed =
     !isProbMind ||
     calibration.count < 5 ||
-    ((calibration.brierScore ?? 1) <= 0.28 && (calibration.ece ?? 1) <= 0.26);
+    ((exposedBrierScore ?? 1) <= 0.28 && (exposedEce ?? 1) <= 0.26);
 
   // Dimensionless cost stress resilience across 1x, 1.5x, 2x using relative spread-to-risk ratio
   const meanScore = evalScores.length > 0 ? evalScores.reduce((a, b) => a + b, 0) / evalScores.length : 0;
@@ -426,6 +487,11 @@ export function runCandidateStatisticalValidation(
   if (effectivePairedCount < minPaired) {
     failureReasons.push(`PAIRED_COMPARISONS_INSUFFICIENT: ${effectivePairedCount}/${minPaired} مقارنة مقترنة للمرشح.`);
   }
+  if (statisticalStatus !== 'VALID') {
+    failureReasons.push(
+      `STATISTICAL_VALIDATION_NOT_APPLICABLE: حالة السلسلة (${statisticalStatus}) غير كافية أو متعادلة (nonZero=${nonZeroCount}).`
+    );
+  }
   if (bootstrap.mean <= 0) {
     failureReasons.push(`NEGATIVE_OR_ZERO_ADVANTAGE: متوسط التفوق (${bootstrap.mean}) غير موجب.`);
   }
@@ -438,17 +504,17 @@ export function runCandidateStatisticalValidation(
   if (bootstrap.ciLow < -0.25) {
     failureReasons.push(`BOOTSTRAP_CI_UNSTABLE: الحد الأدنى لثقة 95% (${bootstrap.ciLow}) دون -0.25.`);
   }
-  if (pbo > 0.5) {
-    failureReasons.push(`PBO_TOO_HIGH: احتمالية الإفراط في الملاءمة PBO=${pbo} > 0.50.`);
+  if (pbo === null || pbo > 0.5) {
+    failureReasons.push(`PBO_TOO_HIGH: احتمالية الإفراط في الملاءمة PBO=${pbo ?? 'N/A'} > 0.50.`);
   }
-  if (dsr < -0.25) {
-    failureReasons.push(`DSR_LOW: نسبة شارب المنقحة DSR=${dsr} ضعيفة.`);
+  if (dsr === null || dsr < -0.25) {
+    failureReasons.push(`DSR_LOW: نسبة شارب المنقحة DSR=${dsr ?? 'N/A'} ضعيفة أو غير متاحة.`);
   }
   if (!costStressPassed) {
     failureReasons.push(`COST_STRESS_FAILED: انهار الأداء تحت ضغط التكلفة 1.5x/2x (mean=${round2(meanScore)}, 2x=${round2(score2x)}).`);
   }
   if (!calibrationPassed) {
-    failureReasons.push(`CALIBRATION_FAILED: Brier=${calibration.brierScore}, ECE=${calibration.ece}.`);
+    failureReasons.push(`CALIBRATION_FAILED: Brier=${exposedBrierScore}, ECE=${exposedEce}.`);
   }
   if (regimeCollapseDetected) {
     failureReasons.push('REGIME_STRATIFICATION_COLLAPSE: تدهور حاد في أحد أنظمة السوق.');
@@ -469,8 +535,10 @@ export function runCandidateStatisticalValidation(
     ciHigh: bootstrap.ciHigh,
     dsr,
     pbo,
-    brierScore: calibration.brierScore,
-    ece: calibration.ece,
+    statisticalStatus,
+    effectiveSampleSize,
+    brierScore: exposedBrierScore,
+    ece: exposedEce,
     costStressPassed,
     passed,
   };
@@ -491,8 +559,8 @@ export function runCandidateStatisticalValidation(
     wilcoxonStat: wilcoxon.stat,
     dsr,
     pbo,
-    brierScore: calibration.brierScore,
-    ece: calibration.ece,
+    brierScore: exposedBrierScore,
+    ece: exposedEce,
     costStressPassed,
     reproducibilityHash,
     details: {
@@ -500,6 +568,9 @@ export function runCandidateStatisticalValidation(
       pairingUnit,
       duplicatesRemovedCount,
       unresolvedExcludedCount,
+      statisticalStatus,
+      nonZeroCount,
+      effectiveSampleSize,
       bootstrapMean: bootstrap.mean,
       sharpe,
       purgedFoldsCount: foldCount,
@@ -530,4 +601,13 @@ export function runCandidateStatisticalValidation(
   }
 
   return record;
+}
+
+export function recomputeCandidateValidationMetrics(
+  mindId: LearningMindId,
+  candidateVersionId: string
+): MindValidationRunRecord {
+  return runCandidateStatisticalValidation(mindId, candidateVersionId, {
+    persistStatusTransition: false,
+  });
 }

@@ -2,6 +2,7 @@ import { db } from '../db.ts';
 import {
   ALLOWED_LEARNING_MINDS,
   assertLearningMindId,
+  countRewardEvaluationsForMind,
   ensureMindLearningSqliteSchema,
   generateLearningRecordId,
   getActiveWeightVersion,
@@ -370,6 +371,7 @@ export function scoreClosedTradeMultiDimensional(
       holdMinutes: holdMin,
       closedReason,
       confidenceAtEntry: confPct,
+      calibrationEligible: true,
       brierContribution: Number(brier.toFixed(4)),
       won: isWin,
       costRatio: Number(costRatio.toFixed(4)),
@@ -400,7 +402,15 @@ export function evaluateClosedTradeV2(
         versionId = getActiveWeightVersion(mindId)?.id ?? null;
       } else {
         const shadow = getLatestShadowWeightVersion(mindId);
-        versionId = shadow?.id ?? getActiveWeightVersion(mindId)?.id ?? null;
+        const shadowBlockedOrPaused =
+          shadow && (shadow.lifecycleState === 'PAUSED' || shadow.lifecycleState === 'GOVERNANCE_BLOCKED');
+        const shadowSaturated =
+          shadow &&
+          countRewardEvaluationsForMind(mindId, shadow.id, 'SHADOW') >= Math.max(45, shadow.evidenceTargetEvals * 3);
+        versionId =
+          shadow && !shadowBlockedOrPaused && !shadowSaturated
+            ? shadow.id
+            : getActiveWeightVersion(mindId)?.id ?? null;
       }
     }
 
@@ -731,11 +741,23 @@ export function evaluateCounterfactualWaitV2(
   const evaluations: MindRewardEvaluationRecord[] = [];
 
   for (const mindId of targets) {
-    const versionId =
-      input.weightVersionIdOverride ??
-      (mode === 'ACTIVE'
-        ? getActiveWeightVersion(mindId)?.id ?? null
-        : getLatestShadowWeightVersion(mindId)?.id ?? getActiveWeightVersion(mindId)?.id ?? null);
+    let versionId = input.weightVersionIdOverride ?? null;
+    if (!versionId) {
+      if (mode === 'ACTIVE') {
+        versionId = getActiveWeightVersion(mindId)?.id ?? null;
+      } else {
+        const shadow = getLatestShadowWeightVersion(mindId);
+        const shadowBlockedOrPaused =
+          shadow && (shadow.lifecycleState === 'PAUSED' || shadow.lifecycleState === 'GOVERNANCE_BLOCKED');
+        const shadowSaturated =
+          shadow &&
+          countRewardEvaluationsForMind(mindId, shadow.id, 'SHADOW') >= Math.max(45, shadow.evidenceTargetEvals * 3);
+        if (shadow && (shadowBlockedOrPaused || shadowSaturated)) {
+          continue;
+        }
+        versionId = shadow ? shadow.id : getActiveWeightVersion(mindId)?.id ?? null;
+      }
+    }
 
     const specOutcome = computeSpecializedWaitEvaluation(mindId, {
       intendedDirection: input.intendedDirection,
@@ -785,12 +807,14 @@ export function evaluateCounterfactualWaitV2(
         spreadAtDecisionUsd: spread,
         ...(typeof input.confidenceAtDecision === 'number' && Number.isFinite(input.confidenceAtDecision)
           ? {
-              confidenceAtEntry: round2(Math.max(0, Math.min(100, input.confidenceAtDecision))),
-              ...(input.intendedDirection !== 'WAIT' && !isUnresolved
-                ? { won: directionalMove <= -calmThresholdUsd }
-                : {}),
+              waitConfidenceAtDecision: round2(Math.max(0, Math.min(100, input.confidenceAtDecision))),
+              calibrationEligible: false,
+              calibrationRole: 'WAIT_OBSERVATION_ONLY',
             }
-          : {}),
+          : {
+              calibrationEligible: false,
+              calibrationRole: 'WAIT_OBSERVATION_ONLY',
+            }),
         atr14: normalizedAtr14,
         calmThresholdUsd,
         missedOpportunityThresholdUsd,

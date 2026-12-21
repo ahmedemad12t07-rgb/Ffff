@@ -96,6 +96,7 @@ import {
   getFastActiveWeightsSnapshot,
   getMindLearningOverview,
   getMindLearningProfileMetadata,
+  resumePausedOrBlockedCandidate,
   retrieveContextualMindMemory,
   rollbackMindWeights,
   runCandidateStatisticalValidation,
@@ -104,8 +105,10 @@ import {
   type LearningMindId,
 } from './engines/mindShadowLearningEngine.ts';
 import {
+  getLastMindSyncWatermark,
   getLatestShadowWeightVersion,
   getLearningErrorDiagnostics,
+  getMindSyncOutboxStats,
   isAllowedLearningMind,
   listChallengerReviews,
   listDriftEvents,
@@ -7382,14 +7385,30 @@ export function registerApiRoutes(app: Express): void {
 
     const activeCache = getFastActiveWeightsSnapshot();
     const minds = getMindLearningOverview(targetMind);
+    const outboxStats = getMindSyncOutboxStats();
+    const watermark = getLastMindSyncWatermark();
+    const dataSource = isPostgresConfigured() ? 'POSTGRESQL' : 'SQLITE';
+    const unresolvedComparisonsCount = minds.reduce(
+      (sum, m) => sum + Number(m.unresolvedShadowComparisonsCount || 0),
+      0
+    );
     res.json({
       allowedMinds: ALLOWED_LEARNING_MINDS,
+      dataSource,
       architectureType: 'BOUNDED_RULE_BASED_HEURISTIC_ADJUSTMENT',
       isDeepLearning: false,
       activeCache: {
         loadedAtMs: activeCache.loadedAtMs,
         source: activeCache.source,
         versionsByMind: activeCache.versionsByMind,
+      },
+      syncStatus: {
+        pgConfigured: isPostgresConfigured(),
+        activeSource: dataSource,
+        lastSyncedAt: watermark.lastSyncedAt,
+        lastSyncMetadata: watermark.metadata,
+        outboxStats,
+        unresolvedComparisonsCount,
       },
       diagnostics: getLearningErrorDiagnostics(),
       metaLearning: computeMetaLearningMetrics(),
@@ -7729,6 +7748,33 @@ export function registerApiRoutes(app: Express): void {
     }
   );
 
+  app.post(
+    '/api/learning/minds/:mindId/resume',
+    requireAuth,
+    requireRole(['SUPER ADMIN', 'CEO', 'RISK OFFICER', 'AUDITOR']),
+    (req: Request, res: Response) => {
+      const rawMindId = String(req.params.mindId || '').trim().toUpperCase();
+      if (!isAllowedLearningMind(rawMindId)) {
+        res.status(400).json({
+          error_code: 'MIND_LEARNING_FORBIDDEN',
+          error: `العقل (${rawMindId}) غير مشمول بمسار التعلم الذاتي.`,
+        });
+        return;
+      }
+
+      const rawReason = typeof req.body?.reason === 'string' && req.body.reason.trim()
+        ? req.body.reason.trim().slice(0, 300)
+        : 'استئناف حوكمي صريح للمرشح بعد مراجعة الجاهزية';
+
+      const result = resumePausedOrBlockedCandidate(rawMindId, req.user!.id, rawReason);
+      const [mind] = getMindLearningOverview(rawMindId);
+      res.status(result.resumed ? 200 : 409).json({
+        ...result,
+        mind,
+      });
+    }
+  );
+
   app.get('/api/mind/status', requireAuth, requirePermission('manage_memory'), mindStatusHandler);
 
   // Global Express 4 error middleware to prevent hanging requests on unhandled sync/async errors
@@ -7774,12 +7820,15 @@ export async function mindStatusHandler(_req: Request, res: Response): Promise<v
     dataSource = 'SQLITE';
   }
 
+  const outboxStats = getMindSyncOutboxStats();
+  const watermark = getLastMindSyncWatermark();
   const results: Record<string, any> = {};
 
   for (const mindId of minds) {
     let activeVersion: string | null = null;
     let latestShadowVersion: string | null = null;
     let latestShadowId: string | null = null;
+    let latestShadowLifecycle: string | null = null;
     let activeEvalsCount = 0;
     let candidateShadowEvalsCount = 0;
     let candidateComparisonsCount = 0;
@@ -7795,16 +7844,21 @@ export async function mindStatusHandler(_req: Request, res: Response): Promise<v
         if (activeRes.rows.length > 0) activeVersion = `v${activeRes.rows[0].version_number}`;
 
         const shadowRes = await pgPool.query(
-          `SELECT id, version_number FROM pg_mind_weight_versions WHERE mind_id = $1 AND status IN ('SHADOW', 'STRESS_PASSED') ORDER BY version_number DESC LIMIT 1`,
+          `SELECT id, version_number, lifecycle_state FROM pg_mind_weight_versions WHERE mind_id = $1 AND status IN ('SHADOW', 'STRESS_PASSED') ORDER BY version_number DESC LIMIT 1`,
           [mindId]
         );
         if (shadowRes.rows.length > 0) {
           latestShadowId = String(shadowRes.rows[0].id);
           latestShadowVersion = `v${shadowRes.rows[0].version_number}`;
+          latestShadowLifecycle = shadowRes.rows[0].lifecycle_state ? String(shadowRes.rows[0].lifecycle_state) : null;
         }
 
         const evalsRes = await pgPool.query(
-          `SELECT evaluation_mode, COUNT(*) as cnt FROM pg_mind_reward_evaluations WHERE mind_id = $1 GROUP BY evaluation_mode`,
+          `SELECT evaluation_mode, COUNT(DISTINCT (source_type || '::' || source_ref_id)) as cnt
+           FROM pg_mind_reward_evaluations
+           WHERE mind_id = $1
+             AND (outcome_classification IS NULL OR outcome_classification NOT IN ('UNRESOLVED', 'INSUFFICIENT_EVIDENCE'))
+           GROUP BY evaluation_mode`,
           [mindId]
         );
         for (const row of evalsRes.rows) {
@@ -7815,20 +7869,23 @@ export async function mindStatusHandler(_req: Request, res: Response): Promise<v
         }
 
         const cmpRes = await pgPool.query(
-          `SELECT COUNT(*) as cnt FROM pg_mind_shadow_comparisons WHERE mind_id = $1`,
+          `SELECT COUNT(DISTINCT cycle_or_trade_id) as cnt FROM pg_mind_shadow_comparisons WHERE mind_id = $1`,
           [mindId]
         );
         lifetimeComparisonsCount = Number(cmpRes.rows[0]?.cnt || 0);
 
         if (latestShadowId) {
           const candEvalRes = await pgPool.query(
-            `SELECT COUNT(*) as cnt FROM pg_mind_reward_evaluations WHERE mind_id = $1 AND weight_version_id = $2 AND evaluation_mode = 'SHADOW'`,
+            `SELECT COUNT(DISTINCT (source_type || '::' || source_ref_id)) as cnt
+             FROM pg_mind_reward_evaluations
+             WHERE mind_id = $1 AND weight_version_id = $2 AND evaluation_mode = 'SHADOW'
+               AND (outcome_classification IS NULL OR outcome_classification NOT IN ('UNRESOLVED', 'INSUFFICIENT_EVIDENCE'))`,
             [mindId, latestShadowId]
           );
           candidateShadowEvalsCount = Number(candEvalRes.rows[0]?.cnt || 0);
 
           const candCmpRes = await pgPool.query(
-            `SELECT COUNT(*) as cnt FROM pg_mind_shadow_comparisons WHERE mind_id = $1 AND shadow_version_id = $2`,
+            `SELECT COUNT(DISTINCT cycle_or_trade_id) as cnt FROM pg_mind_shadow_comparisons WHERE mind_id = $1 AND shadow_version_id = $2`,
             [mindId, latestShadowId]
           );
           candidateComparisonsCount = Number(candCmpRes.rows[0]?.cnt || 0);
@@ -7840,15 +7897,20 @@ export async function mindStatusHandler(_req: Request, res: Response): Promise<v
         if (activeRow?.version_number) activeVersion = `v${activeRow.version_number}`;
 
         const shadowRow = db.prepare(
-          `SELECT id, version_number FROM pg_mind_weight_versions WHERE mind_id = ? AND status IN ('SHADOW', 'STRESS_PASSED') ORDER BY version_number DESC LIMIT 1`
-        ).get(mindId) as { id?: string; version_number?: number } | undefined;
+          `SELECT id, version_number, lifecycle_state FROM pg_mind_weight_versions WHERE mind_id = ? AND status IN ('SHADOW', 'STRESS_PASSED') ORDER BY version_number DESC LIMIT 1`
+        ).get(mindId) as { id?: string; version_number?: number; lifecycle_state?: string } | undefined;
         if (shadowRow?.version_number && shadowRow.id) {
           latestShadowId = shadowRow.id;
           latestShadowVersion = `v${shadowRow.version_number}`;
+          latestShadowLifecycle = shadowRow.lifecycle_state ?? null;
         }
 
         const evalsRows = db.prepare(
-          `SELECT evaluation_mode, COUNT(*) as cnt FROM pg_mind_reward_evaluations WHERE mind_id = ? GROUP BY evaluation_mode`
+          `SELECT evaluation_mode, COUNT(DISTINCT source_type || '::' || source_ref_id) as cnt
+           FROM pg_mind_reward_evaluations
+           WHERE mind_id = ?
+             AND (outcome_classification IS NULL OR outcome_classification NOT IN ('UNRESOLVED', 'INSUFFICIENT_EVIDENCE'))
+           GROUP BY evaluation_mode`
         ).all(mindId) as Array<{ evaluation_mode?: string; cnt: number }>;
         for (const row of evalsRows) {
           const mode = String(row.evaluation_mode || '').toUpperCase();
@@ -7858,18 +7920,21 @@ export async function mindStatusHandler(_req: Request, res: Response): Promise<v
         }
 
         const cmpRow = db.prepare(
-          `SELECT COUNT(*) as cnt FROM pg_mind_shadow_comparisons WHERE mind_id = ?`
+          `SELECT COUNT(DISTINCT cycle_or_trade_id) as cnt FROM pg_mind_shadow_comparisons WHERE mind_id = ?`
         ).get(mindId) as { cnt: number } | undefined;
         lifetimeComparisonsCount = Number(cmpRow?.cnt || 0);
 
         if (latestShadowId) {
           const candEvalRow = db.prepare(
-            `SELECT COUNT(*) as cnt FROM pg_mind_reward_evaluations WHERE mind_id = ? AND weight_version_id = ? AND evaluation_mode = 'SHADOW'`
+            `SELECT COUNT(DISTINCT source_type || '::' || source_ref_id) as cnt
+             FROM pg_mind_reward_evaluations
+             WHERE mind_id = ? AND weight_version_id = ? AND evaluation_mode = 'SHADOW'
+               AND (outcome_classification IS NULL OR outcome_classification NOT IN ('UNRESOLVED', 'INSUFFICIENT_EVIDENCE'))`
           ).get(mindId, latestShadowId) as { cnt: number } | undefined;
           candidateShadowEvalsCount = Number(candEvalRow?.cnt || 0);
 
           const candCmpRow = db.prepare(
-            `SELECT COUNT(*) as cnt FROM pg_mind_shadow_comparisons WHERE mind_id = ? AND shadow_version_id = ?`
+            `SELECT COUNT(DISTINCT cycle_or_trade_id) as cnt FROM pg_mind_shadow_comparisons WHERE mind_id = ? AND shadow_version_id = ?`
           ).get(mindId, latestShadowId) as { cnt: number } | undefined;
           candidateComparisonsCount = Number(candCmpRow?.cnt || 0);
         }
@@ -7885,10 +7950,12 @@ export async function mindStatusHandler(_req: Request, res: Response): Promise<v
     results[mindId] = {
       activeVersion: activeVersion ?? 'v1 (Baseline)',
       latestShadowVersion: latestShadowVersion ?? 'None',
+      latestShadowLifecycle: latestShadowLifecycle ?? null,
       candidateShadowEvaluationsCount: candidateShadowEvalsCount,
       candidateShadowComparisonsCount: candidateComparisonsCount,
       lifetimeActiveEvaluationsCount: activeEvalsCount,
       lifetimeShadowEvaluationsCount: lifetimeShadowEvalsCount,
+      lifetimeEvaluationsCount: activeEvalsCount + lifetimeShadowEvalsCount,
       lifetimeComparisonsCount,
       thresholds: {
         requiredEvaluations: 15,
@@ -7902,6 +7969,8 @@ export async function mindStatusHandler(_req: Request, res: Response): Promise<v
 
   res.status(200).json({
     dataSource,
+    lastSyncedAt: watermark.lastSyncedAt,
+    outboxStats,
     timestamp: new Date().toISOString(),
     minds: results,
   });

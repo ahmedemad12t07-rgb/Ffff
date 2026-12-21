@@ -412,6 +412,7 @@ export function retrieveContextualMindMemory(query: {
           retrievalCount: prevCount + 1,
           lastRetrievedAt: nowIso,
         };
+        item.memoryValue = updatedVal;
         saveMindLearningMemory(safeMind, item.memoryType, item.memoryKey, updatedVal, undefined, {
           memoryCategory: item.memoryCategory,
           evidenceStatus: item.evidenceStatus,
@@ -425,6 +426,8 @@ export function retrieveContextualMindMemory(query: {
           expiresAt: item.expiresAt,
           conflictFlag: item.conflictFlag,
           staleFlag: item.staleFlag,
+          // Read-only retrieval tracking must never flood pg_mind_sync_outbox on every autonomous cycle
+          skipOutbox: true,
         });
       } catch {
         // non-fatal reuse tracking error
@@ -440,6 +443,7 @@ export interface MindMemoryContextHints {
   retrievedCount: number;
   confirmedCount: number;
   verifiedFactCount: number;
+  decisionUsedCount: number;
   conflictCount: number;
   staleCount: number;
   /** Bounded advisory confidence nudge strictly from verified CONFIRMED_LESSON / VERIFIED_FACT records */
@@ -451,6 +455,7 @@ export interface MindMemoryContextHints {
 /**
  * Connects institutional mind memory directly into active decision pipelines.
  * Never bypasses MGR-003/MGR-004 hard governance; hypotheses never alter decision confidence.
+ * Separates passive retrievalCount from active decisionUsageCount (only active verified lessons).
  */
 export function buildMindMemoryContextHints(params: {
   mindId: LearningMindId;
@@ -478,11 +483,47 @@ export function buildMindMemoryContextHints(params: {
   const conflicts = retrieved.filter((r) => r.conflictFlag);
 
   let delta = 0;
+  let decisionUsedCount = 0;
+  const nowIso = new Date().toISOString();
   for (const item of [...confirmed, ...verifiedFacts]) {
     const pol = String(item.memoryValue?.polarity || 'NEUTRAL');
     const weight = item.evidenceStatus === 'CONFIRMED_LESSON' ? 1.5 : 1.0;
-    if (pol === 'NEGATIVE') delta -= weight;
-    else if (pol === 'POSITIVE') delta += weight * 0.75;
+    if (pol === 'NEGATIVE') {
+      delta -= weight;
+      decisionUsedCount += 1;
+    } else if (pol === 'POSITIVE') {
+      delta += weight * 0.75;
+      decisionUsedCount += 1;
+    }
+
+    if (params.trackReuse && (pol === 'NEGATIVE' || pol === 'POSITIVE')) {
+      try {
+        const prevUsage = Number(item.memoryValue?.decisionUsageCount ?? 0);
+        const updatedVal = {
+          ...(item.memoryValue ?? {}),
+          decisionUsageCount: prevUsage + 1,
+          lastDecisionUsedAt: nowIso,
+        };
+        item.memoryValue = updatedVal;
+        saveMindLearningMemory(safeMind, item.memoryType, item.memoryKey, updatedVal, undefined, {
+          memoryCategory: item.memoryCategory,
+          evidenceStatus: item.evidenceStatus,
+          confidence: item.confidence,
+          regime: item.regime,
+          sessionName: item.sessionName,
+          errorClass: item.errorClass,
+          sourceDecisionId: item.sourceDecisionId,
+          relatedVersionIds: item.relatedVersionIds,
+          evidenceIds: item.evidenceIds,
+          expiresAt: item.expiresAt,
+          conflictFlag: item.conflictFlag,
+          staleFlag: item.staleFlag,
+          skipOutbox: true,
+        });
+      } catch {
+        // non-fatal decision usage counter error
+      }
+    }
   }
   const advisoryConfidenceDelta = Number(Math.max(-4, Math.min(3, delta)).toFixed(2));
 
@@ -491,6 +532,7 @@ export function buildMindMemoryContextHints(params: {
     retrievedCount: retrieved.length,
     confirmedCount: confirmed.length,
     verifiedFactCount: verifiedFacts.length,
+    decisionUsedCount,
     conflictCount: conflicts.length,
     staleCount: scan.staleFlagged,
     advisoryConfidenceDelta,

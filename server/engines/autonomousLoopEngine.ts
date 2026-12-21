@@ -73,6 +73,8 @@ import {
   evaluateMindDriftState,
   getFastActiveWeightsSnapshot,
   getFastShadowWeightsSnapshot,
+  getShadowMindWeights,
+  isCandidateAcceptingShadowEvidence,
   isMarketClosedOrStaleReason,
   recordInstitutionalLesson,
   recordLearningHookFailure,
@@ -1502,6 +1504,10 @@ export async function runMasterAutonomousCycle(
         if (!db.open) return;
         const trackedMinds: LearningMindId[] = ['CEO-001', 'MGR-001', 'MGR-002', 'EMP-005', 'EMP-006', 'EMP-007'];
         for (const mindId of trackedMinds) {
+          const shadowState = getShadowMindWeights(mindId);
+          if (shadowState.isShadowCandidate && !isCandidateAcceptingShadowEvidence(shadowState.version)) {
+            continue;
+          }
           recordShadowComparison({
             mindId,
             cycleOrTradeId: task.cycleId,

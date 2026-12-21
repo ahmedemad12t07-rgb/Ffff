@@ -264,3 +264,16 @@ export function evaluateLearningPromotions() {
   );
 }
 
+export function resumeLearningCandidate(mindId: string, reason?: string) {
+  return apiRequest<{
+    resumed: boolean;
+    mindId: string;
+    candidate: import('../types').MindWeightVersionUi | null;
+    reason: string;
+    mind: import('../types').LearningMindSummaryUi;
+  }>(`/api/learning/minds/${encodeURIComponent(mindId)}/resume`, {
+    method: 'POST',
+    body: JSON.stringify(reason ? { reason } : {}),
+  });
+}
+

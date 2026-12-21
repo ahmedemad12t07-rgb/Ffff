@@ -157,7 +157,12 @@ export function computeSpecializedAdaptiveDeltas(
       let banditScore = 0;
       for (const r of cleanEvals) {
         const rawConf = r.metrics?.confidenceAtEntry;
-        if (typeof rawConf === 'number' && Number.isFinite(rawConf)) {
+        if (
+          r.sourceType === 'CLOSED_TRADE' &&
+          r.metrics?.calibrationEligible !== false &&
+          typeof rawConf === 'number' &&
+          Number.isFinite(rawConf)
+        ) {
           const conf = Math.min(1, Math.max(0, rawConf / 100));
           const won = r.metrics?.won === true || r.netScore > 0 ? 1 : 0;
           overconfidenceSum += conf - won;

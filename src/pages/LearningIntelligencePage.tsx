@@ -4,7 +4,9 @@ import {
   AlertTriangle,
   Brain,
   CheckCircle2,
+  Database,
   FlaskConical,
+  Play,
   RefreshCw,
   RotateCcw,
   ShieldAlert,
@@ -17,6 +19,7 @@ import {
   fetchLearningMemory,
   fetchLearningMindDetail,
   fetchLearningOverview,
+  resumeLearningCandidate,
   rollbackLearningMind,
   runLearningDriftCheck,
   validateLearningMind,
@@ -75,6 +78,42 @@ function driftTone(state: string): string {
   if (state === 'NORMAL') return 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300';
   if (state === 'DEGRADED' || state === 'VALIDATION_REQUIRED') return 'border-amber-500/40 bg-amber-500/10 text-amber-300';
   return 'border-rose-500/40 bg-rose-500/10 text-rose-300';
+}
+
+function lifecycleBadgeTone(lifecycle?: string): string {
+  if (lifecycle === 'PAUSED' || lifecycle === 'GOVERNANCE_BLOCKED') {
+    return 'border-rose-500/40 bg-rose-500/15 text-rose-300';
+  }
+  if (lifecycle === 'PENDING_STATISTICAL_VALIDATION' || lifecycle === 'STRESS_PASSED') {
+    return 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300';
+  }
+  return 'border-[#292E38] bg-[#08090D] text-[#F4D675]';
+}
+
+function statisticalStatusAr(status?: string): string {
+  switch (status) {
+    case 'VALID':
+      return 'صالح إحصائياً (VALID)';
+    case 'TIE_OR_ZERO_VARIANCE':
+      return 'تعادل أو تباين صفري — غير مؤهل لـ DSR/PBO';
+    case 'INSUFFICIENT_SAMPLE':
+      return 'عينة غير كافية (<10 مقارنات) — غير مؤهل للتحقق';
+    default:
+      return 'غير متاح بعد';
+  }
+}
+
+function calibrationStatusAr(status?: string): string {
+  switch (status) {
+    case 'CALIBRATED':
+      return 'معاير من صفقات مغلقة حقيقية';
+    case 'NON_PROBABILISTIC_MIND':
+      return 'عقل غير احتمالي — Brier/ECE غير منطبق';
+    case 'INSUFFICIENT_CALIBRATION_SAMPLE':
+      return 'بانتظار >=10 صفقات مغلقة مؤهلة للمعايرة';
+    default:
+      return 'غير متاح';
+  }
 }
 
 export const LearningIntelligencePage: React.FC<{ userRole: string }> = ({ userRole }) => {
@@ -208,43 +247,72 @@ export const LearningIntelligencePage: React.FC<{ userRole: string }> = ({ userR
         </div>
       )}
 
-      {/* Meta-Learning KPI Strip */}
+      {/* Meta-Learning & Persistence Sync KPI Strip */}
       {overview && (
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-          <div className="rounded-xl border border-[#292E38] bg-[#11141B] p-4">
-            <div className="text-[11px] text-[#9298A5]">العقول الخاضعة للتعلم</div>
-            <div className="mt-1 font-en text-lg font-bold text-[#F4D675]">{overview.allowedMinds.length} / 6</div>
-          </div>
-          <div className="rounded-xl border border-[#292E38] bg-[#11141B] p-4">
-            <div className="text-[11px] text-[#9298A5]">استقرار الإصدارات (Meta)</div>
-            <div className="mt-1 font-en text-lg font-bold text-emerald-300">
-              {(overview.metaLearning.aggregate.avgVersionStabilityScore * 100).toFixed(1)}%
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+            <div className="rounded-xl border border-[#292E38] bg-[#11141B] p-4">
+              <div className="text-[11px] text-[#9298A5]">العقول الخاضعة للتعلم</div>
+              <div className="mt-1 font-en text-lg font-bold tabular-nums text-[#F4D675]">{overview.allowedMinds.length} / 6</div>
             </div>
-          </div>
-          <div className="rounded-xl border border-[#292E38] bg-[#11141B] p-4">
-            <div className="text-[11px] text-[#9298A5]">معدل الترقية الكاذبة</div>
-            <div className="mt-1 font-en text-lg font-bold text-[#F5F5F5]">
-              {(overview.metaLearning.aggregate.avgFalsePromotionRate * 100).toFixed(1)}%
-            </div>
-          </div>
-          <div className="rounded-xl border border-[#292E38] bg-[#11141B] p-4">
-            <div className="text-[11px] text-[#9298A5]">عقول متوقفة / متراجعة</div>
-            <div className="mt-1 font-en text-lg font-bold text-amber-300">
-              {overview.metaLearning.aggregate.pausedOrRolledBackMinds}
-            </div>
-          </div>
-          <div className="rounded-xl border border-[#292E38] bg-[#11141B] p-4">
-            <div className="text-[11px] text-[#9298A5]">ذاكرة الكاش النشطة</div>
-            <div className="mt-1 font-en text-sm font-bold text-[#F5F5F5]">{overview.activeCache.source}</div>
-            <div className="text-[10px] text-[#9298A5]">
-              أخطاء المرآة (الذاكرة/الدائم): {overview.diagnostics.learningMirrorFailures} / {overview.diagnostics.persistentMirrorErrorCount ?? 0} · الهوك: {overview.diagnostics.learningHookFailures}
-            </div>
-            {overview.diagnostics.recentMirrorErrors && overview.diagnostics.recentMirrorErrors.length > 0 && (
-              <div className="mt-1 truncate text-[10px] text-rose-300" title={overview.diagnostics.recentMirrorErrors[0].errorMessage}>
-                آخر خطأ: [{overview.diagnostics.recentMirrorErrors[0].source}] {overview.diagnostics.recentMirrorErrors[0].errorMessage}
+            <div className="rounded-xl border border-[#292E38] bg-[#11141B] p-4">
+              <div className="text-[11px] text-[#9298A5]">استقرار الإصدارات (Meta)</div>
+              <div className="mt-1 font-en text-lg font-bold tabular-nums text-emerald-300">
+                {(overview.metaLearning.aggregate.avgVersionStabilityScore * 100).toFixed(1)}%
               </div>
-            )}
+            </div>
+            <div className="rounded-xl border border-[#292E38] bg-[#11141B] p-4">
+              <div className="text-[11px] text-[#9298A5]">معدل الترقية الكاذبة</div>
+              <div className="mt-1 font-en text-lg font-bold tabular-nums text-[#F5F5F5]">
+                {(overview.metaLearning.aggregate.avgFalsePromotionRate * 100).toFixed(1)}%
+              </div>
+            </div>
+            <div className="rounded-xl border border-[#292E38] bg-[#11141B] p-4">
+              <div className="text-[11px] text-[#9298A5]">عقول متوقفة / متراجعة</div>
+              <div className="mt-1 font-en text-lg font-bold tabular-nums text-amber-300">
+                {overview.metaLearning.aggregate.pausedOrRolledBackMinds}
+              </div>
+            </div>
+            <div className="rounded-xl border border-[#292E38] bg-[#11141B] p-4">
+              <div className="flex items-center justify-between text-[11px] text-[#9298A5]">
+                <span>مصدر الحفظ والمزامنة</span>
+                <Database className="h-3.5 w-3.5 text-[#D4AF37]" />
+              </div>
+              <div className="mt-1 font-en text-sm font-bold text-[#F5F5F5]">
+                {overview.syncStatus?.activeSource ?? overview.dataSource ?? overview.activeCache.source}
+              </div>
+              <div className="text-[10px] tabular-nums text-[#9298A5]">
+                الكاش: {overview.activeCache.source} · أخطاء المرآة: {overview.diagnostics.learningMirrorFailures} / {overview.diagnostics.persistentMirrorErrorCount ?? 0}
+              </div>
+              {overview.diagnostics.recentMirrorErrors && overview.diagnostics.recentMirrorErrors.length > 0 && (
+                <div className="mt-1 truncate text-[10px] text-rose-300" title={overview.diagnostics.recentMirrorErrors[0].errorMessage}>
+                  آخر خطأ: [{overview.diagnostics.recentMirrorErrors[0].source}] {overview.diagnostics.recentMirrorErrors[0].errorMessage}
+                </div>
+              )}
+            </div>
           </div>
+
+          {overview.syncStatus && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#292E38] bg-[#11141B] px-4 py-2.5 text-[11px]">
+              <div className="flex flex-wrap items-center gap-3 text-[#9298A5]">
+                <span>
+                  حالة Outbox:{' '}
+                  <span className="font-en font-semibold tabular-nums text-[#F5F5F5]">
+                    P:{overview.syncStatus.outboxStats.pending} · R:{overview.syncStatus.outboxStats.retrying ?? 0} · OK:{overview.syncStatus.outboxStats.processed} · F:{overview.syncStatus.outboxStats.failed} · DL:{overview.syncStatus.outboxStats.deadLetter ?? 0}
+                  </span>
+                </span>
+                <span>
+                  مقارنات غير محسومة:{' '}
+                  <span className="font-en font-semibold tabular-nums text-amber-300">
+                    {overview.syncStatus.unresolvedComparisonsCount}
+                  </span>
+                </span>
+              </div>
+              <div className="font-en tabular-nums text-[#9298A5]">
+                LAST SYNC: <span className="text-[#F4D675]">{overview.syncStatus.lastSyncedAt ? new Date(overview.syncStatus.lastSyncedAt).toLocaleString() : 'LOCAL_PRIMARY_NO_PG_SYNC_YET'}</span>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -287,7 +355,7 @@ export const LearningIntelligencePage: React.FC<{ userRole: string }> = ({ userR
                   </span>
                 )}
                 {m.shadowVersion ? (
-                  <span className="rounded bg-[#08090D] px-2 py-0.5 text-[#F4D675]">
+                  <span className={`rounded border px-2 py-0.5 ${lifecycleBadgeTone(m.shadowVersion.lifecycleState)}`}>
                     SHADOW v{m.shadowVersion.versionNumber} ({m.shadowVersion.lifecycleState})
                   </span>
                 ) : (
@@ -299,9 +367,9 @@ export const LearningIntelligencePage: React.FC<{ userRole: string }> = ({ userR
                   </span>
                 )}
               </div>
-              <div className="mt-2 flex flex-wrap items-center justify-between gap-1 text-[11px] text-[#9298A5]">
-                <span>أدلة المرشح: {m.candidateShadowEvaluationsCount}/15 · مقارنات: {m.candidateShadowComparisonsCount}/10</span>
-                <span>تاريخي: {m.lifetimeEvaluationsCount} · {m.rewardConfigVersion ?? 'REWARD_V3'}</span>
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-1 text-[11px] tabular-nums text-[#9298A5]">
+                <span>أدلة المرشح الحالي: {m.candidateShadowEvaluationsCount}/15 · مقارنات: {m.candidateShadowComparisonsCount}/10</span>
+                <span>الإجمالي التراكمي: {m.lifetimeEvaluationsCount} · {m.rewardConfigVersion ?? 'REWARD_V3'}</span>
               </div>
               <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 font-en text-[10px] text-[#9298A5]">
                 <span>
@@ -345,6 +413,27 @@ export const LearningIntelligencePage: React.FC<{ userRole: string }> = ({ userR
                   <p className="mt-1 text-xs text-[#9298A5]">{detail.profile.objective}</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
+                  {canGovern && shadowVer && (shadowVer.lifecycleState === 'PAUSED' || shadowVer.lifecycleState === 'GOVERNANCE_BLOCKED' || mindSummary.candidateAcceptingEvidence === false) && (
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() =>
+                        runAction('resume', async () => {
+                          const res = await resumeLearningCandidate(selectedMind, 'استئناف حوكمي يدوي من لوحة التعلم');
+                          setBanner({
+                            kind: res.resumed ? 'ok' : 'err',
+                            text: res.resumed
+                              ? `تم استئناف المرشح لـ ${selectedMind} بنجاح.`
+                              : `تعذر استئناف المرشح: ${res.reason}`,
+                          });
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-300"
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      <span>استئناف التقييم</span>
+                    </button>
+                  )}
                   {canValidate && shadowVer && (
                     <button
                       type="button"
@@ -400,41 +489,60 @@ export const LearningIntelligencePage: React.FC<{ userRole: string }> = ({ userR
                           : 'bg-[#151922] text-[#9298A5]'
                       }`}
                     >
-                      {latestVal ? (latestVal.passed ? 'VALIDATED' : 'FAILED') : 'PENDING'}
+                      {latestVal
+                        ? latestVal.passed
+                          ? 'VALIDATED'
+                          : mindSummary.statisticalStatus && mindSummary.statisticalStatus !== 'VALID'
+                            ? mindSummary.statisticalStatus
+                            : 'FAILED'
+                        : 'PENDING'}
                     </span>
                   </div>
                   {latestVal ? (
-                    <div className="mt-3 grid grid-cols-3 gap-2 font-en text-[11px]">
-                      <div>
-                        <span className="text-[#9298A5]">p / q:</span>{' '}
-                        <span className="text-[#F5F5F5]">{latestVal.pValue ?? '—'} / {latestVal.fdrQValue ?? '—'}</span>
+                    <div className="mt-3 space-y-2">
+                      <div className="grid grid-cols-2 gap-2 font-en text-[11px] tabular-nums sm:grid-cols-3">
+                        <div>
+                          <span className="text-[#9298A5]">p / q:</span>{' '}
+                          <span className="text-[#F5F5F5]">{latestVal.pValue ?? 'غير متاح'} / {latestVal.fdrQValue ?? 'غير متاح'}</span>
+                        </div>
+                        <div>
+                          <span className="text-[#9298A5]">95% CI:</span>{' '}
+                          <span className="text-[#F5F5F5]">[{latestVal.ciLow ?? '—'}, {latestVal.ciHigh ?? '—'}]</span>
+                        </div>
+                        <div>
+                          <span className="text-[#9298A5]">DSR / PBO:</span>{' '}
+                          <span className={latestVal.dsr === null || latestVal.pbo === null ? 'text-amber-300' : 'text-[#F5F5F5]'}>
+                            {latestVal.dsr !== null && latestVal.pbo !== null
+                              ? `${latestVal.dsr} / ${latestVal.pbo}`
+                              : 'غير متاح'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[#9298A5]">Brier / ECE:</span>{' '}
+                          <span className={latestVal.brierScore === null ? 'text-amber-300' : 'text-[#F5F5F5]'}>
+                            {latestVal.brierScore !== null && latestVal.ece !== null
+                              ? `${latestVal.brierScore} / ${latestVal.ece}`
+                              : 'غير متاح'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[#9298A5]">Cost 2x:</span>{' '}
+                          <span className={latestVal.costStressPassed ? 'text-emerald-300' : 'text-rose-300'}>
+                            {latestVal.costStressPassed ? 'PASS' : 'FAIL'}
+                          </span>
+                        </div>
+                        <div className="truncate" title={latestVal.reproducibilityHash}>
+                          <span className="text-[#9298A5]">Hash:</span>{' '}
+                          <span className="text-[#F4D675]">{latestVal.reproducibilityHash.slice(0, 10)}…</span>
+                        </div>
                       </div>
-                      <div>
-                        <span className="text-[#9298A5]">95% CI:</span>{' '}
-                        <span className="text-[#F5F5F5]">[{latestVal.ciLow ?? '—'}, {latestVal.ciHigh ?? '—'}]</span>
-                      </div>
-                      <div>
-                        <span className="text-[#9298A5]">DSR / PBO:</span>{' '}
-                        <span className="text-[#F5F5F5]">{latestVal.dsr ?? '—'} / {latestVal.pbo ?? '—'}</span>
-                      </div>
-                      <div>
-                        <span className="text-[#9298A5]">Brier / ECE:</span>{' '}
-                        <span className="text-[#F5F5F5]">{latestVal.brierScore ?? '—'} / {latestVal.ece ?? '—'}</span>
-                      </div>
-                      <div>
-                        <span className="text-[#9298A5]">Cost 2x:</span>{' '}
-                        <span className={latestVal.costStressPassed ? 'text-emerald-300' : 'text-rose-300'}>
-                          {latestVal.costStressPassed ? 'PASS' : 'FAIL'}
-                        </span>
-                      </div>
-                      <div className="truncate" title={latestVal.reproducibilityHash}>
-                        <span className="text-[#9298A5]">Hash:</span>{' '}
-                        <span className="text-[#F4D675]">{latestVal.reproducibilityHash.slice(0, 10)}…</span>
+                      <div className="text-[10px] text-[#9298A5]">
+                        الحالة الإحصائية: <span className="text-[#F5F5F5]">{statisticalStatusAr(mindSummary.statisticalStatus)}</span> · المعايرة: <span className="text-[#F5F5F5]">{calibrationStatusAr(mindSummary.calibrationStatus)}</span>
                       </div>
                     </div>
                   ) : (
                     <div className="mt-3 text-xs text-[#9298A5]">
-                      لم يُجرَ فحص تحقق إحصائي للمرشح بعد — لذلك لا تتوفر قيم <span className="font-en text-[#F4D675]">Brier / ECE</span> حالياً، وتظل الترقية محجوبة حتى اجتياز التحقق و<span className="font-en">Challenger</span>.
+                      لم يُجرَ فحص تحقق إحصائي للمرشح بعد — لذلك تظل قيم <span className="font-en text-[#F4D675]">DSR / PBO / Brier / ECE</span> غير متاحة، وتُحجب الترقية حتى اكتمال الأدلة واجتياز التحقق و<span className="font-en">Challenger</span>.
                     </div>
                   )}
                 </div>
@@ -624,8 +732,8 @@ export const LearningIntelligencePage: React.FC<{ userRole: string }> = ({ userR
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-bold text-[#F5F5F5]">الذاكرة المؤسسية (8 فئات · 6 حالات أدلة)</h2>
-                  <div className="mt-0.5 font-en text-[10px] text-[#9298A5]">
-                    CONF:{mindSummary.memorySummary.confirmedCount} · FACT:{mindSummary.memorySummary.verifiedFactCount ?? 0} · OBS:{mindSummary.memorySummary.observationCount ?? 0} · HYP:{mindSummary.memorySummary.hypothesisCount} · REJ:{mindSummary.memorySummary.rejectedCount ?? 0} · OUT:{mindSummary.memorySummary.outdatedCount ?? 0} · REUSE:{mindSummary.memorySummary.totalRetrievals ?? 0}
+                  <div className="mt-0.5 font-en text-[10px] tabular-nums text-[#9298A5]">
+                    CONF:{mindSummary.memorySummary.confirmedCount} · FACT:{mindSummary.memorySummary.verifiedFactCount ?? 0} · OBS:{mindSummary.memorySummary.observationCount ?? 0} · HYP:{mindSummary.memorySummary.hypothesisCount} · REJ:{mindSummary.memorySummary.rejectedCount ?? 0} · OUT:{mindSummary.memorySummary.outdatedCount ?? 0} · RETR:{mindSummary.memorySummary.totalRetrievals ?? 0} · USED:{mindSummary.memorySummary.decisionUsageCount ?? 0}
                   </div>
                 </div>
                 <select

@@ -210,19 +210,109 @@ export function runHonestStressScenarioReplay(params: {
 
     if (replayBars.length >= 40) {
       const ordered = replayBars;
-      const ranges = ordered.map((b) => Math.max(0.2, b.high - b.low));
-      // Pick top 6 most volatile real bars + replay adverse gaps at 3x spread cost
-      const sortedRanges = [...ranges].sort((a, b) => b - a);
       const slMult = params.mindId === 'EMP-007' ? Number(params.candidateWeights.slAtrMultiplier ?? 1.5) : 1.5;
-      const shockBars = sortedRanges.slice(0, 6);
-      const simulatedLosses: number[] = [];
+      const tpRr = params.mindId === 'EMP-007' ? Number(params.candidateWeights.tpRrRatio ?? 2.0) : 2.0;
 
-      for (const r of shockBars) {
-        const spread = (ordered[0].spread ?? 0.4) * costMultiplier;
-        const cappedMove = Math.min(r * 1.4, 5.5 * Math.min(1.6, slMult / 1.4));
-        const lossUsd = (cappedMove + spread) * usdPerPoint;
-        simulatedLosses.push(-lossUsd);
+      // Mind-specific mitigation / exposure scale derived directly from each mind's candidate weights
+      let mindExposureScale = 1.0;
+      if (params.mindId === 'CEO-001') {
+        const waitBias = Number(params.candidateWeights.defensiveWaitBias ?? 0.5);
+        const conflictW = Number(params.candidateWeights.directorConflictPenaltyWeight ?? 0.25);
+        mindExposureScale = Math.max(0.72, Math.min(1.22, 1.06 - (waitBias - 0.5) * 0.28 - (conflictW - 0.25) * 0.25));
+      } else if (params.mindId === 'MGR-001') {
+        const confFloor = Number(params.candidateWeights.confidenceFloor ?? 60);
+        const newsCaution = Number(params.candidateWeights.newsCautionWeight ?? 0.35);
+        mindExposureScale = Math.max(0.72, Math.min(1.22, 1.08 - (confFloor - 60) * 0.008 - (newsCaution - 0.35) * 0.3));
+      } else if (params.mindId === 'MGR-002') {
+        const whipsaw = Number(params.candidateWeights.whipsawFilterSensitivity ?? 0.5);
+        const costRes = Number(params.candidateWeights.costResilienceMultiplier ?? 1.2);
+        mindExposureScale = Math.max(0.68, Math.min(1.22, 1.1 - (whipsaw - 0.5) * 0.35 - (costRes - 1.2) * 0.14));
+      } else if (params.mindId === 'EMP-005') {
+        const costStress = Number(params.candidateWeights.costStressMultiplier ?? 1.5);
+        const ddPen = Number(params.candidateWeights.maxDrawdownPenaltyWeight ?? 0.4);
+        mindExposureScale = Math.max(0.7, Math.min(1.22, 1.08 - (costStress - 1.5) * 0.16 - (ddPen - 0.4) * 0.25));
+      } else if (params.mindId === 'EMP-006') {
+        const sweepMin = Number(params.candidateWeights.sweepWickRatioMin ?? 1.3);
+        const stopHuntW = Number(params.candidateWeights.stopHuntPenaltyWeight ?? 0.35);
+        mindExposureScale = Math.max(0.7, Math.min(1.22, 1.08 - (sweepMin - 1.3) * 0.22 - (stopHuntW - 0.35) * 0.28));
+      } else if (params.mindId === 'EMP-007') {
+        const spreadTol = Number(params.candidateWeights.maxSpreadToleranceRatio ?? 0.2);
+        mindExposureScale = Math.max(0.74, Math.min(1.24, 0.96 + (spreadTol - 0.2) * 0.35 - Math.max(0, tpRr - 2.0) * 0.06));
       }
+
+      const avgSpread =
+        ordered.reduce((s, b) => s + (typeof b.spread === 'number' && Number.isFinite(b.spread) ? b.spread : 0.4), 0) /
+        ordered.length;
+
+      const scenarioUpper = params.scenarioCode.toUpperCase();
+      let scenarioProfile = 'TAIL_SHOCK_REPLAY';
+      let scenarioCostMultiplier = 3.0;
+      let shockMagnitudesUsd: number[] = [];
+
+      if (scenarioUpper.includes('FLASH_CRASH') || scenarioUpper.includes('LIQUIDITY_VOID') || scenarioUpper.includes('SLIPPAGE_GAP')) {
+        const isSlippage = !scenarioUpper.includes('FLASH_CRASH') && !scenarioUpper.includes('LIQUIDITY_VOID');
+        scenarioProfile = isSlippage ? 'SLIPPAGE_GAP_TAIL' : 'FLASH_CRASH_GAP_TAIL';
+        scenarioCostMultiplier = isSlippage ? 3.8 : 3.25;
+        const barGaps = ordered.map((b, idx) => {
+          const prevClose = idx > 0 ? ordered[idx - 1].close : b.open;
+          const gap = Math.abs(b.open - prevClose);
+          const range = Math.max(0.2, b.high - b.low);
+          return range * 0.9 + gap * 1.4;
+        });
+        const tailBars = [...barGaps].sort((a, b) => b - a).slice(0, 6);
+        const stopCap = Math.min(9.5, Math.max(3.6, 4.6 * (slMult / 1.4)));
+        shockMagnitudesUsd = tailBars.map((m) => Math.min(m, stopCap) * mindExposureScale);
+      } else if (scenarioUpper.includes('REGIME') || scenarioUpper.includes('WHIPSAW') || scenarioUpper.includes('CHOP')) {
+        scenarioProfile = 'WHIPSAW_REGIME_DECAY';
+        scenarioCostMultiplier = 3.0;
+        const whipsawBars: number[] = [];
+        for (let i = 1; i < ordered.length; i++) {
+          const prev = ordered[i - 1];
+          const cur = ordered[i];
+          const rev = (cur.close - cur.open) * (prev.close - prev.open) < 0 ? 1.25 : 0.75;
+          const tr = Math.max(0.2, cur.high - cur.low);
+          whipsawBars.push(tr * rev);
+        }
+        const chopTop = whipsawBars.sort((a, b) => b - a).slice(0, 8);
+        const stopCap = Math.min(7.2, Math.max(2.8, 3.7 * (slMult / 1.4)));
+        shockMagnitudesUsd = chopTop.map((m) => Math.min(m * 0.78, stopCap) * mindExposureScale);
+      } else if (scenarioUpper.includes('SWEEP') || scenarioUpper.includes('STOP_HUNT')) {
+        scenarioProfile = 'LIQUIDITY_SWEEP_STOP_HUNT';
+        scenarioCostMultiplier = 3.35;
+        const sweepBars = ordered.map((b) => {
+          const upperWick = Math.max(0, b.high - Math.max(b.open, b.close));
+          const lowerWick = Math.max(0, Math.min(b.open, b.close) - b.low);
+          const maxWick = Math.max(upperWick, lowerWick);
+          const range = Math.max(0.2, b.high - b.low);
+          return maxWick * 1.3 + range * 0.35;
+        });
+        const topSweeps = sweepBars.sort((a, b) => b - a).slice(0, 6);
+        const stopCap = Math.min(8.2, Math.max(3.2, 4.1 * (slMult / 1.4)));
+        shockMagnitudesUsd = topSweeps.map((m) => Math.min(m, stopCap) * mindExposureScale);
+      } else {
+        // WORST_CONSECUTIVE_CLUSTER / MONTE_CARLO_WORST_SEQ
+        scenarioProfile = 'WORST_CONSECUTIVE_CLUSTER';
+        scenarioCostMultiplier = 3.1;
+        const windowLen = 6;
+        let worstStart = 0;
+        let worstSum = -1;
+        for (let i = 0; i + windowLen <= ordered.length; i++) {
+          let sum = 0;
+          for (let j = 0; j < windowLen; j++) {
+            sum += Math.max(0.2, ordered[i + j].high - ordered[i + j].low);
+          }
+          if (sum > worstSum) {
+            worstSum = sum;
+            worstStart = i;
+          }
+        }
+        const clusterSlice = ordered.slice(worstStart, worstStart + windowLen);
+        const stopCap = Math.min(7.8, Math.max(3.0, 4.0 * (slMult / 1.4)));
+        shockMagnitudesUsd = clusterSlice.map((b) => Math.min((b.high - b.low) * 0.88, stopCap) * mindExposureScale);
+      }
+
+      const spreadStressUsd = avgSpread * scenarioCostMultiplier;
+      const simulatedLosses = shockMagnitudesUsd.map((m) => -((m + spreadStressUsd) * usdPerPoint));
 
       const mc = runBlockBootstrapMonteCarlo(
         simulatedLosses,
@@ -242,12 +332,37 @@ export function runHonestStressScenarioReplay(params: {
       provenance = 'HISTORICAL_REPLAY';
       stressDetails = {
         mode: archiveMeta ? 'HISTORICAL_REPLAY_CSV_ARCHIVE_SPOT' : 'HISTORICAL_REPLAY_MARKET_DATA_ISOLATED',
+        scenarioProfile,
+        effectiveCostMultiplier: scenarioCostMultiplier,
+        mindExposureScale: round2(mindExposureScale),
         barsAnalyzed: ordered.length,
         usesDemoBars: false,
         dataSources: Array.from(new Set(ordered.map((b) => b.data_source))),
         archiveMeta,
-        topShockRangesUsd: shockBars.map((x) => round2(x)),
+        topShockRangesUsd: shockMagnitudesUsd.map((x) => round2(x)),
         bootstrap95DrawdownPct: mc.worstDrawdown95Pct,
+      };
+      return {
+        scenarioCode: params.scenarioCode,
+        scenarioLabel: params.scenarioLabel,
+        passed:
+          params.weightsValid &&
+          worstDrawdownPct <= params.limits.maxTotalDrawdownPct &&
+          (worstLossUsd / params.limits.equity) * 100 <= Math.max(2.0, params.limits.maxRiskPerTradePct * 2.5),
+        worstDrawdownPct,
+        worstLossUsd,
+        riskCapBreached:
+          !params.weightsValid ||
+          worstDrawdownPct > params.limits.maxTotalDrawdownPct ||
+          (worstLossUsd / params.limits.equity) * 100 > Math.max(2.0, params.limits.maxRiskPerTradePct * 2.5),
+        costMultiplier: scenarioCostMultiplier,
+        provenance,
+        details: {
+          ...stressDetails,
+          provenance,
+          limits: params.limits,
+          weightsSnapshot: params.candidateWeights,
+        },
       };
     } else {
       // 3. Fallback to real CLOSED positions block bootstrap if >= 8 trades exist (handles CLOSED_SL, CLOSED_TP, CLOSED_MANUAL, CLOSED)
