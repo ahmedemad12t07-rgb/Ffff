@@ -254,7 +254,26 @@ export function evaluateMindDriftState(
   const activeEvals = active ? listRewardEvaluations(safeMind, 60, 'ACTIVE', active.id).reverse() : [];
   const rawEvals = activeEvals.length >= 6 ? activeEvals : listRewardEvaluations(safeMind, 60, undefined).reverse();
   // Prefer mind-specialized / non-UNRESOLVED evaluations so legacy identical WAIT rows are explicitly flagged
-  const resolvedEvals = rawEvals.filter((e) => e.outcomeClassification !== 'UNRESOLVED');
+  const resolvedRawEvals = rawEvals.filter((e) => e.outcomeClassification !== 'UNRESOLVED');
+
+  // Deduplicate by (sourceType, sourceRefId): prefer ACTIVE over SHADOW (or newest) so a single trade never double-counts
+  const dedupMap = new Map<string, (typeof resolvedRawEvals)[number]>();
+  for (const evItem of resolvedRawEvals) {
+    const key = `${evItem.sourceType}::${evItem.sourceRefId}`;
+    const prev = dedupMap.get(key);
+    if (!prev) {
+      dedupMap.set(key, evItem);
+      continue;
+    }
+    const prevIsActive = prev.evaluationMode === 'ACTIVE';
+    const currIsActive = evItem.evaluationMode === 'ACTIVE';
+    if ((currIsActive && !prevIsActive) || (currIsActive === prevIsActive && evItem.createdAt >= prev.createdAt)) {
+      dedupMap.set(key, evItem);
+    }
+  }
+  const resolvedEvals = Array.from(dedupMap.values()).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const duplicatesRemovedCount = Math.max(0, resolvedRawEvals.length - resolvedEvals.length);
+
   const legacySharedWaitCount = resolvedEvals.filter(
     (e) =>
       e.sourceType === 'COUNTERFACTUAL_WAIT' &&
@@ -287,7 +306,7 @@ export function evaluateMindDriftState(
       calibrationDecay: null,
       dataQualityScore: options.dataQualityCorrupted ? 0.1 : 0.35,
       actionTaken: nextState,
-      details: { reason, failClosed: true },
+      details: { reason, failClosed: true, duplicatesRemovedCount },
       createdAt: new Date().toISOString(),
     };
     insertDriftEvent(ev);
@@ -296,7 +315,7 @@ export function evaluateMindDriftState(
     return ev;
   }
 
-  // If insufficient history on baseline v1 yet, remain NORMAL if finite, or VALIDATION_REQUIRED if malformed numbers
+  // If malformed numbers exist, fail-closed immediately regardless of sample size
   const malformedCount = evals.filter((e) => !Number.isFinite(e.netScore)).length;
   if (malformedCount > 0) {
     const ev: MindDriftEventRecord = {
@@ -309,7 +328,7 @@ export function evaluateMindDriftState(
       calibrationDecay: null,
       dataQualityScore: 0.2,
       actionTaken: 'PAUSE_LEARNING_INVALID_NUMERICS',
-      details: { malformedCount },
+      details: { malformedCount, duplicatesRemovedCount },
       createdAt: new Date().toISOString(),
     };
     insertDriftEvent(ev);
@@ -317,7 +336,8 @@ export function evaluateMindDriftState(
     return ev;
   }
 
-  if (evals.length < 6) {
+  const MIN_DRIFT_UNIQUE_EVALS = 12;
+  if (evals.length < 6 || (!sharedWaitContamination && evals.length < MIN_DRIFT_UNIQUE_EVALS)) {
     const ev: MindDriftEventRecord = {
       id: generateLearningRecordId(`MDR-${safeMind}`),
       mindId: safeMind,
@@ -327,8 +347,17 @@ export function evaluateMindDriftState(
       rewardDriftZ: 0,
       calibrationDecay: 0,
       dataQualityScore: 1,
-      actionTaken: 'INSUFFICIENT_HISTORY_MONITORING',
-      details: { evalsCount: evals.length },
+      actionTaken: evals.length < 6 ? 'INSUFFICIENT_HISTORY_MONITORING' : 'INSUFFICIENT_UNIQUE_SAMPLE_MONITORING',
+      details: {
+        evalsCount: evals.length,
+        uniqueEvaluationsCount: evals.length,
+        duplicatesRemovedCount,
+        minRequiredForDrift: MIN_DRIFT_UNIQUE_EVALS,
+        driftCause: 'INSUFFICIENT_SAMPLE',
+        sharedWaitContamination,
+        legacySharedWaitCount,
+        specializedOrTradeCount: specializedOrTradeEvals.length,
+      },
       createdAt: new Date().toISOString(),
     };
     insertDriftEvent(ev);
@@ -363,6 +392,7 @@ export function evaluateMindDriftState(
 
   const last3Active = activeEvals.slice(-3);
   const consecutiveActiveNeg = last3Active.length >= 3 && last3Active.every((r) => r.netScore < 0);
+  const isPositiveShift = recentMean > baseMean && rewardDriftZ > 0 && !consecutiveActiveNeg;
 
   let driftState: MindDriftState = 'NORMAL';
   let actionTaken = 'MONITORING_NOMINAL';
@@ -370,12 +400,19 @@ export function evaluateMindDriftState(
   if ((consecutiveActiveNeg || rewardDriftZ <= -2.2) && active && active.versionNumber > 1) {
     driftState = 'AUTO_ROLLBACK';
     actionTaken = `AUTO_ROLLBACK_TRIGGERED_V${active.versionNumber}`;
-  } else if (psiScore >= 0.45 || ksStat >= 0.45 || rewardDriftZ <= -1.5) {
+  } else if (sharedWaitContamination && (psiScore >= 0.45 || ksStat >= 0.45 || rewardDriftZ <= -1.5)) {
     driftState = 'DEGRADED_PAUSE_LEARNING';
     actionTaken = 'PAUSE_LEARNING_UPDATES';
   } else if (calibrationDecay >= 0.14) {
     driftState = 'VALIDATION_REQUIRED';
     actionTaken = 'REQUIRES_REVALIDATION';
+  } else if (isPositiveShift && (psiScore >= 0.25 || ksStat >= 0.3)) {
+    // Two-sided KS/PSI detected distribution movement, but mean reward improved strongly; do NOT pause learning!
+    driftState = 'NORMAL';
+    actionTaken = 'POSITIVE_SHIFT_MONITORING';
+  } else if (psiScore >= 0.45 || ksStat >= 0.45 || rewardDriftZ <= -1.5) {
+    driftState = 'DEGRADED_PAUSE_LEARNING';
+    actionTaken = 'PAUSE_LEARNING_UPDATES';
   } else if (psiScore >= 0.25 || ksStat >= 0.3 || rewardDriftZ <= -0.9) {
     driftState = 'DEGRADED';
     actionTaken = 'WARN_MODERATE_DRIFT';
@@ -383,7 +420,9 @@ export function evaluateMindDriftState(
 
   const driftCause =
     driftState === 'NORMAL'
-      ? 'NOMINAL'
+      ? isPositiveShift && (psiScore >= 0.25 || ksStat >= 0.3)
+        ? 'POSITIVE_PERFORMANCE_SHIFT'
+        : 'NOMINAL'
       : sharedWaitContamination
         ? 'LEGACY_SHARED_WAIT_CONTAMINATION'
         : driftState === 'AUTO_ROLLBACK'
@@ -405,9 +444,13 @@ export function evaluateMindDriftState(
     details: {
       baselineCount: baseScores.length,
       recentCount: recentScores.length,
+      uniqueEvaluationsCount: evals.length,
+      duplicatesRemovedCount,
+      minRequiredForDrift: MIN_DRIFT_UNIQUE_EVALS,
       baseMean: round2(baseMean),
       recentMean: round2(recentMean),
       consecutiveActiveNeg,
+      isPositiveShift,
       driftCause,
       sharedWaitContamination,
       legacySharedWaitCount,

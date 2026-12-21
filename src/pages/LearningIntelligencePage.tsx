@@ -237,8 +237,13 @@ export const LearningIntelligencePage: React.FC<{ userRole: string }> = ({ userR
             <div className="text-[11px] text-[#9298A5]">ذاكرة الكاش النشطة</div>
             <div className="mt-1 font-en text-sm font-bold text-[#F5F5F5]">{overview.activeCache.source}</div>
             <div className="text-[10px] text-[#9298A5]">
-              أخطاء المرآة: {overview.diagnostics.learningMirrorFailures} · الهوك: {overview.diagnostics.learningHookFailures}
+              أخطاء المرآة (الذاكرة/الدائم): {overview.diagnostics.learningMirrorFailures} / {overview.diagnostics.persistentMirrorErrorCount ?? 0} · الهوك: {overview.diagnostics.learningHookFailures}
             </div>
+            {overview.diagnostics.recentMirrorErrors && overview.diagnostics.recentMirrorErrors.length > 0 && (
+              <div className="mt-1 truncate text-[10px] text-rose-300" title={overview.diagnostics.recentMirrorErrors[0].errorMessage}>
+                آخر خطأ: [{overview.diagnostics.recentMirrorErrors[0].source}] {overview.diagnostics.recentMirrorErrors[0].errorMessage}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -302,6 +307,19 @@ export const LearningIntelligencePage: React.FC<{ userRole: string }> = ({ userR
                 <span>
                   DRIFT_CAUSE: <span className="text-[#F4D675]">{m.driftCause ?? 'NOMINAL'}</span>
                 </span>
+                {m.stressEvidenceTier && m.stressEvidenceTier !== 'NONE' && (
+                  <span
+                    className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                      m.stressEvidenceTier === 'REAL_HISTORICAL_PRESENT'
+                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                        : m.stressEvidenceTier === 'BOOTSTRAP_ONLY'
+                          ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                          : 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                    }`}
+                  >
+                    {m.stressEvidenceTier}
+                  </span>
+                )}
                 {m.stressProvenanceSummary && (
                   <span>
                     SYN:{m.stressProvenanceSummary.synthetic} / HIST:{m.stressProvenanceSummary.historical} / MC:{m.stressProvenanceSummary.bootstrapMc}
@@ -415,7 +433,9 @@ export const LearningIntelligencePage: React.FC<{ userRole: string }> = ({ userR
                       </div>
                     </div>
                   ) : (
-                    <div className="mt-3 text-xs text-[#9298A5]">لم يُجرَ فحص إحصائي للمرشح بعد.</div>
+                    <div className="mt-3 text-xs text-[#9298A5]">
+                      لم يُجرَ فحص تحقق إحصائي للمرشح بعد — لذلك لا تتوفر قيم <span className="font-en text-[#F4D675]">Brier / ECE</span> حالياً، وتظل الترقية محجوبة حتى اجتياز التحقق و<span className="font-en">Challenger</span>.
+                    </div>
                   )}
                 </div>
 

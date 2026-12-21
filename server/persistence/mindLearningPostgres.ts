@@ -310,27 +310,143 @@ let learningHookFailures = 0;
 let lastLearningError: string | null = null;
 let lastLearningErrorAt: string | null = null;
 
-export function recordLearningMirrorFailure(err: unknown): void {
+export interface MindMirrorErrorRecord {
+  id: string;
+  source: string;
+  errorCode: string | null;
+  errorMessage: string;
+  mindId: string | null;
+  context: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface MirrorErrorMeta {
+  source?: string;
+  errorCode?: string | null;
+  mindId?: string | null;
+  context?: Record<string, unknown>;
+}
+
+function sanitizeMirrorErrorText(input: unknown): string {
+  const raw = input instanceof Error ? input.message : String(input ?? 'UNKNOWN_MIRROR_ERROR');
+  return raw
+    .replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, 'postgresql://[REDACTED]')
+    .replace(/(?:api[_-]?key|token|secret|password)\s*[=:]\s*[^\s,;]+/gi, (match) => `${match.split(/[=:]/)[0]}=[REDACTED]`)
+    .slice(0, 600);
+}
+
+export function recordLearningMirrorFailure(err: unknown, meta?: MirrorErrorMeta): void {
+  const nowIso = new Date().toISOString();
+  const source = (meta?.source || 'POSTGRES_MIRROR').slice(0, 80);
+  const errorCode = meta?.errorCode ? String(meta.errorCode).slice(0, 80) : null;
+  const mindId = meta?.mindId ? String(meta.mindId).slice(0, 24) : null;
+  const cleanMsg = sanitizeMirrorErrorText(err);
+  const contextJson = JSON.stringify(meta?.context ?? {});
+
   learningMirrorFailures += 1;
-  lastLearningError = `POSTGRES_MIRROR: ${err instanceof Error ? err.message : String(err)}`;
-  lastLearningErrorAt = new Date().toISOString();
+  lastLearningError = `${source}: ${cleanMsg}`;
+  lastLearningErrorAt = nowIso;
+
+  try {
+    ensureMindLearningSqliteSchema();
+    const id = generateLearningRecordId('MME');
+    db.prepare(
+      `INSERT INTO pg_mind_mirror_errors (id, source, error_code, error_message, mind_id, context_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, source, errorCode, cleanMsg, mindId, contextJson, nowIso);
+
+    if (postgresPoolProvider) {
+      const provider = postgresPoolProvider;
+      void provider()
+        .then((pool) => {
+          if (!pool) return;
+          return pool.query(
+            `INSERT INTO pg_mind_mirror_errors (id, source, error_code, error_message, mind_id, context_json, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::timestamptz)
+             ON CONFLICT (id) DO NOTHING`,
+            [id, source, errorCode, cleanMsg, mindId, contextJson, nowIso]
+          );
+        })
+        .catch(() => {
+          // Never recurse mirror error logging if PG itself is unreachable
+        });
+    }
+  } catch {
+    // Must stay non-blocking
+  }
+}
+
+export function listLearningMirrorErrors(limit = 50): MindMirrorErrorRecord[] {
+  try {
+    ensureMindLearningSqliteSchema();
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+    const rows = db
+      .prepare(
+        `SELECT id, source, error_code, error_message, mind_id, context_json, created_at
+         FROM pg_mind_mirror_errors
+         ORDER BY created_at DESC
+         LIMIT ?`
+      )
+      .all(safeLimit) as Array<{
+      id: string;
+      source: string;
+      error_code: string | null;
+      error_message: string;
+      mind_id: string | null;
+      context_json: string | null;
+      created_at: string;
+    }>;
+    return rows.map((r) => {
+      let context: Record<string, unknown> = {};
+      try {
+        context = r.context_json ? (JSON.parse(r.context_json) as Record<string, unknown>) : {};
+      } catch {
+        context = {};
+      }
+      return {
+        id: r.id,
+        source: r.source,
+        errorCode: r.error_code ?? null,
+        errorMessage: r.error_message,
+        mindId: r.mind_id ?? null,
+        context,
+        createdAt: r.created_at,
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export function countLearningMirrorErrors(): number {
+  try {
+    ensureMindLearningSqliteSchema();
+    const row = db.prepare(`SELECT COUNT(*) AS cnt FROM pg_mind_mirror_errors`).get() as { cnt: number };
+    return Number(row?.cnt ?? 0);
+  } catch {
+    return 0;
+  }
 }
 
 export function recordLearningHookFailure(context: string, err: unknown): void {
   learningHookFailures += 1;
-  lastLearningError = `${context}: ${err instanceof Error ? err.message : String(err)}`;
+  lastLearningError = `${context}: ${sanitizeMirrorErrorText(err)}`;
   lastLearningErrorAt = new Date().toISOString();
 }
 
 export function getLearningErrorDiagnostics(): {
   learningMirrorFailures: number;
   learningHookFailures: number;
+  persistentMirrorErrorCount: number;
+  recentMirrorErrors: MindMirrorErrorRecord[];
   lastLearningError: string | null;
   lastLearningErrorAt: string | null;
 } {
   return {
     learningMirrorFailures,
     learningHookFailures,
+    persistentMirrorErrorCount: countLearningMirrorErrors(),
+    recentMirrorErrors: listLearningMirrorErrors(15),
     lastLearningError,
     lastLearningErrorAt,
   };
@@ -630,6 +746,18 @@ export async function ensureMindLearningPostgresSchema(pool: Pool): Promise<void
     );
     CREATE INDEX IF NOT EXISTS idx_pg_mind_pending_deltas_lookup
       ON pg_mind_pending_deltas(mind_id, status, created_at ASC);
+
+    CREATE TABLE IF NOT EXISTS pg_mind_mirror_errors (
+      id TEXT PRIMARY KEY,
+      source TEXT NOT NULL,
+      error_code TEXT,
+      error_message TEXT NOT NULL,
+      mind_id TEXT,
+      context_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_mind_mirror_errors_created
+      ON pg_mind_mirror_errors(created_at DESC);
   `);
 }
 
@@ -857,6 +985,18 @@ const MIND_LEARNING_SQLITE_DDL = `
     );
     CREATE INDEX IF NOT EXISTS idx_pg_mind_pending_deltas_lookup
       ON pg_mind_pending_deltas(mind_id, status, created_at ASC);
+
+    CREATE TABLE IF NOT EXISTS pg_mind_mirror_errors (
+      id TEXT PRIMARY KEY,
+      source TEXT NOT NULL,
+      error_code TEXT,
+      error_message TEXT NOT NULL,
+      mind_id TEXT,
+      context_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_mind_mirror_errors_created
+      ON pg_mind_mirror_errors(created_at DESC);
 `;
 
 function ensureSqliteColumn(
@@ -949,7 +1089,7 @@ function mirrorToPostgresNonBlocking(task: (pool: Pool) => Promise<void>): void 
       await task(pool);
     })
     .catch((err) => {
-      recordLearningMirrorFailure(err);
+      recordLearningMirrorFailure(err, { source: 'MIRROR_QUEUE' });
       console.warn('[MindLearningPostgres] Non-blocking mirror error:', err instanceof Error ? err.message : err);
     });
 }
@@ -2820,7 +2960,12 @@ export function promoteWeightVersionTransactional(params: {
       await client.query('COMMIT');
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
-      recordLearningMirrorFailure(err);
+      recordLearningMirrorFailure(err, {
+        source: 'PROMOTION_MIRROR',
+        errorCode: 'PG_PROMOTION_MIRROR_FAILED',
+        mindId: params.mindId,
+        context: { candidateVersionId: params.candidateVersionId },
+      });
       console.warn('[MindLearningPostgres] Promotion mirror failed:', err instanceof Error ? err.message : err);
     } finally {
       client.release();
@@ -2942,7 +3087,12 @@ export function rollbackWeightVersionTransactional(params: {
       await client.query('COMMIT');
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
-      recordLearningMirrorFailure(err);
+      recordLearningMirrorFailure(err, {
+        source: 'ROLLBACK_MIRROR',
+        errorCode: 'PG_ROLLBACK_MIRROR_FAILED',
+        mindId: params.mindId,
+        context: { currentActiveVersionId: params.currentActiveVersionId, targetVersionId: params.targetVersionId },
+      });
       console.warn('[MindLearningPostgres] Rollback mirror failed:', err instanceof Error ? err.message : err);
     } finally {
       client.release();
@@ -3067,7 +3217,13 @@ export function insertShadowComparison(record: MindShadowComparisonRecord): Mind
       recordLearningMirrorFailure(
         new Error(
           `PG_SHADOW_CMP_VERSION_MISSING: تعذر مطابقة active(${record.activeVersionId}) أو shadow(${record.shadowVersionId}) في PostgreSQL.`
-        )
+        ),
+        {
+          source: 'SHADOW_CMP_MIRROR',
+          errorCode: 'PG_SHADOW_CMP_VERSION_MISSING',
+          mindId: record.mindId,
+          context: { activeVersionId: record.activeVersionId, shadowVersionId: record.shadowVersionId },
+        }
       );
       return;
     }
@@ -3824,7 +3980,12 @@ export async function pushMindLearningToPostgres(
       }
       if (!pgActiveId || !pgShadowId) {
         recordLearningMirrorFailure(
-          new Error(`PG_PUSH_CMP_VERSION_MISSING: ${rawActiveId} / ${rawShadowId}`)
+          new Error(`PG_PUSH_CMP_VERSION_MISSING: ${rawActiveId} / ${rawShadowId}`),
+          {
+            source: 'PUSH_SYNC_CMP',
+            errorCode: 'PG_PUSH_CMP_VERSION_MISSING',
+            context: { rawActiveId, rawShadowId },
+          }
         );
         continue;
       }
@@ -4016,7 +4177,7 @@ export async function pushMindLearningToPostgres(
       counts,
     };
   } catch (err) {
-    recordLearningMirrorFailure(err);
+    recordLearningMirrorFailure(err, { source: 'PUSH_SYNC', errorCode: 'PG_PUSH_SYNC_FAILED' });
     console.warn('[MindLearningPostgres] Push sync error:', err instanceof Error ? err.message : err);
     return {
       pushed: false,
@@ -4492,7 +4653,7 @@ export async function hydrateMindLearningFromPostgres(
 
     return { hydrated: true, counts };
   } catch (err) {
-    recordLearningMirrorFailure(err);
+    recordLearningMirrorFailure(err, { source: 'HYDRATE_SYNC', errorCode: 'PG_HYDRATE_SYNC_FAILED' });
     return { hydrated: false, counts };
   }
 }

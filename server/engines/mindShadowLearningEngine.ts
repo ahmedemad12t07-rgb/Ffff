@@ -4,6 +4,7 @@ import {
   assertLearningMindId,
   countLifetimeRewardEvaluationsForMind,
   countLifetimeShadowComparisonsForMind,
+  countLearningMirrorErrors,
   countPendingDeltas,
   countRewardEvaluationsForMind,
   countShadowComparisonsForMind,
@@ -23,6 +24,7 @@ import {
   listActiveVersionEvaluationsForMind,
   listChallengerReviews,
   listDriftEvents,
+  listLearningMirrorErrors,
   listMindLearningMemory,
   listPendingDeltas,
   listRewardEvaluations,
@@ -41,6 +43,7 @@ import {
   type MindChallengerReviewRecord,
   type MindDriftEventRecord,
   type MindEvaluationMode,
+  type MindMirrorErrorRecord,
   type MindPendingDeltaRecord,
   type MindPendingDeltaSourceType,
   type MindRewardEvaluationRecord,
@@ -129,6 +132,7 @@ export {
   computePurgedDsrAndPbo,
   computeWeightVersionHash,
   computeWilcoxonSignedRank,
+  countLearningMirrorErrors,
   countPendingDeltas,
   detectAndFlagMemoryConflicts,
   evaluateDriftRecoveryEligibility,
@@ -139,6 +143,7 @@ export {
   insertPendingDeltaIdempotent,
   isMarketClosedOrStaleReason,
   isValidMemoryEvidenceStatus,
+  listLearningMirrorErrors,
   listPendingDeltas,
   reclassifyMindMemoryStatus,
   recordInstitutionalLesson,
@@ -154,6 +159,7 @@ export {
   type MindComponentScores,
   type MindLearningSpec,
   type MindMemoryContextHints,
+  type MindMirrorErrorRecord,
   type MindPendingDeltaRecord,
   type MindPendingDeltaSourceType,
   type MindWeightDefinition,
@@ -887,6 +893,20 @@ export function updateShadowWeightsBounded(
     // cleanly into pg_mind_pending_deltas without creating a new candidate.
     // ---------------------------------------------------------------------------
     if (activeFrozenCandidate) {
+      // Persist freeze flag cleanly to SQLite & PostgreSQL without touching weights or historical versions
+      if (!activeFrozenCandidate.isFrozen) {
+        const freezeTs = activeFrozenCandidate.frozenAt ?? new Date().toISOString();
+        updateWeightVersionStatus({
+          id: activeFrozenCandidate.id,
+          status: activeFrozenCandidate.status,
+          lifecycleState: activeFrozenCandidate.lifecycleState,
+          isFrozen: true,
+          frozenAt: freezeTs,
+        });
+        activeFrozenCandidate.isFrozen = true;
+        activeFrozenCandidate.frozenAt = freezeTs;
+      }
+
       const { clampedDetails, queuedDeltaMap, hasNumericChange } = clampCombinedDeltasForMind(
         safeMind,
         activeFrozenCandidate.weights,
@@ -1906,6 +1926,41 @@ export function checkAndTriggerAutoRollback(
   );
 }
 
+export function persistCandidateFreezeForMind(mindId?: LearningMindId): Array<{
+  mindId: LearningMindId;
+  candidateId: string | null;
+  wasFrozen: boolean;
+  persistedNow: boolean;
+}> {
+  ensureMindLearningBaselines();
+  const targets = mindId ? [assertLearningMindId(mindId)] : [...ALLOWED_LEARNING_MINDS];
+  const out: Array<{ mindId: LearningMindId; candidateId: string | null; wasFrozen: boolean; persistedNow: boolean }> = [];
+
+  for (const id of targets) {
+    const active = getActiveWeightVersion(id);
+    const latestShadow = getLatestShadowWeightVersion(id);
+    const candidate = active && latestShadow && latestShadow.versionNumber > active.versionNumber ? latestShadow : null;
+    if (!candidate) {
+      out.push({ mindId: id, candidateId: null, wasFrozen: false, persistedNow: false });
+      continue;
+    }
+    if (candidate.isFrozen) {
+      out.push({ mindId: id, candidateId: candidate.id, wasFrozen: true, persistedNow: false });
+      continue;
+    }
+    const freezeTs = candidate.frozenAt ?? new Date().toISOString();
+    updateWeightVersionStatus({
+      id: candidate.id,
+      status: candidate.status,
+      lifecycleState: candidate.lifecycleState,
+      isFrozen: true,
+      frozenAt: freezeTs,
+    });
+    out.push({ mindId: id, candidateId: candidate.id, wasFrozen: false, persistedNow: true });
+  }
+  return out;
+}
+
 export function auditHistoricalLearningIntegrity() {
   ensureMindLearningSqliteSchema();
   const pendingOutboxCount = (() => {
@@ -1998,6 +2053,25 @@ export function getMindLearningOverview(mindId?: LearningMindId) {
       (c) => c.simulatedPnlDelta === null
     ).length;
 
+    const stressEvidenceTier: 'REAL_HISTORICAL_PRESENT' | 'BOOTSTRAP_ONLY' | 'SYNTHETIC_ONLY' | 'NONE' =
+      historicalStress > 0
+        ? 'REAL_HISTORICAL_PRESENT'
+        : bootstrapMcStress > 0
+          ? 'BOOTSTRAP_ONLY'
+          : syntheticStress > 0
+            ? 'SYNTHETIC_ONLY'
+            : 'NONE';
+    const syntheticOnlyStress = stressSimulations.length > 0 && historicalStress === 0 && bootstrapMcStress === 0;
+    const latestVal = validationRuns[0] ?? null;
+    const brierEceAvailable = Boolean(
+      latestVal && latestVal.brierScore !== null && latestVal.ece !== null
+    );
+    const validationStatusReason = latestVal
+      ? latestVal.passed
+        ? 'VALIDATED'
+        : 'VALIDATION_FAILED'
+      : 'NO_VALIDATION_RUN_YET_REQUIRES_CANDIDATE_EVIDENCE';
+
     const latestDrift = driftEvents[0] ?? null;
     const driftState = latestDrift?.driftState ?? active.version.driftState ?? 'NORMAL';
     const driftCause = String(latestDrift?.details?.driftCause ?? (latestDrift ? 'UNKNOWN' : 'NOMINAL'));
@@ -2027,12 +2101,16 @@ export function getMindLearningOverview(mindId?: LearningMindId) {
       lifetimeShadowComparisonsCount: countLifetimeShadowComparisonsForMind(id),
       shadowDirectionDivergenceCount,
       unresolvedShadowComparisonsCount,
+      stressEvidenceTier,
+      syntheticOnlyStress,
       stressProvenanceSummary: {
         synthetic: syntheticStress,
         historical: historicalStress,
         bootstrapMc: bootstrapMcStress,
       },
-      latestValidationRun: validationRuns[0] ?? null,
+      latestValidationRun: latestVal,
+      brierEceAvailable,
+      validationStatusReason,
       latestChallengerReview: challengerReviews[0] ?? null,
       latestDriftEvent: latestDrift,
       driftState,

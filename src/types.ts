@@ -497,12 +497,16 @@ export interface LearningMindSummaryUi {
   lifetimeShadowComparisonsCount: number;
   shadowDirectionDivergenceCount?: number;
   unresolvedShadowComparisonsCount?: number;
+  stressEvidenceTier?: 'REAL_HISTORICAL_PRESENT' | 'BOOTSTRAP_ONLY' | 'SYNTHETIC_ONLY' | 'NONE';
+  syntheticOnlyStress?: boolean;
   stressProvenanceSummary?: {
     synthetic: number;
     historical: number;
     bootstrapMc: number;
   };
   latestValidationRun: MindValidationRunUi | null;
+  brierEceAvailable?: boolean;
+  validationStatusReason?: string;
   latestChallengerReview: MindChallengerReviewUi | null;
   latestDriftEvent: MindDriftEventUi | null;
   driftState: string;
@@ -522,6 +526,16 @@ export interface LearningMindSummaryUi {
   recentStressSimulations: MindStressSimulationUi[];
 }
 
+export interface MindMirrorErrorUi {
+  id: string;
+  source: string;
+  errorCode: string | null;
+  errorMessage: string;
+  mindId: string | null;
+  context: Record<string, unknown>;
+  createdAt: string;
+}
+
 export interface LearningOverviewResponse {
   allowedMinds: LearningMindId[];
   architectureType?: string;
@@ -534,6 +548,8 @@ export interface LearningOverviewResponse {
   diagnostics: {
     learningMirrorFailures: number;
     learningHookFailures: number;
+    persistentMirrorErrorCount?: number;
+    recentMirrorErrors?: MindMirrorErrorUi[];
     lastLearningError: string | null;
     lastLearningErrorAt: string | null;
   };
