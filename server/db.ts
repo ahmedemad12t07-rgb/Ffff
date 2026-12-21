@@ -3617,7 +3617,7 @@ function seedV3FoundationData(): void {
   ];
 
   const updateEmp = db.prepare(
-    `UPDATE agents SET name_ar = ?, name_en = ?, role_title = ?, supervisor_id = ?, responsibilities_json = ?, permissions_json = ?, independence_level = 'INDEPENDENCE TESTED', last_updated = ? WHERE id = ?`
+    `UPDATE agents SET name_ar = ?, name_en = ?, role_title = ?, supervisor_id = ?, responsibilities_json = ?, permissions_json = ?, independence_level = 'INDEPENDENCE TESTED', last_updated = COALESCE(NULLIF(last_updated, ''), ?) WHERE id = ?`
   );
   for (const [id, nameAr, nameEn, roleTitle, supId, resp, perm] of v3Specialists) {
     updateEmp.run(nameAr, nameEn, roleTitle, supId, JSON.stringify(resp), JSON.stringify(perm), now, id);
@@ -3740,11 +3740,7 @@ function seedV4ExecutiveData(): void {
          last_updated = ?
      WHERE id = 'EMP-004' AND last_task LIKE '%Twelve Data%'`
   ).run(now);
-  db.prepare(
-    `UPDATE agents
-     SET status = 'ACTIVE', last_updated = ?
-     WHERE id IN ('EMP-005','EMP-007','EMP-010','EMP-012') AND status = 'IDLE'`
-  ).run(now);
+  // NOTE: Never coerce IDLE agents to ACTIVE on startup; live cycle engines report real per-mind status.
 
   const engines: Array<[string, string, string, string, number, number, string]> = [
     ['CEO-ENGINE-001', 'Autonomous Strategic Planning', 'التخطيط الاستراتيجي المستقل', 'تحليل أهداف المؤسسة وتحويلها إلى خطط ومراحل وأولويات ومعايير قبول', 1, 1, 'IMPLEMENTED'],

@@ -112,8 +112,8 @@ export function registerEmp011Routes(app: Express): void {
     res.json(EMP011_OPENAPI_SPEC);
   });
 
-  // 1. Health & Persistence Status
-  app.get('/api/v1/health', requireAuth, async (_req: Request, res: Response) => {
+  // 1. Health & Persistence Status (both legacy /api/v1/health and standardized /api/v1/emp011/health)
+  app.get(['/api/v1/health', '/api/v1/emp011/health'], requireAuth, async (_req: Request, res: Response) => {
     const pgHealth = await checkPostgresHealth();
     const auditChain = verifyEmp011AuditChain();
     const mt5Status = mt5BridgeEngine.getStatus();

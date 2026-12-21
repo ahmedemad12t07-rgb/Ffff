@@ -41,7 +41,7 @@ export class Mt5DemoAdapter implements IBrokerAdapter {
     if (!['http:', 'https:'].includes(parsed.protocol)) {
       throw new Error('ERR_MT5_BRIDGE_SSRF_BLOCKED: Only http/https protocols are allowed.');
     }
-    const host = parsed.hostname.toLowerCase();
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
     if (
       host === '169.254.169.254' ||
       host === 'metadata.google.internal' ||
@@ -50,6 +50,26 @@ export class Mt5DemoAdapter implements IBrokerAdapter {
       host.startsWith('169.254.')
     ) {
       throw new Error('ERR_MT5_BRIDGE_SSRF_BLOCKED: Metadata or link-local host is forbidden.');
+    }
+    const allowEnvHosts = new Set(
+      (process.env.MT5_BRIDGE_ALLOWED_HOSTS || '')
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const isPrivateOrLoopback =
+      host === 'localhost' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host.startsWith('127.') ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      host.startsWith('fc') ||
+      host.startsWith('fd') ||
+      host.startsWith('fe80:');
+    if (isPrivateOrLoopback && !allowEnvHosts.has(host)) {
+      throw new Error('ERR_MT5_BRIDGE_SSRF_BLOCKED: Private or loopback host is forbidden.');
     }
     return parsed.toString().replace(/\/+$/, '');
   }
@@ -86,9 +106,9 @@ export class Mt5DemoAdapter implements IBrokerAdapter {
       };
     }
 
-    const url = this.getBridgeUrl();
     const start = Date.now();
     try {
+      const url = this.getBridgeUrl();
       const resp = await fetch(`${url}/health`, {
         method: 'GET',
         headers: this.buildSignedHeaders(''),

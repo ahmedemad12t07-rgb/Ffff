@@ -356,9 +356,15 @@ export function saveExperiment(result: Emp015EvaluationResult, actorId: string, 
       result.createdAt
     );
 
+    const nextEmp15Status =
+      result.overallStatus === 'COMPLETED'
+        ? 'ACTIVE'
+        : result.overallStatus === 'FAILED'
+          ? 'DEGRADED'
+          : 'IDLE';
     db.prepare(
-      `UPDATE agents SET status = 'ACTIVE', task_count = task_count + 1, last_task = ?, last_updated = ? WHERE id = 'EMP-015'`
-    ).run(`Eval ${result.strategyId} (${result.timeframe}) -> ${result.overallStatus}`, result.createdAt);
+      `UPDATE agents SET status = ?, task_count = task_count + 1, last_task = ?, last_updated = ? WHERE id = 'EMP-015'`
+    ).run(nextEmp15Status, `Eval ${result.strategyId} (${result.timeframe}) -> ${result.overallStatus}`, result.createdAt);
   });
   tx();
 

@@ -521,7 +521,7 @@ export function runQuantitativeBacktest(req: BacktestRequest, actorId: string, a
   }
 
   db.prepare(
-    `UPDATE agents SET status = 'ACTIVE', task_count = task_count + 1, last_task = ?, last_updated = ? WHERE id IN ('MGR-002', 'EMP-007', 'EMP-008')`
+    `UPDATE agents SET status = 'ACTIVE', task_count = task_count + 1, last_task = ?, last_updated = ? WHERE id IN ('MGR-002', 'EMP-007')`
   ).run(`${req.testType} · ${strategy.id}`, now);
 
   appendAuditLog(actorId, actorRole, 'RUN_BACKTEST', 'backtests', backtestId, {

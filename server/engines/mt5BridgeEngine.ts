@@ -118,7 +118,7 @@ export class Mt5BridgeEngine {
     if (!['http:', 'https:'].includes(parsed.protocol)) {
       throw Object.assign(new Error('SSRF_BLOCKED: يُسمح ببروتوكول http أو https فقط لجسر MT5.'), { status: 400 });
     }
-    const host = parsed.hostname.toLowerCase();
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
     const blockedHosts = new Set([
       '169.254.169.254',
       'metadata.google.internal',
@@ -127,6 +127,26 @@ export class Mt5BridgeEngine {
     ]);
     if (blockedHosts.has(host) || host.startsWith('169.254.')) {
       throw Object.assign(new Error('SSRF_BLOCKED: تم حظر عنوان Metadata/Link-local غير الآمن.'), { status: 400 });
+    }
+    const allowEnvHosts = new Set(
+      (process.env.MT5_BRIDGE_ALLOWED_HOSTS || '')
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const isLoopbackOrPrivate =
+      host === 'localhost' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host.startsWith('127.') ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      host.startsWith('fc') ||
+      host.startsWith('fd') ||
+      host.startsWith('fe80:');
+    if (isLoopbackOrPrivate && !allowEnvHosts.has(host)) {
+      throw Object.assign(new Error('SSRF_BLOCKED: تم حظر عنوان الشبكة الداخلية/المحلية غير المصرح به لجسر MT5.'), { status: 400 });
     }
     return parsed.toString().replace(/\/+$/, '');
   }

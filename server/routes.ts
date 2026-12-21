@@ -603,7 +603,35 @@ export function registerApiRoutes(app: Express): void {
     });
   });
 
-  app.post('/api/auth/bootstrap', (req: Request, res: Response) => {
+  // Sliding-window auth brute-force protection (per IP + endpoint)
+  const authRateMap = new Map<string, number[]>();
+  const authRateLimit = (bucket: string, maxRequests = 15, windowMs = 60_000) => {
+    return (req: Request, res: Response, next: NextFunction): void => {
+      const ip = String(req.ip || req.socket?.remoteAddress || 'unknown');
+      const emailKey = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+      const key = `${bucket}:${ip}:${emailKey}`;
+      const nowMs = Date.now();
+      const hits = (authRateMap.get(key) || []).filter((t) => nowMs - t < windowMs);
+      if (hits.length >= maxRequests) {
+        authRateMap.set(key, hits);
+        res.status(429).json({
+          error_code: 'AUTH_RATE_LIMITED',
+          error: 'تم تجاوز الحد الأقصى لمحاولات المصادقة المسموح بها. يرجى الانتظار دقيقة واحدة والمحاولة مجدداً.',
+        });
+        return;
+      }
+      hits.push(nowMs);
+      authRateMap.set(key, hits);
+      if (authRateMap.size > 2000) {
+        for (const [k, list] of authRateMap.entries()) {
+          if (list.every((t) => nowMs - t >= windowMs)) authRateMap.delete(k);
+        }
+      }
+      next();
+    };
+  };
+
+  app.post('/api/auth/bootstrap', authRateLimit('bootstrap', 10, 60_000), (req: Request, res: Response) => {
     const existing = db.prepare(`SELECT COUNT(*) as cnt FROM users`).get() as { cnt: number };
     if (existing.cnt > 0) {
       res.status(409).json({ error: 'تم تهيئة المؤسسة مسبقاً. يرجى تسجيل الدخول.' });
@@ -662,7 +690,7 @@ export function registerApiRoutes(app: Express): void {
     });
   });
 
-  app.post('/api/auth/login', (req: Request, res: Response) => {
+  app.post('/api/auth/login', authRateLimit('login', 15, 60_000), (req: Request, res: Response) => {
     const { email, password, rememberMe } = req.body as {
       email?: string;
       password?: string;
@@ -732,7 +760,7 @@ export function registerApiRoutes(app: Express): void {
     });
   });
 
-  app.post('/api/auth/firebase-login', async (req: Request, res: Response) => {
+  app.post('/api/auth/firebase-login', authRateLimit('firebase-login', 15, 60_000), async (req: Request, res: Response) => {
     const { idToken, rememberMe } = req.body as { idToken?: string; rememberMe?: boolean };
     if (!idToken || typeof idToken !== 'string') {
       res.status(400).json({ error: 'رمز Firebase Auth مطلوب.' });
@@ -821,7 +849,7 @@ export function registerApiRoutes(app: Express): void {
     });
   });
 
-  app.post('/api/auth/register', (req: Request, res: Response) => {
+  app.post('/api/auth/register', authRateLimit('register', 10, 60_000), (req: Request, res: Response) => {
     const allowReg = getSettingValue<boolean>('allow_registration', false);
     if (!allowReg) {
       res.status(403).json({ error: 'التسجيل الذاتي مغلق حالياً وفق سياسة المؤسسة. اطلب من مدير النظام إنشاء حسابك.' });
@@ -1002,7 +1030,7 @@ export function registerApiRoutes(app: Express): void {
     res.json({ ok: true });
   });
 
-  app.post('/api/auth/recover', (req: Request, res: Response) => {
+  app.post('/api/auth/recover', authRateLimit('recover', 10, 60_000), (req: Request, res: Response) => {
     const { email } = req.body as { email?: string };
     const cleanEmail = (email || '').trim().toLowerCase();
     if (!cleanEmail) {
@@ -1030,7 +1058,7 @@ export function registerApiRoutes(app: Express): void {
     });
   });
 
-  app.post('/api/auth/reset', async (req: Request, res: Response) => {
+  app.post('/api/auth/reset', authRateLimit('reset', 10, 60_000), async (req: Request, res: Response) => {
     const { email, token, newPassword } = req.body as { email?: string; token?: string; newPassword?: string };
     const cleanEmail = (email || '').trim().toLowerCase();
     if (!cleanEmail || !token || !newPassword || newPassword.length < 8) {
@@ -1786,6 +1814,10 @@ export function registerApiRoutes(app: Express): void {
   });
 
   app.patch('/api/opportunities/:id/status', requireAuth, (req: Request, res: Response) => {
+    if (!req.permissions?.has('manage_strategies') && !req.permissions?.has('manage_risk')) {
+      res.status(403).json({ error: 'صلاحية إدارة الاستراتيجيات أو المخاطر مطلوبة لتحديث حالة الفرصة.' });
+      return;
+    }
     const { status } = req.body as { status?: string };
     const valid = ['DETECTED', 'ANALYZING', 'PENDING_CONFIRMATION', 'RISK_REVIEW', 'APPROVED', 'REJECTED', 'EXPIRED', 'NO_TRADE'];
     if (!status || !valid.includes(status)) {
@@ -1911,7 +1943,6 @@ export function registerApiRoutes(app: Express): void {
       now
     );
 
-    db.prepare(`UPDATE agents SET status = 'ACTIVE', last_updated = ? WHERE id = 'EMP-009'`).run(now);
     appendAuditLog(req.user!.id, req.user!.role_id, 'LINK_RISK_ACCOUNT', 'accounts', 'ACC-PRIMARY', { balance, equity, isDemo });
     res.json(db.prepare(`SELECT * FROM accounts WHERE id = 'ACC-PRIMARY'`).get());
   });
@@ -2253,7 +2284,7 @@ export function registerApiRoutes(app: Express): void {
     res.json(db.prepare(`SELECT * FROM audit_findings WHERE id = ?`).get(req.params.id));
   });
 
-  app.post('/api/audit/quality-gates/run', requireAuth, (_req: Request, res: Response) => {
+  app.post('/api/audit/quality-gates/run', requireAuth, requireRole(['AUDITOR', 'CEO', 'DIRECTOR', 'SUPER ADMIN']), (_req: Request, res: Response) => {
     // Live programmatic evaluation of the 15 Quality Gates against real DB & runtime state
     const tablesCount = (db.prepare(`SELECT COUNT(*) as cnt FROM sqlite_master WHERE type='table'`).get() as { cnt: number }).cnt;
     const usersCount = (db.prepare(`SELECT COUNT(*) as cnt FROM users`).get() as { cnt: number }).cnt;
@@ -5535,7 +5566,7 @@ export function registerApiRoutes(app: Express): void {
     res.json({ capabilities: db.prepare(`SELECT * FROM emp003_capability_ledger ORDER BY capability_id ASC`).all() });
   });
 
-  app.patch('/api/v1/capabilities/:id/approve', requireAuth, (req: Request, res: Response) => {
+  app.patch('/api/v1/capabilities/:id/approve', requireAuth, requireRole(['AUDITOR', 'SUPER ADMIN']), (req: Request, res: Response) => {
     try {
       const b = (req.body || {}) as { decision?: 'APPROVED' | 'REJECTED' | 'BLOCKED'; reason?: string };
       if (!b.decision || !['APPROVED', 'REJECTED', 'BLOCKED'].includes(b.decision)) {
@@ -5580,7 +5611,7 @@ export function registerApiRoutes(app: Express): void {
     }
   });
 
-  app.put('/api/v1/settings', requireAuth, (req: Request, res: Response) => {
+  app.put('/api/v1/settings', requireAuth, requireRole(['MGR_001', 'DIRECTOR', 'CEO', 'SUPER ADMIN', 'AUDITOR']), (req: Request, res: Response) => {
     try {
       const updated = updateEmp003SystemSettings((req.body || {}) as Partial<Emp003SystemConfig>, req.user!.id, req.user!.role_id);
       res.json(updated);

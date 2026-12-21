@@ -381,9 +381,7 @@ export async function syncRealGoldMarketFeed(timeframe = 'M15'): Promise<{
        WHERE service_key = 'market_data_api'`
     ).run(now, latencyMs, now);
 
-    db.prepare(
-      `UPDATE agents SET status = 'ACTIVE', last_updated = ?, last_task = ? WHERE id IN ('MGR-001', 'EMP-001', 'EMP-002', 'EMP-003')`
-    ).run(now, `مزامنة بيانات XAUUSD (${timeframe})`);
+    // Market candle sync updates market_data & connectivity_checks without overwriting specialist analysis telemetry.
 
     const latest = barsToSave[barsToSave.length - 1];
     const prevClose = result.meta?.chartPreviousClose ?? barsToSave[0]?.open ?? latest.close;

@@ -1233,10 +1233,7 @@ export async function syncFreeGoldCandlesToDb(
       `Synced ${cleanCandles.length} ${tf} candles via ${fetched.dataSource}`
     );
 
-    const now = new Date().toISOString();
-    db.prepare(
-      `UPDATE agents SET status = 'ACTIVE', last_updated = ?, last_task = ? WHERE id IN ('MGR-001', 'EMP-001', 'EMP-002', 'EMP-003')`
-    ).run(now, `مزامنة بيانات XAUUSD (${tf}) عبر ${fetched.dataSource}`);
+    // Market candle sync updates market_data & connectivity_checks without overwriting specialist analysis telemetry.
 
     return {
       connected: true,
