@@ -2,6 +2,14 @@
  * EMP-014 – Unified 18-Engine Audit Orchestrator & KPI Calculator
  */
 import type { EngineEnvelope, EvidenceRecord, AuditFindingRecord, AuditClaimRecord } from '../types/index.ts';
+import type {
+  Emp014AgentIndependenceInput,
+  Emp014DecisionAccountabilityInput,
+  Emp014MarketAnalysisInput,
+  Emp014OosExperimentInput,
+  Emp014RiskComplianceInput,
+  Emp014WalkForwardInput,
+} from './auditEngines.ts';
 import {
   evaluateEngine001EvidenceVerification,
   evaluateEngine002DataIntegrity,
@@ -48,20 +56,26 @@ export function runAll18Emp014Engines(input: {
   claims: AuditClaimRecord[];
   findings: AuditFindingRecord[];
   retests: any[];
+  marketAnalysis?: Emp014MarketAnalysisInput | null;
+  oosExperiments?: Emp014OosExperimentInput[];
+  walkForwardRuns?: Emp014WalkForwardInput[];
+  riskCompliance?: Emp014RiskComplianceInput | null;
+  agentRecords?: Emp014AgentIndependenceInput[];
+  decisionSummary?: Emp014DecisionAccountabilityInput | null;
 }): Emp014FullSweepResult {
   const eng001 = evaluateEngine001EvidenceVerification(input.evidenceList);
   const eng002 = evaluateEngine002DataIntegrity(input.datasets);
-  const eng003 = evaluateEngine003MarketAnalysis();
+  const eng003 = evaluateEngine003MarketAnalysis(input.marketAnalysis);
   const eng004 = evaluateEngine004MathematicalAuditor(input.calculations);
   const eng005 = evaluateEngine005StrategyLogic(input.strategies);
   const eng006 = evaluateEngine006BacktestingIntegrity(input.strategies);
-  const eng007 = evaluateEngine007LookAheadBias();
+  const eng007 = evaluateEngine007LookAheadBias(input.datasets);
   const eng008 = evaluateEngine008OverfittingDetection(input.strategies);
-  const eng009 = evaluateEngine009OutOfSample();
-  const eng010 = evaluateEngine010WalkForward();
-  const eng011 = evaluateEngine011RiskCompliance();
-  const eng012 = evaluateEngine012AgentIndependence();
-  const eng013 = evaluateEngine013DecisionAccountability();
+  const eng009 = evaluateEngine009OutOfSample(input.oosExperiments);
+  const eng010 = evaluateEngine010WalkForward(input.walkForwardRuns);
+  const eng011 = evaluateEngine011RiskCompliance(input.riskCompliance);
+  const eng012 = evaluateEngine012AgentIndependence(input.agentRecords);
+  const eng013 = evaluateEngine013DecisionAccountability(input.decisionSummary);
   const eng014 = evaluateEngine014SoftwareChange(input.changes);
   const eng015 = evaluateEngine015PermissionSecurity(input.permissionEvents);
   const eng016 = evaluateEngine016FalseClaim(input.claims);

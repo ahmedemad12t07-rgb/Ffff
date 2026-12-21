@@ -4,12 +4,13 @@
  */
 import crypto from 'node:crypto';
 import type { Express, Request, Response } from 'express';
-import { GoogleGenAI } from '@google/genai';
 import { requireAuth } from '../../../server/auth.ts';
+import { generateInstitutionalGeminiContent, getConfiguredGeminiApiKey } from '../../../server/engines/geminiEngine.ts';
 import { EMP014_IDENTITY, OFFICIAL_18_AUDIT_ENGINES, OFFICIAL_9_REPORTS, OFFICIAL_21_UI_PAGES, OFFICIAL_18_TEST_FIXTURES } from '../../config/constants.ts';
 import { AuditTaskCreateSchema, AuditClaimCreateSchema, EvidenceUploadSchema, FindingCreateSchema, FindingStatusUpdateSchema, ReportGenerateSchema, GeminiExplainSchema } from '../../schemas/index.ts';
 import type { AuditTaskRecord, AuditClaimRecord, EvidenceRecord, AuditFindingRecord, AuditReportRecord } from '../../types/index.ts';
 import { runAll18Emp014Engines } from '../../modules/registry.ts';
+import { collectEmp014LiveAuditInputs } from '../../modules/liveContextLoader.ts';
 import {
   appendEmp014AuditEvent,
   deleteAuditFinding,
@@ -87,7 +88,7 @@ export function registerEmp014Routes(app: Express): void {
       reportsCount: OFFICIAL_9_REPORTS.length,
       uiPagesCount: OFFICIAL_21_UI_PAGES.length,
       fixturesCount: OFFICIAL_18_TEST_FIXTURES.length,
-      geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      geminiConfigured: Boolean(getConfiguredGeminiApiKey()),
     });
   });
 
@@ -102,17 +103,13 @@ export function registerEmp014Routes(app: Express): void {
     const integrations = listIntegrationStatuses();
     const auditChain = verifyEmp014AuditChain();
 
-    const sweep = runAll18Emp014Engines({
-      evidenceList: evidence,
-      datasets: [],
-      calculations: [],
-      strategies: [],
-      changes: [],
-      permissionEvents: [],
-      claims,
-      findings,
-      retests: [],
-    });
+    const sweep = runAll18Emp014Engines(
+      collectEmp014LiveAuditInputs({
+        evidenceList: evidence,
+        claims,
+        findings,
+      })
+    );
 
     res.json({
       identity: EMP014_IDENTITY,
@@ -307,24 +304,36 @@ export function registerEmp014Routes(app: Express): void {
       res.status(400).json({ error_code: 'ERR_VALIDATION', error: parsed.error.issues[0]?.message });
       return;
     }
-    const apiKey = process.env.GEMINI_API_KEY?.trim();
-    if (!apiKey) {
+    const prompt = `Explain institutional independent audit context for EMP-014: ${parsed.data.question}`;
+    const resGen = await generateInstitutionalGeminiContent({
+      contents: prompt,
+      useThinkingConfig: false,
+      respectOfflineMode: true,
+    });
+    if (resGen.offlineBlocked) {
+      res.json({
+        configured: false,
+        offlineBlocked: true,
+        explanation: 'OFFLINE_BUILD_MODE = true: Outbound Gemini API explanation paused. All 18 audit engines operate deterministically without AI text generation.',
+      });
+      return;
+    }
+    if (!resGen.configured) {
       res.json({
         configured: false,
         explanation: 'GEMINI_API_KEY is not configured on the server. All 18 audit engines operate deterministically without AI text generation.',
       });
       return;
     }
-    try {
-      const ai = new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } });
-      const prompt = `Explain institutional independent audit context for EMP-014: ${parsed.data.question}`;
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
+    if (resGen.ok) {
+      res.json({
+        configured: true,
+        model: resGen.model,
+        fallbackUsed: resGen.fallbackUsed,
+        explanation: resGen.text || '',
       });
-      res.json({ configured: true, explanation: response.text });
-    } catch (err) {
-      res.status(502).json({ error_code: 'ERR_GEMINI', error: err instanceof Error ? err.message : 'Gemini error' });
+      return;
     }
+    res.status(502).json({ error_code: 'ERR_GEMINI', error: resGen.error || 'Gemini error' });
   });
 }

@@ -3,7 +3,7 @@
  * Core End-to-End Services Across All 20 Persistent Repositories, 15 Peer Contracts,
  * 4 Official Reports (CSV / %PDF-1.4), AES-256-GCM Backups & Zero-Authority Guards.
  */
-import { GoogleGenAI } from '@google/genai';
+import { generateInstitutionalGeminiContent } from '../../../server/engines/geminiEngine.ts';
 import { isOfflineBuildMode } from '../../../server/offlineMode.ts';
 import {
   appendEmp008AuditLog,
@@ -989,19 +989,12 @@ async function explainEmp008ReportWithGemini(category: Emp008ReportCategory, fac
     | undefined;
   if (!enabledRow || enabledRow.value_json !== 'true') return null;
 
-  const apiKey = process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim();
-  if (!apiKey) return null;
-
-  try {
-    const ai = new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } });
-    const resp = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `Summarize strictly from these verified EMP-008 macro news intelligence metrics (${category}). Zero trading advice.\n${JSON.stringify(facts).slice(0, 4500)}`,
-    });
-    return resp.text?.trim() || null;
-  } catch {
-    return null;
-  }
+  const res = await generateInstitutionalGeminiContent({
+    contents: `Summarize strictly from these verified EMP-008 macro news intelligence metrics (${category}). Zero trading advice.\n${JSON.stringify(facts).slice(0, 4500)}`,
+    useThinkingConfig: false,
+    allowGoogleApiKeyFallback: true,
+  });
+  return res.ok ? res.text?.trim() || null : null;
 }
 
 export async function generateEmp008Report(

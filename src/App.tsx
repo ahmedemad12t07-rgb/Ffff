@@ -9,6 +9,7 @@ import {
   CandlestickChart,
   ChevronRight,
   ClipboardCheck,
+  Clock,
   Compass,
   Cpu,
   Crown,
@@ -66,6 +67,7 @@ import { Emp006Page } from './pages/Emp006Page';
 import { Emp007Page } from './pages/Emp007Page';
 import { Emp008Page } from './pages/Emp008Page';
 import { Emp009Page } from './pages/Emp009Page';
+import { Emp010Page } from './pages/Emp010Page';
 import { Emp011Page } from './pages/Emp011Page';
 import { Emp012Page } from './pages/Emp012Page';
 import { Emp013Page } from './pages/Emp013Page';
@@ -88,6 +90,7 @@ const NAV_ITEMS: Array<{ id: NavPageId; label: string; icon: React.ComponentType
   { id: 'emp007', label: 'تنفيذ الصفقات والدخول EMP-007', icon: Cpu },
   { id: 'emp008', label: 'استخبارات الأخبار EMP-008', icon: FileText },
   { id: 'emp009', label: 'الاقتصاد الكلي للذهب EMP-009', icon: Globe },
+  { id: 'emp010', label: 'جلسات التداول والسيولة EMP-010', icon: Clock },
   { id: 'emp011', label: 'إدارة رأس المال EMP-011', icon: ShieldCheck },
   { id: 'emp012', label: 'المخاطر والاحتمالات EMP-012', icon: BarChart3 },
   { id: 'emp013', label: 'نزاهة التنفيذ EMP-013', icon: ShieldCheck },
@@ -383,6 +386,7 @@ export default function App() {
           {activePage === 'emp007' && <Emp007Page />}
           {activePage === 'emp008' && <Emp008Page />}
           {activePage === 'emp009' && <Emp009Page />}
+          {activePage === 'emp010' && <Emp010Page />}
           {activePage === 'emp011' && <Emp011Page />}
           {activePage === 'emp012' && <Emp012Page />}
           {activePage === 'emp013' && <Emp013Page />}
@@ -391,7 +395,7 @@ export default function App() {
           {activePage === 'mgr2' && <Mgr2Page />}
           {activePage === 'mgr3' && <Mgr3Page />}
           {activePage === 'mgr4' && <Mgr4Page />}
-          {activePage === 'agents' && <AgentsPage />}
+          {activePage === 'agents' && <AgentsPage onNavigate={navigate} />}
           {activePage === 'learning-intelligence' && <LearningIntelligencePage userRole={user.role_id} />}
           {activePage === 'market' && <MarketPage />}
           {activePage === 'strategies' && <StrategiesPage />}

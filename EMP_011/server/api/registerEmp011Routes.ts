@@ -5,8 +5,8 @@
  */
 import crypto from 'node:crypto';
 import type { Express, Request, Response } from 'express';
-import { GoogleGenAI } from '@google/genai';
 import { requireAuth } from '../../../server/auth.ts';
+import { generateInstitutionalGeminiContent } from '../../../server/engines/geminiEngine.ts';
 import { isOfflineBuildMode } from '../../../server/offlineMode.ts';
 import { mt5BridgeEngine } from '../../../server/engines/mt5BridgeEngine.ts';
 import {
@@ -948,8 +948,31 @@ export function registerEmp011Routes(app: Express): void {
       return;
     }
 
-    const apiKey = process.env.GEMINI_API_KEY?.trim();
-    if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    const instruction =
+      language === 'en'
+        ? 'Explain ONLY the verified deterministic calculation record provided. Never invent numbers, never change policy, never issue a PASS verdict.'
+        : 'اشرح فقط سجل الحسابات الموثق المرفق باللغة العربية الرصينة. يُمنع اختراع أي أرقام أو تعديل السياسة أو إصدار قرار موافقة.';
+
+    const resGen = await generateInstitutionalGeminiContent({
+      contents: `${instruction}\n\nVERIFIED_RECORD:\n${JSON.stringify(targetDecision || targetReport)}`,
+      useThinkingConfig: false,
+      respectOfflineMode: true,
+    });
+
+    if (resGen.offlineBlocked) {
+      res.json({
+        configured: false,
+        offlineBlocked: true,
+        groundedRecordId: targetDecision?.decisionId || targetReport?.reportId,
+        explanation:
+          language === 'en'
+            ? `OFFLINE_BUILD_MODE is active. Deterministic summary: ${targetDecision ? `${targetDecision.decision} (${targetDecision.reasonSummary})` : `${targetReport!.reportCode} (${targetReport!.riskPolicyVersion})`}`
+            : `وضع OFFLINE_BUILD_MODE نشط. الملخص الحتمي الموثق: ${targetDecision ? `${targetDecision.decision} (${targetDecision.reasonSummary})` : `${targetReport!.reportCode} (${targetReport!.riskPolicyVersion})`}`,
+      });
+      return;
+    }
+
+    if (!resGen.configured) {
       res.json({
         configured: false,
         groundedRecordId: targetDecision?.decisionId || targetReport?.reportId,
@@ -961,26 +984,20 @@ export function registerEmp011Routes(app: Express): void {
       return;
     }
 
-    try {
-      const ai = new GoogleGenAI({ apiKey });
-      const instruction =
-        language === 'en'
-          ? 'Explain ONLY the verified deterministic calculation record provided. Never invent numbers, never change policy, never issue a PASS verdict.'
-          : 'اشرح فقط سجل الحسابات الموثق المرفق باللغة العربية الرصينة. يُمنع اختراع أي أرقام أو تعديل السياسة أو إصدار قرار موافقة.';
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `${instruction}\n\nVERIFIED_RECORD:\n${JSON.stringify(targetDecision || targetReport)}`,
-      });
+    if (resGen.ok) {
       res.json({
         configured: true,
+        model: resGen.model,
+        fallbackUsed: resGen.fallbackUsed,
         groundedRecordId: targetDecision?.decisionId || targetReport?.reportId,
-        explanation: response.text || '',
+        explanation: resGen.text || '',
       });
-    } catch (err) {
-      res.status(502).json({
-        errorCode: 'GEMINI_UNAVAILABLE',
-        error: err instanceof Error ? err.message : 'Gemini request failed',
-      });
+      return;
     }
+
+    res.status(502).json({
+      errorCode: 'GEMINI_UNAVAILABLE',
+      error: resGen.error || 'Gemini request failed',
+    });
   });
 }

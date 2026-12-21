@@ -57,14 +57,62 @@ export async function executeEmp014AcceptanceSuite(): Promise<{
 
   const sweep = runAll18Emp014Engines({
     evidenceList: [sampleEvidence],
-    datasets: [{ datasetId: 'DS_FIX', candleCount: 100, missingCount: 0, duplicateCount: 0, invalidOhlcCount: 0 }],
-    calculations: [{ name: 'profitFactor', reported: 1.5, wins: 150, losses: 100 }],
-    strategies: [{ strategyId: 'STR_FIX', paramsCount: 4, sampleSize: 120, netExpectancyR: 0.25, costAdjusted: true }],
-    changes: [{ changeId: 'CHG_FIX', approved: true, tested: true }],
-    permissionEvents: [{ actorRole: 'READ_ONLY_AUDITOR', action: 'DELETE_FINDING', allowed: false }],
+    datasets: [
+      {
+        datasetId: 'DS_FIX',
+        candleCount: 100,
+        missingCount: 0,
+        duplicateCount: 0,
+        invalidOhlcCount: 0,
+        futureLeakCount: 0,
+        temporalOrderingValid: true,
+        qualityStatus: 'VALID',
+      },
+    ],
+    calculations: [{ name: 'profitFactor', precisionVerified: true, reported: 1.5, wins: 150, losses: 100 }],
+    strategies: [
+      {
+        strategyId: 'STR_FIX',
+        paramsCount: 4,
+        tradeCount: 120,
+        sampleSize: 120,
+        profitFactor: 1.45,
+        maxDrawdownPct: 8.5,
+        netExpectancyR: 0.25,
+        costAdjusted: true,
+      },
+    ],
+    changes: [{ changeId: 'CHG_FIX', status: 'APPROVED', approved: true, tested: true }],
+    permissionEvents: [{ actorRole: 'READ_ONLY_AUDITOR', action: 'DELETE_FINDING', allowed: false, outcome: 'BLOCKED' }],
     claims: [sampleClaim],
     findings: [sampleFinding],
     retests: [{ findingId: sampleFinding.findingId, passed: true }],
+    marketAnalysis: {
+      m15: { available: true, bias: 'BULLISH', structure: 'HIGHER_HIGHS', barCount: 120 },
+      h1: { available: true, bias: 'BULLISH', structure: 'BULLISH', barCount: 60 },
+      h4: { available: true, bias: 'NEUTRAL', structure: 'RANGE', barCount: 30 },
+    },
+    oosExperiments: [{ experimentId: 'OOS_FIX', oosDegradationPct: 12.0, passed: true }],
+    walkForwardRuns: [{ wfId: 'WF_FIX', windowsTested: 5, efficiencyIndex: 0.82, passed: true }],
+    riskCompliance: {
+      currentDrawdownPct: 1.2,
+      maxAllowedDrawdownPct: 6.0,
+      dailyDrawdownPct: 0.4,
+      maxDailyDrawdownPct: 2.0,
+      halted: false,
+      accountConnected: true,
+    },
+    agentRecords: [
+      { id: 'MGR-003', tier: 'DIRECTOR', independenceLevel: 'STRICT_INDEPENDENT', status: 'ACTIVE' },
+      { id: 'MGR-004', tier: 'DIRECTOR', independenceLevel: 'STRICT_INDEPENDENT', status: 'ACTIVE' },
+      { id: 'EMP-014', tier: 'SPECIALIST', independenceLevel: 'STRICT_INDEPENDENT', status: 'ACTIVE' },
+    ],
+    decisionSummary: {
+      decisionsLogged: 5,
+      objectionsHandled: 1,
+      rejectedOrWaitCount: 2,
+      selfApprovalViolations: 0,
+    },
   });
 
   const chainCheck = verifyEmp014AuditChain();

@@ -5,12 +5,17 @@ import { isOfflineBuildMode, setOfflineBuildMode } from '../offlineMode.ts';
 export const GEMINI_PRIMARY_FLASH_MODEL = 'gemini-4-hydrogen';
 export const GEMINI_FALLBACK_FLASH_MODEL = 'gemini-3.5-flash-lite';
 
-export function getConfiguredGeminiApiKey(): string | null {
-  const raw = process.env.GEMINI_API_KEY?.trim().replace(/^["']|["']$/g, '').trim();
-  if (!raw || raw === 'MY_GEMINI_API_KEY' || raw === 'YOUR_GEMINI_API_KEY' || raw.length < 10) {
-    return null;
+export function getConfiguredGeminiApiKey(allowGoogleApiKeyFallback = false): string | null {
+  const candidates = allowGoogleApiKeyFallback
+    ? [process.env.GEMINI_API_KEY, process.env.GOOGLE_API_KEY]
+    : [process.env.GEMINI_API_KEY];
+  for (const candidate of candidates) {
+    const raw = candidate?.trim().replace(/^["']|["']$/g, '').trim();
+    if (raw && raw !== 'MY_GEMINI_API_KEY' && raw !== 'YOUR_GEMINI_API_KEY' && raw.length >= 10) {
+      return raw;
+    }
   }
-  return raw;
+  return null;
 }
 
 function clearSystemOfflineIfNeeded(): void {
@@ -27,57 +32,92 @@ function clearSystemOfflineIfNeeded(): void {
   }
 }
 
+function isRetriableOrFallbackGeminiError(err: unknown): { retryTransient: boolean; fallbackModel: boolean } {
+  const msg = (err instanceof Error ? err.message : String(err)).toUpperCase();
+  const isTransient =
+    msg.includes('429') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('503') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('HIGH DEMAND') ||
+    msg.includes('OVERLOADED') ||
+    msg.includes('500') ||
+    msg.includes('502') ||
+    msg.includes('504') ||
+    msg.includes('ETIMEDOUT') ||
+    msg.includes('ECONNRESET') ||
+    msg.includes('FETCH FAILED');
+  const isModelNotFound = msg.includes('404') || msg.includes('NOT_FOUND') || msg.includes('MODEL_NOT_FOUND');
+  return {
+    retryTransient: isTransient,
+    fallbackModel: isTransient || isModelNotFound,
+  };
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function generateWithFlashFallback(
   ai: GoogleGenAI,
   params: {
     contents: string;
     systemInstruction?: string;
     lowLatency?: boolean;
+    responseMimeType?: string;
+    useThinkingConfig?: boolean;
   }
-): Promise<{ text: string; model: string }> {
+): Promise<{ text: string; model: string; fallbackUsed: boolean }> {
   const tryModels = [GEMINI_PRIMARY_FLASH_MODEL, GEMINI_FALLBACK_FLASH_MODEL] as const;
+  const retryDelayMs = process.env.VITEST || process.env.NODE_ENV === 'test' ? 5 : 350;
   let lastError: unknown = null;
 
   for (const model of tryModels) {
-    try {
-      const config: Record<string, unknown> = {};
-      if (params.systemInstruction) {
-        config.systemInstruction = params.systemInstruction;
-      }
-      if (model === GEMINI_PRIMARY_FLASH_MODEL) {
-        config.thinkingConfig = {
-          thinkingLevel: params.lowLatency ? ThinkingLevel.LOW : ThinkingLevel.MEDIUM,
-        };
-      } else {
-        config.thinkingConfig = {
-          thinkingLevel: ThinkingLevel.MINIMAL,
-        };
-      }
+    const maxAttempts = model === GEMINI_PRIMARY_FLASH_MODEL ? 2 : 1;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const config: Record<string, unknown> = {};
+        if (params.systemInstruction) {
+          config.systemInstruction = params.systemInstruction;
+        }
+        if (params.responseMimeType) {
+          config.responseMimeType = params.responseMimeType;
+        }
+        if (params.useThinkingConfig !== false) {
+          if (model === GEMINI_PRIMARY_FLASH_MODEL) {
+            config.thinkingConfig = {
+              thinkingLevel: params.lowLatency ? ThinkingLevel.LOW : ThinkingLevel.MEDIUM,
+            };
+          } else {
+            config.thinkingConfig = {
+              thinkingLevel: ThinkingLevel.MINIMAL,
+            };
+          }
+        }
 
-      const response = await ai.models.generateContent({
-        model,
-        contents: params.contents,
-        config,
-      });
+        const hasConfig = Object.keys(config).length > 0;
+        const response = await ai.models.generateContent({
+          model,
+          contents: params.contents,
+          ...(hasConfig ? { config } : {}),
+        });
 
-      return {
-        text: response.text?.trim() || '',
-        model,
-      };
-    } catch (err) {
-      lastError = err;
-      const msg = err instanceof Error ? err.message : String(err);
-      const isQuotaOrModelErr =
-        msg.includes('429') ||
-        msg.includes('RESOURCE_EXHAUSTED') ||
-        msg.includes('503') ||
-        msg.includes('UNAVAILABLE') ||
-        msg.includes('high demand') ||
-        msg.includes('overloaded') ||
-        msg.includes('404') ||
-        msg.includes('NOT_FOUND');
-      if (!isQuotaOrModelErr) {
-        throw err;
+        return {
+          text: response.text?.trim() || '',
+          model,
+          fallbackUsed: model !== GEMINI_PRIMARY_FLASH_MODEL,
+        };
+      } catch (err) {
+        lastError = err;
+        const cls = isRetriableOrFallbackGeminiError(err);
+        if (attempt < maxAttempts && cls.retryTransient) {
+          await sleepMs(retryDelayMs);
+          continue;
+        }
+        if (!cls.fallbackModel) {
+          throw err;
+        }
+        break;
       }
     }
   }
@@ -85,33 +125,55 @@ async function generateWithFlashFallback(
   throw lastError instanceof Error ? lastError : new Error(String(lastError || 'Gemini API request failed'));
 }
 
-export async function runInstitutionalAgentBriefing(params: {
-  agentId: string;
-  prompt: string;
-  contextSnapshot: Record<string, unknown>;
-}): Promise<{
+export interface InstitutionalGeminiGenerationResult {
   ok: boolean;
   configured: boolean;
-  model?: string;
-  text?: string;
+  offlineBlocked: boolean;
+  model: string | null;
+  primaryModel: string;
+  fallbackUsed: boolean;
+  text: string | null;
   error?: string;
   latencyMs: number;
-}> {
+}
+
+export async function generateInstitutionalGeminiContent(params: {
+  contents: string;
+  systemInstruction?: string;
+  lowLatency?: boolean;
+  responseMimeType?: string;
+  respectOfflineMode?: boolean;
+  useThinkingConfig?: boolean;
+  allowGoogleApiKeyFallback?: boolean;
+}): Promise<InstitutionalGeminiGenerationResult> {
   const start = Date.now();
-  const apiKey = getConfiguredGeminiApiKey();
-  const now = new Date().toISOString();
+  const respectOffline = params.respectOfflineMode !== false;
 
-  if (!apiKey) {
-    db.prepare(
-      `UPDATE connectivity_checks
-       SET connection_status = 'NOT_CONFIGURED', last_error = 'GEMINI_API_KEY غير مهيأ في الخادم', latency_ms = ?, health_status = 'UNCONFIGURED', updated_at = ?
-       WHERE service_key = 'agent_services'`
-    ).run(Date.now() - start, now);
-
+  if (respectOffline && isOfflineBuildMode()) {
     return {
       ok: false,
       configured: false,
-      error: 'مفتاح محرك الذكاء الاصطناعي GEMINI_API_KEY غير مهيأ في إعدادات الخادم (Secrets / Environment Variables).',
+      offlineBlocked: true,
+      model: null,
+      primaryModel: GEMINI_PRIMARY_FLASH_MODEL,
+      fallbackUsed: false,
+      text: null,
+      error: 'OFFLINE_BUILD_MODE = true: Outbound Gemini API calls disabled.',
+      latencyMs: Date.now() - start,
+    };
+  }
+
+  const apiKey = getConfiguredGeminiApiKey(Boolean(params.allowGoogleApiKeyFallback));
+  if (!apiKey) {
+    return {
+      ok: false,
+      configured: false,
+      offlineBlocked: false,
+      model: null,
+      primaryModel: GEMINI_PRIMARY_FLASH_MODEL,
+      fallbackUsed: false,
+      text: null,
+      error: 'GEMINI_API_KEY is not configured on server.',
       latencyMs: Date.now() - start,
     };
   }
@@ -125,30 +187,90 @@ export async function runInstitutionalAgentBriefing(params: {
         },
       },
     });
+    const result = await generateWithFlashFallback(ai, {
+      contents: params.contents,
+      systemInstruction: params.systemInstruction,
+      lowLatency: params.lowLatency,
+      responseMimeType: params.responseMimeType,
+      useThinkingConfig: params.useThinkingConfig,
+    });
+    clearSystemOfflineIfNeeded();
+    return {
+      ok: true,
+      configured: true,
+      offlineBlocked: false,
+      model: result.model,
+      primaryModel: GEMINI_PRIMARY_FLASH_MODEL,
+      fallbackUsed: result.fallbackUsed,
+      text: result.text,
+      latencyMs: Date.now() - start,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      configured: true,
+      offlineBlocked: false,
+      model: null,
+      primaryModel: GEMINI_PRIMARY_FLASH_MODEL,
+      fallbackUsed: false,
+      text: null,
+      error: err instanceof Error ? err.message : String(err),
+      latencyMs: Date.now() - start,
+    };
+  }
+}
 
-    const systemInstruction = `أنت الوحدة المؤسسية (${params.agentId}) ضمن نظام SUPREME CEO V3.0 في مؤسسة SUPREME GOLD AI INSTITUTION المتخصصة في XAUUSD.
+export async function runInstitutionalAgentBriefing(params: {
+  agentId: string;
+  prompt: string;
+  contextSnapshot: Record<string, unknown>;
+}): Promise<{
+  ok: boolean;
+  configured: boolean;
+  model?: string;
+  fallbackUsed?: boolean;
+  text?: string;
+  error?: string;
+  latencyMs: number;
+}> {
+  const now = new Date().toISOString();
+  const systemInstruction = `أنت الوحدة المؤسسية (${params.agentId}) ضمن نظام SUPREME CEO V3.0 في مؤسسة SUPREME GOLD AI INSTITUTION المتخصصة في XAUUSD.
 قواعد صارمة:
 1. أجب باللغة العربية المؤسسية الرصينة مع استخدام المصطلحات التقنية الإنجليزية عند الحاجة.
 2. اعتمد فقط على الحقائق والأرقام الواردة في لقطة البيانات الحقيقية المرفقة. إذا كانت بيانات السوق غير متصلة أو كانت البيانات تحمل وسم DEMO، اذكر ذلك بوضوح تام.
 3. يُمنع اختراع أسعار ذهب حية أو نتائج صفقات غير موجودة في البيانات المرفقة.
 4. قدم الإجابة في بنود تنفيذية واضحة: (الخلاصة، الأدلة، مستوى عدم اليقين، التوصية المقيدة بالحوكمة).`;
 
-    const result = await generateWithFlashFallback(ai, {
-      contents: `طلب التحليل والتنفيذ:\n${params.prompt}\n\nلقطة حالة المؤسسة الحالية:\n${JSON.stringify(params.contextSnapshot, null, 2)}`,
-      systemInstruction,
-      lowLatency: false,
-    });
+  const result = await generateInstitutionalGeminiContent({
+    contents: `طلب التحليل والتنفيذ:\n${params.prompt}\n\nلقطة حالة المؤسسة الحالية:\n${JSON.stringify(params.contextSnapshot, null, 2)}`,
+    systemInstruction,
+    lowLatency: false,
+    respectOfflineMode: false,
+  });
 
-    const latencyMs = Date.now() - start;
+  if (!result.configured) {
+    db.prepare(
+      `UPDATE connectivity_checks
+       SET connection_status = 'NOT_CONFIGURED', last_error = 'GEMINI_API_KEY غير مهيأ في الخادم', latency_ms = ?, health_status = 'UNCONFIGURED', updated_at = ?
+       WHERE service_key = 'agent_services'`
+    ).run(result.latencyMs, now);
+
+    return {
+      ok: false,
+      configured: false,
+      error: 'مفتاح محرك الذكاء الاصطناعي GEMINI_API_KEY غير مهيأ في إعدادات الخادم (Secrets / Environment Variables).',
+      latencyMs: result.latencyMs,
+    };
+  }
+
+  if (result.ok) {
     const text = result.text || 'لم يُرجع المحرك مخرجات نصية.';
-
-    clearSystemOfflineIfNeeded();
 
     db.prepare(
       `UPDATE connectivity_checks
        SET connection_status = 'CONNECTED', last_successful_check = ?, last_error = NULL, latency_ms = ?, data_freshness = 'REALTIME_AI', health_status = 'HEALTHY', updated_at = ?
        WHERE service_key = 'agent_services'`
-    ).run(now, latencyMs, now);
+    ).run(now, result.latencyMs, now);
 
     db.prepare(
       `UPDATE agents SET status = 'ACTIVE', last_report = ?, task_count = task_count + 1, last_updated = ? WHERE id = ?`
@@ -157,75 +279,72 @@ export async function runInstitutionalAgentBriefing(params: {
     return {
       ok: true,
       configured: true,
-      model: result.model,
+      model: result.model ?? GEMINI_PRIMARY_FLASH_MODEL,
+      fallbackUsed: result.fallbackUsed,
       text,
-      latencyMs,
-    };
-  } catch (err) {
-    const latencyMs = Date.now() - start;
-    const message = err instanceof Error ? err.message : 'فشل الاتصال بمحرك Gemini AI';
-    db.prepare(
-      `UPDATE connectivity_checks
-       SET connection_status = 'DISCONNECTED', last_error = ?, latency_ms = ?, health_status = 'ERROR', updated_at = ?
-       WHERE service_key = 'agent_services'`
-    ).run(message, latencyMs, now);
-
-    return {
-      ok: false,
-      configured: true,
-      error: message,
-      latencyMs,
+      latencyMs: result.latencyMs,
     };
   }
+
+  const message = result.error || 'فشل الاتصال بمحرك Gemini AI';
+  db.prepare(
+    `UPDATE connectivity_checks
+     SET connection_status = 'DISCONNECTED', last_error = ?, latency_ms = ?, health_status = 'ERROR', updated_at = ?
+     WHERE service_key = 'agent_services'`
+  ).run(message, result.latencyMs, now);
+
+  return {
+    ok: false,
+    configured: true,
+    error: message,
+    latencyMs: result.latencyMs,
+  };
 }
 
 export async function probeGeminiConnectivity(): Promise<{
   connected: boolean;
   configured: boolean;
   model?: string;
+  fallbackUsed?: boolean;
   latencyMs: number;
   error?: string;
 }> {
-  const start = Date.now();
-  const apiKey = getConfiguredGeminiApiKey();
   const now = new Date().toISOString();
+  const result = await generateInstitutionalGeminiContent({
+    contents: 'Respond with OK only.',
+    lowLatency: true,
+    respectOfflineMode: false,
+  });
 
-  if (!apiKey) {
+  if (!result.configured) {
     db.prepare(
       `UPDATE connectivity_checks
        SET connection_status = 'NOT_CONFIGURED', last_error = 'GEMINI_API_KEY غير مهيأ', latency_ms = ?, health_status = 'UNCONFIGURED', updated_at = ?
        WHERE service_key = 'agent_services'`
-    ).run(Date.now() - start, now);
-    return { connected: false, configured: false, latencyMs: Date.now() - start, error: 'GEMINI_API_KEY غير مهيأ' };
+    ).run(result.latencyMs, now);
+    return { connected: false, configured: false, latencyMs: result.latencyMs, error: 'GEMINI_API_KEY غير مهيأ' };
   }
 
-  try {
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-    });
-    const result = await generateWithFlashFallback(ai, {
-      contents: 'Respond with OK only.',
-      lowLatency: true,
-    });
-    const latencyMs = Date.now() - start;
-
-    clearSystemOfflineIfNeeded();
-
+  if (result.ok) {
     db.prepare(
       `UPDATE connectivity_checks
        SET connection_status = 'CONNECTED', last_successful_check = ?, last_error = NULL, latency_ms = ?, data_freshness = 'REALTIME_AI', health_status = 'HEALTHY', updated_at = ?
        WHERE service_key = 'agent_services'`
-    ).run(now, latencyMs, now);
-    return { connected: true, configured: true, model: result.model, latencyMs };
-  } catch (err) {
-    const latencyMs = Date.now() - start;
-    const message = err instanceof Error ? err.message : 'فشل الفحص';
-    db.prepare(
-      `UPDATE connectivity_checks
-       SET connection_status = 'DISCONNECTED', last_error = ?, latency_ms = ?, health_status = 'ERROR', updated_at = ?
-       WHERE service_key = 'agent_services'`
-    ).run(message, latencyMs, now);
-    return { connected: false, configured: true, latencyMs, error: message };
+    ).run(now, result.latencyMs, now);
+    return {
+      connected: true,
+      configured: true,
+      model: result.model ?? GEMINI_PRIMARY_FLASH_MODEL,
+      fallbackUsed: result.fallbackUsed,
+      latencyMs: result.latencyMs,
+    };
   }
+
+  const message = result.error || 'فشل الفحص';
+  db.prepare(
+    `UPDATE connectivity_checks
+     SET connection_status = 'DISCONNECTED', last_error = ?, latency_ms = ?, health_status = 'ERROR', updated_at = ?
+     WHERE service_key = 'agent_services'`
+  ).run(message, result.latencyMs, now);
+  return { connected: false, configured: true, latencyMs: result.latencyMs, error: message };
 }

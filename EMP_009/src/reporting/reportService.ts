@@ -4,7 +4,7 @@
  * Enforces explicit NO_TRADE_AUTHORITY and optional gated Gemini narrative synthesis.
  */
 import crypto from 'node:crypto';
-import { GoogleGenAI } from '@google/genai';
+import { generateInstitutionalGeminiContent } from '../../../server/engines/geminiEngine.ts';
 import { isOfflineBuildMode } from '../../../server/offlineMode.ts';
 import { EMP009_IDENTITY, type FindingClassification } from '../core/types.ts';
 import { appendEmp009Audit, db, ensureEmp009Database, sha256Hex } from '../database/db.ts';
@@ -154,20 +154,14 @@ export async function generateEmp009InstitutionalReport(
   const deterministicNarrative = `EMP-009 evaluated XAUUSD across all 20 engines as of ${asOfIso}. Macro Regime=${e17.metrics.macroRegimeLabel} (${e17.metrics.regimeState}); Latest Surprise=${e16.metrics.latestClassification}; Scenarios=${scenarios.length}/11. Live external sources connected=${connectedLive}/${adapters.length} (OFFLINE_BUILD_MODE=${offline}).`;
 
   let executiveNarrative = deterministicNarrative;
-  if (parsed.includeOptionalLlmSummary && !offline && process.env.GEMINI_API_KEY?.trim()) {
-    try {
-      const ai = new GoogleGenAI({
-        apiKey: process.env.GEMINI_API_KEY.trim(),
-        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-      });
-      const resp = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `Summarize concisely in 3 factual institutional sentences without giving trade recommendations: ${deterministicNarrative}`,
-      });
-      if (resp.text) {
-        executiveNarrative = resp.text.trim();
-      }
-    } catch {
+  if (parsed.includeOptionalLlmSummary && !offline) {
+    const res = await generateInstitutionalGeminiContent({
+      contents: `Summarize concisely in 3 factual institutional sentences without giving trade recommendations: ${deterministicNarrative}`,
+      useThinkingConfig: false,
+    });
+    if (res.ok && res.text) {
+      executiveNarrative = res.text.trim();
+    } else if (res.configured && !res.offlineBlocked) {
       executiveNarrative = `${deterministicNarrative} (Optional Gemini summary fallback to deterministic brief.)`;
     }
   }

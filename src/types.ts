@@ -12,6 +12,7 @@ export type NavPageId =
   | 'emp007'
   | 'emp008'
   | 'emp009'
+  | 'emp010'
   | 'emp011'
   | 'emp012'
   | 'emp013'

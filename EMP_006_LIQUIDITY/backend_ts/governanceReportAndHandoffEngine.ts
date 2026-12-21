@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
-import { GoogleGenAI } from '@google/genai';
 import { db } from '../../server/db.ts';
+import { generateInstitutionalGeminiContent } from '../../server/engines/geminiEngine.ts';
 import { isOfflineBuildMode } from '../../server/offlineMode.ts';
 import {
   appendEmp006AuditLog,
@@ -686,6 +686,8 @@ export async function generateOptionalGeminiExplanation(reportId: string): Promi
   available: boolean;
   status: 'OFFLINE_BUILD_MODE_ACTIVE' | 'KEY_NOT_CONFIGURED' | 'GENERATED' | 'ERROR';
   narrative: string | null;
+  model?: string | null;
+  fallbackUsed?: boolean;
 }> {
   if (isOfflineBuildMode()) {
     return {
@@ -694,35 +696,42 @@ export async function generateOptionalGeminiExplanation(reportId: string): Promi
       narrative: 'OFFLINE_BUILD_MODE = true: Outbound Gemini API explanation disabled cleanly. Core quantitative 15-section report remains 100% available.',
     };
   }
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+  const r = db.prepare(`SELECT payload_json FROM emp006_reports WHERE report_id = ?`).get(reportId) as { payload_json: string } | undefined;
+  if (!r) throw new Error('ERR_REPORT_NOT_FOUND');
+
+  const res = await generateInstitutionalGeminiContent({
+    contents: `Summarize this EMP-006 XAUUSD Liquidity Intelligence Report strictly using the provided metrics (no speculation, zero trading advice):\n${r.payload_json.slice(0, 6000)}`,
+    useThinkingConfig: false,
+  });
+
+  if (res.offlineBlocked) {
+    return {
+      available: false,
+      status: 'OFFLINE_BUILD_MODE_ACTIVE',
+      narrative: 'OFFLINE_BUILD_MODE = true: Outbound Gemini API explanation disabled cleanly. Core quantitative 15-section report remains 100% available.',
+    };
+  }
+  if (!res.configured) {
     return {
       available: false,
       status: 'KEY_NOT_CONFIGURED',
       narrative: 'GEMINI_API_KEY is not bound on server. Core quantitative engine remains unaffected.',
     };
   }
-  const r = db.prepare(`SELECT payload_json FROM emp006_reports WHERE report_id = ?`).get(reportId) as { payload_json: string } | undefined;
-  if (!r) throw new Error('ERR_REPORT_NOT_FOUND');
-
-  try {
-    const ai = new GoogleGenAI({ apiKey });
-    const resp = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `Summarize this EMP-006 XAUUSD Liquidity Intelligence Report strictly using the provided metrics (no speculation, zero trading advice):\n${r.payload_json.slice(0, 6000)}`,
-    });
+  if (res.ok) {
     return {
       available: true,
       status: 'GENERATED',
-      narrative: resp.text ?? '',
-    };
-  } catch (err) {
-    return {
-      available: false,
-      status: 'ERROR',
-      narrative: err instanceof Error ? err.message : 'Gemini API explanation unavailable.',
+      narrative: res.text ?? '',
+      model: res.model,
+      fallbackUsed: res.fallbackUsed,
     };
   }
+  return {
+    available: false,
+    status: 'ERROR',
+    narrative: res.error || 'Gemini API explanation unavailable.',
+  };
 }
 
 export function getEmp006PythonWorkerStatus(): {

@@ -5,8 +5,8 @@
  */
 import crypto from 'node:crypto';
 import type { Express, Request, Response } from 'express';
-import { GoogleGenAI } from '@google/genai';
 import { requireAuth } from '../../../server/auth.ts';
+import { generateInstitutionalGeminiContent, getConfiguredGeminiApiKey } from '../../../server/engines/geminiEngine.ts';
 import {
   EMP012_IDENTITY,
   OFFICIAL_16_GATES,
@@ -125,7 +125,7 @@ export function registerEmp012Routes(app: Express): void {
       auditChain: chain,
       datasetsCount: listEmp012Datasets().length,
       specsCount: listEmp012Specs().length,
-      geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      geminiConfigured: Boolean(getConfiguredGeminiApiKey()),
     });
   });
 
@@ -820,7 +820,6 @@ export function registerEmp012Routes(app: Express): void {
     }
     const spec = getEmp012Spec(ds.specId);
     const full = runAll30Emp012Engines({ dataset: ds, spec, seed: 42012, mcIterations: 1000 });
-    const apiKey = process.env.GEMINI_API_KEY;
 
     const verifiedDigest = {
       datasetId: ds.datasetId,
@@ -838,36 +837,35 @@ export function registerEmp012Routes(app: Express): void {
       executiveVerdict: full.engines.ENGINE_030.metrics.executiveVerdict,
     };
 
-    if (!apiKey) {
+    const prompt =
+      `You are explaining verified institutional quantitative risk outputs from EMP-012 (never invent or alter any number, never recommend trade entry/exit or lot size). ` +
+      `Topic: ${parsed.data.focusTopic}. Language: ${parsed.data.language === 'ar' ? 'Arabic' : 'English'}. ` +
+      `Verified Metrics JSON:\n${JSON.stringify(verifiedDigest, null, 2)}`;
+
+    const resGen = await generateInstitutionalGeminiContent({
+      contents: prompt,
+      useThinkingConfig: false,
+      respectOfflineMode: true,
+    });
+
+    if (resGen.offlineBlocked || !resGen.configured) {
       res.json({
-        mode: 'DETERMINISTIC_VERIFIED_BRIEF',
+        mode: resGen.offlineBlocked ? 'DETERMINISTIC_OFFLINE_BUILD_MODE' : 'DETERMINISTIC_VERIFIED_BRIEF',
         geminiConfigured: false,
+        offlineBlocked: resGen.offlineBlocked,
         explanation:
           `Verified EMP-012 Quantitative Risk Brief (${ds.datasetId}, Scope=${ds.dataScope}): ` +
           `N=${ds.tradeCount} trades | Net Expectancy=${verifiedDigest.netExpectancy} | PF=${verifiedDigest.profitFactor} | ` +
           `MaxDD=${verifiedDigest.maxDrawdownPct}% | Risk-of-Ruin(50%)=${(verifiedDigest.ruinAt50Pct * 100).toFixed(2)}% | ` +
           `VaR95=${verifiedDigest.var95} / CVaR95=${verifiedDigest.cvar95} | ` +
           `Overfitting Score=${verifiedDigest.overfittingRiskScore}/100 | Independent Recalculation=${verifiedDigest.recalculationVerdict}. ` +
-          `Verdict: ${verifiedDigest.executiveVerdict}. (GEMINI_API_KEY not configured on server; deterministic record brief returned.)`,
+          `Verdict: ${verifiedDigest.executiveVerdict}. (${resGen.offlineBlocked ? 'OFFLINE_BUILD_MODE = true' : 'GEMINI_API_KEY not configured on server'}; deterministic record brief returned.)`,
         verifiedDigest,
       });
       return;
     }
 
-    try {
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-      });
-      const prompt =
-        `You are explaining verified institutional quantitative risk outputs from EMP-012 (never invent or alter any number, never recommend trade entry/exit or lot size). ` +
-        `Topic: ${parsed.data.focusTopic}. Language: ${parsed.data.language === 'ar' ? 'Arabic' : 'English'}. ` +
-        `Verified Metrics JSON:\n${JSON.stringify(verifiedDigest, null, 2)}`;
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-      });
+    if (resGen.ok) {
       appendEmp012AuditEvent({
         actorId: actor.actorId,
         actorRole: actor.roleId,
@@ -875,22 +873,25 @@ export function registerEmp012Routes(app: Express): void {
         targetType: 'DATASET',
         targetId: ds.datasetId,
         outcome: 'SUCCESS',
-        details: { focusTopic: parsed.data.focusTopic },
+        details: { focusTopic: parsed.data.focusTopic, model: resGen.model, fallbackUsed: resGen.fallbackUsed },
       });
       res.json({
         mode: 'GEMINI_VERIFIED_EXPLANATION',
         geminiConfigured: true,
-        explanation: response.text ?? 'Empty Gemini explanation.',
+        model: resGen.model,
+        fallbackUsed: resGen.fallbackUsed,
+        explanation: resGen.text ?? 'Empty Gemini explanation.',
         verifiedDigest,
       });
-    } catch (err) {
-      res.json({
-        mode: 'DETERMINISTIC_FALLBACK_ON_LLM_ERROR',
-        geminiConfigured: true,
-        explanation: `Gemini request unavailable (${err instanceof Error ? err.message : 'unknown error'}). Deterministic verified summary: Verdict=${verifiedDigest.executiveVerdict}, MaxDD=${verifiedDigest.maxDrawdownPct}%, CVaR95=${verifiedDigest.cvar95}.`,
-        verifiedDigest,
-      });
+      return;
     }
+
+    res.json({
+      mode: 'DETERMINISTIC_FALLBACK_ON_LLM_ERROR',
+      geminiConfigured: true,
+      explanation: `Gemini request unavailable (${resGen.error || 'unknown error'}). Deterministic verified summary: Verdict=${verifiedDigest.executiveVerdict}, MaxDD=${verifiedDigest.maxDrawdownPct}%, CVaR95=${verifiedDigest.cvar95}.`,
+      verifiedDigest,
+    });
   });
 
   // 12. Strict Prohibited Boundary Endpoints (Always 403)

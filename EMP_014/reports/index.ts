@@ -6,6 +6,7 @@ import type { Emp014ReportType } from '../config/constants.ts';
 import type { AuditReportRecord } from '../types/index.ts';
 import { sha256Hex } from '../utils/math.ts';
 import { runAll18Emp014Engines } from '../modules/registry.ts';
+import { collectEmp014LiveAuditInputs } from '../modules/liveContextLoader.ts';
 import {
   listAuditClaims,
   listAuditFindings,
@@ -26,17 +27,13 @@ export function generateOfficialEmp014Report(params: {
   const findings = listAuditFindings();
   const integrations = listIntegrationStatuses();
 
-  const sweep = runAll18Emp014Engines({
-    evidenceList: evidence,
-    datasets: [],
-    calculations: [],
-    strategies: [],
-    changes: [],
-    permissionEvents: [],
-    claims,
-    findings,
-    retests: [],
-  });
+  const sweep = runAll18Emp014Engines(
+    collectEmp014LiveAuditInputs({
+      evidenceList: evidence,
+      claims,
+      findings,
+    })
+  );
 
   let recordCount = tasks.length;
   let findingsFindings = findings;

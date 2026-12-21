@@ -49,7 +49,10 @@ import {
   runGroup1SpecialistTelemetry,
   type Group1MindStatus,
 } from './group1LiveTelemetry.ts';
-import { runAll20Emp009Engines } from '../../EMP_009/src/engines/index.ts';
+import {
+  GROUP2_MIND_IDS,
+  runGroup2SpecialistTelemetry,
+} from './group2LiveTelemetry.ts';
 import { ensureEmp011Database, getActiveEmergencyHalt } from '../../EMP_011/database/sqliteStore.ts';
 import { ensureEmp014Database, listAuditFindings } from '../../EMP_014/repositories/sqliteEmp014Repo.ts';
 import {
@@ -760,17 +763,9 @@ export async function runMasterAutonomousCycle(
         ? `دورة ذاتية ${cycleId}: ${rawSignal}->WAIT (${unifiedGate.primaryBlockCode}) @ $${liveQuote.mid}`
         : `دورة ذاتية ${cycleId}: ${signal} @ $${liveQuote.mid}`;
 
-    // NOTE: Do NOT blindly stamp Group 1 (CEO-001, MGR-001..004, EMP-001..005) as ACTIVE here;
-    // their real per-mind status is computed strictly from engine execution results below (Step F).
-    // Group 2 (EMP-006..EMP-015) retains existing cycle behavior untouched (out of scope for Group 1).
-    db.prepare(
-      `UPDATE agents
-       SET status = 'ACTIVE', last_report = ?, last_updated = ?
-       WHERE id IN (
-         'EMP-006', 'EMP-007', 'EMP-008', 'EMP-009', 'EMP-010',
-         'EMP-011', 'EMP-012', 'EMP-013', 'EMP-014', 'EMP-015'
-       )`
-    ).run(cycleHeadline, nowB);
+    // NOTE: Do NOT blindly stamp Group 1 (CEO-001, MGR-001..004, EMP-001..005) or
+    // Group 2 (EMP-006..EMP-015) as ACTIVE here; their real per-mind statuses are
+    // computed strictly from engine execution results below (Step F).
 
     steps.push({
       stepKey: 'B_INTELLIGENCE_SIGNAL',
@@ -1124,8 +1119,9 @@ export async function runMasterAutonomousCycle(
       syncNotes.push('الاتصالات (فحص جزئي)');
     }
 
+    let persistedEmp10: Emp010SessionEvaluation | undefined;
     try {
-      const persistedEmp10 = evaluateSessionAndLiquidityConditions({
+      persistedEmp10 = evaluateSessionAndLiquidityConditions({
         nowMs,
         spreadUsd: liveQuote.spread,
         maxSpreadUsd,
@@ -1254,31 +1250,24 @@ export async function runMasterAutonomousCycle(
       `G1-Specialists (${g1Telemetry.activeCount}/5 ACTIVE, ${g1Telemetry.barsAnalyzed} M15 bars, ${g1Telemetry.durationMs}ms)`
     );
 
-    try {
-      const emp009Results = runAll20Emp009Engines(nowSync);
-      syncNotes.push(`EMP-009 (${emp009Results.length} محرك)`);
-    } catch {
-      // non-fatal
-    }
-
-    let emp012JobsCount = 0;
-    let emp013OrdersCount = 0;
-    let emp015PassedCount = 0;
-    try {
-      emp012JobsCount = (db.prepare(`SELECT COUNT(*) as c FROM emp012_jobs`).get() as { c: number }).c;
-    } catch {
-      emp012JobsCount = 0;
-    }
-    try {
-      emp013OrdersCount = (db.prepare(`SELECT COUNT(*) as c FROM orders WHERE account_id = 'ACC-PRIMARY'`).get() as { c: number }).c;
-    } catch {
-      emp013OrdersCount = 0;
-    }
-    try {
-      emp015PassedCount = (db.prepare(`SELECT COUNT(*) as c FROM emp015_test_runs`).get() as { c: number }).c;
-    } catch {
-      emp015PassedCount = 0;
-    }
+    // Run real deterministic non-destructive telemetry across ALL 10 Group 2 minds (EMP-006..EMP-015)
+    const g2Telemetry = runGroup2SpecialistTelemetry({
+      nowMs,
+      cycleId,
+      marketPrice: liveQuote.mid,
+      bidPrice: liveQuote.bid,
+      spreadUsd: liveQuote.spread,
+      maxSpreadUsd,
+      volatilityClass: mgr2Preview.indicators.volatilityClassification,
+      atr14: mgr2Preview.indicators.atr14,
+      proposedLots: unifiedGate.finalLots || AUTO_DEFAULT_LOTS,
+      persistEmp010Snapshot: false,
+      preComputedEmp008Risk: emp008Risk,
+      preComputedEmp010Session: persistedEmp10,
+    });
+    syncNotes.push(
+      `G2-Minds (${g2Telemetry.activeCount}/10 ACTIVE, ${g2Telemetry.idleCount} IDLE, ${g2Telemetry.degradedCount} DEGRADED, ${g2Telemetry.durationMs}ms)`
+    );
 
     // Group 1 updates (truthful per-mind status & real engine output — ZERO static fake strings)
     const group1TaskMap: Record<string, string> = {
@@ -1301,26 +1290,21 @@ export async function runMasterAutonomousCycle(
       updAgentTruthful.run(group1Statuses[unitId] ?? 'IDLE', taskText, cycleHeadline, nowSync, unitId);
     }
 
-    // Group 2 (EMP-006..EMP-015) — untouched behavior, strictly out of scope for Group 1
-    const group2TaskMap: Record<string, string> = {
-      'EMP-006': `مسح السيولة (${emp006Snap.sweepBehavior}) · إشارة ${signal} (${confidence}%)`,
-      'EMP-007': `جاهزية التنفيذ (${openCount}/${AUTO_MAX_OPEN_POSITIONS} صفقات · حجم مقترح ${unifiedGate.finalLots || AUTO_DEFAULT_LOTS} Lots)`,
-      'EMP-008': `مراقبة الأخبار الاقتصادية: ${emp008Risk.status} (${emp008Risk.activeEvents.length} حدث نشط)`,
-      'EMP-009': `تحليل الماكرو والذهب (${emp009Macro.macroBias}) · 20 محرك نشط`,
-      'EMP-010': `جلسة ${emp010Session.activeSession} (${emp010Session.tradeEligibility}) · سبريد $${liveQuote.spread}`,
-      'EMP-011': `حماية رأس المال وحجم العقد (${unifiedGate.mgr003.capitalAction} · EMP-011=${emp011HaltedLabel})`,
-      'EMP-012': `مراقبة المخاطر الكمية والذاكرة المؤسسية (${emp012JobsCount} مهمة كمية · ثقة=${unifiedGate.mgr003.dataConfidenceGrade})`,
-      'EMP-013': `مراقبة سلامة التنفيذ والأوامر والوسيط (${emp013OrdersCount} أمر مسجل · ${openCount} مفتوح)`,
-      'EMP-014': `التدقيق المستقل وبوابة التحقق (${auditApprovalStatus} · مخالفات مفتوحة=${emp014OpenBlockers})`,
-      'EMP-015': `مصفوفة الاختبارات والأداء (${emp015PassedCount} تشغيل اختباري · بوابات المراجعة نشطة)`,
-    };
-    for (const [unitId, taskText] of Object.entries(group2TaskMap)) {
-      updAgentTruthful.run('ACTIVE', taskText, cycleHeadline, nowSync, unitId);
+    // Group 2 (EMP-006..EMP-015) — real per-mind status & real engine telemetry (ZERO blind ACTIVE stamps)
+    const group2Statuses: Record<string, string> = {};
+    for (const unitId of GROUP2_MIND_IDS) {
+      const outcome = g2Telemetry.outcomes[unitId];
+      group2Statuses[unitId] = outcome.status;
+      updAgentTruthful.run(outcome.status, outcome.summaryText, cycleHeadline, nowSync, unitId);
     }
 
     const group1Values = Object.entries(group1Statuses);
     const group1ActiveCount = group1Values.filter(([, s]) => s === 'ACTIVE').length;
     const group1NonActive = group1Values.filter(([, s]) => s !== 'ACTIVE').map(([id, s]) => `${id}:${s}`);
+
+    const group2Values = Object.entries(group2Statuses);
+    const group2ActiveCount = group2Values.filter(([, s]) => s === 'ACTIVE').length;
+    const group2NonActive = group2Values.filter(([, s]) => s !== 'ACTIVE').map(([id, s]) => `${id}:${s}`);
 
     if (group1ActiveCount < 10) {
       addSystemEvent(
@@ -1328,6 +1312,16 @@ export async function runMasterAutonomousCycle(
         'WARNING',
         `انخفاض العقول النشطة في المجموعة الأولى (${group1ActiveCount}/10)`,
         `الوحدات غير النشطة: ${group1NonActive.join(', ')}`,
+        actor.id
+      );
+    }
+
+    if (group2ActiveCount < 10) {
+      addSystemEvent(
+        'AUTONOMOUS_ENGINE',
+        'WARNING',
+        `رصد عقول غير نشطة في المجموعة الثانية (${group2ActiveCount}/10)`,
+        `الحالات المرصودة: ${group2NonActive.join(', ')}`,
         actor.id
       );
     }
@@ -1340,6 +1334,18 @@ export async function runMasterAutonomousCycle(
       durationMs: g1Telemetry.durationMs,
       zeroLiveExecutionEmp005: true,
       statuses: group1Statuses,
+    };
+
+    const group2Summary = {
+      activeCount: group2ActiveCount,
+      idleCount: g2Telemetry.idleCount,
+      degradedCount: g2Telemetry.degradedCount,
+      errorCount: g2Telemetry.errorCount,
+      totalCount: 10,
+      nonActive: group2NonActive,
+      durationMs: g2Telemetry.durationMs,
+      zeroLiveExecution: g2Telemetry.zeroLiveExecution,
+      statuses: group2Statuses,
     };
 
     db.prepare(
@@ -1362,6 +1368,7 @@ export async function runMasterAutonomousCycle(
         mgr002Regime: unifiedGate.mgr002.regime,
         mgr003Action: unifiedGate.mgr003.capitalAction,
         group1Summary,
+        group2Summary,
         syncedModules: syncNotes,
       }),
       actor.id,
@@ -1370,9 +1377,9 @@ export async function runMasterAutonomousCycle(
 
     steps.push({
       stepKey: 'F_FULL_SYSTEM_SYNC',
-      titleAr: 'مزامنة وتحديث المؤسسة بالكامل (المجموعة الأولى فعلياً + مزامنة الاتصالات)',
+      titleAr: 'مزامنة وتحديث المؤسسة بالكامل (المجموعتان الأولى والثانية فعلياً + مزامنة الاتصالات)',
       status: 'COMPLETED',
-      detail: `تم تحديث ${syncNotes.join(' · ')} (المجموعة الأولى نشطة فعلياً: ${group1ActiveCount}/10) وحفظ اللقطة الدائمة.`,
+      detail: `تم تحديث ${syncNotes.join(' · ')} (المجموعة الأولى: ${group1ActiveCount}/10 · المجموعة الثانية: ${group2ActiveCount}/10) وحفظ اللقطة الدائمة.`,
       completedAt: nowSync,
     });
 
@@ -1766,6 +1773,7 @@ export function getAutonomousHealthAndStatus() {
     },
     lastFullSync,
     group1Summary: (lastFullSync as { group1Summary?: Record<string, unknown> } | null)?.group1Summary ?? null,
+    group2Summary: (lastFullSync as { group2Summary?: Record<string, unknown> } | null)?.group2Summary ?? null,
     lastCycle: lastCycleRow ? parseCycle(lastCycleRow) : null,
     lastTrade: lastTradeRow
       ? {

@@ -3,10 +3,10 @@
  * Governance, Prohibited Authority Guards, 12 Institutional Peer Contracts,
  * 5 Reports (PDF 1.4 Binary & Formula-Safe CSV), and Optional Gemini Report Explainer.
  */
-import { GoogleGenAI } from '@google/genai';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { db } from '../../server/db.ts';
+import { generateInstitutionalGeminiContent } from '../../server/engines/geminiEngine.ts';
 import { isOfflineBuildMode } from '../../server/offlineMode.ts';
 import {
   appendEmp007AuditLog,
@@ -128,34 +128,44 @@ export function registerEmp007ModelVersion(
 async function explainEmp007ReportWithGemini(
   category: Emp007ReportCategory,
   factsPayload: Record<string, unknown>
-): Promise<{ explanation: string | null; status: string }> {
+): Promise<{ explanation: string | null; status: string; model?: string | null; fallbackUsed?: boolean }> {
   if (isOfflineBuildMode()) {
     return { explanation: null, status: 'SKIPPED_OFFLINE_BUILD_MODE' };
   }
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
+  const prompt = [
+    `Summarize strictly from these verified XAUUSD execution metrics for EMP-007 (${EMP007_REPORT_TITLES[category]}).`,
+    'Return JSON with field "summary" (2-4 factual sentences). Do NOT invent any numbers or claims outside JSON.',
+    JSON.stringify(factsPayload).slice(0, 5000),
+  ].join('\n');
+
+  const res = await generateInstitutionalGeminiContent({
+    contents: prompt,
+    responseMimeType: 'application/json',
+    useThinkingConfig: false,
+  });
+
+  if (res.offlineBlocked) {
+    return { explanation: null, status: 'SKIPPED_OFFLINE_BUILD_MODE' };
+  }
+  if (!res.configured) {
     return { explanation: null, status: 'SKIPPED_GEMINI_API_KEY_NOT_CONFIGURED' };
   }
+  if (!res.ok) {
+    return {
+      explanation: null,
+      status: `FALLBACK_UNAVAILABLE: ${(res.error || 'error').slice(0, 120)}`,
+    };
+  }
   try {
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-    });
-    const prompt = [
-      `Summarize strictly from these verified XAUUSD execution metrics for EMP-007 (${EMP007_REPORT_TITLES[category]}).`,
-      'Return JSON with field "summary" (2-4 factual sentences). Do NOT invent any numbers or claims outside JSON.',
-      JSON.stringify(factsPayload).slice(0, 5000),
-    ].join('\n');
-
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: prompt,
-      config: { responseMimeType: 'application/json' },
-    });
-    const text = response.text || '';
-    const parsed = JSON.parse(text) as { summary?: string };
+    const parsed = JSON.parse(res.text || '') as { summary?: string };
     if (typeof parsed.summary === 'string' && parsed.summary.trim().length > 10) {
-      return { explanation: parsed.summary.trim(), status: 'GENERATED_GEMINI_4_HYDROGEN' };
+      const modelTag = String(res.model || 'gemini').toUpperCase().replace(/[^A-Z0-9]+/g, '_');
+      return {
+        explanation: parsed.summary.trim(),
+        status: `GENERATED_${modelTag}`,
+        model: res.model,
+        fallbackUsed: res.fallbackUsed,
+      };
     }
     return { explanation: null, status: 'REJECTED_SCHEMA_INVALID' };
   } catch (err) {

@@ -14,6 +14,8 @@ interface DashboardData {
     errorAgents?: number;
     group1ActiveCount?: number;
     group1TotalCount?: number;
+    group2ActiveCount?: number;
+    group2TotalCount?: number;
     totalAgents: number;
     activeTasksCount: number;
     overdueTasksCount: number;
@@ -199,7 +201,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
               </div>
               {c.label === 'AGENTS STATUS' && (
                 <div className="font-mono-num mt-1 text-[10px] text-[#9298A5]" dir="ltr">
-                  G1: {institution.group1ActiveCount ?? 0}/{institution.group1TotalCount ?? 10}
+                  G1: {institution.group1ActiveCount ?? 0}/{institution.group1TotalCount ?? 10} · G2: {institution.group2ActiveCount ?? 0}/{institution.group2TotalCount ?? 10}
                   {((institution.idleAgents ?? 0) + (institution.degradedAgents ?? 0) + (institution.errorAgents ?? 0) + (institution.standbyAgents ?? 0)) > 0
                     ? ` · IDLE:${institution.idleAgents ?? 0} DEG:${institution.degradedAgents ?? 0} ERR:${institution.errorAgents ?? 0} SBY:${institution.standbyAgents ?? 0}`
                     : ''}

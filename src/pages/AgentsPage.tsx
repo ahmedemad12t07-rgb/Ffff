@@ -1,9 +1,42 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Bot, Play, X } from 'lucide-react';
+import { Bot, ExternalLink, Play, X } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { useAutonomousSync } from '../lib/useAutonomousSync';
-import type { AgentRecord } from '../types';
+import type { AgentRecord, NavPageId } from '../types';
 import { ThreeNeuralNetwork } from '../components/ThreeNeuralNetwork';
+
+function safeJsonArray(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+const AGENT_PAGE_MAP: Record<string, NavPageId> = {
+  'CEO-001': 'ceo',
+  'MGR-001': 'mgr1',
+  'MGR-002': 'mgr2',
+  'MGR-003': 'mgr3',
+  'MGR-004': 'mgr4',
+  'EMP-001': 'emp001',
+  'EMP-002': 'emp002',
+  'EMP-003': 'emp003',
+  'EMP-004': 'emp004',
+  'EMP-005': 'emp005',
+  'EMP-006': 'emp006',
+  'EMP-007': 'emp007',
+  'EMP-008': 'emp008',
+  'EMP-009': 'emp009',
+  'EMP-010': 'emp010',
+  'EMP-011': 'emp011',
+  'EMP-012': 'emp012',
+  'EMP-013': 'emp013',
+  'EMP-014': 'emp014',
+  'EMP-015': 'emp015',
+};
 
 interface AgentDetailPayload {
   agent: AgentRecord;
@@ -26,7 +59,7 @@ const INSPECTOR_TABS = [
   '9. نتائج الاختبارات',
 ];
 
-export const AgentsPage: React.FC = () => {
+export const AgentsPage: React.FC<{ onNavigate?: (page: NavPageId) => void }> = ({ onNavigate }) => {
   const [agents, setAgents] = useState<AgentRecord[]>([]);
   const [viewMode, setViewMode] = useState<'3d' | '2d'>('3d');
   const [selectedAgent, setSelectedAgent] = useState<AgentRecord | null>(null);
@@ -239,13 +272,29 @@ export const AgentsPage: React.FC = () => {
                 </div>
                 <h3 className="text-lg font-bold text-[#F5F5F5]">{selectedAgent.name_ar}</h3>
               </div>
-              <button
-                type="button"
-                onClick={() => setSelectedAgent(null)}
-                className="rounded-lg border border-[#292E38] p-2 text-[#9298A5] hover:text-[#F5F5F5]"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-2">
+                {onNavigate && AGENT_PAGE_MAP[selectedAgent.id] && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = AGENT_PAGE_MAP[selectedAgent.id];
+                      setSelectedAgent(null);
+                      onNavigate(target);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 bg-[#D4AF37]/15 px-3 py-1.5 text-xs font-semibold text-[#F4D675] hover:bg-[#D4AF37]/25"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>فتح صفحة الوحدة</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedAgent(null)}
+                  className="rounded-lg border border-[#292E38] p-2 text-[#9298A5] hover:text-[#F5F5F5]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
 
             <div className="flex gap-1 overflow-x-auto border-b border-[#292E38] bg-[#08090D] px-4 py-2">
@@ -301,7 +350,7 @@ export const AgentsPage: React.FC = () => {
 
               {inspectorTab === 1 && (
                 <ul className="list-disc space-y-2 pr-5 text-xs text-[#F5F5F5]">
-                  {(JSON.parse(selectedAgent.responsibilities_json) as string[]).map((r) => (
+                  {safeJsonArray(selectedAgent.responsibilities_json).map((r) => (
                     <li key={r}>{r}</li>
                   ))}
                 </ul>
@@ -309,7 +358,7 @@ export const AgentsPage: React.FC = () => {
 
               {inspectorTab === 2 && (
                 <div className="flex flex-wrap gap-2">
-                  {(JSON.parse(selectedAgent.permissions_json) as string[]).map((p) => (
+                  {safeJsonArray(selectedAgent.permissions_json).map((p) => (
                     <span key={p} className="font-en rounded border border-[#D4AF37]/30 bg-[#08090D] px-3 py-1.5 text-xs text-[#F4D675]">
                       {p}
                     </span>

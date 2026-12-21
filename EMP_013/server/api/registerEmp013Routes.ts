@@ -6,8 +6,9 @@
  */
 import crypto from 'node:crypto';
 import type { Express, Request, Response } from 'express';
-import { GoogleGenAI } from '@google/genai';
 import { requireAuth } from '../../../server/auth.ts';
+import { generateInstitutionalGeminiContent } from '../../../server/engines/geminiEngine.ts';
+import { isOfflineBuildMode } from '../../../server/offlineMode.ts';
 import {
   EMP013_IDENTITY,
   EMP013_INSTITUTIONAL_PEERS,
@@ -859,14 +860,14 @@ export function registerEmp013Routes(app: Express): void {
       return;
     }
 
-    const apiKey = process.env.GEMINI_API_KEY?.trim();
-    if (!apiKey) {
+    if (isOfflineBuildMode()) {
       res.json({
         configured: false,
+        offlineBlocked: true,
         explanation:
           parsed.data.language === 'ar'
-            ? 'مفتاح GEMINI_API_KEY غير مُعدّ في بيئة الخادم. جميع قرارات التنفيذ والمطابقة تُحسب حتمياً بالمحركات الثمانية عشر ولا تتأثر بعدم توفر الشرح النصي.'
-            : 'GEMINI_API_KEY is not configured on the server. All 18 execution integrity engines remain 100% deterministic without AI text generation.',
+            ? 'وضع OFFLINE_BUILD_MODE نشط. جميع قرارات التنفيذ والمطابقة تُحسب حتمياً بالمحركات الثمانية عشر دون استدعاء Gemini الخارجي.'
+            : 'OFFLINE_BUILD_MODE is active. All 18 execution integrity engines remain 100% deterministic without outbound Gemini calls.',
       });
       return;
     }
@@ -904,35 +905,46 @@ export function registerEmp013Routes(app: Express): void {
       evidenceChainValid: evidenceChain.valid,
     };
 
-    try {
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-      });
-      const systemInstruction =
-        'You are the strict execution-integrity explainer for EMP-013 (TITAN EXECUTION INTEGRITY MONITOR) at SUPREME GOLD AI INSTITUTION. ' +
-        'Summarize ONLY the provided verified SQLite execution records. Never invent fills, never assume real trading is allowed, and never fabricate broker status.';
-      const prompt =
-        `Language: ${parsed.data.language === 'ar' ? 'Arabic (Institutional Financial)' : 'English (Institutional Financial)'}\n` +
-        `Question: ${sanitizeExternalBrokerText(parsed.data.question, 400)}\n` +
-        `Verified System State JSON:\n${JSON.stringify(verifiedContext, null, 2)}`;
+    const systemInstruction =
+      'You are the strict execution-integrity explainer for EMP-013 (TITAN EXECUTION INTEGRITY MONITOR) at SUPREME GOLD AI INSTITUTION. ' +
+      'Summarize ONLY the provided verified SQLite execution records. Never invent fills, never assume real trading is allowed, and never fabricate broker status.';
+    const prompt =
+      `Language: ${parsed.data.language === 'ar' ? 'Arabic (Institutional Financial)' : 'English (Institutional Financial)'}\n` +
+      `Question: ${sanitizeExternalBrokerText(parsed.data.question, 400)}\n` +
+      `Verified System State JSON:\n${JSON.stringify(verifiedContext, null, 2)}`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-        config: { systemInstruction },
-      });
+    const resGen = await generateInstitutionalGeminiContent({
+      contents: prompt,
+      systemInstruction,
+      useThinkingConfig: false,
+      respectOfflineMode: true,
+    });
 
+    if (resGen.offlineBlocked || !resGen.configured) {
+      res.json({
+        configured: false,
+        offlineBlocked: resGen.offlineBlocked,
+        explanation:
+          parsed.data.language === 'ar'
+            ? 'مفتاح GEMINI_API_KEY غير مُعدّ في بيئة الخادم. جميع قرارات التنفيذ والمطابقة تُحسب حتمياً بالمحركات الثمانية عشر ولا تتأثر بعدم توفر الشرح النصي.'
+            : 'GEMINI_API_KEY is not configured on the server. All 18 execution integrity engines remain 100% deterministic without AI text generation.',
+      });
+      return;
+    }
+
+    if (resGen.ok) {
       res.json({
         configured: true,
-        model: 'gemini-4-hydrogen',
-        explanation: response.text || 'No narrative returned.',
+        model: resGen.model,
+        fallbackUsed: resGen.fallbackUsed,
+        explanation: resGen.text || 'No narrative returned.',
       });
-    } catch (err) {
-      res.status(502).json({
-        error_code: 'ERR_GEMINI_UNAVAILABLE',
-        error: err instanceof Error ? err.message : 'Gemini explanation request failed.',
-      });
+      return;
     }
+
+    res.status(502).json({
+      error_code: 'ERR_GEMINI_UNAVAILABLE',
+      error: resGen.error || 'Gemini explanation request failed.',
+    });
   });
 }

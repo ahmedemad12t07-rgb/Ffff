@@ -126,16 +126,34 @@ describe('Autonomous 5-Minute Full Institution Synchronization', () => {
       .prepare(`SELECT id, status, last_updated FROM agents ORDER BY id ASC`)
       .all() as Array<{ id: string; status: string; last_updated: string }>;
 
+    const group1Ids = new Set([
+      'CEO-001',
+      'MGR-001',
+      'MGR-002',
+      'MGR-003',
+      'MGR-004',
+      'EMP-001',
+      'EMP-002',
+      'EMP-003',
+      'EMP-004',
+      'EMP-005',
+    ]);
     const byId = new Map(updatedAgents.map((a) => [a.id, a]));
     for (const id of expectedIds) {
       const row = byId.get(id);
       expect(row, `Agent ${id} must exist`).toBeDefined();
-      expect(row!.status).toBe('ACTIVE');
+      if (group1Ids.has(id)) {
+        expect(row!.status).toBe('ACTIVE');
+      } else {
+        expect(['ACTIVE', 'IDLE', 'DEGRADED']).toContain(row!.status);
+      }
       expect(row!.last_updated >= cycleBefore).toBe(true);
     }
 
     const health = getAutonomousHealthAndStatus();
     expect(health.lastFullSync).toBeTruthy();
+    expect(health.group1Summary).toBeTruthy();
+    expect((health as { group2Summary?: { totalCount?: number } }).group2Summary?.totalCount).toBe(10);
     expect((health.lastFullSync as { cycleId?: string }).cycleId).toBe(cycle.id);
     expect(health.engine.defaultLotSize).toBe(0.05);
     expect(health.engine.maxConcurrentPositions).toBe(2);

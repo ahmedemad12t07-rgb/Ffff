@@ -1124,6 +1124,20 @@ export function registerApiRoutes(app: Express): void {
     ]);
     const group1ActiveCount = agents.filter((a) => group1Ids.has(a.id) && a.status === 'ACTIVE').length;
     const group1TotalCount = agents.filter((a) => group1Ids.has(a.id)).length;
+    const group2Ids = new Set([
+      'EMP-006',
+      'EMP-007',
+      'EMP-008',
+      'EMP-009',
+      'EMP-010',
+      'EMP-011',
+      'EMP-012',
+      'EMP-013',
+      'EMP-014',
+      'EMP-015',
+    ]);
+    const group2ActiveCount = agents.filter((a) => group2Ids.has(a.id) && a.status === 'ACTIVE').length;
+    const group2TotalCount = agents.filter((a) => group2Ids.has(a.id)).length;
     const tasks = db.prepare(`SELECT status, verification_status, deadline FROM tasks`).all() as Array<{
       status: string;
       verification_status: string;
@@ -1243,6 +1257,8 @@ export function registerApiRoutes(app: Express): void {
         errorAgents,
         group1ActiveCount,
         group1TotalCount,
+        group2ActiveCount,
+        group2TotalCount,
         totalAgents: agents.length,
         activeTasksCount,
         overdueTasksCount,
