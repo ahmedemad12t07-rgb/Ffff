@@ -657,6 +657,10 @@ export async function runMasterAutonomousCycle(
     const emp009Macro = runSpecialistEmp009();
     const activeMindsSnap = getFastActiveWeightsSnapshot();
     const shadowMindsSnap = getFastShadowWeightsSnapshot();
+    const shadowMgr1Report = generateMgr1IntelligenceReport('MGR-001', 'DIRECTOR', {
+      weightsOverride: shadowMindsSnap.weightsByMind,
+      persistReport: false,
+    }) as Mgr1ReportRow;
     const shadowEmp006Snap = runSpecialistEmp006(
       'M15',
       undefined,
@@ -674,7 +678,7 @@ export async function runMasterAutonomousCycle(
       mgr2Regime: mgr2Preview,
       activeWeights: activeMindsSnap.weightsByMind,
     });
-    const shadowDerived = deriveAutonomousSignal(m15Struct, h1Struct, h4Struct, mgr1Report, {
+    const shadowDerived = deriveAutonomousSignal(m15Struct, h1Struct, h4Struct, shadowMgr1Report, {
       emp006: shadowEmp006Snap,
       emp008Risk,
       emp010Session,
@@ -1302,7 +1306,11 @@ export async function runMasterAutonomousCycle(
       completedAt: nowSync,
     });
 
+    const effectiveWaitReason = tradeSkipReason ?? unifiedGate.primaryBlockReason;
+    const marketClosedOrStale = isMarketClosedOrStaleReason(effectiveWaitReason);
+
     // Connect institutional contextual memory & conflict detection directly into decision cycle telemetry
+    // Skip write-heavy reuse tracking when market is closed / quote is stale to avoid spurious DB/outbox churn.
     const memoryContextByMind: Record<string, { retrievedCount: number; confirmedCount: number; conflictCount: number; advisoryDelta: number }> = {};
     for (const mId of ALLOWED_LEARNING_MINDS) {
       try {
@@ -1310,7 +1318,7 @@ export async function runMasterAutonomousCycle(
           mindId: mId,
           regime: marketRegime,
           sessionName: emp010Session.activeSession ?? null,
-          trackReuse: true,
+          trackReuse: !marketClosedOrStale,
           limit: 6,
         });
         memoryContextByMind[mId] = {
@@ -1323,8 +1331,13 @@ export async function runMasterAutonomousCycle(
         recordLearningHookFailure(`autonomousLoopEngine.memoryHints.${mId}`, err);
       }
     }
+    const memSummaryTotal = Object.values(memoryContextByMind).reduce((s, m) => s + m.retrievedCount, 0);
+    const memConfirmedTotal = Object.values(memoryContextByMind).reduce((s, m) => s + m.confirmedCount, 0);
+    const lastSyncStep = steps[steps.length - 1];
+    if (lastSyncStep && lastSyncStep.stepKey === 'F_FULL_SYSTEM_SYNC' && memSummaryTotal > 0) {
+      lastSyncStep.detail = `${lastSyncStep.detail} · ذاكرة سياقية: ${memSummaryTotal} (${memConfirmedTotal} مؤكد)`;
+    }
 
-    const effectiveWaitReason = tradeSkipReason ?? unifiedGate.primaryBlockReason;
     shadowLearningTaskPayload = {
       cycleId,
       finalSignal: signal,

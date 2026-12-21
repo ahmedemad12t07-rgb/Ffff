@@ -3,6 +3,7 @@ import {
   ALLOWED_LEARNING_MINDS,
   countRewardEvaluationsForMind,
   countShadowComparisonsForMind,
+  deduplicateAndFilterEvaluations,
   ensureMindLearningSqliteSchema,
   generateLearningRecordId,
   getActiveWeightVersion,
@@ -115,12 +116,29 @@ export function computeWilcoxonSignedRank(diffs: number[]): {
 }
 
 export function computeBenjaminiHochbergQValue(targetPValue: number, peerPValues: number[]): number {
-  const all = [...peerPValues.filter((p) => Number.isFinite(p) && p >= 0 && p <= 1), targetPValue].sort(
+  const safeTarget = Number.isFinite(targetPValue) ? Math.min(1, Math.max(0, targetPValue)) : 1;
+  const all = [...peerPValues.filter((p) => Number.isFinite(p) && p >= 0 && p <= 1), safeTarget].sort(
     (a, b) => a - b
   );
   const m = Math.max(1, all.length);
-  const rank = all.findIndex((p) => Math.abs(p - targetPValue) < 1e-9) + 1;
-  const q = Math.min(1, (targetPValue * m) / Math.max(1, rank));
+  // Exact monotone step-up Benjamini-Hochberg: q_(k) = min(1, min_{j >= k} (m * p_(j) / j))
+  const qValues = new Array<number>(m).fill(1);
+  let runningMin = 1;
+  for (let idx = m - 1; idx >= 0; idx--) {
+    const rank = idx + 1;
+    const rawQ = (all[idx] * m) / rank;
+    runningMin = Math.min(runningMin, rawQ);
+    qValues[idx] = Math.min(1, Math.max(0, runningMin));
+  }
+  // Conservative tie handling: use the LAST index matching targetPValue
+  let targetIdx = -1;
+  for (let idx = m - 1; idx >= 0; idx--) {
+    if (Math.abs(all[idx] - safeTarget) < 1e-12) {
+      targetIdx = idx;
+      break;
+    }
+  }
+  const q = targetIdx >= 0 ? qValues[targetIdx] : Math.min(1, safeTarget * m);
   return Number(q.toFixed(6));
 }
 
@@ -167,12 +185,32 @@ export function computePurgedDsrAndPbo(
   const mean = returnsSeries.reduce((a, b) => a + b, 0) / n;
   const variance = returnsSeries.reduce((s, r) => s + (r - mean) ** 2, 0) / Math.max(1, n - 1);
   const std = Math.sqrt(variance);
-  const sr = std > 1e-9 ? (mean / std) * Math.sqrt(n) : mean > 0 ? 2.5 : -2.5;
+  // Per-observation Sharpe ratio (NOT t-stat inflated by sqrt(n))
+  const sr = std > 1e-9 ? mean / std : mean > 0 ? 1.5 : mean < 0 ? -1.5 : 0;
 
-  // Deflated Sharpe penalty for multiple candidate testing (Bailey & Lopez de Prado style)
-  const expectedMaxSr = Math.sqrt(2 * Math.log(Math.max(2, numTrials)));
-  const srStdErr = Math.sqrt((1 + 0.5 * sr * sr) / Math.max(2, n - 1));
-  const dsrZ = srStdErr > 1e-9 ? (sr - expectedMaxSr * 0.25) / srStdErr : sr;
+  // Sample skewness & kurtosis (excess + 3) for Bailey & López de Prado (2014) DSR SE
+  let m3 = 0;
+  let m4 = 0;
+  if (std > 1e-9) {
+    for (const r of returnsSeries) {
+      const z = (r - mean) / std;
+      m3 += z ** 3;
+      m4 += z ** 4;
+    }
+    m3 /= n;
+    m4 /= n;
+  } else {
+    m4 = 3;
+  }
+  const EULER_GAMMA = 0.5772156649;
+  const trials = Math.max(2, numTrials);
+  const srStdCross = Math.max(0.15, Math.abs(sr) * 0.35 + 0.25);
+  const z1 = Math.sqrt(Math.max(0, 2 * Math.log(trials)));
+  const z2 = Math.sqrt(Math.max(0, 2 * Math.log(trials / Math.E)));
+  const expectedMaxSr = srStdCross * ((1 - EULER_GAMMA) * z1 + EULER_GAMMA * z2) * 0.35;
+  const varianceTerm = Math.max(1e-4, 1 - m3 * sr + ((m4 - 1) / 4) * sr * sr);
+  const srStdErr = Math.sqrt(varianceTerm / Math.max(2, n - 1));
+  const dsrZ = srStdErr > 1e-9 ? (sr - expectedMaxSr) / srStdErr : sr;
   const dsr = Number(Math.max(-1, Math.min(1, normalCdf(dsrZ) * 2 - 1)).toFixed(4));
 
   let foldCount = 0;
@@ -235,35 +273,65 @@ export function runCandidateStatisticalValidation(
   const sampleSize = countRewardEvaluationsForMind(mindId, candidateVersionId, 'SHADOW');
   const pairedComparisonsCount = countShadowComparisonsForMind(mindId, candidateVersionId);
 
-  const candidateEvals = listRewardEvaluations(mindId, 300, 'SHADOW', candidateVersionId).reverse();
-  const comparisons = listShadowComparisons(mindId, 300, candidateVersionId).reverse();
+  const rawCandidateEvals = listRewardEvaluations(mindId, 300, 'SHADOW', candidateVersionId);
+  const {
+    unique: candidateEvals,
+    duplicatesRemovedCount,
+    unresolvedExcludedCount,
+  } = deduplicateAndFilterEvaluations(rawCandidateEvals, { excludeUnresolved: true, preferActive: false });
+  const rawComparisons = listShadowComparisons(mindId, 300, candidateVersionId);
+  const cmpByRef = new Map<string, (typeof rawComparisons)[number]>();
+  for (const c of rawComparisons) {
+    const prev = cmpByRef.get(c.cycleOrTradeId);
+    if (!prev || c.createdAt >= prev.createdAt) {
+      cmpByRef.set(c.cycleOrTradeId, c);
+    }
+  }
+  const comparisons = Array.from(cmpByRef.values()).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 
   // Build paired advantage series:
-  // 1) Prefer shadow comparisons with finite simulatedPnlDelta when sufficient
+  // 1) Prefer shadow comparisons with finite simulatedPnlDelta mapped smoothly to reward scale via tanh
   const replayedDeltas = comparisons
     .map((c) => c.simulatedPnlDelta)
     .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
 
   let pairedAdvantages: number[] = [];
   let pairingSource = 'SHADOW_EVAL_VS_BASELINE';
+  let pairingUnit = 'REWARD_POINTS';
 
   if (replayedDeltas.length >= minPaired) {
-    pairedAdvantages = replayedDeltas.map((d) => Number((d / 10).toFixed(4)));
+    pairedAdvantages = replayedDeltas.map((d) => Number((Math.tanh(d / 25) * 2.5).toFixed(4)));
     pairingSource = 'COUNTERFACTUAL_PNL_DELTA';
+    pairingUnit = 'TANH_NORMALIZED_REWARD_EQUIVALENT';
   } else if (comparisons.length >= minPaired && candidateEvals.length >= minPaired) {
-    // Pair candidate shadow evaluation netScores against active/baseline netScores
-    const baselineEvals = baseline
-      ? listRewardEvaluations(mindId, 300, 'ACTIVE', baseline.id).reverse()
+    // Pair strictly by matching sourceRefId against baseline ACTIVE evaluations (NEVER arbitrary index alignment!)
+    const rawBaselineEvals = baseline
+      ? listRewardEvaluations(mindId, 300, 'ACTIVE', baseline.id)
       : [];
-    const baselineMean =
-      baselineEvals.length > 0
-        ? baselineEvals.reduce((s, r) => s + r.netScore, 0) / baselineEvals.length
-        : 0;
-    pairedAdvantages = candidateEvals.map((e, idx) => {
-      const baseVal = baselineEvals[idx]?.netScore ?? baselineMean;
-      return Number((e.netScore - baseVal).toFixed(4));
-    });
-    pairingSource = baselineEvals.length >= minPaired ? 'PAIRED_ACTIVE_BASELINE' : 'CANDIDATE_SHADOW_SERIES';
+    const baselineUnique = deduplicateAndFilterEvaluations(rawBaselineEvals, {
+      excludeUnresolved: true,
+      preferActive: true,
+    }).unique;
+    const baselineByRef = new Map(baselineUnique.map((b) => [b.sourceRefId, b.netScore]));
+    const matchedPairs: number[] = [];
+    for (const ev of candidateEvals) {
+      const baseVal = baselineByRef.get(ev.sourceRefId);
+      if (typeof baseVal === 'number' && Number.isFinite(baseVal)) {
+        matchedPairs.push(Number((ev.netScore - baseVal).toFixed(4)));
+      }
+    }
+    if (matchedPairs.length >= minPaired) {
+      pairedAdvantages = matchedPairs;
+      pairingSource = 'PAIRED_SOURCE_REF_ACTIVE_BASELINE';
+    } else {
+      const baselineMean =
+        baselineUnique.length > 0
+          ? baselineUnique.reduce((s, r) => s + r.netScore, 0) / baselineUnique.length
+          : 0;
+      pairedAdvantages = candidateEvals.map((e) => Number((e.netScore - baselineMean).toFixed(4)));
+      pairingSource =
+        baselineUnique.length >= minPaired ? 'BASELINE_MEAN_CONTRAST' : 'CANDIDATE_SHADOW_SERIES';
+    }
   } else if (candidateEvals.length > 0) {
     pairedAdvantages = candidateEvals.map((e) => e.netScore);
     pairingSource = 'INSUFFICIENT_PAIRED_COMPARISONS';
@@ -289,7 +357,7 @@ export function runCandidateStatisticalValidation(
     ALLOWED_LEARNING_MINDS.length
   );
 
-  // Calibration metrics (Brier & ECE)
+  // Calibration metrics (Brier & ECE) with honest unavailability status
   const calPairs: Array<{ prob: number; won: boolean }> = [];
   for (const ev of candidateEvals) {
     const conf = ev.metrics?.confidenceAtEntry;
@@ -300,20 +368,38 @@ export function runCandidateStatisticalValidation(
   }
   const calibration = computeCalibrationBrierAndEce(calPairs);
   const isProbMind = mindId === 'CEO-001' || mindId === 'MGR-001' || mindId === 'EMP-006';
+  const calibrationStatus: 'CALIBRATED' | 'INSUFFICIENT_CALIBRATION_PAIRS' | 'NOT_APPLICABLE' =
+    !isProbMind
+      ? 'NOT_APPLICABLE'
+      : calibration.count >= 5
+        ? 'CALIBRATED'
+        : 'INSUFFICIENT_CALIBRATION_PAIRS';
   const calibrationPassed =
     !isProbMind ||
     calibration.count < 5 ||
     ((calibration.brierScore ?? 1) <= 0.28 && (calibration.ece ?? 1) <= 0.26);
 
-  // Cost stress resilience across 1x, 1.5x, 2x spread penalty
+  // Dimensionless cost stress resilience across 1x, 1.5x, 2x using relative spread-to-risk ratio
   const meanScore = evalScores.length > 0 ? evalScores.reduce((a, b) => a + b, 0) / evalScores.length : 0;
-  const avgSpreadImpact =
-    candidateEvals.length > 0
-      ? candidateEvals.reduce((s, e) => s + Number(e.metrics?.spreadAtEntryUsd ?? 0.35), 0) /
-        candidateEvals.length
-      : 0.35;
-  const score1_5x = meanScore - avgSpreadImpact * 0.5;
-  const score2x = meanScore - avgSpreadImpact * 1.0;
+  const costRatioVals = candidateEvals
+    .map((e) => {
+      const cr = Number(e.metrics?.costRatio);
+      if (Number.isFinite(cr) && cr >= 0) return Math.min(1.0, cr);
+      const sp = Number(e.metrics?.spreadAtEntryUsd ?? e.metrics?.spreadAtDecisionUsd);
+      const slDist = Number(e.metrics?.slDistanceUsd);
+      if (Number.isFinite(sp) && Number.isFinite(slDist) && slDist > 0) {
+        return Math.min(1.0, sp / slDist);
+      }
+      return null;
+    })
+    .filter((v): v is number => v !== null);
+  const avgCostRatio =
+    costRatioVals.length > 0
+      ? costRatioVals.reduce((a, b) => a + b, 0) / costRatioVals.length
+      : 0.08;
+  const unitCostStressPenalty = Math.max(0.05, avgCostRatio * 1.2);
+  const score1_5x = meanScore - unitCostStressPenalty * 0.5;
+  const score2x = meanScore - unitCostStressPenalty * 1.0;
   const costStressPassed = meanScore > 0 && score1_5x > 0 && score2x > -0.15;
 
   // Regime stratification check (if multiple regimes present, ensure no catastrophic regime collapse)
@@ -411,10 +497,15 @@ export function runCandidateStatisticalValidation(
     reproducibilityHash,
     details: {
       pairingSource,
+      pairingUnit,
+      duplicatesRemovedCount,
+      unresolvedExcludedCount,
       bootstrapMean: bootstrap.mean,
       sharpe,
       purgedFoldsCount: foldCount,
       calibrationCount: calibration.count,
+      calibrationStatus,
+      avgCostRatio: Number(avgCostRatio.toFixed(4)),
       scoreAt1x: round2(meanScore),
       scoreAt1_5x: round2(score1_5x),
       scoreAt2x: round2(score2x),

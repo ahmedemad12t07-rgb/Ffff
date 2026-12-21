@@ -38,6 +38,7 @@ export interface RecordLessonInput {
   evidenceId?: string | null;
   validationRunId?: string | null;
   expiresAt?: string | null;
+  initialStatus?: MindMemoryEvidenceStatus;
   payload?: Record<string, unknown>;
 }
 
@@ -49,7 +50,21 @@ export function recordInstitutionalLesson(input: RecordLessonInput): MindLearnin
 
   const prevPayload = (existing?.memoryValue ?? {}) as Record<string, unknown>;
   const prevRep = Number(prevPayload.replicationCount ?? 0);
-  const replicationCount = prevRep + 1;
+
+  // Track INDEPENDENT decision/evidence keys separately so duplicate eval IDs of the same trade
+  // (e.g. ACTIVE + SHADOW copies sharing sourceDecisionId POS-123) NEVER count as independent replications!
+  const prevDecisions = Array.isArray(prevPayload.sourceDecisionIds)
+    ? (prevPayload.sourceDecisionIds as string[]).filter((s) => typeof s === 'string' && s.trim())
+    : existing?.sourceDecisionId
+      ? [existing.sourceDecisionId]
+      : [];
+  const decisionSet = new Set<string>(prevDecisions);
+  const independentKey = input.sourceDecisionId?.trim() || input.evidenceId?.trim() || null;
+  const isNewIndependentDecision = !independentKey || !decisionSet.has(independentKey);
+  if (independentKey) decisionSet.add(independentKey);
+  const sourceDecisionIds = Array.from(decisionSet).slice(-100);
+  const replicationCount = isNewIndependentDecision ? prevRep + 1 : Math.max(1, prevRep);
+  const independentEvidenceCount = sourceDecisionIds.length;
 
   const evidenceSet = new Set<string>(existing?.evidenceIds ?? []);
   if (input.evidenceId) evidenceSet.add(input.evidenceId);
@@ -61,16 +76,30 @@ export function recordInstitutionalLesson(input: RecordLessonInput): MindLearnin
   if (input.versionId) versionSet.add(input.versionId);
   const relatedVersionIds = Array.from(versionSet);
 
-  // Confirm lesson ONLY after >= 3 replications AND verified evidence/validation linkage.
-  // Explicit OBSERVATION stays OBSERVATION; REJECTED_LESSON / OUTDATED_KNOWLEDGE are never auto-confirmed.
-  const hasValidationLink = Boolean(input.validationRunId || prevPayload.validationRunId || evidenceIds.length >= 3);
+  const nextPolarity = input.polarity ?? (prevPayload.polarity as string) ?? 'NEUTRAL';
+  const isObservationOnlyCategory =
+    input.category === 'STRATEGY_WEIGHT_LINEAGE' ||
+    (input.category === 'EPISODIC_DECISION' && nextPolarity === 'NEUTRAL');
+
+  // Confirm lesson ONLY when:
+  // 1) linked to a real validationRunId, OR
+  // 2) >= 3 INDEPENDENT source decisions AND non-NEUTRAL polarity AND not an observational lineage/episode log.
+  // REJECTED_LESSON / OUTDATED_KNOWLEDGE are never auto-confirmed.
+  const hasRealValidationLink = Boolean(input.validationRunId || prevPayload.validationRunId);
+  const qualifiesByIndependentReplications =
+    !isObservationOnlyCategory &&
+    nextPolarity !== 'NEUTRAL' &&
+    independentEvidenceCount >= 3 &&
+    replicationCount >= 3;
   const existingStatus = existing?.evidenceStatus;
   let evidenceStatus: MindMemoryEvidenceStatus =
     existingStatus === 'REJECTED_LESSON' || existingStatus === 'OUTDATED_KNOWLEDGE'
       ? existingStatus
-      : replicationCount >= 3 && hasValidationLink
+      : hasRealValidationLink || qualifiesByIndependentReplications
         ? 'CONFIRMED_LESSON'
-        : 'HYPOTHESIS';
+        : isObservationOnlyCategory
+          ? 'OBSERVATION'
+          : input.initialStatus ?? existingStatus ?? 'HYPOTHESIS';
 
   const nowIso = new Date().toISOString();
   const expiresAt = input.expiresAt !== undefined ? input.expiresAt : existing?.expiresAt ?? null;
@@ -79,36 +108,36 @@ export function recordInstitutionalLesson(input: RecordLessonInput): MindLearnin
     evidenceStatus = 'OUTDATED_KNOWLEDGE';
   }
 
-  const nextPolarity = input.polarity ?? (prevPayload.polarity as string) ?? 'NEUTRAL';
-
-  // Detect contradiction against other active lessons in the same mind + category + regime
+  // Detect contradiction strictly against active, non-stale, non-rejected, non-neutral lessons
   const siblings = listMindLearningMemory(safeMind, memoryType);
   let conflictFlag = Boolean(existing?.conflictFlag);
-  for (const s of siblings) {
-    if (s.memoryKey === input.memoryKey) continue;
-    const sameRegime = !input.regime || !s.regime || s.regime === input.regime;
-    const sibPolarity = String((s.memoryValue as Record<string, unknown>)?.polarity || 'NEUTRAL');
-    if (
-      sameRegime &&
-      ((nextPolarity === 'POSITIVE' && sibPolarity === 'NEGATIVE') ||
-        (nextPolarity === 'NEGATIVE' && sibPolarity === 'POSITIVE'))
-    ) {
-      conflictFlag = true;
-      // Flag sibling too
-      saveMindLearningMemory(safeMind, s.memoryType, s.memoryKey, s.memoryValue, undefined, {
-        memoryCategory: s.memoryCategory,
-        evidenceStatus: s.evidenceStatus,
-        confidence: s.confidence,
-        regime: s.regime,
-        sessionName: s.sessionName,
-        errorClass: s.errorClass,
-        sourceDecisionId: s.sourceDecisionId,
-        relatedVersionIds: s.relatedVersionIds,
-        evidenceIds: s.evidenceIds,
-        expiresAt: s.expiresAt,
-        conflictFlag: true,
-        staleFlag: s.staleFlag,
-      });
+  if (nextPolarity === 'POSITIVE' || nextPolarity === 'NEGATIVE') {
+    for (const s of siblings) {
+      if (s.memoryKey === input.memoryKey) continue;
+      if (s.staleFlag || s.evidenceStatus === 'REJECTED_LESSON' || s.evidenceStatus === 'OUTDATED_KNOWLEDGE') continue;
+      const sameRegime = !input.regime || !s.regime || s.regime === input.regime;
+      const sibPolarity = String((s.memoryValue as Record<string, unknown>)?.polarity || 'NEUTRAL');
+      if (
+        sameRegime &&
+        ((nextPolarity === 'POSITIVE' && sibPolarity === 'NEGATIVE') ||
+          (nextPolarity === 'NEGATIVE' && sibPolarity === 'POSITIVE'))
+      ) {
+        conflictFlag = true;
+        saveMindLearningMemory(safeMind, s.memoryType, s.memoryKey, s.memoryValue, undefined, {
+          memoryCategory: s.memoryCategory,
+          evidenceStatus: s.evidenceStatus,
+          confidence: s.confidence,
+          regime: s.regime,
+          sessionName: s.sessionName,
+          errorClass: s.errorClass,
+          sourceDecisionId: s.sourceDecisionId,
+          relatedVersionIds: s.relatedVersionIds,
+          evidenceIds: s.evidenceIds,
+          expiresAt: s.expiresAt,
+          conflictFlag: true,
+          staleFlag: s.staleFlag,
+        });
+      }
     }
   }
 
@@ -121,6 +150,8 @@ export function recordInstitutionalLesson(input: RecordLessonInput): MindLearnin
       summary: input.summary,
       polarity: nextPolarity,
       replicationCount,
+      sourceDecisionIds,
+      independentEvidenceCount,
       validationRunId: input.validationRunId ?? prevPayload.validationRunId ?? null,
       ...(input.payload ?? {}),
     },
@@ -187,18 +218,33 @@ export function detectAndFlagMemoryConflicts(mindId?: LearningMindId): {
       let hasConflict = false;
       const aPol = String(a.memoryValue?.polarity || 'NEUTRAL');
 
-      for (let j = 0; j < records.length; j++) {
-        if (i === j) continue;
-        const b = records[j];
-        if (a.memoryCategory !== b.memoryCategory) continue;
-        const sameRegime = !a.regime || !b.regime || a.regime === b.regime;
-        const bPol = String(b.memoryValue?.polarity || 'NEUTRAL');
-        if (
-          sameRegime &&
-          ((aPol === 'POSITIVE' && bPol === 'NEGATIVE') || (aPol === 'NEGATIVE' && bPol === 'POSITIVE'))
-        ) {
-          hasConflict = true;
-          break;
+      const isInactive =
+        expired ||
+        a.evidenceStatus === 'REJECTED_LESSON' ||
+        a.evidenceStatus === 'OUTDATED_KNOWLEDGE' ||
+        (aPol !== 'POSITIVE' && aPol !== 'NEGATIVE');
+
+      if (!isInactive) {
+        for (let j = 0; j < records.length; j++) {
+          if (i === j) continue;
+          const b = records[j];
+          if (a.memoryCategory !== b.memoryCategory) continue;
+          if (
+            b.staleFlag ||
+            b.evidenceStatus === 'REJECTED_LESSON' ||
+            b.evidenceStatus === 'OUTDATED_KNOWLEDGE'
+          ) {
+            continue;
+          }
+          const sameRegime = !a.regime || !b.regime || a.regime === b.regime;
+          const bPol = String(b.memoryValue?.polarity || 'NEUTRAL');
+          if (
+            sameRegime &&
+            ((aPol === 'POSITIVE' && bPol === 'NEGATIVE') || (aPol === 'NEGATIVE' && bPol === 'POSITIVE'))
+          ) {
+            hasConflict = true;
+            break;
+          }
         }
       }
 
@@ -244,14 +290,20 @@ export function reclassifyMindMemoryStatus(params: {
   const existing = getMindLearningMemory(safeMind, params.category, params.memoryKey);
   if (!existing) return null;
 
-  // Prevent promoting HYPOTHESIS directly to CONFIRMED_LESSON without verifiable evidence
+  // Prevent promoting HYPOTHESIS/OBSERVATION directly to CONFIRMED_LESSON without verifiable independent evidence
+  const storedDecisions = Array.isArray(existing.memoryValue?.sourceDecisionIds)
+    ? (existing.memoryValue.sourceDecisionIds as string[]).length
+    : existing.sourceDecisionId
+      ? 1
+      : 0;
+  const distinctEvidenceCount = Math.max(storedDecisions, existing.evidenceIds?.length ?? 0);
   if (
     params.targetStatus === 'CONFIRMED_LESSON' &&
     !params.validationRunId &&
-    (existing.evidenceIds?.length ?? 0) < 3
+    distinctEvidenceCount < 3
   ) {
     throw new Error(
-      'MEMORY_CONFIRMATION_BLOCKED: لا يمكن ترقية الذاكرة إلى CONFIRMED_LESSON دون validationRunId أو >=3 أدلة موثقة.'
+      'MEMORY_CONFIRMATION_BLOCKED: لا يمكن ترقية الذاكرة إلى CONFIRMED_LESSON دون validationRunId أو >=3 أدلة مستقلة موثقة.'
     );
   }
 

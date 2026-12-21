@@ -6,8 +6,9 @@ import {
   generateLearningRecordId,
   getActiveWeightVersion,
   getLatestShadowWeightVersion,
+  getWeightVersionById,
   insertRewardEvaluation,
-  listShadowComparisons,
+  listMaturedUnresolvedShadowComparisons,
   updateShadowComparisonCounterfactual,
   type LearningMindId,
   type MindEvaluationMode,
@@ -782,6 +783,14 @@ export function evaluateCounterfactualWaitV2(
         priceAfterHorizon: priceAfter,
         directionalMoveUsd: round2(directionalMove),
         spreadAtDecisionUsd: spread,
+        ...(typeof input.confidenceAtDecision === 'number' && Number.isFinite(input.confidenceAtDecision)
+          ? {
+              confidenceAtEntry: round2(Math.max(0, Math.min(100, input.confidenceAtDecision))),
+              ...(input.intendedDirection !== 'WAIT' && !isUnresolved
+                ? { won: directionalMove <= -calmThresholdUsd }
+                : {}),
+            }
+          : {}),
         atr14: normalizedAtr14,
         calmThresholdUsd,
         missedOpportunityThresholdUsd,
@@ -993,11 +1002,16 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
   const batchLimit = Math.max(1, Math.min(50, params.batchLimit ?? 25));
   const horizonMs = Math.max(60_000, params.horizonMs ?? 30 * 60_000);
 
+  const nowMs = Date.now();
+  const maturedCutoffIso = new Date(nowMs - horizonMs).toISOString();
+  const minWaitAgeIso = new Date(nowMs - Math.min(horizonMs, 4 * 60_000)).toISOString();
+
   const pendingWaits = db
     .prepare(
-      `SELECT id, market_price, market_regime, trade_skip_reason, steps_json, completed_at, started_at
+      `SELECT id, confidence, market_price, market_regime, trade_skip_reason, steps_json, completed_at, started_at
        FROM autonomous_cycles
        WHERE id != ? AND signal = 'WAIT' AND market_price IS NOT NULL
+         AND COALESCE(completed_at, started_at) <= ?
          AND NOT EXISTS (
            SELECT 1 FROM pg_mind_reward_evaluations
            WHERE source_type = 'COUNTERFACTUAL_WAIT' AND source_ref_id = autonomous_cycles.id AND evaluation_mode = ?
@@ -1005,8 +1019,9 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
        ORDER BY started_at ASC
        LIMIT ?`
     )
-    .all(params.currentCycleId, mode, batchLimit) as Array<{
+    .all(params.currentCycleId, minWaitAgeIso, mode, batchLimit) as Array<{
     id: string;
+    confidence: number | null;
     market_price: number;
     market_regime: string | null;
     trade_skip_reason: string | null;
@@ -1020,7 +1035,8 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
 
   for (const prevWait of pendingWaits) {
     const decisionTs = Date.parse(prevWait.completed_at || prevWait.started_at);
-    const horizonTs = Number.isFinite(decisionTs) ? decisionTs + horizonMs : Date.now();
+    const horizonTs = Number.isFinite(decisionTs) ? decisionTs + horizonMs : nowMs;
+    const isStaleBeyondHorizonWindow = Number.isFinite(decisionTs) && nowMs - decisionTs > horizonMs * 3;
 
     const prevReasonUpper = String(prevWait.trade_skip_reason || '').toUpperCase();
     const isMarketClosed = isMarketClosedOrStaleReason(prevReasonUpper);
@@ -1036,9 +1052,10 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
           .get(decisionTs, horizonTs) as { close: number; ts: number } | undefined)
       : undefined;
 
+    // Never evaluate an expired historical wait against a much-later currentMarketPrice (temporal leakage!)
     const priceAfterHorizon = isMarketClosed
       ? null
-      : (horizonBar?.close ?? params.currentMarketPrice);
+      : (horizonBar?.close ?? (isStaleBeyondHorizonWindow ? null : params.currentMarketPrice));
     let prevRawSignal: 'BUY' | 'SELL' | 'WAIT' = 'WAIT';
     let prevAtr14: number | null = params.atr14;
 
@@ -1085,6 +1102,7 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
       regimeLabel: prevWait.market_regime ?? params.regimeLabel ?? undefined,
       waitReason: prevWait.trade_skip_reason ?? undefined,
       hardGovernanceBlocked: prevGovBlocked,
+      confidenceAtDecision: prevWait.confidence ?? null,
       dataQualityValid: !isMarketClosed,
       evaluationMode: mode,
     });
@@ -1092,16 +1110,45 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
     evaluatedWaitsCount += 1;
   }
 
-  // Backfill diverged shadow comparisons with deterministic bar replay
-  const unresolvedComparisons = listShadowComparisons(undefined, batchLimit * 2).filter(
-    (c) => c.simulatedPnlDelta === null
-  );
+  // Backfill oldest MATURED unresolved shadow comparisons first; append remaining unresolved rows if batch has room
+  const maturedComparisons = listMaturedUnresolvedShadowComparisons(maturedCutoffIso, batchLimit);
+  const maturedIds = new Set(maturedComparisons.map((c) => c.id));
+  const extraUnresolvedRows =
+    maturedComparisons.length < batchLimit
+      ? (db
+          .prepare(
+            `SELECT * FROM pg_mind_shadow_comparisons
+             WHERE simulated_pnl_delta IS NULL AND provenance != 'UNRESOLVED_NO_ENTRY_PRICE'
+             ORDER BY created_at ASC
+             LIMIT ?`
+          )
+          .all(batchLimit) as Array<Record<string, unknown>>)
+          .filter((r) => !maturedIds.has(String(r.id)))
+          .slice(0, batchLimit - maturedComparisons.length)
+          .map((r) => ({
+            id: String(r.id),
+            mindId: String(r.mind_id) as LearningMindId,
+            cycleOrTradeId: String(r.cycle_or_trade_id),
+            activeVersionId: String(r.active_version_id),
+            shadowVersionId: String(r.shadow_version_id),
+            activeDecision: String(r.active_decision),
+            shadowDecision: String(r.shadow_decision),
+            diverged: Boolean(r.diverged),
+            activeConfidence: r.active_confidence !== null && r.active_confidence !== undefined ? Number(r.active_confidence) : null,
+            shadowConfidence: r.shadow_confidence !== null && r.shadow_confidence !== undefined ? Number(r.shadow_confidence) : null,
+            simulatedPnlDelta: null,
+            details: typeof r.details_json === 'string' ? JSON.parse(r.details_json) : {},
+            createdAt: String(r.created_at),
+          }))
+      : [];
+  const unresolvedComparisons = [...maturedComparisons, ...extraUnresolvedRows];
   let replayedComparisonsCount = 0;
   let unresolvedComparisonsCount = 0;
 
   const emp7Active = getActiveWeightVersion('EMP-007');
-  const slMult = Number(emp7Active?.weights?.slAtrMultiplier ?? 1.5);
-  const tpRr = Number(emp7Active?.weights?.tpRrRatio ?? 2.0);
+  const activeSlMult = Number(emp7Active?.weights?.slAtrMultiplier ?? 1.5);
+  const activeTpRr = Number(emp7Active?.weights?.tpRrRatio ?? 2.0);
+  const emp7ShadowFallback = getLatestShadowWeightVersion('EMP-007');
 
   for (const cmp of unresolvedComparisons.slice(0, batchLimit)) {
     const decisionTs = Date.parse(cmp.createdAt);
@@ -1160,14 +1207,20 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
       | 'SELL'
       | 'WAIT';
 
+    // Use distinct active vs shadow EMP-007 weights so shadow comparisons accurately reflect SL/TP differences
+    const emp7CmpShadowVer =
+      cmp.mindId === 'EMP-007' ? getWeightVersionById(cmp.shadowVersionId) ?? emp7ShadowFallback : emp7ShadowFallback;
+    const shadowSlMult = Number(emp7CmpShadowVer?.weights?.slAtrMultiplier ?? activeSlMult);
+    const shadowTpRr = Number(emp7CmpShadowVer?.weights?.tpRrRatio ?? activeTpRr);
+
     const activeSim = simulateTradePnlFromBars({
       direction: activeDir,
       entryPrice,
       bars,
       spreadUsd: params.spreadUsd,
       atr14: atr,
-      slAtrMultiplier: slMult,
-      tpRrRatio: tpRr,
+      slAtrMultiplier: activeSlMult,
+      tpRrRatio: activeTpRr,
     });
     const shadowSim = simulateTradePnlFromBars({
       direction: shadowDir,
@@ -1175,8 +1228,8 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
       bars,
       spreadUsd: params.spreadUsd,
       atr14: atr,
-      slAtrMultiplier: slMult,
-      tpRrRatio: tpRr,
+      slAtrMultiplier: shadowSlMult,
+      tpRrRatio: shadowTpRr,
     });
 
     const pnlDelta = round2(shadowSim.pnlUsd - activeSim.pnlUsd);

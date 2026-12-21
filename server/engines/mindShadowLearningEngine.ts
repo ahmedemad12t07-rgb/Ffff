@@ -8,6 +8,7 @@ import {
   countPendingDeltas,
   countRewardEvaluationsForMind,
   countShadowComparisonsForMind,
+  deduplicateAndFilterEvaluations,
   ensureMindLearningSqliteSchema,
   generateLearningRecordId,
   getActiveWeightVersion,
@@ -134,6 +135,7 @@ export {
   computeWilcoxonSignedRank,
   countLearningMirrorErrors,
   countPendingDeltas,
+  deduplicateAndFilterEvaluations,
   detectAndFlagMemoryConflicts,
   evaluateDriftRecoveryEligibility,
   evaluateMindDriftState,
@@ -767,6 +769,7 @@ export function materializeNextShadowCandidateFromPendingQueue(
         title: `سلالة أوزان ${safeMind} v${saved.versionNumber} (طابور مؤجل)`,
         summary: saved.changeReason,
         polarity: 'NEUTRAL',
+        initialStatus: 'OBSERVATION',
         versionId: saved.id,
         evidenceId: saved.id,
         payload: {
@@ -1110,6 +1113,7 @@ export function updateShadowWeightsBounded(
         title: `سلالة أوزان ${safeMind} v${saved.versionNumber}`,
         summary: saved.changeReason,
         polarity: 'NEUTRAL',
+        initialStatus: 'OBSERVATION',
         versionId: saved.id,
         evidenceId: saved.id,
         payload: {

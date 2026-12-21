@@ -1,5 +1,6 @@
 import {
   assertLearningMindId,
+  deduplicateAndFilterEvaluations,
   type LearningMindId,
   type MindRewardEvaluationRecord,
 } from '../persistence/mindLearningPostgres.ts';
@@ -103,27 +104,34 @@ export function computeSpecializedAdaptiveDeltas(
 } {
   const safeMind = assertLearningMindId(mindId);
   const profile = MIND_LEARNING_PROFILES[safeMind];
-  if (recentEvals.length === 0) {
-    return { deltas: {}, algorithmUsed: profile.algorithmName, diagnostics: { reason: 'NO_EVALUATIONS' } };
+  const { unique: cleanEvals, duplicatesRemovedCount, unresolvedExcludedCount } =
+    deduplicateAndFilterEvaluations(recentEvals, { excludeUnresolved: true, preferActive: false });
+  if (cleanEvals.length === 0) {
+    return {
+      deltas: {},
+      algorithmUsed: profile.algorithmName,
+      diagnostics: { reason: 'NO_RESOLVED_EVALUATIONS', duplicatesRemovedCount, unresolvedExcludedCount },
+    };
   }
 
-  const avgNetScore = recentEvals.reduce((s, r) => s + r.netScore, 0) / recentEvals.length;
+  const avgNetScore = cleanEvals.reduce((s, r) => s + r.netScore, 0) / cleanEvals.length;
   const signal = avgNetScore >= 0.35 ? 1 : avgNetScore <= -0.35 ? -1 : 0;
 
   switch (safeMind) {
     case 'CEO-001': {
-      // Bayesian posterior win rate + director conflict attribution
+      // Bayesian posterior win rate + director conflict attribution (matches both Arabic & English regimes)
       let wins = 0;
       let conflictLosses = 0;
       let highRegimeWins = 0;
-      for (const r of recentEvals) {
+      for (const r of cleanEvals) {
         const won = r.metrics?.won === true || (r.outcomePnl ?? 0) > 0;
         if (won) wins += 1;
         if (!won && r.outcomeClassification === 'BAD_DECISION_LOSS') conflictLosses += 1;
-        if (won && String(r.regimeLabel || '').includes('اتجاه')) highRegimeWins += 1;
+        const reg = String(r.regimeLabel || '').toUpperCase();
+        if (won && (reg.includes('اتجاه') || reg.includes('TREND'))) highRegimeWins += 1;
       }
-      const posteriorWin = (wins + 3) / (recentEvals.length + 6);
-      const conflictLossRate = conflictLosses / recentEvals.length;
+      const posteriorWin = (wins + 3) / (cleanEvals.length + 6);
+      const conflictLossRate = conflictLosses / cleanEvals.length;
       const deltas: Record<string, number> = {};
 
       if (posteriorWin < 0.48 || signal < 0) {
@@ -143,24 +151,27 @@ export function computeSpecializedAdaptiveDeltas(
     }
 
     case 'MGR-001': {
-      // Brier/ECE calibration error + SHADOW-only contextual bandit
+      // Brier/ECE calibration error strictly from real observed confidence entries (no fabricated 65% fallback!)
       let overconfidenceSum = 0;
       let calSamples = 0;
       let banditScore = 0;
-      for (const r of recentEvals) {
-        const conf = Number(r.metrics?.confidenceAtEntry ?? 65) / 100;
-        const won = r.metrics?.won === true || r.netScore > 0 ? 1 : 0;
-        overconfidenceSum += conf - won;
-        calSamples += 1;
+      for (const r of cleanEvals) {
+        const rawConf = r.metrics?.confidenceAtEntry;
+        if (typeof rawConf === 'number' && Number.isFinite(rawConf)) {
+          const conf = Math.min(1, Math.max(0, rawConf / 100));
+          const won = r.metrics?.won === true || r.netScore > 0 ? 1 : 0;
+          overconfidenceSum += conf - won;
+          calSamples += 1;
+        }
         const calComp = Number(r.componentScores?.probabilityCalibration ?? 0);
         const predComp = Number(r.componentScores?.predictionQuality ?? 0);
         banditScore += 0.6 * calComp + 0.4 * predComp;
       }
       const meanOverconf = calSamples > 0 ? overconfidenceSum / calSamples : 0;
-      const meanBandit = calSamples > 0 ? banditScore / calSamples : 0;
+      const meanBandit = banditScore / cleanEvals.length;
       const deltas: Record<string, number> = {};
 
-      if (meanOverconf > 0.12 || signal < 0) {
+      if ((calSamples > 0 && meanOverconf > 0.12) || signal < 0) {
         deltas.confidenceFloor = 1.5;
         deltas.newsCautionWeight = 0.03;
         deltas.mtfAlignmentWeight = 0.02;
@@ -174,7 +185,12 @@ export function computeSpecializedAdaptiveDeltas(
       return {
         deltas,
         algorithmUsed: profile.algorithmName,
-        diagnostics: { meanOverconf: Number(meanOverconf.toFixed(3)), meanBandit: Number(meanBandit.toFixed(3)), shadowBanditOnly: true },
+        diagnostics: {
+          meanOverconf: Number(meanOverconf.toFixed(3)),
+          calSamples,
+          meanBandit: Number(meanBandit.toFixed(3)),
+          shadowBanditOnly: true,
+        },
       };
     }
 
@@ -182,16 +198,16 @@ export function computeSpecializedAdaptiveDeltas(
       // Regime-stratified whipsaw attribution & OOS retention pressure
       let quickSlCount = 0;
       let choppyLosses = 0;
-      for (const r of recentEvals) {
+      for (const r of cleanEvals) {
         const reg = String(r.regimeLabel || '').toUpperCase();
-        const hold = Number(r.metrics?.holdMinutes ?? 30);
+        const hold = Number(r.metrics?.holdMinutes);
         const closedReason = String(r.metrics?.closedReason || '');
-        if (closedReason === 'SL' && hold <= 15) quickSlCount += 1;
+        if (closedReason === 'SL' && Number.isFinite(hold) && hold <= 15) quickSlCount += 1;
         if (r.netScore < 0 && (reg.includes('RANG') || reg.includes('CHOP') || reg.includes('عرضي'))) {
           choppyLosses += 1;
         }
       }
-      const whipsawRate = (quickSlCount + choppyLosses) / recentEvals.length;
+      const whipsawRate = (quickSlCount + choppyLosses) / cleanEvals.length;
       const deltas: Record<string, number> = {};
 
       if (whipsawRate >= 0.3 || signal < 0) {
@@ -212,38 +228,57 @@ export function computeSpecializedAdaptiveDeltas(
 
     case 'EMP-005': {
       assertEmp005ZeroExecutionAuthority('LEARN_QUANT_PARAMS');
+      const costRatioVals = cleanEvals
+        .map((r) => Number(r.metrics?.costRatio))
+        .filter((v) => Number.isFinite(v) && v >= 0);
       const avgCostRatio =
-        recentEvals.reduce((s, r) => s + Number(r.metrics?.costRatio ?? 0.15), 0) / recentEvals.length;
+        costRatioVals.length > 0
+          ? costRatioVals.reduce((a, b) => a + b, 0) / costRatioVals.length
+          : null;
       const riskCompAvg =
-        recentEvals.reduce((s, r) => s + Number(r.componentScores?.riskManagement ?? 0), 0) / recentEvals.length;
+        cleanEvals.reduce((s, r) => s + Number(r.componentScores?.riskManagement ?? 0), 0) / cleanEvals.length;
       const deltas: Record<string, number> = {};
 
-      if (signal < 0 || avgCostRatio > 0.24 || riskCompAvg < 0) {
+      if (signal < 0 || (avgCostRatio !== null && avgCostRatio > 0.24) || riskCompAvg < 0) {
         deltas.minOosTrades = 2;
         deltas.maxDrawdownPenaltyWeight = 0.04;
         deltas.costStressMultiplier = 0.1;
         deltas.slowMaPeriod = 2;
       } else if (signal > 0) {
         deltas.maxDrawdownPenaltyWeight = 0.01;
-        deltas.fastMaPeriod = avgCostRatio <= 0.15 ? -1 : 0;
+        deltas.fastMaPeriod = avgCostRatio !== null && avgCostRatio <= 0.15 ? -1 : 0;
       }
 
       return {
         deltas,
         algorithmUsed: profile.algorithmName,
-        diagnostics: { avgCostRatio: Number(avgCostRatio.toFixed(3)), riskCompAvg: Number(riskCompAvg.toFixed(3)), zeroExecutionAuthority: true },
+        diagnostics: {
+          avgCostRatio: avgCostRatio !== null ? Number(avgCostRatio.toFixed(3)) : null,
+          costRatioSamples: costRatioVals.length,
+          riskCompAvg: Number(riskCompAvg.toFixed(3)),
+          zeroExecutionAuthority: true,
+        },
       };
     }
 
     case 'EMP-006': {
-      // Liquidity trap / stop-hunt failure taxonomy
+      // Liquidity trap / stop-hunt failure taxonomy strictly from observed SL distance & MFE
       let trapLosses = 0;
       let cleanSweeps = 0;
-      for (const r of recentEvals) {
+      for (const r of cleanEvals) {
         const closed = String(r.metrics?.closedReason || '');
-        const mfe = Number(r.metrics?.mfeUsd ?? 0);
-        const slDist = Math.max(0.5, Number(r.metrics?.slDistanceUsd ?? 5));
-        if (r.netScore < 0 && closed === 'SL' && mfe < 0.3 * slDist) trapLosses += 1;
+        const mfe = Number(r.metrics?.mfeUsd);
+        const slDist = Number(r.metrics?.slDistanceUsd);
+        if (
+          r.netScore < 0 &&
+          closed === 'SL' &&
+          Number.isFinite(mfe) &&
+          Number.isFinite(slDist) &&
+          slDist > 0 &&
+          mfe < 0.3 * slDist
+        ) {
+          trapLosses += 1;
+        }
         if (
           r.netScore > 0 &&
           (r.outcomeClassification === 'GOOD_DECISION_WIN' || r.outcomeClassification === 'CORRECT_WAIT')
@@ -251,14 +286,14 @@ export function computeSpecializedAdaptiveDeltas(
           cleanSweeps += 1;
         }
       }
-      const trapRate = trapLosses / recentEvals.length;
+      const trapRate = trapLosses / cleanEvals.length;
       const deltas: Record<string, number> = {};
 
       if (trapRate >= 0.25 || signal < 0) {
         deltas.sweepWickRatioMin = 0.06;
         deltas.breakoutCloseBufferUsd = 0.05;
         deltas.stopHuntPenaltyWeight = 0.04;
-      } else if (signal > 0 && cleanSweeps >= Math.ceil(recentEvals.length * 0.5)) {
+      } else if (signal > 0 && cleanSweeps >= Math.ceil(cleanEvals.length * 0.5)) {
         deltas.breakoutCloseBufferUsd = 0.02;
         deltas.equalLevelTolerancePct = 0.0001;
       }
@@ -271,16 +306,25 @@ export function computeSpecializedAdaptiveDeltas(
     }
 
     case 'EMP-007': {
-      // Spread quantile & counterfactual SL/TP near-miss optimizer
+      // Spread quantile & counterfactual SL/TP near-miss optimizer using real observed spread
       let prematureSlNearTp = 0;
       let wideSpreadLosses = 0;
-      for (const r of recentEvals) {
-        const spread = Number(r.metrics?.spreadAtEntryUsd ?? 0.35);
-        const mfe = Number(r.metrics?.mfeUsd ?? 0);
-        const slDist = Math.max(0.5, Number(r.metrics?.slDistanceUsd ?? 5));
+      for (const r of cleanEvals) {
+        const rawSpread = r.metrics?.spreadAtEntryUsd ?? r.metrics?.spreadAtDecisionUsd;
+        const spread = typeof rawSpread === 'number' && Number.isFinite(rawSpread) ? rawSpread : null;
+        const mfe = Number(r.metrics?.mfeUsd);
+        const slDist = Number(r.metrics?.slDistanceUsd);
         const closed = String(r.metrics?.closedReason || '');
-        if (closed === 'SL' && mfe > slDist * 0.8) prematureSlNearTp += 1;
-        if (r.netScore < 0 && spread > 0.45) wideSpreadLosses += 1;
+        if (
+          closed === 'SL' &&
+          Number.isFinite(mfe) &&
+          Number.isFinite(slDist) &&
+          slDist > 0 &&
+          mfe > slDist * 0.8
+        ) {
+          prematureSlNearTp += 1;
+        }
+        if (r.netScore < 0 && spread !== null && spread > 0.45) wideSpreadLosses += 1;
       }
       const deltas: Record<string, number> = {};
 

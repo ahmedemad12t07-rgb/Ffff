@@ -304,6 +304,9 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
     expect(haltedGate.primaryBlockCode).toBe('MGR003_KILL_SWITCH_HALTED');
     db.prepare(`UPDATE risk_profiles SET halted = 0, halt_reason = NULL WHERE id = 'DEFAULT-RISK'`).run();
 
+    // Restore clock to MARKET_OPEN_MS after the 31m promotion cooldown check so cycle1 has a fresh quote and cycle2 advances forward by 5m
+    vi.setSystemTime(new Date(MARKET_OPEN_MS));
+
     // Run autonomous cycle with WAIT neutral market and confirm non-blocking telemetry runs after cycle finishes
     vi.spyOn(freeGoldFeed, 'fetchFreeLiveGoldQuote').mockResolvedValue(quote);
     vi.spyOn(freeGoldFeed, 'syncFreeGoldCandlesToDb').mockResolvedValue({

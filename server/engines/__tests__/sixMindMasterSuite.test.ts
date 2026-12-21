@@ -1071,16 +1071,26 @@ describe('SUPREME SIX-MIND MASTER REPAIR & EVOLUTION VERIFICATION SUITE', () => 
       .get() as { cnt: number };
     expect(kgEdges.cnt).toBeGreaterThanOrEqual(1);
 
-    // Conflicting polarity & expiration staleness detection
+    // Conflicting polarity (active) & expiration staleness (expired) detection
     recordInstitutionalLesson({
       mindId: 'EMP-006',
       category: 'CAUSAL_LESSON',
       memoryKey: 'LONDON_OPEN_SWEEP_FAIL',
       title: 'تعارض عكسي على كنس السيولة',
-      summary: 'نتيجة عكسية معارضة.',
+      summary: 'نتيجة عكسية معارضة نشطة.',
       polarity: 'NEGATIVE',
       regime: 'EXPANSION',
       evidenceId: 'EV-4',
+    });
+    recordInstitutionalLesson({
+      mindId: 'EMP-006',
+      category: 'CAUSAL_LESSON',
+      memoryKey: 'LONDON_OPEN_SWEEP_EXPIRED',
+      title: 'درس منتهي الصلاحية على كنس السيولة',
+      summary: 'سجل متقادم لا ينبغي أن يبقى نشطاً.',
+      polarity: 'NEUTRAL',
+      regime: 'EXPANSION',
+      evidenceId: 'EV-5',
       expiresAt: new Date(BASE_TS - 86_400_000).toISOString(),
     });
     const conflictSummary = detectAndFlagMemoryConflicts('EMP-006');

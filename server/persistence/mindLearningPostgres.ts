@@ -1046,6 +1046,22 @@ function ensureMindLearningAdditiveSqliteColumns(targetDb: Database.Database): v
   ensureSqliteColumn(targetDb, 'pg_mind_learning_memory', 'stale_flag', `INTEGER NOT NULL DEFAULT 0`);
 }
 
+function repairLegacyLifecycleStatesOn(targetDb: Database.Database): void {
+  targetDb.prepare(
+    `UPDATE pg_mind_weight_versions
+     SET lifecycle_state = CASE status
+       WHEN 'ACTIVE' THEN 'ACTIVE'
+       WHEN 'ARCHIVED' THEN 'ARCHIVED'
+       WHEN 'ROLLED_BACK' THEN 'ROLLED_BACK'
+       WHEN 'REJECTED' THEN 'REJECTED'
+       WHEN 'STRESS_PASSED' THEN 'PENDING_STATISTICAL_VALIDATION'
+       ELSE lifecycle_state
+     END
+     WHERE lifecycle_state = 'SHADOW'
+       AND status IN ('ACTIVE', 'ARCHIVED', 'ROLLED_BACK', 'REJECTED', 'STRESS_PASSED')`
+  ).run();
+}
+
 function ensureMindLearningSqliteSchemaOn(targetDb: Database.Database): void {
   if (targetDb === db && sqliteSchemaInitialized) {
     const row = targetDb
@@ -1060,14 +1076,16 @@ function ensureMindLearningSqliteSchemaOn(targetDb: Database.Database): void {
              'pg_mind_validation_runs',
              'pg_mind_challenger_reviews',
              'pg_mind_drift_events',
-             'pg_mind_pending_deltas'
+             'pg_mind_pending_deltas',
+             'pg_mind_mirror_errors'
            )`
       )
       .get() as { cnt?: number } | undefined;
-    if (Number(row?.cnt || 0) === 8) return;
+    if (Number(row?.cnt || 0) === 9) return;
   }
   targetDb.exec(MIND_LEARNING_SQLITE_DDL);
   ensureMindLearningAdditiveSqliteColumns(targetDb);
+  repairLegacyLifecycleStatesOn(targetDb);
   if (targetDb === db) {
     sqliteSchemaInitialized = true;
   }
@@ -3330,29 +3348,119 @@ export function listShadowComparisons(
 }
 
 /**
- * Candidate-specific evidence count: counts ONLY evaluations explicitly tagged with candidateVersionId
- * and the requested evaluationMode (defaults to 'SHADOW'). Never satisfies new candidate gates with old history.
+ * Canonical single-source-of-truth filter & deduplicator for mind reward evaluations.
+ * Excludes non-evidence rows (UNRESOLVED / INSUFFICIENT_EVIDENCE) and non-finite netScore,
+ * then deduplicates by (sourceType, sourceRefId), preferring ACTIVE over SHADOW (or newest).
+ */
+export function deduplicateAndFilterEvaluations(
+  rows: MindRewardEvaluationRecord[],
+  options?: { excludeUnresolved?: boolean; preferActive?: boolean }
+): { unique: MindRewardEvaluationRecord[]; duplicatesRemovedCount: number; unresolvedExcludedCount: number } {
+  const excludeUnresolved = options?.excludeUnresolved !== false;
+  const preferActive = options?.preferActive !== false;
+
+  let unresolvedExcludedCount = 0;
+  const eligible: MindRewardEvaluationRecord[] = [];
+  for (const r of rows) {
+    if (!Number.isFinite(r.netScore)) continue;
+    if (
+      excludeUnresolved &&
+      (r.outcomeClassification === 'UNRESOLVED' || r.outcomeClassification === 'INSUFFICIENT_EVIDENCE')
+    ) {
+      unresolvedExcludedCount += 1;
+      continue;
+    }
+    eligible.push(r);
+  }
+
+  const dedupMap = new Map<string, MindRewardEvaluationRecord>();
+  for (const evItem of eligible) {
+    const key = `${evItem.sourceType}::${evItem.sourceRefId}`;
+    const prev = dedupMap.get(key);
+    if (!prev) {
+      dedupMap.set(key, evItem);
+      continue;
+    }
+    if (preferActive) {
+      const prevIsActive = prev.evaluationMode === 'ACTIVE';
+      const currIsActive = evItem.evaluationMode === 'ACTIVE';
+      if ((currIsActive && !prevIsActive) || (currIsActive === prevIsActive && evItem.createdAt >= prev.createdAt)) {
+        dedupMap.set(key, evItem);
+      }
+    } else if (evItem.createdAt >= prev.createdAt) {
+      dedupMap.set(key, evItem);
+    }
+  }
+
+  const unique = Array.from(dedupMap.values()).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  return {
+    unique,
+    duplicatesRemovedCount: Math.max(0, eligible.length - unique.length),
+    unresolvedExcludedCount,
+  };
+}
+
+/**
+ * Lists oldest matured unresolved shadow comparisons (created_at <= maxCreatedAtIso)
+ * so counterfactual bar replay processes completed horizons first instead of newest unmatured cycles.
+ */
+export function listMaturedUnresolvedShadowComparisons(
+  maxCreatedAtIso: string,
+  limit = 25
+): MindShadowComparisonRecord[] {
+  ensureMindLearningSqliteSchema();
+  const safeLimit = Math.max(1, Math.min(200, limit));
+  const rows = db
+    .prepare(
+      `SELECT * FROM pg_mind_shadow_comparisons
+       WHERE simulated_pnl_delta IS NULL
+         AND created_at <= ?
+         AND provenance != 'UNRESOLVED_NO_ENTRY_PRICE'
+       ORDER BY created_at ASC
+       LIMIT ?`
+    )
+    .all(maxCreatedAtIso, safeLimit);
+  return rows.map(mapShadowComparisonRow);
+}
+
+/**
+ * Candidate-specific evidence count: counts ONLY unique, resolved evaluations explicitly tagged
+ * with candidateVersionId and the requested evaluationMode (defaults to 'SHADOW').
+ * Never counts UNRESOLVED / INSUFFICIENT_EVIDENCE or duplicate (source_type, source_ref_id) rows.
  */
 export function countRewardEvaluationsForMind(
   mindId: LearningMindId,
   candidateVersionId: string,
-  evaluationMode: MindEvaluationMode = 'SHADOW'
+  evaluationMode: MindEvaluationMode = 'SHADOW',
+  options?: { includeUnresolved?: boolean }
 ): number {
   ensureMindLearningSqliteSchema();
   const safeMind = assertLearningMindId(mindId);
   if (!candidateVersionId || !candidateVersionId.trim()) return 0;
+  if (options?.includeUnresolved) {
+    const row = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM pg_mind_reward_evaluations
+         WHERE mind_id = ? AND weight_version_id = ? AND evaluation_mode = ?`
+      )
+      .get(safeMind, candidateVersionId, evaluationMode) as { cnt: number };
+    return Number(row?.cnt || 0);
+  }
   const row = db
     .prepare(
-      `SELECT COUNT(*) AS cnt
+      `SELECT COUNT(DISTINCT source_type || '::' || source_ref_id) AS cnt
        FROM pg_mind_reward_evaluations
-       WHERE mind_id = ? AND weight_version_id = ? AND evaluation_mode = ?`
+       WHERE mind_id = ? AND weight_version_id = ? AND evaluation_mode = ?
+         AND (outcome_classification IS NULL OR outcome_classification NOT IN ('UNRESOLVED', 'INSUFFICIENT_EVIDENCE'))`
     )
     .get(safeMind, candidateVersionId, evaluationMode) as { cnt: number };
   return Number(row?.cnt || 0);
 }
 
 /**
- * Candidate-specific shadow comparison count: counts ONLY comparisons where shadow_version_id matches candidateVersionId.
+ * Candidate-specific shadow comparison count: counts ONLY unique cycle_or_trade_id comparisons
+ * where shadow_version_id matches candidateVersionId.
  */
 export function countShadowComparisonsForMind(
   mindId: LearningMindId,
@@ -3363,7 +3471,7 @@ export function countShadowComparisonsForMind(
   if (!candidateVersionId || !candidateVersionId.trim()) return 0;
   const row = db
     .prepare(
-      `SELECT COUNT(*) AS cnt
+      `SELECT COUNT(DISTINCT cycle_or_trade_id) AS cnt
        FROM pg_mind_shadow_comparisons
        WHERE mind_id = ? AND shadow_version_id = ?`
     )

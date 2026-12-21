@@ -1,6 +1,7 @@
 import {
   ALLOWED_LEARNING_MINDS,
   assertLearningMindId,
+  deduplicateAndFilterEvaluations,
   ensureMindLearningSqliteSchema,
   generateLearningRecordId,
   getActiveWeightVersion,
@@ -34,8 +35,21 @@ export function runIndependentChallengerReview(
     throw new Error(`CHALLENGER_CANDIDATE_NOT_FOUND: (${safeMind} / ${candidateVersionId}).`);
   }
 
-  const evals = listRewardEvaluations(safeMind, 300, 'SHADOW', candidateVersionId).reverse();
-  const comparisons = listShadowComparisons(safeMind, 300, candidateVersionId).reverse();
+  const rawEvals = listRewardEvaluations(safeMind, 300, 'SHADOW', candidateVersionId);
+  const {
+    unique: evals,
+    duplicatesRemovedCount,
+    unresolvedExcludedCount,
+  } = deduplicateAndFilterEvaluations(rawEvals, { excludeUnresolved: true, preferActive: false });
+  const rawComparisons = listShadowComparisons(safeMind, 300, candidateVersionId);
+  const cmpByRef = new Map<string, (typeof rawComparisons)[number]>();
+  for (const c of rawComparisons) {
+    const prev = cmpByRef.get(c.cycleOrTradeId);
+    if (!prev || c.createdAt >= prev.createdAt) {
+      cmpByRef.set(c.cycleOrTradeId, c);
+    }
+  }
+  const comparisons = Array.from(cmpByRef.values()).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const parent = candidate.parentVersionId ? getWeightVersionById(candidate.parentVersionId) : getActiveWeightVersion(safeMind);
   const spec = MIND_WEIGHT_SPECS[safeMind];
 
@@ -54,7 +68,13 @@ export function runIndependentChallengerReview(
       costCollapseFlag: false,
       temporalInstabilityScore: 0,
       leakageFlags: [],
-      details: { evalsCount: evals.length, comparisonsCount: comparisons.length },
+      details: {
+        evalsCount: evals.length,
+        rawEvalsCount: rawEvals.length,
+        duplicatesRemovedCount,
+        unresolvedExcludedCount,
+        comparisonsCount: comparisons.length,
+      },
       createdAt: new Date().toISOString(),
     };
     insertChallengerReview(rec);
@@ -122,12 +142,25 @@ export function runIndependentChallengerReview(
     riskFlags.push(`SINGLE_WEIGHT_CLIFF_SENSITIVITY:${singleWeightSensitivity}x`);
   }
 
-  // 5. Post-cost collapse check (1.5x and 2x spread stress)
+  // 5. Post-cost collapse check (1.5x and 2x dimensionless cost-ratio stress)
   const meanNet = evals.reduce((s, e) => s + e.netScore, 0) / evals.length;
-  const avgSpread =
-    evals.reduce((s, e) => s + Number(e.metrics?.spreadAtEntryUsd ?? 0.35), 0) / evals.length;
-  const netAfter1_5x = meanNet - avgSpread * 0.5;
-  const netAfter2x = meanNet - avgSpread * 1.0;
+  const costRatios = evals
+    .map((e) => {
+      const cr = Number(e.metrics?.costRatio);
+      if (Number.isFinite(cr) && cr >= 0) return Math.min(1.0, cr);
+      const sp = Number(e.metrics?.spreadAtEntryUsd ?? e.metrics?.spreadAtDecisionUsd);
+      const slDist = Number(e.metrics?.slDistanceUsd);
+      if (Number.isFinite(sp) && Number.isFinite(slDist) && slDist > 0) {
+        return Math.min(1.0, sp / slDist);
+      }
+      return null;
+    })
+    .filter((v): v is number => v !== null);
+  const avgCostRatio =
+    costRatios.length > 0 ? costRatios.reduce((a, b) => a + b, 0) / costRatios.length : 0.08;
+  const unitCostStressPenalty = Math.max(0.05, avgCostRatio * 1.2);
+  const netAfter1_5x = meanNet - unitCostStressPenalty * 0.5;
+  const netAfter2x = meanNet - unitCostStressPenalty * 1.0;
   const costCollapseFlag = netAfter1_5x <= 0 || netAfter2x < -0.25;
   if (costCollapseFlag) {
     riskFlags.push(`POST_COST_COLLAPSE:1.5x=${round2(netAfter1_5x)},2x=${round2(netAfter2x)}`);
@@ -253,26 +286,11 @@ export function evaluateMindDriftState(
 
   const activeEvals = active ? listRewardEvaluations(safeMind, 60, 'ACTIVE', active.id).reverse() : [];
   const rawEvals = activeEvals.length >= 6 ? activeEvals : listRewardEvaluations(safeMind, 60, undefined).reverse();
-  // Prefer mind-specialized / non-UNRESOLVED evaluations so legacy identical WAIT rows are explicitly flagged
-  const resolvedRawEvals = rawEvals.filter((e) => e.outcomeClassification !== 'UNRESOLVED');
-
-  // Deduplicate by (sourceType, sourceRefId): prefer ACTIVE over SHADOW (or newest) so a single trade never double-counts
-  const dedupMap = new Map<string, (typeof resolvedRawEvals)[number]>();
-  for (const evItem of resolvedRawEvals) {
-    const key = `${evItem.sourceType}::${evItem.sourceRefId}`;
-    const prev = dedupMap.get(key);
-    if (!prev) {
-      dedupMap.set(key, evItem);
-      continue;
-    }
-    const prevIsActive = prev.evaluationMode === 'ACTIVE';
-    const currIsActive = evItem.evaluationMode === 'ACTIVE';
-    if ((currIsActive && !prevIsActive) || (currIsActive === prevIsActive && evItem.createdAt >= prev.createdAt)) {
-      dedupMap.set(key, evItem);
-    }
-  }
-  const resolvedEvals = Array.from(dedupMap.values()).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  const duplicatesRemovedCount = Math.max(0, resolvedRawEvals.length - resolvedEvals.length);
+  const {
+    unique: resolvedEvals,
+    duplicatesRemovedCount,
+    unresolvedExcludedCount,
+  } = deduplicateAndFilterEvaluations(rawEvals, { excludeUnresolved: true, preferActive: true });
 
   const legacySharedWaitCount = resolvedEvals.filter(
     (e) =>
@@ -446,6 +464,7 @@ export function evaluateMindDriftState(
       recentCount: recentScores.length,
       uniqueEvaluationsCount: evals.length,
       duplicatesRemovedCount,
+      unresolvedExcludedCount,
       minRequiredForDrift: MIN_DRIFT_UNIQUE_EVALS,
       baseMean: round2(baseMean),
       recentMean: round2(recentMean),
