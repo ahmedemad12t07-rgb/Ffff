@@ -74,6 +74,86 @@ function resolveFileList(relativePath: string, maxFiles = 40): string[] {
   return collected.sort();
 }
 
+/**
+ * Context-aware detector for genuine unfinished-code PLACEHOLDER stubs.
+ * Explicitly excludes:
+ * - HTML/JSX input/textarea `placeholder=` attributes & CSV hint examples
+ * - CSS/Tailwind `placeholder-*`, `placeholder:*`, `::placeholder` utilities
+ * - Comments (single-line, block, JSX, SQL)
+ * - Identifier/property names like `navSearchPlaceholder` or `isDefaultPlaceholder`
+ * - Defensive SQL exclusions (`NOT LIKE '%PLACEHOLDER%'`, `!= 'PLACEHOLDER'`, etc.)
+ * - Defensive JS/TS validation guards checking for placeholder strings
+ */
+export function detectPlaceholderStubLines(content: string): string[] {
+  if (!/placeholder/i.test(content)) return [];
+
+  const matchedLines: string[] = [];
+  const lines = content.split(/\r?\n/);
+  let inBlockComment = false;
+
+  const realPlaceholderStubPatterns: RegExp[] = [
+    /\bPLACEHOLDER_(?:IMPLEMENTATION|STUB|ONLY|DATA|RESPONSE|LOGIC|FUNCTION|VALUE_TODO|CODE|BODY|RESULT)\b/i,
+    /\bSTUB_PLACEHOLDER\b/i,
+    /\bthrow\s+new\s+\w*Error\s*\([^)]*\bplaceholder\b/i,
+    /\b(?:status|state|mode|reason|implementation|result|payload|response)\s*[:=]\s*['"`]\s*placeholder(?:[_-\s]|['"`])/i,
+    /\breturn\s+(?:['"`]\s*placeholder\b|\{[^}]*\bplaceholder\b)/i,
+    /\b(?:res|reply)\.(?:status\(\d+\)\.)?json\s*\([^)]*['"`][^'"`]*\bplaceholder\b/i,
+  ];
+
+  const excludedContextPatterns: RegExp[] = [
+    // HTML/JSX attribute placeholder="..." / placeholder='...' / placeholder={...}
+    /\bplaceholder\s*=\s*(?:["'`]|\{)/i,
+    // CSS/Tailwind classes or pseudo-elements
+    /(?:^|[\s"'`])placeholder[-:][a-zA-Z0-9#[\]/.%_-]+/i,
+    /::placeholder\b/i,
+    // Defensive SQL filters rejecting placeholder rows
+    /\bNOT\s+LIKE\s+['"]%PLACEHOLDER%['"]/i,
+    /(?:!=|<>|\bNOT\s+IN\s*\()\s*['"`]PLACEHOLDER['"`]/i,
+    // Defensive JS/TS validation or detection guards / regex checks
+    /\/[^/\n]*placeholder[^/\n]*\/[gimsuy]*\.(?:test|exec|match)\b/i,
+    /\b(?:match|test|includes|indexOf|startsWith|endsWith)\s*\(\s*['"`]%?PLACEHOLDER%?['"`]/i,
+    /\b(?:isDefaultPlaceholder|isPlaceholder|looksPlaceholder|PLACEHOLDER_VALUE|hasPlaceholder)\b/,
+    // Scanner's own marker label / error message references
+    /\[\s*['"]PLACEHOLDER['"]\s*,/,
+    /['"`]PLACEHOLDER['"`]\s*\|\s*/,
+    /stubOrBlockedMarkers\.push\(\s*['"]PLACEHOLDER['"]\s*\)/,
+  ];
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+
+    if (inBlockComment) {
+      if (trimmed.includes('*/')) inBlockComment = false;
+      continue;
+    }
+    if (trimmed.startsWith('/*')) {
+      if (!trimmed.includes('*/')) inBlockComment = true;
+      continue;
+    }
+    if (
+      !trimmed ||
+      trimmed.startsWith('//') ||
+      trimmed.startsWith('{/*') ||
+      trimmed.startsWith('*') ||
+      trimmed.startsWith('--')
+    ) {
+      continue;
+    }
+
+    // Strip trailing inline line comment before matching code
+    const codeOnly = rawLine.replace(/\/\/.*$/, '');
+    if (!/placeholder/i.test(codeOnly)) continue;
+
+    if (excludedContextPatterns.some((rx) => rx.test(codeOnly))) continue;
+
+    if (realPlaceholderStubPatterns.some((rx) => rx.test(codeOnly))) {
+      matchedLines.push(trimmed);
+    }
+  }
+
+  return matchedLines;
+}
+
 function inspectFileReadOnly(
   relPath: string,
   mode: ScanMode,
@@ -135,13 +215,15 @@ function inspectFileReadOnly(
   const stubOrBlockedMarkers: string[] = [];
   const checks: Array<[string, RegExp]> = [
     ['NOT_IMPLEMENTED', /NOT_IMPLEMENTED/],
-    ['PLACEHOLDER', /\bPLACEHOLDER\b/i],
     ['AWAITING_PEER_BUILD', /AWAITING_PEER_BUILD/],
     ['UNBUILT_PEER', /UNBUILT_PEER/],
     ['HARDCODED_MOCK', /\bMOCK_ONLY\b|\bSYNTHETIC_ONLY\b/],
   ];
   for (const [label, regex] of checks) {
     if (regex.test(content)) stubOrBlockedMarkers.push(label);
+  }
+  if (detectPlaceholderStubLines(content).length > 0) {
+    stubOrBlockedMarkers.push('PLACEHOLDER');
   }
 
   const summary: FileInspectionSummary = {
@@ -648,9 +730,12 @@ export function runInstitutionalAuditScan(mode: ScanMode = 'QUICK'): Institution
             file: fp,
             markers: summary.stubOrBlockedMarkers.length > 0 ? summary.stubOrBlockedMarkers : [`TODO_COUNT:${summary.todoMarkersCount}`],
             snippet: contentPreview
-              ? contentPreview
-                  .split(/\r?\n/)
-                  .filter((l) => /TODO|FIXME|NOT_IMPLEMENTED|AWAITING_PEER_BUILD|UNBUILT_PEER|PLACEHOLDER/i.test(l))
+              ? [
+                  ...contentPreview
+                    .split(/\r?\n/)
+                    .filter((l) => /\b(?:TODO|FIXME|HACK|XXX|NOT_IMPLEMENTED|AWAITING_PEER_BUILD|UNBUILT_PEER|MOCK_ONLY|SYNTHETIC_ONLY)\b/.test(l)),
+                  ...detectPlaceholderStubLines(contentPreview),
+                ]
                   .slice(0, 4)
                   .join('\n') || null
               : null,
