@@ -36,10 +36,12 @@ describe('EMP-009 Integration Suite: Adapters Offline Guard, Contracts, PDF Repo
     const mgr001 = contracts.find((c) => c.peerId === 'MGR-001')!;
     const emp010 = contracts.find((c) => c.peerId === 'EMP-010')!;
     const emp014 = contracts.find((c) => c.peerId === 'EMP-014')!;
+    const emp015 = contracts.find((c) => c.peerId === 'EMP-015')!;
     expect(emp008.deliveryStatus).toBe('DELIVERED');
     expect(mgr001.deliveryStatus).toBe('DELIVERED');
     expect(emp010.deliveryStatus).toBe('DELIVERED');
-    expect(emp014.deliveryStatus).toBe('BLOCKED');
+    expect(emp014.deliveryStatus).toBe('DELIVERED');
+    expect(emp015.deliveryStatus).toBe('DELIVERED');
   });
 
   it('generates real JSON report & binary %PDF-1.4 payload with no-trade disclaimer', async () => {

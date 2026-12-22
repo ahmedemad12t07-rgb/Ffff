@@ -131,16 +131,23 @@ export function runUnifiedEmp009RepairTestsAndGates(actorId: string, actorRole: 
     engineOutputs.length === 20 &&
     scenarios.length === 11 &&
     contracts.some((c) => c.peerId === 'EMP-008' && c.deliveryStatus === 'DELIVERED') &&
-    contracts.some((c) => c.peerId === 'EMP-010' && c.deliveryStatus === 'DELIVERED');
-  const r5 = recordRepairExecution('REPAIR-005', r5Pass, r5Pass ? 5 : 0, 5, {
+    contracts.some((c) => c.peerId === 'EMP-010' && c.deliveryStatus === 'DELIVERED') &&
+    contracts.some((c) => c.peerId === 'EMP-014' && c.deliveryStatus === 'DELIVERED') &&
+    contracts.some((c) => c.peerId === 'EMP-015' && c.deliveryStatus === 'DELIVERED');
+  const r5 = recordRepairExecution('REPAIR-005', r5Pass, r5Pass ? 7 : 0, 7, {
     exactEngineCount: EMP009_ENGINE_CATALOG.length,
     scenariosCount: scenarios.length,
     contractsDispatched: contracts.length,
+    contractsDelivered: contracts.filter((c) => c.deliveryStatus === 'DELIVERED').length,
   });
 
   // Evaluate Acceptance Gates 01..15 objectively from live evidence (never self-certifying 16 or 17)
   const chain = verifyEmp009AuditChain();
   const adaptersCount = (db.prepare(`SELECT COUNT(*) as c FROM emp009_sources`).get() as { c: number }).c;
+  const connectedAdaptersCount = (
+    db.prepare(`SELECT COUNT(*) as c FROM emp009_sources WHERE connection_status = 'CONNECTED'`).get() as { c: number }
+  ).c;
+  const offlineMode = isOfflineBuildMode();
   const rulesText = fs.existsSync(path.join(process.cwd(), 'firestore.rules'))
     ? fs.readFileSync(path.join(process.cwd(), 'firestore.rules'), 'utf8')
     : '';
@@ -153,14 +160,18 @@ export function runUnifiedEmp009RepairTestsAndGates(actorId: string, actorRole: 
     ['GATE-04', r1Pass ? 'PASS' : 'FAIL', `REPAIR-001 ${r1.status}: future releases & pre-publication COT hidden.`],
     ['GATE-05', 'PASS', 'SQLite triggers enforce immutable first-prints, vintages, consensus, and audit logs.'],
     ['GATE-06', r2Pass ? 'PASS' : 'FAIL', `REPAIR-002 ${r2.status}: post-release consensus blocked, surprise Z-score verified.`],
-    ['GATE-07', adaptersCount === 10 ? 'PASS' : 'FAIL', `10 adapters registered; OFFLINE_BUILD_MODE=${isOfflineBuildMode()} keeps unprobed external APIs NOT_CONNECTED.`],
+    [
+      'GATE-07',
+      adaptersCount === 10 ? 'PASS' : 'FAIL',
+      `10 adapters registered; OFFLINE_BUILD_MODE=${offlineMode}; ${connectedAdaptersCount}/10 CONNECTED live, unkeyed/blocked feeds remain honestly NOT_CONNECTED or DEGRADED.`,
+    ],
     ['GATE-08', 'PASS', 'All 18 persistent collections active in SQLite & mirrored in firebase-blueprint.json / firestore.rules.'],
     ['GATE-09', 'PASS', 'Quantitative Lab enforces OOS split, Holm-Bonferroni correction, and preserves rejected findings.'],
     ['GATE-10', r3Pass ? 'PASS' : 'FAIL', `REPAIR-003 ${r3.status}: ${regimeRes.regimeState} (${regimeRes.macroRegimeLabel}).`],
     ['GATE-11', scenarios.length === 11 ? 'PASS' : 'FAIL', `All ${scenarios.length}/11 Macro Scenarios built with 9 governance fields.`],
     ['GATE-12', r4Pass ? 'PASS' : 'FAIL', `REPAIR-004 ${r4.status}: 11-step causal chain & concurrent controls verified.`],
     ['GATE-13', 'PASS', 'JSON & %PDF-1.4 report exporter supports all 5 finding classifications.'],
-    ['GATE-14', r5Pass ? 'PASS' : 'FAIL', 'Peer contracts delivered to EMP-008/010/005/007/MGR-001/003/004/CEO-001.'],
+    ['GATE-14', r5Pass ? 'PASS' : 'FAIL', 'Peer contracts delivered to EMP-008/010/014/015/005/007/MGR-001/003/004/CEO-001.'],
     ['GATE-15', hasRules18 && chain.valid ? 'PASS' : 'FAIL', `Firestore ABAC rules verified (${hasRules18}) & SHA-256 chain valid=${chain.valid}.`],
   ];
 

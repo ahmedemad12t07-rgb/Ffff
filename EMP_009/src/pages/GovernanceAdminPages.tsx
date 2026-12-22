@@ -484,7 +484,7 @@ export const GovernanceAdminPages: React.FC<Props> = ({ pageKey, data, onRefresh
           <div>
             <h3 className="text-sm font-bold text-[#F4D675]">Peer Institutional Integration Contracts (P27)</h3>
             <p className="text-xs text-[#9298A5] mt-0.5">
-              Reads live workspace SQLite availability: delivers packets to EMP-008, EMP-005, EMP-007, MGR-001, MGR-003, MGR-004, CEO-001; keeps unbuilt EMP-010 NOT_CONNECTED.
+              Reads live workspace SQLite availability: verifies and delivers packets to EMP-008, EMP-005, EMP-007, EMP-010, EMP-014, EMP-015, MGR-001, MGR-003, MGR-004, and CEO-001 without fabricating missing peers.
             </p>
           </div>
           <button

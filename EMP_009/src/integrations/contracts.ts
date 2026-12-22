@@ -7,6 +7,8 @@ import { EMP009_IDENTITY } from '../core/types.ts';
 import { appendEmp009Audit, db, ensureEmp009Database, sha256Hex } from '../database/db.ts';
 import { sendInterMindMessage } from '../../../server/engines/interMindBus.ts';
 import { ensureEmp008Database } from '../../../EMP_008_NEWS/backend/db.ts';
+import { ensureEmp014Database } from '../../../EMP_014/repositories/sqliteEmp014Repo.ts';
+import { ensureEmp015Database } from '../../../EMP_015/repositories/sqliteEmp015Repo.ts';
 import { createEngineContext } from '../engines/engineHelpers.ts';
 import { runEngine016 } from '../engines/engine-016/index.ts';
 import { runEngine017 } from '../engines/engine-017/index.ts';
@@ -46,12 +48,26 @@ export function dispatchEmp009PeerContracts(
   const e19 = runEngine019(ctx);
   const now = new Date().toISOString();
 
-  // Inspect real local module availability (ensure EMP-008 tables exist on clean DBs)
+  // Inspect real local module availability (ensure peer schemas exist on clean DBs)
   if (!tableExists('emp008_economic_calendar')) {
     try {
       ensureEmp008Database();
     } catch {
-      // Leave offline/unbuilt if EMP-008 initialization is unavailable
+      // Leave offline if EMP-008 initialization is unavailable
+    }
+  }
+  if (!tableExists('emp014_audit_findings')) {
+    try {
+      ensureEmp014Database();
+    } catch {
+      // Leave offline if EMP-014 initialization is unavailable
+    }
+  }
+  if (!tableExists('emp015_test_executions')) {
+    try {
+      ensureEmp015Database();
+    } catch {
+      // Leave offline if EMP-015 initialization is unavailable
     }
   }
   const hasEmp008 = tableExists('emp008_economic_calendar');
@@ -61,6 +77,14 @@ export function dispatchEmp009PeerContracts(
   const hasEmp005 = tableExists('emp005_strategies') || tableExists('strategies');
   const hasEmp007 = tableExists('emp007_experiments');
   const emp010Built = tableExists('emp010_session_snapshots');
+  const emp014Built = tableExists('emp014_audit_findings') && tableExists('emp014_runtime_state');
+  const emp015Built = tableExists('emp015_test_executions') && tableExists('emp015_experiments');
+  const emp014OpenFindings = emp014Built
+    ? (db.prepare(`SELECT COUNT(*) as c FROM emp014_audit_findings WHERE status != 'CLOSED'`).get() as { c: number }).c
+    : 0;
+  const emp015TestsCount = emp015Built
+    ? (db.prepare(`SELECT COUNT(*) as c FROM emp015_test_executions`).get() as { c: number }).c
+    : 0;
   const liveExternalFeedsConnected = tableExists('emp009_sources')
     ? (
         db
@@ -169,31 +193,52 @@ export function dispatchEmp009PeerContracts(
       status: emp010Built ? 'DELIVERED' : 'NOT_CONNECTED',
       summary: emp010Built
         ? 'Synchronized UTC session liquidity, rollover windows, and spread-norm conditions with EMP-010.'
-        : 'NOT_CONNECTED: EMP-010 independent implementation is not yet built in repository.',
+        : 'NOT_CONNECTED: EMP-010 session snapshots table unavailable in SQLite.',
       payload: emp010Built
         ? {
             contractVersion: 'EMP009-CONTRACT-v3.0',
             authoritativeBoundary: 'EMP-010 owns session/liquidity/spread conditions; EMP-009 owns macro transmission & regime.',
           }
         : {
-            dependencyState: 'UNBUILT_PEER_HONEST_NOT_CONNECTED',
+            dependencyState: 'PEER_TABLE_MISSING',
           },
     },
     {
       peerId: 'EMP-014',
-      peerName: 'Institutional Engineering Peer EMP-014',
+      peerName: 'Independent Audit & Verification Unit (EMP-014)',
       direction: 'OUTBOUND_INTELLIGENCE',
-      status: tableExists('agents') ? 'BLOCKED' : 'NOT_CONNECTED',
-      summary: 'BLOCKED: Dedicated EMP-014 contract endpoint awaits EMP-014 standalone build.',
-      payload: { dependencyState: 'AWAITING_PEER_BUILD' },
+      status: emp014Built ? 'DELIVERED' : 'NOT_CONNECTED',
+      summary: emp014Built
+        ? `Delivered immutable macro audit chain & governance packet to EMP-014 (${emp014OpenFindings} open institution audit finding(s) tracked).`
+        : 'NOT_CONNECTED: EMP-014 audit database schema unavailable.',
+      payload: emp014Built
+        ? {
+            contractVersion: 'EMP009-CONTRACT-v3.0',
+            modelVersion: EMP009_IDENTITY.modelVersion,
+            liveExternalFeedsConnected,
+            emp014OpenFindings,
+            noTradeAuthority: true,
+          }
+        : { dependencyState: 'PEER_TABLE_MISSING' },
     },
     {
       peerId: 'EMP-015',
-      peerName: 'Institutional QA Peer EMP-015',
+      peerName: 'QA Simulation & Synthetic Stress Unit (EMP-015)',
       direction: 'OUTBOUND_INTELLIGENCE',
-      status: tableExists('agents') ? 'BLOCKED' : 'NOT_CONNECTED',
-      summary: 'BLOCKED: Dedicated EMP-015 contract endpoint awaits EMP-015 standalone QA runtime.',
-      payload: { dependencyState: 'AWAITING_PEER_BUILD' },
+      status: emp015Built ? 'DELIVERED' : 'NOT_CONNECTED',
+      summary: emp015Built
+        ? `Delivered macro regime (${e17.metrics.macroRegimeLabel}) & ${e18.metrics.totalScenariosGenerated} stress scenarios to EMP-015 (${emp015TestsCount} QA records tracked).`
+        : 'NOT_CONNECTED: EMP-015 QA repository schema unavailable.',
+      payload: emp015Built
+        ? {
+            contractVersion: 'EMP009-CONTRACT-v3.0',
+            regimeState: e17.metrics.regimeState,
+            macroRegimeLabel: e17.metrics.macroRegimeLabel,
+            scenariosCount: e18.metrics.totalScenariosGenerated,
+            emp015TestsCount,
+            isDemoDataUsed: e17.isDemoDataUsed,
+          }
+        : { dependencyState: 'PEER_TABLE_MISSING' },
     },
   ];
 

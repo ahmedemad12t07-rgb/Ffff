@@ -149,16 +149,40 @@ export const MacroAnalyticsPages: React.FC<Props> = ({
           <div>
             <h2 className="text-sm font-bold text-[#F5F5F5]">10 Modular Institutional Source Adapters</h2>
             <p className="text-xs text-[#9298A5]">
-              OFFLINE_BUILD_MODE = <span className="font-mono text-amber-300">{String(data.offlineBuildMode)}</span> — probes log OFFLINE_BLOCKED safely without external traffic.
+              OFFLINE_BUILD_MODE = <span className="font-mono text-amber-300">{String(data.offlineBuildMode)}</span> —{' '}
+              {data.offlineBuildMode
+                ? 'probes log OFFLINE_BLOCKED safely without external traffic.'
+                : 'live probing active for public feeds and configured environment keys.'}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('P28_MONITORING_ADMIN')}
-            className="rounded border border-[#292E38] bg-[#08090D] px-3 py-1.5 text-xs font-semibold text-[#F4D675] hover:border-[#D4AF37]"
-          >
-            Configure Admin Credentials
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                execAction(async () => {
+                  const res = await apiRequest<{ syncedSources: string[]; ingestedObservations: Array<unknown>; errors: Array<unknown> }>(
+                    '/api/emp009/sources/sync-public',
+                    { method: 'POST' }
+                  );
+                  setNotice(
+                    `Public sync complete: ${res.syncedSources.length} live (${res.syncedSources.join(', ') || 'none'}), ${res.ingestedObservations.length} observations saved.`
+                  );
+                })
+              }
+              className="inline-flex items-center gap-1.5 rounded bg-[#D4AF37] px-3 py-1.5 text-xs font-bold text-[#08090D] hover:bg-[#F4D675] disabled:opacity-50"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>Sync 5 Public Sources</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('P28_MONITORING_ADMIN')}
+              className="rounded border border-[#292E38] bg-[#08090D] px-3 py-1.5 text-xs font-semibold text-[#F4D675] hover:border-[#D4AF37]"
+            >
+              Configure Admin Credentials
+            </button>
+          </div>
         </div>
 
         <div className="border border-[#292E38] bg-[#11141B] rounded-lg overflow-x-auto">
