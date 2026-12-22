@@ -396,6 +396,7 @@ export function registerEmp005Routes(app: Express): void {
           strategyId: String(b.strategyId || 'EMP5-STRAT-001'),
           summary: String(b.summary || 'Research handoff package'),
           metricsPayload: b.metricsPayload || {},
+          idempotencyKey: typeof b.idempotencyKey === 'string' ? b.idempotencyKey : undefined,
           actorId: req.user!.id,
           actorRole: req.user!.role_id,
         })

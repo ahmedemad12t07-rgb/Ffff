@@ -2353,6 +2353,13 @@ async function processMindSyncOutboxInternal(
             memory_category = EXCLUDED.memory_category,
             evidence_status = EXCLUDED.evidence_status,
             confidence = EXCLUDED.confidence,
+            regime = COALESCE(EXCLUDED.regime, pg_mind_learning_memory.regime),
+            session_name = COALESCE(EXCLUDED.session_name, pg_mind_learning_memory.session_name),
+            error_class = COALESCE(EXCLUDED.error_class, pg_mind_learning_memory.error_class),
+            source_decision_id = COALESCE(EXCLUDED.source_decision_id, pg_mind_learning_memory.source_decision_id),
+            related_version_ids_json = EXCLUDED.related_version_ids_json,
+            evidence_ids_json = EXCLUDED.evidence_ids_json,
+            expires_at = EXCLUDED.expires_at,
             conflict_flag = EXCLUDED.conflict_flag,
             stale_flag = EXCLUDED.stale_flag,
             updated_at = EXCLUDED.updated_at`,
@@ -2657,7 +2664,11 @@ export function saveMindLearningMemory(
 ): MindLearningMemoryRecord {
   ensureMindLearningSqliteSchemaOn(targetDb);
   assertLearningMindId(mindId);
-  const id = `MEM-${mindId}-${memoryType}-${memoryKey}`.toUpperCase().replace(/[^A-Z0-9_-]/g, '_');
+  const hasNonAsciiKey = /[^A-Za-z0-9_-]/.test(memoryKey);
+  const baseId = `MEM-${mindId}-${memoryType}-${memoryKey}`.toUpperCase().replace(/[^A-Z0-9_-]/g, '_');
+  const id = hasNonAsciiKey
+    ? `${baseId}_${crypto.createHash('sha256').update(`${mindId}::${memoryType}::${memoryKey}`).digest('hex').slice(0, 8).toUpperCase()}`
+    : baseId;
   const now = new Date().toISOString();
   const valueJson = JSON.stringify(memoryValue);
   const memoryCategory = meta?.memoryCategory ?? 'EPISODIC_DECISION';
@@ -2756,6 +2767,15 @@ export function saveMindLearningMemory(
           memory_category = EXCLUDED.memory_category,
           evidence_status = EXCLUDED.evidence_status,
           confidence = EXCLUDED.confidence,
+          regime = COALESCE(EXCLUDED.regime, pg_mind_learning_memory.regime),
+          session_name = COALESCE(EXCLUDED.session_name, pg_mind_learning_memory.session_name),
+          error_class = COALESCE(EXCLUDED.error_class, pg_mind_learning_memory.error_class),
+          source_decision_id = COALESCE(EXCLUDED.source_decision_id, pg_mind_learning_memory.source_decision_id),
+          related_version_ids_json = EXCLUDED.related_version_ids_json,
+          evidence_ids_json = EXCLUDED.evidence_ids_json,
+          expires_at = EXCLUDED.expires_at,
+          conflict_flag = EXCLUDED.conflict_flag,
+          stale_flag = EXCLUDED.stale_flag,
           updated_at = EXCLUDED.updated_at`,
         [
           id,
@@ -3856,10 +3876,51 @@ export function updateShadowComparisonCounterfactual(params: {
   simulatedPnlDelta: number | null;
   counterfactualDetails: Record<string, unknown>;
   provenance?: string;
-}): void {
+}): boolean {
   ensureMindLearningSqliteSchema();
-  const detailsJson = JSON.stringify(params.counterfactualDetails ?? {});
+  const detailsObj = params.counterfactualDetails ?? {};
+  const detailsJson = JSON.stringify(detailsObj);
   const provenance = params.provenance ?? 'DETERMINISTIC_BAR_REPLAY';
+
+  // Skip redundant writes & duplicate outbox rows when an unresolved comparison is unchanged
+  const existing = db
+    .prepare(
+      `SELECT simulated_pnl_delta, provenance, counterfactual_details_json
+       FROM pg_mind_shadow_comparisons
+       WHERE id = ?`
+    )
+    .get(params.id) as
+    | {
+        simulated_pnl_delta: number | null;
+        provenance: string | null;
+        counterfactual_details_json: string | null;
+      }
+    | undefined;
+
+  if (!existing) {
+    return false;
+  }
+
+  if (
+    existing.simulated_pnl_delta === null &&
+    params.simulatedPnlDelta === null &&
+    String(existing.provenance ?? '') === provenance
+  ) {
+    let prevReason = '';
+    if (existing.counterfactual_details_json) {
+      try {
+        const parsed = JSON.parse(existing.counterfactual_details_json) as { unresolvedReason?: unknown };
+        prevReason = typeof parsed?.unresolvedReason === 'string' ? parsed.unresolvedReason : '';
+      } catch {
+        prevReason = '';
+      }
+    }
+    const nextReason = typeof detailsObj.unresolvedReason === 'string' ? detailsObj.unresolvedReason : '';
+    if (prevReason === nextReason) {
+      return false;
+    }
+  }
+
   db.transaction(() => {
     db.prepare(
       `UPDATE pg_mind_shadow_comparisons
@@ -3872,7 +3933,7 @@ export function updateShadowComparisonCounterfactual(params: {
     queueMindSyncOutbox('MIND_SHADOW_CMP_COUNTERFACTUAL_UPDATED', params.id, {
       id: params.id,
       simulatedPnlDelta: params.simulatedPnlDelta,
-      counterfactualDetails: params.counterfactualDetails ?? {},
+      counterfactualDetails: detailsObj,
       provenance,
     });
   })();
@@ -3887,6 +3948,8 @@ export function updateShadowComparisonCounterfactual(params: {
       [params.simulatedPnlDelta, detailsJson, provenance, params.id]
     );
   });
+
+  return true;
 }
 
 export function listShadowComparisons(
@@ -4004,6 +4067,19 @@ export function listMaturedUnresolvedShadowComparisons(
     )
     .all(maxCreatedAtIso, safeLimit);
   return rows.map(mapShadowComparisonRow);
+}
+
+export function countUnresolvedShadowComparisonsForMind(mindId: LearningMindId): number {
+  ensureMindLearningSqliteSchema();
+  const safeMind = assertLearningMindId(mindId);
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM pg_mind_shadow_comparisons
+       WHERE mind_id = ? AND simulated_pnl_delta IS NULL`
+    )
+    .get(safeMind) as { cnt: number };
+  return Number(row?.cnt || 0);
 }
 
 /**

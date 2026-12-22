@@ -119,6 +119,7 @@ import {
   listStressSimulations,
   listValidationRuns,
   listWeightVersions,
+  requeueFailedOutboxEntries,
   type MindMemoryCategory,
   type MindMemoryEvidenceStatus,
 } from './persistence/mindLearningPostgres.ts';
@@ -130,6 +131,18 @@ import {
 } from './engines/riskEngine.ts';
 import { runQuantitativeBacktest } from './engines/backtestEngine.ts';
 import { runInstitutionalAgentBriefing } from './engines/geminiEngine.ts';
+import {
+  InterMindBusError,
+  acknowledgeInterMindMessage,
+  generateInterMindMessageId,
+  isValidInstitutionalUnit,
+  listDeadLetterMessages,
+  listInterMindMessages,
+  normalizeUnitId,
+  recordDeadLetterMessage,
+  retryDeadLetterMessage,
+  sendInterMindMessage,
+} from './engines/interMindBus.ts';
 import {
   evaluateUltimateQualityGates,
   runMultiAgentIndependenceTest,
@@ -345,6 +358,7 @@ import { registerEmp012Routes } from '../EMP_012/services/api/registerEmp012Rout
 import { registerEmp013Routes } from '../EMP_013/server/api/registerEmp013Routes.ts';
 import { registerEmp014Routes } from '../EMP_014/server/api/registerEmp014Routes.ts';
 import { registerEmp015Routes } from '../EMP_015/server/api/registerEmp015Routes.ts';
+import { registerAuditIntelligenceRoutes } from '../audit-intelligence/api/registerAuditIntelligenceRoutes.ts';
 
 function getSettingValue<T>(key: string, fallback: T): T {
   const row = db.prepare(`SELECT value_json FROM institution_settings WHERE key = ?`).get(key) as
@@ -422,8 +436,11 @@ export function registerApiRoutes(app: Express): void {
       res.status(403).json({ error: 'دور VIEWER للعرض فقط ولا يملك صلاحية تغيير وضع التشغيل الذاتي.' });
       return;
     }
-    const enabled = Boolean(req.body?.enabled);
-    const result = setFullAutoEnabled(enabled, req.user!.id, req.user!.role_id);
+    if (typeof req.body?.enabled !== 'boolean') {
+      res.status(400).json({ error: 'يجب تمرير قيمة منطقية صريحة للحقل enabled (true أو false).' });
+      return;
+    }
+    const result = setFullAutoEnabled(req.body.enabled, req.user!.id, req.user!.role_id);
     res.json({ ...result, status: getAutonomousHealthAndStatus() });
   });
 
@@ -1462,12 +1479,15 @@ export function registerApiRoutes(app: Express): void {
 
     if (!aiResult.ok) {
       const nowErr = new Date().toISOString();
-      const errId = `ERR-${Date.now()}`;
-      const dlqId = `DLQ-${Date.now()}`;
-      db.prepare(
-        `INSERT INTO dead_letter_queue (id, message_id, sender_id, receiver_id, reason, retry_count, payload_json, created_at)
-         VALUES (?, ?, 'CEO-001', ?, ?, 1, ?, ?)`
-      ).run(dlqId, `MSG-FAIL-${Date.now()}`, agentId, aiResult.error || 'Agent execution failure', JSON.stringify({ prompt: effectivePrompt }), nowErr);
+      const errId = generateInterMindMessageId('ERR');
+      recordDeadLetterMessage({
+        messageId: generateInterMindMessageId('MSG-FAIL'),
+        senderId: 'CEO-001',
+        receiverId: agentId,
+        reason: aiResult.error || 'Agent execution failure',
+        payload: { prompt: effectivePrompt },
+        retryCount: 1,
+      });
 
       db.prepare(
         `INSERT INTO error_registry (id, category, severity, title, root_cause, corrective_action, status, created_by, created_at, updated_at)
@@ -1490,17 +1510,25 @@ export function registerApiRoutes(app: Express): void {
       return;
     }
 
-    const reportId = `REP-${Date.now()}`;
+    const reportId = generateInterMindMessageId('REP');
     const now = new Date().toISOString();
     db.prepare(
       `INSERT INTO agent_reports (id, agent_id, summary, findings_json, uncertainty_notes, verified, created_at)
        VALUES (?, ?, ?, ?, ?, 1, ?)`
     ).run(reportId, agentId, aiResult.text!.slice(0, 260), JSON.stringify({ fullText: aiResult.text, latencyMs: aiResult.latencyMs }), 'مرتبط ببيانات قاعدة المؤسسة وقت التنفيذ', now);
 
-    db.prepare(
-      `INSERT INTO agent_messages (id, sender_id, receiver_id, subject, body, report_id, status, sent_at, received_at)
-       VALUES (?, ?, 'CEO-001', ?, ?, ?, 'VERIFIED', ?, ?)`
-    ).run(`MSG-${Date.now()}`, agentId, `تقرير تشغيلي من ${agentId}`, aiResult.text!, reportId, now, now);
+    sendInterMindMessage({
+      senderId: agentId,
+      receiverId: 'CEO-001',
+      subject: `تقرير تشغيلي من ${agentId}`,
+      body: aiResult.text!,
+      reportId,
+      messageType: 'AGENT_BRIEFING_REPORT',
+      priority: 'MEDIUM',
+      status: 'VERIFIED',
+      idPrefix: 'MSG-REP',
+      humanActorId: req.user!.id,
+    });
 
     recordCeoResourceUsage({
       serviceKey: 'agent_services',
@@ -2054,100 +2082,135 @@ export function registerApiRoutes(app: Express): void {
       idempotencyKey,
     } = req.body as Record<string, string>;
 
-    if (!title?.trim() || !assignedAgentId || !acceptanceCriteria?.trim()) {
+    const targetAgentId = normalizeUnitId(assignedAgentId || '');
+    const effectiveSupervisorId = normalizeUnitId(supervisorId || 'CEO-001');
+
+    if (!title?.trim() || !targetAgentId || !acceptanceCriteria?.trim()) {
       res.status(400).json({ error: 'العنوان والوحدة المسؤولة ومعايير القبول حقول مطلوبة.' });
+      return;
+    }
+    if (!isValidInstitutionalUnit(targetAgentId)) {
+      res.status(400).json({ error: `الوحدة المسؤولة (${targetAgentId}) غير مسجلة في سجل الوحدات المؤسسية.` });
+      return;
+    }
+    if (!isValidInstitutionalUnit(effectiveSupervisorId)) {
+      res.status(400).json({ error: `الجهة المشرفة (${effectiveSupervisorId}) غير مسجلة في سجل الوحدات المؤسسية.` });
       return;
     }
 
     const now = new Date().toISOString();
     const yyyymmdd = now.slice(0, 10).replace(/-/g, '');
-    const seqCount = (db.prepare(`SELECT COUNT(*) as cnt FROM tasks WHERE id LIKE ?`).get(`TASK-${yyyymmdd}-%`) as { cnt: number }).cnt + 1;
-    const id = `TASK-${yyyymmdd}-${String(seqCount).padStart(4, '0')}`;
-
     const effectiveIdemKey = idempotencyKey?.trim() || null;
-    if (effectiveIdemKey) {
-      const dup = db.prepare(`SELECT resource_id FROM idempotency_keys WHERE idem_key = ?`).get(effectiveIdemKey) as
-        | { resource_id: string }
-        | undefined;
-      if (dup) {
-        res.status(409).json({
-          error: `مفتاح منع التكرار (Idempotency Key) مستخدم مسبقاً للمهمة ${dup.resource_id}.`,
-          existingTaskId: dup.resource_id,
+    const effectiveDeadline = deadline || new Date(Date.now() + 86400000).toISOString();
+    const effectivePriority = (priority || 'HIGH').toUpperCase() as 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+
+    try {
+      const createdTask = db.transaction(() => {
+        if (effectiveIdemKey) {
+          const dup = db
+            .prepare(`SELECT resource_id FROM idempotency_keys WHERE idem_key = ?`)
+            .get(effectiveIdemKey) as { resource_id: string } | undefined;
+          if (dup) {
+            const conflict = new InterMindBusError(
+              'ERR_DUPLICATE_IDEMPOTENCY_KEY',
+              `مفتاح منع التكرار (Idempotency Key) مستخدم مسبقاً للمهمة ${dup.resource_id}.`,
+              409
+            );
+            (conflict as InterMindBusError & { existingTaskId?: string }).existingTaskId = dup.resource_id;
+            throw conflict;
+          }
+        }
+
+        const seqSuffix = crypto.randomBytes(3).toString('hex').toUpperCase();
+        const id = `TASK-${yyyymmdd}-${seqSuffix}`;
+
+        if (effectiveIdemKey) {
+          db.prepare(
+            `INSERT INTO idempotency_keys (idem_key, resource_type, resource_id, created_at) VALUES (?, 'TASK', ?, ?)`
+          ).run(effectiveIdemKey, id, now);
+        }
+
+        db.prepare(
+          `INSERT INTO tasks (
+            id, title, description, assigned_agent_id, supervisor_id, priority, deadline,
+            acceptance_criteria, attached_data, status, verification_status, idempotency_key, created_by, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ASSIGNED', 'PENDING_AUDIT', ?, ?, ?, ?)`
+        ).run(
+          id,
+          title.trim(),
+          (description || '').trim(),
+          targetAgentId,
+          effectiveSupervisorId,
+          effectivePriority,
+          effectiveDeadline,
+          acceptanceCriteria.trim(),
+          attachedData || null,
+          effectiveIdemKey,
+          req.user!.id,
+          now,
+          now
+        );
+
+        db.prepare(
+          `INSERT INTO task_assignments (id, task_id, agent_id, assigned_by, assigned_at) VALUES (?, ?, ?, ?, ?)`
+        ).run(generateInterMindMessageId('ASN'), id, targetAgentId, req.user!.id, now);
+
+        sendInterMindMessage({
+          senderId: effectiveSupervisorId,
+          receiverId: targetAgentId,
+          taskId: id,
+          correlationId: id,
+          messageType: 'TASK_ASSIGNMENT',
+          priority: ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].includes(effectivePriority) ? effectivePriority : 'HIGH',
+          subject: `تكليف مهمة: ${title.trim()}`,
+          body: acceptanceCriteria.trim(),
+          payload: { description: (description || '').trim(), acceptanceCriteria: acceptanceCriteria.trim() },
+          confidenceLevel: 'GOVERNANCE_DIRECTIVE',
+          uncertaintyNotes: 'بانتظار تنفيذ الوحدة والتحقق من معايير القبول',
+          requiredAction: 'ACKNOWLEDGE_AND_EXECUTE',
+          deadline: effectiveDeadline,
+          status: 'DELIVERED',
+          idPrefix: 'MSG-TASK',
+          humanActorId: req.user!.id,
+        });
+
+        db.prepare(`UPDATE agents SET task_count = task_count + 1, last_task = ?, last_updated = ? WHERE id = ?`).run(
+          title.trim(),
+          now,
+          targetAgentId
+        );
+
+        appendAuditLog(req.user!.id, req.user!.role_id, 'CREATE_TASK', 'tasks', id, {
+          assignedAgentId: targetAgentId,
+          supervisorId: effectiveSupervisorId,
+          priority: effectivePriority,
+          idempotencyKey: effectiveIdemKey,
+        });
+
+        return db.prepare(`SELECT * FROM tasks WHERE id = ?`).get(id);
+      })();
+
+      res.status(201).json(createdTask);
+    } catch (err) {
+      if (err instanceof InterMindBusError) {
+        const existingTaskId = (err as InterMindBusError & { existingTaskId?: string }).existingTaskId;
+        res.status(err.httpStatus).json({
+          error: err.message,
+          error_code: err.code,
+          ...(existingTaskId ? { existingTaskId } : {}),
         });
         return;
       }
-      db.prepare(`INSERT INTO idempotency_keys (idem_key, resource_type, resource_id, created_at) VALUES (?, 'TASK', ?, ?)`).run(
-        effectiveIdemKey,
-        id,
-        now
-      );
+      res.status(500).json({ error: err instanceof Error ? err.message : 'فشل إنشاء المهمة.' });
     }
-
-    db.prepare(
-      `INSERT INTO tasks (
-        id, title, description, assigned_agent_id, supervisor_id, priority, deadline,
-        acceptance_criteria, attached_data, status, verification_status, idempotency_key, created_by, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ASSIGNED', 'PENDING_AUDIT', ?, ?, ?, ?)`
-    ).run(
-      id,
-      title.trim(),
-      (description || '').trim(),
-      assignedAgentId,
-      supervisorId || 'CEO-001',
-      priority || 'HIGH',
-      deadline || new Date(Date.now() + 86400000).toISOString(),
-      acceptanceCriteria.trim(),
-      attachedData || null,
-      effectiveIdemKey,
-      req.user!.id,
-      now,
-      now
-    );
-
-    db.prepare(`INSERT INTO task_assignments (id, task_id, agent_id, assigned_by, assigned_at) VALUES (?, ?, ?, ?, ?)`).run(
-      `ASN-${Date.now()}`,
-      id,
-      assignedAgentId,
-      req.user!.id,
-      now
-    );
-
-    const msgId = `MSG-${Date.now()}`;
-    const protocolPayload = {
-      message_id: msgId,
-      correlation_id: id,
-      sender_id: supervisorId || 'CEO-001',
-      receiver_id: assignedAgentId,
-      message_type: 'TASK_ASSIGNMENT',
-      priority: priority || 'HIGH',
-      timestamp: now,
-      task_id: id,
-      subject: `تكليف مهمة: ${title.trim()}`,
-      payload: { description: (description || '').trim(), acceptanceCriteria: acceptanceCriteria.trim() },
-      evidence: [],
-      confidence_level: 'GOVERNANCE_DIRECTIVE',
-      uncertainty_notes: 'بانتظار تنفيذ الوحدة والتحقق من معايير القبول',
-      required_action: 'ACKNOWLEDGE_AND_EXECUTE',
-      deadline: deadline || new Date(Date.now() + 86400000).toISOString(),
-      acknowledgement_status: 'DELIVERED',
-      audit_required: true,
-    };
-
-    db.prepare(
-      `INSERT INTO agent_messages (id, sender_id, receiver_id, task_id, subject, body, status, protocol_json, sent_at, received_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'DELIVERED', ?, ?, ?)`
-    ).run(msgId, supervisorId || 'CEO-001', assignedAgentId, id, protocolPayload.subject, acceptanceCriteria.trim(), JSON.stringify(protocolPayload), now, now);
-
-    db.prepare(`UPDATE agents SET task_count = task_count + 1, last_task = ?, last_updated = ? WHERE id = ?`).run(
-      title.trim(),
-      now,
-      assignedAgentId
-    );
-    appendAuditLog(req.user!.id, req.user!.role_id, 'CREATE_TASK', 'tasks', id, { assignedAgentId, priority, idempotencyKey: effectiveIdemKey });
-    res.status(201).json(db.prepare(`SELECT * FROM tasks WHERE id = ?`).get(id));
   });
 
   app.patch('/api/tasks/:id', requireAuth, requirePermission('manage_tasks'), (req: Request, res: Response) => {
+    const existingTask = db.prepare(`SELECT id FROM tasks WHERE id = ?`).get(req.params.id) as { id: string } | undefined;
+    if (!existingTask) {
+      res.status(404).json({ error: `المهمة (${req.params.id}) غير موجودة.` });
+      return;
+    }
     const { status, verificationStatus } = req.body as { status?: string; verificationStatus?: string };
     const validStatuses = [
       'CREATED', 'ASSIGNED', 'ACKNOWLEDGED', 'IN_PROGRESS', 'WAITING', 'WAITING_REVIEW',
@@ -2178,6 +2241,116 @@ export function registerApiRoutes(app: Express): void {
     appendAuditLog(req.user!.id, req.user!.role_id, 'UPDATE_TASK', 'tasks', req.params.id, { status, verificationStatus });
     res.json(db.prepare(`SELECT * FROM tasks WHERE id = ?`).get(req.params.id));
   });
+
+  // Direct Inter-Mind Message Bus & Dead-Letter Queue (DLQ) Routes
+  app.get('/api/messages', requireAuth, (req: Request, res: Response) => {
+    const messages = listInterMindMessages({
+      senderId: typeof req.query.senderId === 'string' ? req.query.senderId : undefined,
+      receiverId: typeof req.query.receiverId === 'string' ? req.query.receiverId : undefined,
+      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      taskId: typeof req.query.taskId === 'string' ? req.query.taskId : undefined,
+      limit: req.query.limit ? Number(req.query.limit) : 60,
+    });
+    res.json({ count: messages.length, messages });
+  });
+
+  app.get('/api/agents/:id/inbox', requireAuth, (req: Request, res: Response) => {
+    const unitId = normalizeUnitId(req.params.id);
+    if (!isValidInstitutionalUnit(unitId)) {
+      res.status(404).json({ error: `الوحدة المؤسسية (${unitId}) غير مسجلة.` });
+      return;
+    }
+    const messages = listInterMindMessages({
+      receiverId: unitId,
+      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      limit: req.query.limit ? Number(req.query.limit) : 60,
+    });
+    res.json({ unitId, count: messages.length, messages });
+  });
+
+  app.post('/api/messages', requireAuth, requirePermission('manage_tasks'), (req: Request, res: Response) => {
+    try {
+      const b = (req.body || {}) as {
+        senderId?: string;
+        receiverId?: string;
+        subject?: string;
+        body?: string;
+        messageType?: string;
+        taskId?: string | null;
+        reportId?: string | null;
+        priority?: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+        payload?: Record<string, unknown>;
+        idempotencyKey?: string;
+        deadLetterOnFailure?: boolean;
+      };
+      const result = sendInterMindMessage({
+        senderId: b.senderId || 'CEO-001',
+        receiverId: b.receiverId || '',
+        subject: b.subject || '',
+        body: b.body || '',
+        messageType: b.messageType || 'INTER_MIND_DIRECT',
+        taskId: b.taskId ?? null,
+        reportId: b.reportId ?? null,
+        priority: b.priority || 'MEDIUM',
+        payload: b.payload || {},
+        idempotencyKey: b.idempotencyKey,
+        deadLetterOnFailure: Boolean(b.deadLetterOnFailure),
+        humanActorId: req.user!.id,
+      });
+      res.status(result.deduplicated ? 200 : 201).json(result);
+    } catch (err) {
+      if (err instanceof InterMindBusError) {
+        res.status(err.httpStatus).json({ error: err.message, error_code: err.code });
+        return;
+      }
+      res.status(500).json({ error: err instanceof Error ? err.message : 'فشل إرسال الرسالة المؤسسية.' });
+    }
+  });
+
+  app.post('/api/messages/:id/ack', requireAuth, (req: Request, res: Response) => {
+    try {
+      const b = (req.body || {}) as { note?: string; receiverId?: string };
+      const result = acknowledgeInterMindMessage(req.params.id, req.user!.id, {
+        note: b.note,
+        expectedReceiverId: b.receiverId,
+      });
+      res.json(result);
+    } catch (err) {
+      if (err instanceof InterMindBusError) {
+        res.status(err.httpStatus).json({ error: err.message, error_code: err.code });
+        return;
+      }
+      res.status(500).json({ error: err instanceof Error ? err.message : 'فشل تأكيد استلام الرسالة.' });
+    }
+  });
+
+  app.get(
+    '/api/dlq',
+    requireAuth,
+    requireRole(['SUPER ADMIN', 'CEO', 'RISK OFFICER', 'AUDITOR', 'ANALYST']),
+    (req: Request, res: Response) => {
+      const items = listDeadLetterMessages(req.query.limit ? Number(req.query.limit) : 60);
+      res.json({ count: items.length, items });
+    }
+  );
+
+  app.post(
+    '/api/dlq/:id/retry',
+    requireAuth,
+    requireRole(['SUPER ADMIN', 'CEO', 'RISK OFFICER', 'AUDITOR']),
+    (req: Request, res: Response) => {
+      try {
+        const result = retryDeadLetterMessage(req.params.id, req.user!.id, req.user!.role_id);
+        res.status(200).json(result);
+      } catch (err) {
+        if (err instanceof InterMindBusError) {
+          res.status(err.httpStatus).json({ error: err.message, error_code: err.code });
+          return;
+        }
+        res.status(500).json({ error: err instanceof Error ? err.message : 'فشل إعادة إرسال رسالة DLQ.' });
+      }
+    }
+  );
 
   // ==========================
   // 10. INSTITUTIONAL MEMORY
@@ -4644,6 +4817,10 @@ export function registerApiRoutes(app: Express): void {
       });
       res.status(201).json(msg);
     } catch (err) {
+      if (err instanceof InterMindBusError) {
+        res.status(err.httpStatus).json({ error: err.message, error_code: err.code });
+        return;
+      }
       res.status(409).json({ error: err instanceof Error ? err.message : 'رفض تكرار الرسالة.' });
     }
   });
@@ -5117,27 +5294,49 @@ export function registerApiRoutes(app: Express): void {
   });
 
   app.post('/api/emp002/integration/send', requireAuth, requirePermission('run_analysis'), (req: Request, res: Response) => {
+    const allowedUnits = ['MGR-001', 'MGR-002', 'MGR-003', 'MGR-004', 'CEO-001'] as const;
+    const allowedDirections = ['OUTBOUND_ANALYSIS', 'INBOUND_LEVELS_CONTEXT', 'AUDIT_SUBMISSION'] as const;
     const b = req.body as {
-      targetUnit?: 'MGR-001' | 'MGR-002' | 'MGR-003' | 'MGR-004' | 'CEO-001';
-      direction?: 'OUTBOUND_ANALYSIS' | 'INBOUND_LEVELS_CONTEXT' | 'AUDIT_SUBMISSION';
+      targetUnit?: string;
+      direction?: string;
       payload?: Record<string, unknown>;
       idempotencyKey?: string;
     };
-    if (!b.targetUnit || !b.idempotencyKey) {
+    const targetUnit = normalizeUnitId(b.targetUnit || '');
+    const direction = String(b.direction || 'OUTBOUND_ANALYSIS').trim().toUpperCase();
+    const idempotencyKey = typeof b.idempotencyKey === 'string' ? b.idempotencyKey.trim() : '';
+
+    if (!targetUnit || !idempotencyKey) {
       res.status(400).json({ error: 'الوحدة المستهدفة ومفتاح منع التكرار مطلوبان.' });
       return;
     }
-    const out = sendEmp002IntegrationMessage(
-      {
-        targetUnit: b.targetUnit,
-        direction: b.direction || 'OUTBOUND_ANALYSIS',
-        payload: b.payload || {},
-        idempotencyKey: b.idempotencyKey,
-      },
-      req.user!.id,
-      req.user!.role_id
-    );
-    res.status(201).json(out);
+    if (!allowedUnits.includes(targetUnit as (typeof allowedUnits)[number])) {
+      res.status(400).json({ error: `الوحدة المستهدفة (${targetUnit}) غير مسموحة لعقد EMP-002.` });
+      return;
+    }
+    if (!allowedDirections.includes(direction as (typeof allowedDirections)[number])) {
+      res.status(400).json({ error: `اتجاه الرسالة (${direction}) غير صالح.` });
+      return;
+    }
+    try {
+      const out = sendEmp002IntegrationMessage(
+        {
+          targetUnit: targetUnit as (typeof allowedUnits)[number],
+          direction: direction as (typeof allowedDirections)[number],
+          payload: b.payload || {},
+          idempotencyKey,
+        },
+        req.user!.id,
+        req.user!.role_id
+      );
+      res.status(201).json(out);
+    } catch (err) {
+      if (err instanceof InterMindBusError) {
+        res.status(err.httpStatus).json({ error: err.message, error_code: err.code });
+        return;
+      }
+      res.status(400).json({ error: err instanceof Error ? err.message : 'فشل إرسال رسالة EMP-002.' });
+    }
   });
 
   app.post('/api/emp002/backup', requireAuth, requireRole(['SUPER ADMIN', 'AUDITOR', 'CEO']), (req: Request, res: Response) => {
@@ -6214,6 +6413,11 @@ export function registerApiRoutes(app: Express): void {
   // 32. EMP-015 TESTING, STATISTICS & PERFORMANCE ENGINEER – V1.0 API
   // ═══════════════════════════════════════════════════════════════════════════
   registerEmp015Routes(app);
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 32b. SUPREME AUTONOMOUS INSTITUTIONAL AUDIT INTELLIGENCE (READ-ONLY)
+  // ═══════════════════════════════════════════════════════════════════════════
+  registerAuditIntelligenceRoutes(app);
 
   // ═══════════════════════════════════════════════════════════════════════════
   // 33. PERSISTENT WORKSPACE, INSTITUTIONAL TRANSACTIONS & TRADING SESSIONS
@@ -7771,6 +7975,28 @@ export function registerApiRoutes(app: Express): void {
       res.status(result.resumed ? 200 : 409).json({
         ...result,
         mind,
+      });
+    }
+  );
+
+  app.post(
+    '/api/learning/outbox/requeue',
+    requireAuth,
+    requireRole(['SUPER ADMIN', 'CEO', 'RISK OFFICER', 'AUDITOR']),
+    (req: Request, res: Response) => {
+      const rawLimit = Number(req.body?.limit ?? 50);
+      const safeLimit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, Math.floor(rawLimit))) : 50;
+      const requeuedCount = requeueFailedOutboxEntries(safeLimit);
+      const outboxStats = getMindSyncOutboxStats();
+
+      appendAuditLog(req.user!.id, req.user!.role_id, 'MIND_OUTBOX_REQUEUE', 'MIND_LEARNING', 'OUTBOX', {
+        limit: safeLimit,
+        requeuedCount,
+      });
+
+      res.json({
+        requeuedCount,
+        outboxStats,
       });
     }
   );

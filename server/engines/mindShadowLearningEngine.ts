@@ -8,6 +8,7 @@ import {
   countPendingDeltas,
   countRewardEvaluationsForMind,
   countShadowComparisonsForMind,
+  countUnresolvedShadowComparisonsForMind,
   deduplicateAndFilterEvaluations,
   ensureMindLearningSqliteSchema,
   generateLearningRecordId,
@@ -2227,9 +2228,7 @@ export function getMindLearningOverview(mindId?: LearningMindId) {
     const shadowDirectionDivergenceCount = comparisons.filter(
       (c) => c.activeDecision !== c.shadowDecision
     ).length;
-    const unresolvedShadowComparisonsCount = comparisons.filter(
-      (c) => c.simulatedPnlDelta === null
-    ).length;
+    const unresolvedShadowComparisonsCount = countUnresolvedShadowComparisonsForMind(id);
 
     const stressEvidenceTier: 'REAL_HISTORICAL_PRESENT' | 'BOOTSTRAP_ONLY' | 'SYNTHETIC_ONLY' | 'NONE' =
       historicalStress > 0
@@ -2249,7 +2248,9 @@ export function getMindLearningOverview(mindId?: LearningMindId) {
         ? 'VALIDATED'
         : String(latestVal.details?.statisticalStatus || '') === 'TIE_OR_ZERO_VARIANCE'
           ? 'TIE_OR_ZERO_VARIANCE_NOT_APPLICABLE'
-          : 'VALIDATION_FAILED'
+          : String(latestVal.details?.statisticalStatus || '') === 'INSUFFICIENT_SAMPLE'
+            ? 'INSUFFICIENT_SAMPLE_NOT_APPLICABLE'
+            : 'VALIDATION_FAILED'
       : 'NO_VALIDATION_RUN_YET_REQUIRES_CANDIDATE_EVIDENCE';
 
     const latestDrift = driftEvents[0] ?? null;

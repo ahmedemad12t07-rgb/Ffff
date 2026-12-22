@@ -1429,9 +1429,15 @@ export async function closeDemoTrade(params: {
 
 let demoPriceMonitorTimer: NodeJS.Timeout | null = null;
 let demoPriceMonitorInFlight = false;
+let demoPriceMonitorStartedAtMs = 0;
+let demoPriceMonitorToken = 0;
 let demoPriceMonitorIntervalMs = 15_000;
+const PRICE_MONITOR_STALE_LOCK_MS = 60_000;
+const PRICE_MONITOR_FETCH_TIMEOUT_MS = 12_000;
 let lastPriceMonitorAt: string | null = null;
+let lastPriceMonitorSuccessAt: string | null = null;
 let lastPriceMonitorError: string | null = null;
+let demoPriceMonitorConsecutiveErrors = 0;
 let lastPriceMonitorCheckedOpen = false;
 let lastAutoClosedTrades: AutoClosedDemoTrade[] = [];
 
@@ -1441,10 +1447,31 @@ export function getDemoPriceMonitorStats() {
     inFlight: demoPriceMonitorInFlight,
     intervalMs: demoPriceMonitorIntervalMs,
     lastRunAt: lastPriceMonitorAt,
+    lastSuccessAt: lastPriceMonitorSuccessAt,
     lastCheckedOpenPositions: lastPriceMonitorCheckedOpen,
     lastError: lastPriceMonitorError,
+    consecutiveErrors: demoPriceMonitorConsecutiveErrors,
     lastAutoClosedTrades,
   };
+}
+
+function fetchQuoteWithTimeout(timeoutMs: number): Promise<LiveGoldQuote> {
+  return new Promise<LiveGoldQuote>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`DemoMonitor quote fetch timeout (${timeoutMs}ms)`));
+    }, timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+    fetchFreeLiveGoldQuote(true).then(
+      (q) => {
+        clearTimeout(timer);
+        resolve(q);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
 }
 
 export async function runDemoPriceMonitorTick(): Promise<{
@@ -1454,7 +1481,13 @@ export async function runDemoPriceMonitorTick(): Promise<{
   autoClosedTrades: AutoClosedDemoTrade[];
 }> {
   if (demoPriceMonitorInFlight) {
-    return { checked: false, openCount: 0, autoClosedIds: [], autoClosedTrades: [] };
+    if (demoPriceMonitorStartedAtMs > 0 && Date.now() - demoPriceMonitorStartedAtMs > PRICE_MONITOR_STALE_LOCK_MS) {
+      console.warn('[DemoMonitor] Stale monitor lock detected (>60s) — recovering safely.');
+      demoPriceMonitorInFlight = false;
+      demoPriceMonitorStartedAtMs = 0;
+    } else {
+      return { checked: false, openCount: 0, autoClosedIds: [], autoClosedTrades: [] };
+    }
   }
   const openRow = db
     .prepare(`SELECT COUNT(*) as cnt FROM positions WHERE account_id = 'ACC-PRIMARY' AND status = 'OPEN'`)
@@ -1464,6 +1497,7 @@ export async function runDemoPriceMonitorTick(): Promise<{
     lastPriceMonitorAt = new Date().toISOString();
     lastPriceMonitorCheckedOpen = false;
     lastPriceMonitorError = null;
+    demoPriceMonitorConsecutiveErrors = 0;
     return { checked: false, openCount: 0, autoClosedIds: [], autoClosedTrades: [] };
   }
 
@@ -1475,12 +1509,17 @@ export async function runDemoPriceMonitorTick(): Promise<{
   }
 
   demoPriceMonitorInFlight = true;
+  demoPriceMonitorStartedAtMs = Date.now();
+  const myToken = ++demoPriceMonitorToken;
   try {
-    const quote = await fetchFreeLiveGoldQuote(true);
+    const quote = await fetchQuoteWithTimeout(PRICE_MONITOR_FETCH_TIMEOUT_MS);
     const marked = markToMarketOpenPositions(quote, 'SYSTEM', 'system@supremegold.local', 'SYSTEM');
-    lastPriceMonitorAt = new Date().toISOString();
+    const nowIso = new Date().toISOString();
+    lastPriceMonitorAt = nowIso;
+    lastPriceMonitorSuccessAt = nowIso;
     lastPriceMonitorCheckedOpen = true;
     lastPriceMonitorError = null;
+    demoPriceMonitorConsecutiveErrors = 0;
     if (marked.autoClosedTrades.length > 0) {
       lastAutoClosedTrades = marked.autoClosedTrades;
       console.log(
@@ -1499,16 +1538,25 @@ export async function runDemoPriceMonitorTick(): Promise<{
     lastPriceMonitorAt = new Date().toISOString();
     lastPriceMonitorCheckedOpen = true;
     lastPriceMonitorError = msg;
+    demoPriceMonitorConsecutiveErrors += 1;
     console.warn('[DemoMonitor] Live free feed check skipped:', msg);
     return { checked: false, openCount: openRow.cnt, autoClosedIds: [], autoClosedTrades: [] };
   } finally {
-    demoPriceMonitorInFlight = false;
+    if (demoPriceMonitorToken === myToken) {
+      demoPriceMonitorInFlight = false;
+      demoPriceMonitorStartedAtMs = 0;
+    }
   }
 }
 
 export function startDemoPriceMonitor(intervalMs = 15_000): void {
-  demoPriceMonitorIntervalMs = Math.max(5000, intervalMs);
-  if (demoPriceMonitorTimer) return;
+  const nextInterval = Math.max(5000, intervalMs);
+  if (demoPriceMonitorTimer) {
+    if (demoPriceMonitorIntervalMs === nextInterval) return;
+    clearInterval(demoPriceMonitorTimer);
+    demoPriceMonitorTimer = null;
+  }
+  demoPriceMonitorIntervalMs = nextInterval;
   demoPriceMonitorTimer = setInterval(() => {
     void runDemoPriceMonitorTick();
   }, demoPriceMonitorIntervalMs);

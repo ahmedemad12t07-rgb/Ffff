@@ -25,16 +25,22 @@ interface AutonomousStep {
 interface AutonomousStatusResponse {
   fullAutoEnabled: boolean;
   engine: {
-    status: 'RUNNING' | 'PAUSED' | 'HALTED';
+    status: 'RUNNING' | 'PAUSED' | 'HALTED' | 'STOPPED' | 'FAILED';
     halted: boolean;
     haltReason: string | null;
     runningCycle: boolean;
     masterLoopActive: boolean;
     masterLoopIntervalMs: number;
     nextCycleAt: string | null;
+    retryScheduledAt?: string | null;
+    consecutiveFailures?: number;
+    lastFailureAt?: string | null;
+    lastErrorMessage?: string | null;
+    lastSuccessfulCycleAt?: string | null;
     priceMonitorActive: boolean;
     priceMonitorIntervalMs: number;
     priceMonitorLastRunAt: string | null;
+    priceMonitorError?: string | null;
     lastAutoClosedTrades?: unknown[];
     openPositionsCount: number;
     maxConcurrentPositions: number;
@@ -123,9 +129,12 @@ export const FullAutoHeaderControl: React.FC<FullAutoHeaderControlProps> = ({
   const buildSyncSignature = useCallback((data: AutonomousStatusResponse): string => {
     const closedLen = Array.isArray(data.engine?.lastAutoClosedTrades) ? data.engine.lastAutoClosedTrades.length : 0;
     return [
+      data.engine?.status ?? '',
       data.lastCycle?.id ?? '',
+      data.lastCycle?.status ?? '',
       data.lastCycle?.completedAt ?? '',
       data.lastFullSync?.syncedAt ?? '',
+      String(data.engine?.consecutiveFailures ?? 0),
       String(data.engine?.openPositionsCount ?? 0),
       String(closedLen),
     ].join('|');
@@ -194,10 +203,15 @@ export const FullAutoHeaderControl: React.FC<FullAutoHeaderControlProps> = ({
         openPositionsCount: res.status.engine?.openPositionsCount,
         reason: 'TOGGLED',
       });
+      const nextStatus = res.status.engine?.status ?? (res.fullAutoEnabled ? 'RUNNING' : 'PAUSED');
       setFeedback(
-        res.fullAutoEnabled
-          ? 'تم تفعيل التشغيل الذاتي الشامل (FULL AUTO) — يعمل تلقائياً كل 5 دقائق + حماية SL/TP كل 15 ثانية.'
-          : 'تم إيقاف التشغيل الذاتي مؤقتاً (تبقى حماية SL/TP نشطة للصفقات المفتوحة).'
+        nextStatus === 'HALTED'
+          ? `تم حفظ التفضيل، لكن المحرك ما يزال موقوفاً طارئاً (HALTED)${res.status.engine?.haltReason ? `: ${res.status.engine.haltReason}` : ''}.`
+          : nextStatus === 'STOPPED'
+            ? 'الإعداد مفعّل لكن المجدول متوقف حالياً (STOPPED).'
+            : res.fullAutoEnabled
+              ? 'تم تفعيل التشغيل الذاتي الشامل (FULL AUTO) — يعمل تلقائياً كل 5 دقائق + حماية SL/TP كل 15 ثانية.'
+              : 'تم إيقاف التشغيل الذاتي مؤقتاً (تبقى حماية SL/TP نشطة للصفقات المفتوحة).'
       );
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : 'تعذر تغيير حالة التشغيل الذاتي.');
@@ -244,16 +258,23 @@ export const FullAutoHeaderControl: React.FC<FullAutoHeaderControlProps> = ({
   const openCount = statusData?.engine?.openPositionsCount ?? 0;
   const maxOpen = statusData?.engine?.maxConcurrentPositions ?? 2;
   const isBusy = runningNow || Boolean(statusData?.engine?.runningCycle);
+  const isAlertState = engineStatus === 'HALTED' || engineStatus === 'FAILED' || engineStatus === 'STOPPED';
+  const badgeLabel =
+    engineStatus === 'RUNNING'
+      ? 'FULL AUTO'
+      : engineStatus;
 
   return (
     <div ref={containerRef} className="relative">
       <div
         className={`flex items-center gap-1.5 rounded-xl border px-2 py-1 text-xs transition ${
-          engineStatus === 'HALTED'
+          engineStatus === 'HALTED' || engineStatus === 'FAILED'
             ? 'border-rose-500/50 bg-rose-950/30 text-rose-200'
-            : enabled
-              ? 'border-[#D4AF37]/60 bg-[#D4AF37]/10 text-[#F4D675]'
-              : 'border-[#292E38] bg-[#151922] text-[#9298A5]'
+            : engineStatus === 'STOPPED'
+              ? 'border-amber-500/50 bg-amber-950/30 text-amber-200'
+              : engineStatus === 'RUNNING'
+                ? 'border-[#D4AF37]/60 bg-[#D4AF37]/10 text-[#F4D675]'
+                : 'border-[#292E38] bg-[#151922] text-[#9298A5]'
         }`}
       >
         <button
@@ -265,19 +286,21 @@ export const FullAutoHeaderControl: React.FC<FullAutoHeaderControlProps> = ({
         >
           <span
             className={`h-2 w-2 rounded-full ${
-              engineStatus === 'HALTED'
+              engineStatus === 'HALTED' || engineStatus === 'FAILED'
                 ? 'bg-rose-400'
-                : enabled
-                  ? isBusy
-                    ? 'animate-ping bg-emerald-400'
-                    : 'bg-emerald-400'
-                  : 'bg-[#6A7180]'
+                : engineStatus === 'STOPPED'
+                  ? 'bg-amber-400'
+                  : engineStatus === 'RUNNING'
+                    ? isBusy
+                      ? 'animate-ping bg-emerald-400'
+                      : 'bg-emerald-400'
+                    : 'bg-[#6A7180]'
             }`}
           />
           <Bot className="h-3.5 w-3.5 shrink-0 text-[#D4AF37]" />
           <span className="whitespace-nowrap">التشغيل الذاتي</span>
           <span className="font-en text-[10px] font-bold tracking-wide">
-            {enabled ? 'FULL AUTO' : 'PAUSED'}
+            {badgeLabel}
           </span>
         </button>
 
@@ -340,6 +363,23 @@ export const FullAutoHeaderControl: React.FC<FullAutoHeaderControlProps> = ({
           {feedback && (
             <div className="mt-3 rounded-xl border border-[#D4AF37]/30 bg-[#151922] px-3 py-2 text-xs text-[#F4D675]">
               {feedback}
+            </div>
+          )}
+
+          {(isAlertState || statusData?.engine?.lastErrorMessage) && (
+            <div className="mt-3 rounded-xl border border-rose-500/40 bg-rose-950/25 px-3 py-2 text-[11px] text-rose-200">
+              <div className="font-semibold">
+                {engineStatus === 'HALTED'
+                  ? `إيقاف طوارئ مفعل (HALTED)${statusData?.engine?.haltReason ? `: ${statusData.engine.haltReason}` : ''}`
+                  : engineStatus === 'STOPPED'
+                    ? 'المجدول الزمني متوقف (STOPPED) رغم تفعيل FULL AUTO.'
+                    : `تعثر متكرر (${statusData?.engine?.consecutiveFailures ?? 0}): ${statusData?.engine?.lastErrorMessage ?? 'خطأ غير محدد'}`}
+              </div>
+              {statusData?.engine?.retryScheduledAt && (
+                <div className="mt-0.5 text-[10px] text-amber-200">
+                  إعادة محاولة تعافٍ مجدولة: {formatTimeShort(statusData.engine.retryScheduledAt)}
+                </div>
+              )}
             </div>
           )}
 
@@ -439,7 +479,14 @@ export const FullAutoHeaderControl: React.FC<FullAutoHeaderControlProps> = ({
             <div className="flex items-center gap-1 text-[10px] text-[#9298A5]">
               <Clock className="h-3 w-3 text-[#D4AF37]" />
               <span>
-                الدورة القادمة: {enabled ? formatTimeShort(statusData?.engine?.nextCycleAt) : 'متوقفة'}
+                الدورة القادمة:{' '}
+                {engineStatus === 'HALTED'
+                  ? 'موقوفة طارئاً'
+                  : engineStatus === 'PAUSED'
+                    ? 'متوقفة'
+                    : !statusData?.engine?.masterLoopActive
+                      ? 'المجدول غير نشط'
+                      : formatTimeShort(statusData?.engine?.nextCycleAt)}
               </span>
             </div>
 

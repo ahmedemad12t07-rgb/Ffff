@@ -1,5 +1,10 @@
 import { appendAuditLog, db } from '../db.ts';
 import {
+  generateInterMindMessageId,
+  isInstitutionalUnitImplemented,
+  sendInterMindMessage,
+} from './interMindBus.ts';
+import {
   assertNonOverlappingIsOos,
   getCsvArchiveIsOosSplit,
   loadCsvHistoricalArchive,
@@ -895,10 +900,10 @@ export function collaborateFromMgr2(
   actorRole: string
 ) {
   const now = new Date().toISOString();
-  const id = `M2CLB-${Date.now()}`;
-  const msgId = `MSG-M2-${Date.now()}`;
+  const id = generateInterMindMessageId('M2CLB');
+  const msgId = generateInterMindMessageId('MSG-M2');
 
-  const peerBuilt = input.peerId === 'CEO-001' || input.peerId === 'MGR-001';
+  const peerBuilt = isInstitutionalUnitImplemented(input.peerId);
   const channelStatus = peerBuilt ? 'VERIFIED_CHANNEL' : 'QUEUED_TARGET_DIRECTOR_NOT_FOUNDED';
   const channelVerified = peerBuilt ? 1 : 0;
 
@@ -918,33 +923,44 @@ export function collaborateFromMgr2(
     timestamp: now,
   };
 
-  db.prepare(
-    `INSERT INTO agent_messages (id, sender_id, receiver_id, task_id, subject, body, status, protocol_json, sent_at, received_at)
-     VALUES (?, 'MGR-002', ?, NULL, ?, ?, 'DELIVERED', ?, ?, ?)`
-  ).run(msgId, input.peerId, subjectMap[input.peerId], payload.notes, JSON.stringify(payload), now, now);
+  db.transaction(() => {
+    sendInterMindMessage({
+      explicitMessageId: msgId,
+      senderId: 'MGR-002',
+      receiverId: input.peerId,
+      subject: subjectMap[input.peerId],
+      body: payload.notes,
+      messageType: 'MGR2_COLLABORATION',
+      priority: input.peerId === 'MGR-003' || input.peerId === 'CEO-001' ? 'HIGH' : 'MEDIUM',
+      payload,
+      status: peerBuilt ? 'DELIVERED' : 'QUEUED',
+      humanActorId: actorId,
+    });
 
-  db.prepare(
-    `INSERT INTO mgr2_collaboration_log (id, peer_id, direction, channel_status, channel_verified, subject, payload_json, created_by, created_at)
-     VALUES (?, ?, 'OUTBOUND', ?, ?, ?, ?, ?, ?)`
-  ).run(id, input.peerId, channelStatus, channelVerified, subjectMap[input.peerId], JSON.stringify(payload), actorId, now);
+    db.prepare(
+      `INSERT INTO mgr2_collaboration_log (id, peer_id, direction, channel_status, channel_verified, subject, payload_json, created_by, created_at)
+       VALUES (?, ?, 'OUTBOUND', ?, ?, ?, ?, ?, ?)`
+    ).run(id, input.peerId, channelStatus, channelVerified, subjectMap[input.peerId], JSON.stringify(payload), actorId, now);
 
-  if (input.strategyId) {
-    if (input.peerId === 'MGR-003') {
-      db.prepare(`UPDATE mgr2_strategy_protocols SET sent_to_mgr3 = 1, updated_at = ? WHERE strategy_id = ?`).run(now, input.strategyId);
-    } else if (input.peerId === 'MGR-004') {
-      db.prepare(`UPDATE mgr2_strategy_protocols SET sent_to_mgr4 = 1, updated_at = ? WHERE strategy_id = ?`).run(now, input.strategyId);
-    } else if (input.peerId === 'CEO-001') {
-      db.prepare(`UPDATE mgr2_strategy_protocols SET submitted_to_ceo = 1, updated_at = ? WHERE strategy_id = ?`).run(now, input.strategyId);
+    if (input.strategyId) {
+      if (input.peerId === 'MGR-003') {
+        db.prepare(`UPDATE mgr2_strategy_protocols SET sent_to_mgr3 = 1, updated_at = ? WHERE strategy_id = ?`).run(now, input.strategyId);
+      } else if (input.peerId === 'MGR-004') {
+        db.prepare(`UPDATE mgr2_strategy_protocols SET sent_to_mgr4 = 1, updated_at = ? WHERE strategy_id = ?`).run(now, input.strategyId);
+      } else if (input.peerId === 'CEO-001') {
+        db.prepare(`UPDATE mgr2_strategy_protocols SET submitted_to_ceo = 1, updated_at = ? WHERE strategy_id = ?`).run(now, input.strategyId);
+      }
     }
-  }
 
-  if (input.reportId && input.peerId === 'CEO-001') {
-    db.prepare(`UPDATE mgr2_reports SET sent_to_ceo = 1, ceo_message_id = ? WHERE id = ?`).run(msgId, input.reportId);
-  }
+    if (input.reportId && input.peerId === 'CEO-001') {
+      db.prepare(`UPDATE mgr2_reports SET sent_to_ceo = 1, ceo_message_id = ? WHERE id = ?`).run(msgId, input.reportId);
+    }
+  })();
 
   appendAuditLog(actorId, actorRole, 'MGR2_COLLABORATE', 'mgr2_collaboration_log', id, {
     peerId: input.peerId,
     channelStatus,
+    messageId: msgId,
   });
 
   return {

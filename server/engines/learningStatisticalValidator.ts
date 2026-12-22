@@ -414,12 +414,11 @@ export function runCandidateStatisticalValidation(
   const rawBootstrap = computeBootstrapCI(pairedAdvantages, `${mindId}-${candidateVersionId}`);
   const rawWilcoxon = computeWilcoxonSignedRank(pairedAdvantages);
 
-  // Gather peer p-values from recent validation runs of other minds for BH FDR correction
-  const peerRuns = listValidationRuns(undefined, undefined, 24);
+  // Gather peer p-values from latest validation run per peer mind for BH FDR correction
   const peerPValues: number[] = [];
   for (const m of ALLOWED_LEARNING_MINDS) {
     if (m === mindId) continue;
-    const latestPeer = peerRuns.find((r) => r.mindId === m && r.pValue !== null);
+    const latestPeer = listValidationRuns(m, undefined, 10).find((r) => r.pValue !== null);
     if (latestPeer && latestPeer.pValue !== null) peerPValues.push(latestPeer.pValue);
   }
   const rawFdrQValue = computeBenjaminiHochbergQValue(rawWilcoxon.pValue, peerPValues);
@@ -604,6 +603,9 @@ export function runCandidateStatisticalValidation(
       pairingSource,
       pairingUnit,
       pairedAdvantageCount: pairedAdvantages.length,
+      resolvedPairedCount: Math.max(replayedDeltas.length, matchedPairs.length),
+      rawShadowComparisonsCount: pairedComparisonsCount,
+      unresolvedShadowComparisonsCount: Math.max(0, pairedComparisonsCount - replayedDeltas.length),
       rawEvalCount: candidateEvals.length,
       closedTradeCount,
       counterfactualWaitCount,

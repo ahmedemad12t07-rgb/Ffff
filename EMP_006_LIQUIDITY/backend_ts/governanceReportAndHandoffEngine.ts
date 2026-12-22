@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import { db } from '../../server/db.ts';
+import { sendInterMindMessage } from '../../server/engines/interMindBus.ts';
 import { generateInstitutionalGeminiContent } from '../../server/engines/geminiEngine.ts';
 import { isOfflineBuildMode } from '../../server/offlineMode.ts';
 import {
@@ -563,19 +564,37 @@ export function buildInstitutionalContractPacket(
   };
 
   const payloadHash = sha256Hex(JSON.stringify(payload));
-  const packetId = `E6PKT-${targetEmployee}-${Date.now().toString(36).toUpperCase()}`;
+  const packetId = `E6PKT-${targetEmployee}-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
   const createdAt = new Date().toISOString();
 
-  db.prepare(
-    `INSERT INTO emp006_contracts (packet_id, target_employee, contract_type, dataset_id, timeframe, model_version, payload_hash, payload_json, created_by_uid, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(packetId, targetEmployee, contractTypeMap[targetEmployee], datasetId, dataset.timeframe, params.versionId, payloadHash, JSON.stringify(payload), actorUid, createdAt);
+  db.transaction(() => {
+    db.prepare(
+      `INSERT INTO emp006_contracts (packet_id, target_employee, contract_type, dataset_id, timeframe, model_version, payload_hash, payload_json, created_by_uid, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(packetId, targetEmployee, contractTypeMap[targetEmployee], datasetId, dataset.timeframe, params.versionId, payloadHash, JSON.stringify(payload), actorUid, createdAt);
 
-  appendEmp006AuditLog(actorUid, actorRole, 'DISPATCH_INSTITUTIONAL_CONTRACT', packetId, {
-    targetEmployee,
-    contractType: contractTypeMap[targetEmployee],
-    payloadHash,
-  });
+    sendInterMindMessage({
+      senderId: 'EMP-006',
+      receiverId: targetEmployee,
+      subject: `عقد سيولة من EMP-006 (${contractTypeMap[targetEmployee]})`,
+      body: `XAUUSD ${dataset.timeframe} | levels=${updatedLevels.length} | events=${events.length} | hash=${payloadHash.slice(0, 16)}`,
+      messageType: contractTypeMap[targetEmployee],
+      correlationId: packetId,
+      priority: targetEmployee === 'MGR-003' || targetEmployee === 'MGR-004' ? 'HIGH' : 'MEDIUM',
+      payload: { packetId, contractType: contractTypeMap[targetEmployee], payloadHash, ...payload },
+      confidenceLevel: 'HISTORICAL_RESEARCH',
+      uncertaintyNotes: 'EMP-006 holds ZERO live order execution authority.',
+      requiredAction: 'ACKNOWLEDGE',
+      idPrefix: 'MSG-E6',
+      humanActorId: actorUid,
+    });
+
+    appendEmp006AuditLog(actorUid, actorRole, 'DISPATCH_INSTITUTIONAL_CONTRACT', packetId, {
+      targetEmployee,
+      contractType: contractTypeMap[targetEmployee],
+      payloadHash,
+    });
+  })();
 
   return {
     packetId,
@@ -607,8 +626,14 @@ export function validateAndImportContractPacket(
   if (!source || instrument !== 'XAUUSD' || !contractVersion) {
     throw new Error('ERR_INVALID_CONTRACT_SCHEMA: Required fields (sourceEmployee, instrument=XAUUSD, contractVersion) missing.');
   }
+  if (typeof rawJson.payloadHash === 'string' && rawJson.payload && typeof rawJson.payload === 'object') {
+    const expectedInnerHash = sha256Hex(JSON.stringify(rawJson.payload));
+    if (expectedInnerHash !== rawJson.payloadHash) {
+      throw new Error('ERR_CONTRACT_HASH_MISMATCH: Supplied payloadHash does not match canonical SHA-256 of payload.');
+    }
+  }
   const verifiedHash = sha256Hex(JSON.stringify(rawJson));
-  const packetId = `E6IN-${source}-${Date.now().toString(36).toUpperCase()}`;
+  const packetId = `E6IN-${source}-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
   const createdAt = new Date().toISOString();
 
   db.prepare(

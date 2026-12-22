@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { appendAuditLog, db } from '../db.ts';
+import { InterMindBusError, isValidInstitutionalUnit, normalizeUnitId, sendInterMindMessage } from '../engines/interMindBus.ts';
 import { assessCloseQuality, computeCandleMeasurements } from './candleGeometryModule.ts';
 import { getSeriesCandlesFromDb, inspectAndSyncMarketSources } from './dataIngestionModule.ts';
 import { buildEvidenceWithDependencyControl, detectFalseSignalsAndContradictions } from './falseSignalAndEvidenceModule.ts';
@@ -225,45 +226,72 @@ export function sendEmp002IntegrationMessage(
   actorId = 'EMP-002',
   actorRole = 'ANALYST'
 ): { message: IntegrationMessage; deduplicated: boolean } {
+  const cleanIdemKey = String(params.idempotencyKey ?? '').trim();
+  const targetUnit = normalizeUnitId(params.targetUnit) as IntegrationMessage['target_unit'];
+  if (!cleanIdemKey) {
+    throw new InterMindBusError('ERR_MISSING_IDEMPOTENCY_KEY', 'مفتاح منع التكرار (idempotencyKey) مطلوب.', 400);
+  }
+  if (!isValidInstitutionalUnit(targetUnit)) {
+    throw new InterMindBusError('ERR_UNKNOWN_RECEIVER', `الوحدة المستهدفة (${targetUnit}) غير مسجلة في agents.`, 400);
+  }
+
   const existing = db
     .prepare(`SELECT * FROM emp002_integration_messages WHERE idempotency_key = ?`)
-    .get(params.idempotencyKey) as IntegrationMessage | undefined;
+    .get(cleanIdemKey) as IntegrationMessage | undefined;
   if (existing) {
     return { message: existing, deduplicated: true };
   }
 
   const now = new Date().toISOString();
   const msg: IntegrationMessage = {
-    message_id: `E2MSG-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
-    target_unit: params.targetUnit,
+    message_id: `E2MSG-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+    target_unit: targetUnit,
     direction: params.direction,
     contract_version: 'EMP002-INT-2.0.0',
     payload_json: JSON.stringify(params.payload),
     delivery_status: 'SENT_LOCAL_BUS',
-    idempotency_key: params.idempotencyKey,
+    idempotency_key: cleanIdemKey,
     created_by: actorId,
     created_at: now,
   };
 
-  db.prepare(
-    `INSERT INTO emp002_integration_messages (
-      message_id, target_unit, direction, contract_version, payload_json, delivery_status, idempotency_key, created_by, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    msg.message_id,
-    msg.target_unit,
-    msg.direction,
-    msg.contract_version,
-    msg.payload_json,
-    msg.delivery_status,
-    msg.idempotency_key,
-    msg.created_by,
-    msg.created_at
-  );
+  let busMessageId: string | null = null;
+  db.transaction(() => {
+    db.prepare(
+      `INSERT INTO emp002_integration_messages (
+        message_id, target_unit, direction, contract_version, payload_json, delivery_status, idempotency_key, created_by, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      msg.message_id,
+      msg.target_unit,
+      msg.direction,
+      msg.contract_version,
+      msg.payload_json,
+      msg.delivery_status,
+      msg.idempotency_key,
+      msg.created_by,
+      msg.created_at
+    );
+
+    const busRes = sendInterMindMessage({
+      senderId: 'EMP-002',
+      receiverId: targetUnit,
+      subject: `[EMP-002] ${params.direction} (${msg.message_id})`,
+      body: JSON.stringify(params.payload ?? {}),
+      messageType: params.direction,
+      priority: 'MEDIUM',
+      payload: { ...(params.payload ?? {}), contractVersion: msg.contract_version, emp002MessageId: msg.message_id },
+      idPrefix: 'MSG-E2',
+      idempotencyKey: `E2BUS-${cleanIdemKey}`,
+      humanActorId: actorId,
+    });
+    busMessageId = busRes.message.id;
+  })();
 
   appendEmp002AuditRecord(actorId, actorRole, 'EMP002_INTEGRATION_MESSAGE', 'emp002_integration_messages', msg.message_id, {
-    targetUnit: params.targetUnit,
-    idempotencyKey: params.idempotencyKey,
+    targetUnit,
+    idempotencyKey: cleanIdemKey,
+    busMessageId,
   });
 
   return { message: msg, deduplicated: false };

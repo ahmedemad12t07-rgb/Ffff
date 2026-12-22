@@ -74,6 +74,7 @@ import { Emp013Page } from './pages/Emp013Page';
 import { Emp014Page } from './pages/Emp014Page';
 import { Emp015Page } from './pages/Emp015Page';
 import { LearningIntelligencePage } from './pages/LearningIntelligencePage';
+import { InstitutionalAuditIntelligencePage } from '../audit-intelligence/ui/InstitutionalAuditIntelligencePage';
 import { AlertsPage, ConnectivityPage, SettingsPage } from './pages/SettingsConnectivityAlertsPage';
 
 const NAV_ITEMS: Array<{ id: NavPageId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
@@ -108,6 +109,7 @@ const NAV_ITEMS: Array<{ id: NavPageId; label: string; icon: React.ComponentType
   { id: 'tasks', label: 'المهام والتواصل', icon: ListTodo },
   { id: 'memory', label: 'الذاكرة المؤسسية', icon: Brain },
   { id: 'audit', label: 'التدقيق والجودة', icon: ClipboardCheck },
+  { id: 'audit-intelligence', label: 'مركز الفحص المؤسسي', icon: ShieldCheck },
   { id: 'reports', label: 'التقارير', icon: FileText },
   { id: 'settings', label: 'الإعدادات', icon: Settings },
   { id: 'connectivity', label: 'حالة الاتصال', icon: Wifi },
@@ -404,6 +406,7 @@ export default function App() {
           {activePage === 'tasks' && <TasksPage />}
           {activePage === 'memory' && <MemoryPage />}
           {activePage === 'audit' && <AuditPage />}
+          {activePage === 'audit-intelligence' && <InstitutionalAuditIntelligencePage userRole={user.role_id} />}
           {activePage === 'reports' && <ReportsPage />}
           {activePage === 'settings' && <SettingsPage userRole={user.role_id} />}
           {activePage === 'connectivity' && <ConnectivityPage />}

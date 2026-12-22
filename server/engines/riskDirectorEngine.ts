@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { addSystemEvent, appendAuditLog, createAlert, db } from '../db.ts';
+import { generateInterMindMessageId, sendInterMindMessage } from './interMindBus.ts';
 import { computeGuardedAtr14, fetchIsolatedMarketBars, type CandleBar } from './marketEngine.ts';
 import { getRiskProfile } from './riskEngine.ts';
 
@@ -839,17 +840,18 @@ export function executeEmergencyRiskProtocol(params: {
   ).run(`RSK-${Date.now()}-${Math.floor(Math.random() * 100)}`, params.triggerType, params.severity, params.reason, policyApplied, params.actorId, now);
 
   // Send formal CEO emergency alert & MGR-004 audit review request via institutional message bus
-  const ceoMsgId = `MSG-M3-EMG-${Date.now()}`;
-  db.prepare(
-    `INSERT INTO agent_messages (id, sender_id, receiver_id, task_id, subject, body, status, sent_at, received_at)
-     VALUES (?, 'MGR-003', 'CEO-001', NULL, ?, ?, 'DELIVERED', ?, ?)`
-  ).run(
-    ceoMsgId,
-    `إنذار طوارئ MGR-003: ${params.triggerType}`,
-    `${params.reason} | السياسة: ${policyApplied} | تم طلب مراجعة MGR-004`,
-    now,
-    now
-  );
+  const ceoMsgId = generateInterMindMessageId('MSG-M3-EMG');
+  sendInterMindMessage({
+    explicitMessageId: ceoMsgId,
+    senderId: 'MGR-003',
+    receiverId: 'CEO-001',
+    subject: `إنذار طوارئ MGR-003: ${params.triggerType}`,
+    body: `${params.reason} | السياسة: ${policyApplied} | تم طلب مراجعة MGR-004`,
+    messageType: 'RISK_EMERGENCY_ALERT',
+    priority: 'CRITICAL',
+    payload: { incidentId, triggerType: params.triggerType, severity: params.severity, policyApplied },
+    humanActorId: params.actorId,
+  });
 
   const memId = writeRiskMemory({
     category: 'EMERGENCY_INCIDENT_MEMORY',
@@ -1425,18 +1427,19 @@ export function evaluateOpportunityCycle(input: OpportunityRiskInput, actorId: s
   );
 
   // Send formal 23-field report message to CEO-001 (respecting tasks(id) FK)
-  const linkedTaskRow = db.prepare(`SELECT id FROM tasks WHERE id = ?`).get(taskId) as { id: string } | undefined;
-  db.prepare(
-    `INSERT INTO agent_messages (id, sender_id, receiver_id, task_id, subject, body, status, sent_at, received_at)
-     VALUES (?, 'MGR-003', 'CEO-001', ?, ?, ?, 'DELIVERED', ?, ?)`
-  ).run(
-    ceoMsgId,
-    linkedTaskRow?.id ?? null,
-    `تقرير مخاطر MGR-003 (${reportId}): ${decision}`,
-    `TaskRef=${taskId} | Strategy=${strategyId} | Decision=${decision} | Size=${sizing.executiveSizeIssued ? sizing.suggestedPositionSize : 'BLOCKED'} | ${evidenceSummary}`,
-    now,
-    now
-  );
+  sendInterMindMessage({
+    explicitMessageId: ceoMsgId,
+    senderId: 'MGR-003',
+    receiverId: 'CEO-001',
+    taskId,
+    subject: `تقرير مخاطر MGR-003 (${reportId}): ${decision}`,
+    body: `TaskRef=${taskId} | Strategy=${strategyId} | Decision=${decision} | Size=${sizing.executiveSizeIssued ? sizing.suggestedPositionSize : 'BLOCKED'} | ${evidenceSummary}`,
+    messageType: 'RISK_REPORT',
+    priority: decision === 'REJECTED' || decision === 'HALT_SYSTEM' ? 'CRITICAL' : 'HIGH',
+    payload: { reportId, strategyId, decision, sizingSuggested: sizing.executiveSizeIssued ? sizing.suggestedPositionSize : null },
+    evidence: [reportId],
+    humanActorId: actorId,
+  });
 
   stepsTrace.push({
     step: 15,
@@ -2204,10 +2207,17 @@ export function escalateRiskKillSwitch(params: {
       actorRole: params.actorRole,
     });
   } else if (params.level === 3) {
-    db.prepare(
-      `INSERT INTO agent_messages (id, sender_id, receiver_id, task_id, subject, body, status, sent_at, received_at)
-       VALUES (?, 'MGR-003', 'CEO-001', NULL, ?, ?, 'DELIVERED', ?, ?)`
-    ).run(`MSG-KS3-${Date.now()}`, `إشعار تعليق LEVEL 3: ${params.reason}`, `تم تعليق الموافقات الجديدة وإبلاغ CEO-001 بدون إغلاق قسري للمراكز.`, now, now);
+    sendInterMindMessage({
+      senderId: 'MGR-003',
+      receiverId: 'CEO-001',
+      subject: `إشعار تعليق LEVEL 3: ${params.reason}`,
+      body: `تم تعليق الموافقات الجديدة وإبلاغ CEO-001 بدون إغلاق قسري للمراكز.`,
+      messageType: 'KILL_SWITCH_LEVEL_3',
+      priority: 'CRITICAL',
+      payload: { level: 3, reason: params.reason },
+      idPrefix: 'MSG-KS3',
+      humanActorId: params.actorId,
+    });
   }
 
   appendImmutableRiskAudit({

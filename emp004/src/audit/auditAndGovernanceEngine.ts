@@ -1,5 +1,11 @@
 import crypto from 'crypto';
 import { db } from '../../../server/db.ts';
+import {
+  InterMindBusError,
+  isValidInstitutionalUnit,
+  normalizeUnitId,
+  sendInterMindMessage,
+} from '../../../server/engines/interMindBus.ts';
 import { loadEmp004Dataset } from '../datasets/dataValidationEngine.ts';
 import { evaluateIndicatorDependencies } from '../dependency/dependencyEngine.ts';
 import { listEmp004Formulas, listEmp004Indicators } from '../indicators/indicatorRegistry.ts';
@@ -250,11 +256,26 @@ export function reviewEmp004ChangeRequest(
 }
 
 export function buildEmp004InstitutionalContract(
-  consumerId: string,
+  rawConsumerId: string,
   datasetId: string,
   actorId: string,
   actorRole: string
 ): Emp004InstitutionalContractPayload {
+  const consumerId = normalizeUnitId(rawConsumerId);
+  if (!consumerId) {
+    throw new InterMindBusError('ERR_UNKNOWN_CONSUMER', 'معرف الوحدة المستهلكة مطلوب.', 400);
+  }
+  const integrationRow = db
+    .prepare(`SELECT consumer_id FROM emp004_integrations WHERE consumer_id = ?`)
+    .get(consumerId) as { consumer_id: string } | undefined;
+  if (!integrationRow || !isValidInstitutionalUnit(consumerId)) {
+    throw new InterMindBusError(
+      'ERR_UNKNOWN_CONSUMER',
+      `الوحدة المستهلكة (${consumerId}) غير مسجلة في عقود EMP-004 أو سجل الوحدات المؤسسية.`,
+      400
+    );
+  }
+
   const analysis = computeEmp004FullAnalysis(datasetId);
   const latest = analysis.latest;
   const ds = analysis.dataset as Record<string, unknown>;
@@ -313,7 +334,7 @@ export function buildEmp004InstitutionalContract(
 
   const payload: Emp004InstitutionalContractPayload = {
     EMPLOYEE_ID: 'EMP-004',
-    MEASUREMENT_ID: `MEAS4-${consumerId}-${Date.now()}`,
+    MEASUREMENT_ID: `MEAS4-${consumerId}-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
     TARGET_CONSUMER: consumerId,
     INSTRUMENT: 'XAUUSD',
     TIMEFRAME: String(ds.timeframe) as Emp004Timeframe,
@@ -329,15 +350,35 @@ export function buildEmp004InstitutionalContract(
     OPERATIONAL_STATUS: analysis.blocked ? 'BLOCKED' : 'CONTRACT_VALIDATED_LOCAL',
   };
 
-  db.prepare(
-    `UPDATE emp004_integrations SET operational_status = ?, last_tested_at = ?, last_payload_json = ?, updated_at = ?
-     WHERE consumer_id = ?`
-  ).run(payload.OPERATIONAL_STATUS, now, JSON.stringify(payload), now, consumerId);
+  db.transaction(() => {
+    db.prepare(
+      `UPDATE emp004_integrations SET operational_status = ?, last_tested_at = ?, last_payload_json = ?, updated_at = ?
+       WHERE consumer_id = ?`
+    ).run(payload.OPERATIONAL_STATUS, now, JSON.stringify(payload), now, consumerId);
 
-  appendEmp004AuditLog(actorId, actorRole, 'DISPATCH_CONTRACT', 'emp004_integrations', consumerId, {
-    datasetId,
-    status: payload.OPERATIONAL_STATUS,
-  });
+    if (!analysis.blocked) {
+      sendInterMindMessage({
+        senderId: 'EMP-004',
+        receiverId: consumerId,
+        subject: `عقد قياسات كمية من EMP-004 (${String(ds.timeframe)})`,
+        body: `STATE=${state} | QUALITY=${payload.QUALITY} | DATASET=${datasetId}`,
+        messageType: 'EMP004_CONTRACT',
+        priority: 'MEDIUM',
+        payload: payload as unknown as Record<string, unknown>,
+        confidenceLevel: 'POINT_IN_TIME_MEASUREMENT',
+        uncertaintyNotes: payload.UNCERTAINTY,
+        requiredAction: 'CONSUME_MEASUREMENT',
+        idPrefix: 'MSG-E4',
+        humanActorId: actorId,
+      });
+    }
+
+    appendEmp004AuditLog(actorId, actorRole, 'DISPATCH_CONTRACT', 'emp004_integrations', consumerId, {
+      datasetId,
+      measurementId: payload.MEASUREMENT_ID,
+      status: payload.OPERATIONAL_STATUS,
+    });
+  })();
 
   return payload;
 }

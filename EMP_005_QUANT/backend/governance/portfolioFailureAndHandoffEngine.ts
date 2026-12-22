@@ -1,5 +1,9 @@
 import crypto from 'crypto';
 import { db } from '../../../server/db.ts';
+import {
+  InterMindBusError,
+  sendInterMindMessage,
+} from '../../../server/engines/interMindBus.ts';
 import { appendEmp005AuditLog, ensureEmp005Database } from '../../database/repositories/sqliteEmp005Repo.ts';
 import { getPostgresConnectionStatus } from '../../database/repositories/postgresEmp005Repo.ts';
 import {
@@ -403,6 +407,16 @@ export function exportEmp005ReportCsv(reportId: string): string {
 // ENG-25: INSTITUTIONAL HANDOFFS & SEPARATION OF DUTIES APPROVALS
 // ═════════════════════════════════════════════════════════════════════════════
 
+const EMP005_ALLOWED_HANDOFF_TARGETS = [
+  'MGR-002',
+  'MGR-003',
+  'MGR-004',
+  'EMP-007',
+  'EMP-014',
+  'EMP-015',
+  'EMP-001..004',
+] as const;
+
 export function dispatchInstitutionalHandoff(params: {
   targetUnit: 'MGR-002' | 'MGR-003' | 'MGR-004' | 'EMP-007' | 'EMP-014' | 'EMP-015' | 'EMP-001..004';
   strategyId: string;
@@ -410,33 +424,98 @@ export function dispatchInstitutionalHandoff(params: {
   metricsPayload: Record<string, unknown>;
   actorId: string;
   actorRole: string;
+  idempotencyKey?: string;
 }) {
   ensureEmp005Database();
-  const handoffId = `HO5-${params.targetUnit.replace(/[^A-Z0-9]/g, '')}-${Date.now()}`;
+  const targetUnit = String(params.targetUnit ?? '').trim().toUpperCase();
+  if (!EMP005_ALLOWED_HANDOFF_TARGETS.includes(targetUnit as (typeof EMP005_ALLOWED_HANDOFF_TARGETS)[number])) {
+    throw new InterMindBusError(
+      'ERR_INVALID_HANDOFF_TARGET',
+      `الوحدة المستهدفة (${targetUnit || 'EMPTY'}) غير مسموحة لتسليم حزم EMP-005.`,
+      400
+    );
+  }
+
+  const idemKey = params.idempotencyKey?.trim() || '';
   const now = new Date().toISOString();
-  const body = {
-    handoffId,
-    fromEmployee: 'EMP-005',
-    targetUnit: params.targetUnit,
-    strategyId: params.strategyId,
-    summary: params.summary,
-    metricsPayload: params.metricsPayload,
-    authorityNotice: 'Research evidence package only; requires independent review by target authority.',
-    dispatchedAt: now,
-  };
 
-  db.prepare(
-    `INSERT INTO emp005_handoffs (
-      handoff_id, target_unit, contract_version, strategy_id, payload_json, status, created_by, created_at
-    ) VALUES (?, ?, 'EMP005-HANDOFF-3.0', ?, ?, 'DELIVERED', ?, ?)`
-  ).run(handoffId, params.targetUnit, params.strategyId, JSON.stringify(body), params.actorId, now);
+  return db.transaction(() => {
+    if (idemKey) {
+      const existing = db
+        .prepare(`SELECT resource_id FROM idempotency_keys WHERE idem_key = ?`)
+        .get(idemKey) as { resource_id: string } | undefined;
+      if (existing) {
+        const prevRow = db
+          .prepare(`SELECT payload_json FROM emp005_handoffs WHERE handoff_id = ?`)
+          .get(existing.resource_id) as { payload_json: string } | undefined;
+        if (prevRow) {
+          return JSON.parse(prevRow.payload_json) as {
+            handoffId: string;
+            fromEmployee: string;
+            targetUnit: string;
+            strategyId: string;
+            summary: string;
+            metricsPayload: Record<string, unknown>;
+            authorityNotice: string;
+            dispatchedAt: string;
+          };
+        }
+        throw new InterMindBusError('ERR_IDEMPOTENCY_CONFLICT', `مفتاح منع التكرار (${idemKey}) مستخدم مسبقاً.`, 409);
+      }
+    }
 
-  appendEmp005AuditLog(params.actorId, params.actorRole, 'DISPATCH_HANDOFF', 'emp005_handoffs', handoffId, {
-    targetUnit: params.targetUnit,
-    strategyId: params.strategyId,
-  });
+    const handoffId = `HO5-${targetUnit.replace(/[^A-Z0-9]/g, '')}-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const body = {
+      handoffId,
+      fromEmployee: 'EMP-005',
+      targetUnit,
+      strategyId: params.strategyId,
+      summary: params.summary,
+      metricsPayload: params.metricsPayload,
+      authorityNotice: 'Research evidence package only; requires independent review by target authority.',
+      dispatchedAt: now,
+    };
 
-  return body;
+    if (idemKey) {
+      db.prepare(
+        `INSERT INTO idempotency_keys (idem_key, resource_type, resource_id, created_at)
+         VALUES (?, 'EMP005_HANDOFF', ?, ?)`
+      ).run(idemKey, handoffId, now);
+    }
+
+    db.prepare(
+      `INSERT INTO emp005_handoffs (
+        handoff_id, target_unit, contract_version, strategy_id, payload_json, status, created_by, created_at
+      ) VALUES (?, ?, 'EMP005-HANDOFF-3.0', ?, ?, 'DELIVERED', ?, ?)`
+    ).run(handoffId, targetUnit, params.strategyId, JSON.stringify(body), params.actorId, now);
+
+    const recipients = targetUnit === 'EMP-001..004' ? ['EMP-001', 'EMP-002', 'EMP-003', 'EMP-004'] : [targetUnit];
+    for (const receiverId of recipients) {
+      sendInterMindMessage({
+        senderId: 'EMP-005',
+        receiverId,
+        subject: `حزمة تسليم كمي من EMP-005 (${params.strategyId})`,
+        body: params.summary,
+        messageType: 'EMP005_HANDOFF',
+        correlationId: handoffId,
+        priority: receiverId === 'MGR-003' || receiverId === 'MGR-004' ? 'HIGH' : 'MEDIUM',
+        payload: body,
+        confidenceLevel: 'RESEARCH_EVIDENCE',
+        uncertaintyNotes: body.authorityNotice,
+        requiredAction: 'REVIEW_EVIDENCE',
+        idPrefix: 'MSG-E5',
+        humanActorId: params.actorId,
+      });
+    }
+
+    appendEmp005AuditLog(params.actorId, params.actorRole, 'DISPATCH_HANDOFF', 'emp005_handoffs', handoffId, {
+      targetUnit,
+      recipients,
+      strategyId: params.strategyId,
+    });
+
+    return body;
+  })();
 }
 
 export function recordIndependentApprovalDecision(params: {

@@ -30,6 +30,7 @@ export type NavPageId =
   | 'tasks'
   | 'memory'
   | 'audit'
+  | 'audit-intelligence'
   | 'reports'
   | 'settings'
   | 'connectivity'

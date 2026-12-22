@@ -10,6 +10,7 @@ import {
   getWeightVersionById,
   insertRewardEvaluation,
   listMaturedUnresolvedShadowComparisons,
+  recordLearningHookFailure,
   updateShadowComparisonCounterfactual,
   type LearningMindId,
   type MindEvaluationMode,
@@ -17,6 +18,7 @@ import {
   type MindRewardEvaluationRecord,
 } from '../persistence/mindLearningPostgres.ts';
 import { extractContiguousPrimarySourceBars, type CandleBar } from './marketEngine.ts';
+import { recordInstitutionalLesson } from './mindMemoryService.ts';
 import { round2 } from './mindWeightSpecs.ts';
 
 export interface MindComponentScores {
@@ -1130,6 +1132,33 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
       dataQualityValid: !isMarketClosed,
       evaluationMode: mode,
     });
+    for (const ev of recs) {
+      if (ev.outcomeClassification === 'UNRESOLVED' || ev.outcomeClassification === 'INSUFFICIENT_EVIDENCE') {
+        continue;
+      }
+      try {
+        recordInstitutionalLesson({
+          mindId: ev.mindId,
+          category: 'COUNTERFACTUAL',
+          memoryKey: `WAIT_${ev.outcomeClassification || 'CORRECT_WAIT'}_${ev.regimeLabel || 'UNKNOWN'}`,
+          title: `انتظار بديل ${ev.mindId}: ${ev.outcomeClassification}`,
+          summary: ev.reason,
+          polarity: ev.netScore > 0 ? 'POSITIVE' : ev.netScore < 0 ? 'NEGATIVE' : 'NEUTRAL',
+          regime: ev.regimeLabel,
+          sourceDecisionId: prevWait.id,
+          versionId: ev.weightVersionId,
+          evidenceId: ev.id,
+          payload: {
+            netScore: ev.netScore,
+            outcomePnl: ev.outcomePnl,
+            evaluationMode: ev.evaluationMode,
+            source: 'BACKFILL',
+          },
+        });
+      } catch (err) {
+        recordLearningHookFailure(`mindRewardAndCounterfactualEngine.recordBackfillWaitLesson.${ev.mindId}`, err);
+      }
+    }
     waitEvaluationRecords.push(...recs);
     evaluatedWaitsCount += 1;
   }
@@ -1161,6 +1190,7 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
             activeConfidence: r.active_confidence !== null && r.active_confidence !== undefined ? Number(r.active_confidence) : null,
             shadowConfidence: r.shadow_confidence !== null && r.shadow_confidence !== undefined ? Number(r.shadow_confidence) : null,
             simulatedPnlDelta: null,
+            provenance: r.provenance ? String(r.provenance) : 'INITIAL_PENDING_REPLAY',
             details: typeof r.details_json === 'string' ? JSON.parse(r.details_json) : {},
             createdAt: String(r.created_at),
           }))
@@ -1208,17 +1238,19 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
 
     if (bars.length === 0) {
       unresolvedComparisonsCount += 1;
-      updateShadowComparisonCounterfactual({
-        id: cmp.id,
-        simulatedPnlDelta: null,
-        provenance: 'UNRESOLVED_NO_HORIZON_BARS',
-        counterfactualDetails: {
-          status: 'UNRESOLVED',
-          unresolvedReason: 'NO_HISTORICAL_BARS_IN_HORIZON',
-          decisionTs,
-          horizonTs,
-        },
-      });
+      if (cmp.provenance !== 'UNRESOLVED_NO_HORIZON_BARS') {
+        updateShadowComparisonCounterfactual({
+          id: cmp.id,
+          simulatedPnlDelta: null,
+          provenance: 'UNRESOLVED_NO_HORIZON_BARS',
+          counterfactualDetails: {
+            status: 'UNRESOLVED',
+            unresolvedReason: 'NO_HISTORICAL_BARS_IN_HORIZON',
+            decisionTs,
+            horizonTs,
+          },
+        });
+      }
       continue;
     }
 

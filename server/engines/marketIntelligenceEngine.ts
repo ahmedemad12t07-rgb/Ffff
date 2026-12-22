@@ -1,5 +1,10 @@
 import crypto from 'node:crypto';
 import { appendAuditLog, db } from '../db.ts';
+import {
+  generateInterMindMessageId,
+  isInstitutionalUnitImplemented,
+  sendInterMindMessage,
+} from './interMindBus.ts';
 import { evaluateSessionAndLiquidityConditions } from './emp010SessionEngine.ts';
 import {
   analyzeTimeframeStructure,
@@ -1149,8 +1154,8 @@ export function sendMgr1ReportToCeo(reportId: string, actorId: string, actorRole
   }
 
   const now = new Date().toISOString();
-  const msgId = `MSG-M1-${Date.now()}`;
-  const collabId = `CLB-${Date.now()}`;
+  const msgId = generateInterMindMessageId('MSG-M1');
+  const collabId = generateInterMindMessageId('CLB');
 
   const protocolPayload = {
     message_id: msgId,
@@ -1165,29 +1170,32 @@ export function sendMgr1ReportToCeo(reportId: string, actorId: string, actorRole
     timestamp: now,
   };
 
-  db.prepare(
-    `INSERT INTO agent_messages (id, sender_id, receiver_id, task_id, subject, body, status, protocol_json, sent_at, received_at)
-     VALUES (?, 'MGR-001', 'CEO-001', NULL, ?, ?, 'DELIVERED', ?, ?, ?)`
-  ).run(
-    msgId,
-    `تقرير استخبارات السوق XAUUSD (${report.primary_regime})`,
-    report.intelligence_recommendation,
-    JSON.stringify(protocolPayload),
-    now,
-    now
-  );
+  db.transaction(() => {
+    sendInterMindMessage({
+      explicitMessageId: msgId,
+      senderId: 'MGR-001',
+      receiverId: 'CEO-001',
+      subject: `تقرير استخبارات السوق XAUUSD (${report.primary_regime})`,
+      body: report.intelligence_recommendation,
+      messageType: 'MARKET_INTELLIGENCE_REPORT',
+      priority: 'HIGH',
+      payload: protocolPayload,
+      evidence: [report.id],
+      humanActorId: actorId,
+    });
 
-  db.prepare(`UPDATE mgr1_intelligence_reports SET sent_to_ceo = 1, ceo_message_id = ? WHERE id = ?`).run(msgId, report.id);
+    db.prepare(`UPDATE mgr1_intelligence_reports SET sent_to_ceo = 1, ceo_message_id = ? WHERE id = ?`).run(msgId, report.id);
 
-  db.prepare(
-    `INSERT INTO mgr1_collaboration_log (id, peer_id, direction, channel_status, channel_verified, subject, payload_json, created_by, created_at)
-     VALUES (?, 'CEO-001', 'OUTBOUND_TO_CEO', 'VERIFIED_CHANNEL', 1, ?, ?, ?, ?)`
-  ).run(collabId, `تسليم التقرير ${report.id} إلى CEO-001`, JSON.stringify(protocolPayload), actorId, now);
+    db.prepare(
+      `INSERT INTO mgr1_collaboration_log (id, peer_id, direction, channel_status, channel_verified, subject, payload_json, created_by, created_at)
+       VALUES (?, 'CEO-001', 'OUTBOUND_TO_CEO', 'VERIFIED_CHANNEL', 1, ?, ?, ?, ?)`
+    ).run(collabId, `تسليم التقرير ${report.id} إلى CEO-001`, JSON.stringify(protocolPayload), actorId, now);
 
-  db.prepare(`UPDATE agents SET last_report = ?, last_updated = ? WHERE id = 'MGR-001'`).run(
-    `${report.id}: ${report.primary_regime} (${report.confidence_score}/100)`,
-    now
-  );
+    db.prepare(`UPDATE agents SET last_report = ?, last_updated = ? WHERE id = 'MGR-001'`).run(
+      `${report.id}: ${report.primary_regime} (${report.confidence_score}/100)`,
+      now
+    );
+  })();
 
   refreshMgr1LifecycleStages(now);
   appendAuditLog(actorId, actorRole, 'SEND_MGR1_REPORT_TO_CEO', 'mgr1_intelligence_reports', report.id, { msgId, collabId });
@@ -1202,7 +1210,7 @@ export function dispatchPeerCollaborationPacket(
   actorRole: string
 ) {
   const now = new Date().toISOString();
-  const id = `CLB-${peerId}-${Date.now()}`;
+  const id = generateInterMindMessageId(`CLB-${peerId}`);
   const qM15 = validateMarketDataQuality('M15');
   const emp008 = runSpecialistEmp008();
 
@@ -1212,23 +1220,51 @@ export function dispatchPeerCollaborationPacket(
     'MGR-004': 'تزويد مدير التدقيق بسجل جودة البيانات والتقارير الاستخباراتية',
   };
 
-  // Strict anti-false-claim rule: MGR-002/003/004 independent director builds are NOT completed yet!
-  const channelStatus = 'QUEUED_CHANNEL_TARGET_DIRECTOR_NOT_BUILT';
+  // Verify actual unit implementation status from agents registry instead of stale hardcode
+  const peerBuilt = isInstitutionalUnitImplemented(peerId);
+  const channelStatus = peerBuilt ? 'VERIFIED_CHANNEL' : 'QUEUED_CHANNEL_TARGET_DIRECTOR_NOT_BUILT';
+  const channelVerified = peerBuilt ? 1 : 0;
+
+  let busMessageId: string | null = null;
   const payload = {
     source: 'MGR-001',
     target: peerId,
     reportId,
     dataQuality: qM15.status,
     newsRisk: emp008.newsDrivenRisk,
-    honestNote: `القناة المحلية مسجلة وجاهزة للمشاركة، لكن البناء المستقل الكامل للوحدة ${peerId} لم يُنفذ بعد.`,
+    honestNote: peerBuilt
+      ? `تم التحقق من بناء الوحدة ${peerId} وتوصيل الحزمة عبر ناقل الرسائل المؤسسي.`
+      : `القناة المحلية مسجلة وجاهزة للمشاركة، لكن البناء المستقل الكامل للوحدة ${peerId} لم يُنفذ بعد.`,
   };
 
-  db.prepare(
-    `INSERT INTO mgr1_collaboration_log (id, peer_id, direction, channel_status, channel_verified, subject, payload_json, created_by, created_at)
-     VALUES (?, ?, 'OUTBOUND_TO_PEER', ?, 0, ?, ?, ?, ?)`
-  ).run(id, peerId, channelStatus, subjectMap[peerId], JSON.stringify(payload), actorId, now);
+  db.transaction(() => {
+    if (peerBuilt) {
+      const sent = sendInterMindMessage({
+        senderId: 'MGR-001',
+        receiverId: peerId,
+        subject: subjectMap[peerId],
+        body: `Report=${reportId ?? 'SNAPSHOT'} | DataQuality=${qM15.status} | NewsRisk=${emp008.newsDrivenRisk}`,
+        messageType: 'MGR1_PEER_HANDOFF',
+        priority: 'MEDIUM',
+        payload,
+        evidence: reportId ? [reportId] : [],
+        humanActorId: actorId,
+        idPrefix: 'MSG-M1P',
+      });
+      busMessageId = sent.message.id;
+    }
 
-  appendAuditLog(actorId, actorRole, 'MGR1_PEER_HANDOFF', 'mgr1_collaboration_log', id, { peerId, channelStatus });
+    db.prepare(
+      `INSERT INTO mgr1_collaboration_log (id, peer_id, direction, channel_status, channel_verified, subject, payload_json, created_by, created_at)
+       VALUES (?, ?, 'OUTBOUND_TO_PEER', ?, ?, ?, ?, ?, ?)`
+    ).run(id, peerId, channelStatus, channelVerified, subjectMap[peerId], JSON.stringify({ ...payload, messageId: busMessageId }), actorId, now);
+  })();
+
+  appendAuditLog(actorId, actorRole, 'MGR1_PEER_HANDOFF', 'mgr1_collaboration_log', id, {
+    peerId,
+    channelStatus,
+    messageId: busMessageId,
+  });
   return db.prepare(`SELECT * FROM mgr1_collaboration_log WHERE id = ?`).get(id);
 }
 

@@ -3,6 +3,13 @@ import fs from 'fs';
 import path from 'path';
 import Database from 'better-sqlite3';
 import { appendAuditLog, createAlert, db } from '../db.ts';
+import {
+  InterMindBusError,
+  generateInterMindMessageId,
+  isValidInstitutionalUnit,
+  normalizeUnitId,
+  sendInterMindMessage,
+} from './interMindBus.ts';
 
 export type Mgr4MemoryCategory =
   | 'AUDIT MEMORY'
@@ -2736,43 +2743,108 @@ export function sendUnifiedMgr4Message(input: {
   priority: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
   idempotencyKey?: string;
 }) {
-  if (input.idempotencyKey) {
-    const existing = db
-      .prepare(`SELECT message_id FROM mgr4_unified_messages WHERE finding_reference = ? OR task_id = ?`)
-      .get(input.idempotencyKey, input.taskId || '');
-    if (existing) {
-      throw new Error(`تم رفض الرسالة المكررة وفق Idempotency Guard (${input.idempotencyKey}).`);
-    }
+  const receiverId = normalizeUnitId(input.receiverId);
+  const messageType = String(input.messageType ?? '').trim();
+  const evidenceReference = String(input.evidenceReference ?? '').trim();
+  const idemKey = input.idempotencyKey ? String(input.idempotencyKey).trim() : '';
+  const findingRef = input.findingReference ? String(input.findingReference).trim() : null;
+
+  if (!receiverId || !isValidInstitutionalUnit(receiverId)) {
+    throw new InterMindBusError(
+      'ERR_UNKNOWN_RECEIVER',
+      `الوحدة المستقبلة (${receiverId || 'EMPTY'}) غير مسجلة في سجل الوحدات المؤسسية.`,
+      400
+    );
   }
+  if (!messageType || !evidenceReference) {
+    throw new InterMindBusError('ERR_MISSING_CONTENT', 'نوع الرسالة ومرجع الدليل مطلوبان في البروتوكول الموحد.', 400);
+  }
+
   const now = new Date().toISOString();
-  const messageId = `M4MSG-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
-  db.prepare(
-    `INSERT INTO mgr4_unified_messages (
-      message_id, task_id, sender_id, receiver_id, timestamp, message_type,
-      evidence_reference, finding_reference, priority, status, acknowledgment, acknowledged_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'SENT', 'PENDING_ACKNOWLEDGMENT', NULL)`
-  ).run(
-    messageId,
-    input.taskId || null,
-    input.senderId,
-    input.receiverId,
-    now,
-    input.messageType,
-    input.evidenceReference,
-    input.idempotencyKey || input.findingReference || null,
-    input.priority
-  );
-  return db.prepare(`SELECT * FROM mgr4_unified_messages WHERE message_id = ?`).get(messageId) as {
-    message_id: string;
-    status: string;
-    acknowledgment: string;
-  };
+  const messageId = generateInterMindMessageId('M4MSG');
+
+  const saved = db.transaction(() => {
+    if (idemKey) {
+      const existingKey = db
+        .prepare(`SELECT resource_id FROM idempotency_keys WHERE idem_key = ? AND resource_type = 'MGR4_MESSAGE'`)
+        .get(idemKey) as { resource_id: string } | undefined;
+      const legacyExisting = !existingKey
+        ? (db
+            .prepare(`SELECT message_id FROM mgr4_unified_messages WHERE finding_reference = ?`)
+            .get(idemKey) as { message_id: string } | undefined)
+        : undefined;
+      if (existingKey || legacyExisting) {
+        throw new InterMindBusError(
+          'ERR_DUPLICATE_MESSAGE',
+          `تم رفض الرسالة المكررة وفق Idempotency Guard (${idemKey}).`,
+          409
+        );
+      }
+      db.prepare(
+        `INSERT INTO idempotency_keys (idem_key, resource_type, resource_id, created_at)
+         VALUES (?, 'MGR4_MESSAGE', ?, ?)`
+      ).run(idemKey, messageId, now);
+    }
+
+    db.prepare(
+      `INSERT INTO mgr4_unified_messages (
+        message_id, task_id, sender_id, receiver_id, timestamp, message_type,
+        evidence_reference, finding_reference, priority, status, acknowledgment, acknowledged_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'SENT', 'PENDING_ACKNOWLEDGMENT', NULL)`
+    ).run(
+      messageId,
+      input.taskId || null,
+      input.senderId,
+      receiverId,
+      now,
+      messageType,
+      evidenceReference,
+      findingRef || idemKey || null,
+      input.priority
+    );
+
+    // Mirror onto central institutional message bus so receiver inbox actually gets the message
+    const busSender = isValidInstitutionalUnit(input.senderId) ? normalizeUnitId(input.senderId) : 'MGR-004';
+    sendInterMindMessage({
+      senderId: busSender,
+      receiverId,
+      subject: `[MGR-004] ${messageType}`,
+      body: `Evidence=${evidenceReference}${findingRef ? ` | Finding=${findingRef}` : ''}`,
+      messageType,
+      taskId: input.taskId || null,
+      priority: input.priority,
+      correlationId: messageId,
+      evidence: [evidenceReference],
+      payload: {
+        unifiedMessageId: messageId,
+        findingReference: findingRef,
+        evidenceReference,
+        idempotencyKey: idemKey || null,
+      },
+      humanActorId: isValidInstitutionalUnit(input.senderId) ? null : input.senderId,
+      idPrefix: 'MSG-M4',
+      idempotencyKey: idemKey ? `BUS-${idemKey}` : null,
+    });
+
+    return db.prepare(`SELECT * FROM mgr4_unified_messages WHERE message_id = ?`).get(messageId) as {
+      message_id: string;
+      status: string;
+      acknowledgment: string;
+    };
+  })();
+
+  return saved;
 }
 
 export function acknowledgeUnifiedMgr4Message(messageId: string, actorId: string) {
   const now = new Date().toISOString();
-  const row = db.prepare(`SELECT * FROM mgr4_unified_messages WHERE message_id = ?`).get(messageId) as { receiver_id: string } | undefined;
+  const row = db.prepare(`SELECT * FROM mgr4_unified_messages WHERE message_id = ?`).get(messageId) as
+    | { message_id: string; receiver_id: string; status: string }
+    | undefined;
   if (!row) throw new Error('الرسالة غير موجودة.');
+  if (row.status === 'ACKNOWLEDGED') {
+    return row;
+  }
   db.prepare(
     `UPDATE mgr4_unified_messages SET status = 'ACKNOWLEDGED', acknowledgment = ?, acknowledged_at = ? WHERE message_id = ?`
   ).run(`ACKNOWLEDGED_BY:${actorId}`, now, messageId);

@@ -5,6 +5,7 @@
 import crypto from 'node:crypto';
 import { EMP009_IDENTITY } from '../core/types.ts';
 import { appendEmp009Audit, db, ensureEmp009Database, sha256Hex } from '../database/db.ts';
+import { sendInterMindMessage } from '../../../server/engines/interMindBus.ts';
 import { ensureEmp008Database } from '../../../EMP_008_NEWS/backend/db.ts';
 import { createEngineContext } from '../engines/engineHelpers.ts';
 import { runEngine016 } from '../engines/engine-016/index.ts';
@@ -60,6 +61,13 @@ export function dispatchEmp009PeerContracts(
   const hasEmp005 = tableExists('emp005_strategies') || tableExists('strategies');
   const hasEmp007 = tableExists('emp007_experiments');
   const emp010Built = tableExists('emp010_session_snapshots');
+  const liveExternalFeedsConnected = tableExists('emp009_sources')
+    ? (
+        db
+          .prepare(`SELECT COUNT(*) as c FROM emp009_sources WHERE connection_status IN ('LIVE', 'CONNECTED')`)
+          .get() as { c: number }
+      ).c
+    : 0;
 
   const definitions: Array<{
     peerId: string;
@@ -106,7 +114,7 @@ export function dispatchEmp009PeerContracts(
       payload: {
         scenariosCount: e18.metrics.totalScenariosGenerated,
         latestSurprise: e16.metrics.latestClassification,
-        liveExternalFeedsConnected: 0,
+        liveExternalFeedsConnected,
       },
     },
     {
@@ -195,6 +203,7 @@ export function dispatchEmp009PeerContracts(
      VALUES (?, ?, 'EMP009-CONTRACT-v3.0', ?, ?, ?, ?, ?, ?, ?)`
   );
 
+  const hasAgentsTable = tableExists('agents');
   const results: PeerContractEnvelope[] = [];
   for (const def of definitions) {
     const messageId = `MSG009-${def.peerId}-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
@@ -210,6 +219,33 @@ export function dispatchEmp009PeerContracts(
       actorId,
       now
     );
+
+    if (def.status === 'DELIVERED' && hasAgentsTable) {
+      sendInterMindMessage({
+        senderId: 'EMP-009',
+        receiverId: def.peerId,
+        subject:
+          def.direction === 'INBOUND_SYNC'
+            ? `مزامنة EMP-009 مع ${def.peerId}`
+            : `تقرير اقتصاد كلي من EMP-009 إلى ${def.peerId}`,
+        body: def.summary,
+        messageType: def.direction === 'INBOUND_SYNC' ? 'EMP009_INBOUND_SYNC_NOTICE' : 'EMP009_MACRO_INTELLIGENCE',
+        correlationId: messageId,
+        priority: def.peerId === 'CEO-001' || def.peerId === 'MGR-003' ? 'HIGH' : 'MEDIUM',
+        payload: {
+          ...def.payload,
+          emp009MessageId: messageId,
+          payloadHash,
+          direction: def.direction,
+        },
+        confidenceLevel: 'MACRO_CONTRACT',
+        uncertaintyNotes: 'NO_TRADE_AUTHORITY — macroeconomic context only.',
+        requiredAction: 'ACKNOWLEDGE',
+        idPrefix: 'MSG-E9',
+        humanActorId: actorId,
+      });
+    }
+
     results.push({
       messageId,
       peerId: def.peerId,

@@ -108,10 +108,12 @@ function calibrationStatusAr(status?: string): string {
   switch (status) {
     case 'CALIBRATED':
       return 'معاير من صفقات مغلقة حقيقية';
+    case 'NOT_APPLICABLE':
     case 'NON_PROBABILISTIC_MIND':
       return 'عقل غير احتمالي — Brier/ECE غير منطبق';
+    case 'INSUFFICIENT_CALIBRATION_PAIRS':
     case 'INSUFFICIENT_CALIBRATION_SAMPLE':
-      return 'بانتظار >=10 صفقات مغلقة مؤهلة للمعايرة';
+      return 'بانتظار >=5 صفقات مغلقة مؤهلة للمعايرة';
     default:
       return 'غير متاح';
   }

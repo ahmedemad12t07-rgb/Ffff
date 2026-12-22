@@ -139,12 +139,106 @@ export interface AutonomousCycleRecord {
 
 let masterLoopTimer: NodeJS.Timeout | null = null;
 let masterLoopStartupTimeout: NodeJS.Timeout | null = null;
+let masterLoopRetryTimeout: NodeJS.Timeout | null = null;
 let outboxDrainTimer: NodeJS.Timeout | null = null;
 let outboxDrainInFlight = false;
 let cycleInFlight = false;
+let activeCycleToken: string | null = null;
 let cycleStartedAtMs = 0;
 const CYCLE_STALE_TIMEOUT_MS = 10 * 60_000;
+const FEED_CALL_TIMEOUT_MS = 25_000;
+const TRANSIENT_RETRY_DELAY_MS = 30_000;
+const MAX_TRANSIENT_RETRIES = 1;
+const FAILED_THRESHOLD_CONSECUTIVE = 3;
 let nextCycleAt: string | null = null;
+let retryScheduledAt: string | null = null;
+let transientRetriesUsed = 0;
+let consecutiveFailures = 0;
+let lastFailureAt: string | null = null;
+let lastErrorMessage: string | null = null;
+let lastSuccessfulCycleAt: string | null = null;
+let lastCycleTriggerSource: string | null = null;
+
+const ENGINE_STATE_SETTINGS_KEY = 'AUTONOMOUS_ENGINE_STATE_JSON';
+
+interface PersistedEngineState {
+  consecutiveFailures: number;
+  lastFailureAt: string | null;
+  lastErrorMessage: string | null;
+  lastSuccessfulCycleAt: string | null;
+  lastCycleTriggerSource: string | null;
+  updatedAt: string;
+}
+
+function loadPersistedEngineState(): void {
+  try {
+    const row = db
+      .prepare(`SELECT value_json FROM institution_settings WHERE key = ?`)
+      .get(ENGINE_STATE_SETTINGS_KEY) as { value_json?: string } | undefined;
+    if (!row?.value_json) return;
+    const parsed = JSON.parse(row.value_json) as Partial<PersistedEngineState>;
+    if (typeof parsed.consecutiveFailures === 'number' && Number.isFinite(parsed.consecutiveFailures) && parsed.consecutiveFailures >= 0) {
+      consecutiveFailures = Math.floor(parsed.consecutiveFailures);
+    }
+    if (typeof parsed.lastFailureAt === 'string' || parsed.lastFailureAt === null) {
+      lastFailureAt = parsed.lastFailureAt;
+    }
+    if (typeof parsed.lastErrorMessage === 'string' || parsed.lastErrorMessage === null) {
+      lastErrorMessage = parsed.lastErrorMessage;
+    }
+    if (typeof parsed.lastSuccessfulCycleAt === 'string' || parsed.lastSuccessfulCycleAt === null) {
+      lastSuccessfulCycleAt = parsed.lastSuccessfulCycleAt;
+    }
+    if (typeof parsed.lastCycleTriggerSource === 'string' || parsed.lastCycleTriggerSource === null) {
+      lastCycleTriggerSource = parsed.lastCycleTriggerSource;
+    }
+  } catch {
+    // Keep safe defaults if persisted metadata is malformed
+  }
+}
+
+function persistEngineState(actorId = 'SYSTEM'): void {
+  try {
+    const now = new Date().toISOString();
+    const payload: PersistedEngineState = {
+      consecutiveFailures,
+      lastFailureAt,
+      lastErrorMessage,
+      lastSuccessfulCycleAt,
+      lastCycleTriggerSource,
+      updatedAt: now,
+    };
+    db.prepare(
+      `INSERT INTO institution_settings (key, value_json, updated_by, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         value_json = excluded.value_json,
+         updated_by = excluded.updated_by,
+         updated_at = excluded.updated_at`
+    ).run(ENGINE_STATE_SETTINGS_KEY, JSON.stringify(payload), actorId, now);
+  } catch {
+    // Non-fatal persistence warning; cycle record remains primary source of truth
+  }
+}
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`TIMEOUT (${timeoutMs}ms): ${label}`));
+    }, timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
 
 function round2(v: number): number {
   return Number(v.toFixed(2));
@@ -232,6 +326,10 @@ export function setFullAutoEnabled(
 
   if (enabled) {
     startMasterLoopTimer();
+    const riskProfile = getRiskProfile();
+    if (riskProfile.halted !== 1) {
+      scheduleCatchupCycleIfStale(2000);
+    }
   } else {
     stopMasterLoopTimer();
   }
@@ -500,24 +598,36 @@ export function deriveAutonomousSignal(
 }
 
 export async function runMasterAutonomousCycle(
-  triggerSource: 'AUTO_5M_LOOP' | 'STARTUP_SYNC' | 'MANUAL_TRIGGER' = 'AUTO_5M_LOOP'
+  triggerSource: 'AUTO_5M_LOOP' | 'STARTUP_SYNC' | 'MANUAL_TRIGGER' | 'RETRY_RECOVERY' = 'AUTO_5M_LOOP'
 ): Promise<AutonomousCycleRecord & { steps: AutonomousCycleStep[] }> {
   if (cycleInFlight) {
     if (cycleStartedAtMs > 0 && Date.now() - cycleStartedAtMs > CYCLE_STALE_TIMEOUT_MS) {
-      console.warn('[AutonomousLoop] Stale cycle lock detected (>10m) — resetting lock safely.');
+      const prevToken = activeCycleToken;
+      console.warn(`[AutonomousLoop] Stale cycle lock detected (>10m, prev=${prevToken ?? 'unknown'}) — resetting lock safely.`);
+      addSystemEvent(
+        'AUTONOMOUS_ENGINE',
+        'WARNING',
+        'تحرير قفل دورة متأخرة (Stale Lock Recovery)',
+        `تم تحرير قفل الدورة السابقة ${prevToken ?? 'unknown'} بعد تجاوز مهلة ${Math.round(CYCLE_STALE_TIMEOUT_MS / 60000)} دقيقة.`,
+        'SYSTEM'
+      );
       cycleInFlight = false;
+      activeCycleToken = null;
+      cycleStartedAtMs = 0;
     } else {
       throw Object.assign(new Error('توجد دورة تشغيل ذاتي قيد التنفيذ حالياً، يرجى الانتظار لحظات.'), { status: 409 });
     }
   }
 
-  cycleInFlight = true;
   const startedMs = Date.now();
-  cycleStartedAtMs = startedMs;
   const startedAt = new Date().toISOString();
   const cycleId = `AUTO-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  cycleInFlight = true;
+  activeCycleToken = cycleId;
+  cycleStartedAtMs = startedMs;
   const actor = getSystemActor();
   const steps: AutonomousCycleStep[] = [];
+  let currentStepKey: AutonomousCycleStep['stepKey'] = 'A_MARKET_FEED';
 
   let status = 'COMPLETED';
   let signal: 'BUY' | 'SELL' | 'WAIT' = 'WAIT';
@@ -598,20 +708,24 @@ export async function runMasterAutonomousCycle(
       m15Sync = { connected: false, candlesImported: 0, dataSource: 'OFFLINE_BUILD_MODE' };
     } else {
       try {
-        liveQuote = await fetchFreeLiveGoldQuote(true);
+        liveQuote = await withTimeout(fetchFreeLiveGoldQuote(true), FEED_CALL_TIMEOUT_MS, 'fetchFreeLiveGoldQuote');
       } catch (err) {
         const stored = getStoredLatestGoldQuote(nowMs);
         if (!stored) throw err;
         liveQuote = stored;
       }
 
-      m15Sync = await syncFreeGoldCandlesToDb('M15', 240);
+      try {
+        m15Sync = await withTimeout(syncFreeGoldCandlesToDb('M15', 240), FEED_CALL_TIMEOUT_MS, 'syncFreeGoldCandlesToDb(M15)');
+      } catch {
+        m15Sync = { connected: false, candlesImported: 0, dataSource: 'M15_SYNC_TIMEOUT_OR_ERROR' };
+      }
       // Refresh M5, H1, H4, and D1 timeframes every 5-minute cycle with full 240-bar window on H1/H4
       const extraTfSync = await Promise.allSettled([
-        syncFreeGoldCandlesToDb('M5', 120),
-        syncFreeGoldCandlesToDb('H1', 240),
-        syncFreeGoldCandlesToDb('H4', 240),
-        syncFreeGoldCandlesToDb('D1', 120),
+        withTimeout(syncFreeGoldCandlesToDb('M5', 120), FEED_CALL_TIMEOUT_MS, 'syncFreeGoldCandlesToDb(M5)'),
+        withTimeout(syncFreeGoldCandlesToDb('H1', 240), FEED_CALL_TIMEOUT_MS, 'syncFreeGoldCandlesToDb(H1)'),
+        withTimeout(syncFreeGoldCandlesToDb('H4', 240), FEED_CALL_TIMEOUT_MS, 'syncFreeGoldCandlesToDb(H4)'),
+        withTimeout(syncFreeGoldCandlesToDb('D1', 120), FEED_CALL_TIMEOUT_MS, 'syncFreeGoldCandlesToDb(D1)'),
       ]);
       syncedExtraTfCount = extraTfSync.filter((r) => r.status === 'fulfilled').length;
 
@@ -657,6 +771,7 @@ export async function runMasterAutonomousCycle(
     // ---------------------------------------------------------
     // Step ب: تشغيل العقول النشطة + دمج إشارات السوق والأخبار والجلسات والسيولة + بوابة القرار الموحدة
     // ---------------------------------------------------------
+    currentStepKey = 'B_INTELLIGENCE_SIGNAL';
     const m15Struct = analyzeTimeframeStructure('M15');
     const h1Struct = analyzeTimeframeStructure('H1');
     const h4Struct = analyzeTimeframeStructure('H4');
@@ -795,6 +910,7 @@ export async function runMasterAutonomousCycle(
     // ---------------------------------------------------------
     // Step ج: دورة القيادة اليومية والتحقق المستقل MGR-004 / EMP-014 دون تسجيل WAIT كـ APPROVED
     // ---------------------------------------------------------
+    currentStepKey = 'C_LEADERSHIP_AUDIT';
     const leadershipResult = runDailyLeadershipCycle('CEO-001', 'CEO') as CeoDailyCycleRow;
     try {
       const lastEval = db
@@ -951,6 +1067,7 @@ export async function runMasterAutonomousCycle(
     // ---------------------------------------------------------
     // Step د & هـ: تنفيذ الصفقة التلقائية بنفس لقطة السعر المنضبطة + SL/TP آلي
     // ---------------------------------------------------------
+    currentStepKey = 'D_TRADE_EXECUTION';
     if (unifiedGate.hardGovernanceBlocked) {
       tradeSkipReason = unifiedGate.primaryBlockReason || 'BLOCKED_BY_UNIFIED_GOVERNANCE_GATE';
       steps.push({
@@ -1119,6 +1236,7 @@ export async function runMasterAutonomousCycle(
     // ---------------------------------------------------------
     // Step و: المزامنة الشاملة الدقيقة لكل أجزاء المؤسسة (المدراء MGR-001..004 + الوحدات EMP-001..015)
     // ---------------------------------------------------------
+    currentStepKey = 'F_FULL_SYSTEM_SYNC';
     const nowSync = new Date().toISOString();
     const syncNotes: string[] = [];
 
@@ -1454,53 +1572,105 @@ export async function runMasterAutonomousCycle(
     errorMessage = err instanceof Error ? err.message : String(err);
     auditApprovalStatus = auditApprovalStatus === 'PENDING' ? 'FAILED_BEFORE_AUDIT' : auditApprovalStatus;
     steps.push({
-      stepKey: steps.length === 0 ? 'A_MARKET_FEED' : 'D_TRADE_EXECUTION',
+      stepKey: currentStepKey,
       titleAr: 'استثناء أثناء الدورة التلقائية',
       status: 'FAILED',
       detail: errorMessage,
       completedAt: new Date().toISOString(),
     });
-    addSystemEvent('AUTONOMOUS_ENGINE', 'WARNING', 'تعثر دورة التشغيل الذاتي', errorMessage, actor.id);
+    addSystemEvent('AUTONOMOUS_ENGINE', 'WARNING', `تعثر دورة التشغيل الذاتي (${currentStepKey})`, errorMessage, actor.id);
   } finally {
-    cycleInFlight = false;
-    cycleStartedAtMs = 0;
+    // Only release lock if this invocation still owns it (prevents stale cycle from clobbering newer cycle)
+    if (activeCycleToken === cycleId) {
+      cycleInFlight = false;
+      activeCycleToken = null;
+      cycleStartedAtMs = 0;
+    }
   }
 
   const completedAt = new Date().toISOString();
   const durationMs = Math.max(1, Date.now() - startedMs);
   const stepsJson = JSON.stringify(steps);
 
-  db.prepare(
-    `INSERT INTO autonomous_cycles (
-       id, trigger_source, status, signal, confidence, market_price, market_regime,
-       decision_id, opportunity_id, leadership_cycle_id, audit_approval_status,
-       trade_executed, trade_position_id, trade_skip_reason, steps_json,
-       error_message, duration_ms, started_at, completed_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    cycleId,
-    triggerSource,
-    status,
-    signal,
-    confidence,
-    marketPrice,
-    marketRegime,
-    decisionId,
-    opportunityId,
-    leadershipCycleId,
-    auditApprovalStatus,
-    tradeExecuted ? 1 : 0,
-    tradePositionId,
-    tradeSkipReason,
-    stepsJson,
-    errorMessage,
-    durationMs,
-    startedAt,
-    completedAt
-  );
+  lastCycleTriggerSource = triggerSource;
+  if (status === 'COMPLETED') {
+    consecutiveFailures = 0;
+    transientRetriesUsed = 0;
+    lastErrorMessage = null;
+    lastSuccessfulCycleAt = completedAt;
+    if (masterLoopRetryTimeout) {
+      clearTimeout(masterLoopRetryTimeout);
+      masterLoopRetryTimeout = null;
+    }
+    retryScheduledAt = null;
+  } else {
+    consecutiveFailures += 1;
+    lastFailureAt = completedAt;
+    lastErrorMessage = errorMessage;
+    if (
+      (triggerSource === 'AUTO_5M_LOOP' || triggerSource === 'STARTUP_SYNC') &&
+      transientRetriesUsed < MAX_TRANSIENT_RETRIES &&
+      masterLoopTimer !== null &&
+      isFullAutoEnabled() &&
+      getRiskProfile().halted !== 1
+    ) {
+      transientRetriesUsed += 1;
+      retryScheduledAt = new Date(Date.now() + TRANSIENT_RETRY_DELAY_MS).toISOString();
+      if (masterLoopRetryTimeout) clearTimeout(masterLoopRetryTimeout);
+      masterLoopRetryTimeout = setTimeout(() => {
+        masterLoopRetryTimeout = null;
+        retryScheduledAt = null;
+        if (!isFullAutoEnabled() || cycleInFlight || getRiskProfile().halted === 1) return;
+        void runMasterAutonomousCycle('RETRY_RECOVERY').catch((retryErr) => {
+          console.warn('[AutonomousLoop] Retry recovery cycle failed:', retryErr instanceof Error ? retryErr.message : retryErr);
+        });
+      }, TRANSIENT_RETRY_DELAY_MS);
+      if (typeof masterLoopRetryTimeout.unref === 'function') {
+        masterLoopRetryTimeout.unref();
+      }
+    }
+  }
+  persistEngineState(actor.id);
+
+  try {
+    db.prepare(
+      `INSERT INTO autonomous_cycles (
+         id, trigger_source, status, signal, confidence, market_price, market_regime,
+         decision_id, opportunity_id, leadership_cycle_id, audit_approval_status,
+         trade_executed, trade_position_id, trade_skip_reason, steps_json,
+         error_message, duration_ms, started_at, completed_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      cycleId,
+      triggerSource,
+      status,
+      signal,
+      confidence,
+      marketPrice,
+      marketRegime,
+      decisionId,
+      opportunityId,
+      leadershipCycleId,
+      auditApprovalStatus,
+      tradeExecuted ? 1 : 0,
+      tradePositionId,
+      tradeSkipReason,
+      stepsJson,
+      errorMessage,
+      durationMs,
+      startedAt,
+      completedAt
+    );
+  } catch (dbErr) {
+    console.error('[AutonomousCycle] Failed to persist cycle row:', dbErr instanceof Error ? dbErr.message : dbErr);
+  }
 
   if (masterLoopTimer) {
-    nextCycleAt = new Date(Date.now() + MASTER_LOOP_INTERVAL_MS).toISOString();
+    if (triggerSource === 'MANUAL_TRIGGER' || triggerSource === 'STARTUP_SYNC' || triggerSource === 'RETRY_RECOVERY') {
+      rescheduleMasterLoopTimer();
+    } else {
+      nextCycleAt = new Date(Date.now() + MASTER_LOOP_INTERVAL_MS).toISOString();
+    }
   }
 
   console.log(
@@ -1623,21 +1793,84 @@ export async function runMasterAutonomousCycle(
     });
   }
 
-  const saved = db.prepare(`SELECT * FROM autonomous_cycles WHERE id = ?`).get(cycleId) as AutonomousCycleRecord;
+  const saved = db.prepare(`SELECT * FROM autonomous_cycles WHERE id = ?`).get(cycleId) as AutonomousCycleRecord | undefined;
+  if (!saved) {
+    return {
+      id: cycleId,
+      trigger_source: triggerSource,
+      status,
+      signal,
+      confidence,
+      market_price: marketPrice,
+      market_regime: marketRegime,
+      decision_id: decisionId,
+      opportunity_id: opportunityId,
+      leadership_cycle_id: leadershipCycleId,
+      audit_approval_status: auditApprovalStatus,
+      trade_executed: tradeExecuted ? 1 : 0,
+      trade_position_id: tradePositionId,
+      trade_skip_reason: tradeSkipReason,
+      steps_json: stepsJson,
+      error_message: errorMessage,
+      duration_ms: durationMs,
+      started_at: startedAt,
+      completed_at: completedAt,
+      steps,
+    };
+  }
   return { ...saved, steps };
+}
+
+function runScheduledLoopTick(): void {
+  if (!isFullAutoEnabled()) return;
+  if (getRiskProfile().halted === 1) {
+    // Respect emergency kill-switch halt: do not run new cycles or mutate decisions while HALTED
+    return;
+  }
+  if (cycleInFlight) {
+    nextCycleAt = new Date(Date.now() + MASTER_LOOP_INTERVAL_MS).toISOString();
+    return;
+  }
+  void runMasterAutonomousCycle('AUTO_5M_LOOP').catch((err) => {
+    console.warn('[AutonomousLoop] 5-min cycle error:', err instanceof Error ? err.message : err);
+  });
 }
 
 function startMasterLoopTimer(): void {
   if (masterLoopTimer) return;
   nextCycleAt = new Date(Date.now() + MASTER_LOOP_INTERVAL_MS).toISOString();
-  masterLoopTimer = setInterval(() => {
-    if (!isFullAutoEnabled()) return;
-    void runMasterAutonomousCycle('AUTO_5M_LOOP').catch((err) => {
-      console.warn('[AutonomousLoop] 5-min cycle error:', err instanceof Error ? err.message : err);
-    });
-  }, MASTER_LOOP_INTERVAL_MS);
+  masterLoopTimer = setInterval(runScheduledLoopTick, MASTER_LOOP_INTERVAL_MS);
   if (typeof masterLoopTimer.unref === 'function') {
     masterLoopTimer.unref();
+  }
+}
+
+function rescheduleMasterLoopTimer(): void {
+  if (masterLoopTimer) {
+    clearInterval(masterLoopTimer);
+    masterLoopTimer = null;
+  }
+  startMasterLoopTimer();
+}
+
+function scheduleCatchupCycleIfStale(delayMs: number): void {
+  if (masterLoopStartupTimeout) return;
+  const lastRow = db
+    .prepare(`SELECT started_at FROM autonomous_cycles ORDER BY started_at DESC LIMIT 1`)
+    .get() as { started_at?: string } | undefined;
+  const elapsedSinceLastMs = lastRow?.started_at ? Date.now() - Date.parse(lastRow.started_at) : Number.POSITIVE_INFINITY;
+
+  if (!Number.isFinite(elapsedSinceLastMs) || elapsedSinceLastMs >= MASTER_LOOP_INTERVAL_MS) {
+    masterLoopStartupTimeout = setTimeout(() => {
+      masterLoopStartupTimeout = null;
+      if (!isFullAutoEnabled() || cycleInFlight || getRiskProfile().halted === 1) return;
+      void runMasterAutonomousCycle('STARTUP_SYNC').catch((err) => {
+        console.warn('[AutonomousLoop] Startup/catchup cycle skipped:', err instanceof Error ? err.message : err);
+      });
+    }, delayMs);
+    if (typeof masterLoopStartupTimeout.unref === 'function') {
+      masterLoopStartupTimeout.unref();
+    }
   }
 }
 
@@ -1646,10 +1879,15 @@ function stopMasterLoopTimer(): void {
     clearTimeout(masterLoopStartupTimeout);
     masterLoopStartupTimeout = null;
   }
+  if (masterLoopRetryTimeout) {
+    clearTimeout(masterLoopRetryTimeout);
+    masterLoopRetryTimeout = null;
+  }
   if (masterLoopTimer) {
     clearInterval(masterLoopTimer);
     masterLoopTimer = null;
   }
+  retryScheduledAt = null;
   nextCycleAt = null;
 }
 
@@ -1690,6 +1928,7 @@ function stopOutboxDrainTimer(): void {
 }
 
 export function initAutonomousSystem(): void {
+  loadPersistedEngineState();
   try {
     const recovered = recoverStaleProcessingOutboxEntries(120_000, db);
     if (recovered > 0) {
@@ -1710,24 +1949,7 @@ export function initAutonomousSystem(): void {
   }
 
   startMasterLoopTimer();
-
-  const lastRow = db
-    .prepare(`SELECT started_at FROM autonomous_cycles ORDER BY started_at DESC LIMIT 1`)
-    .get() as { started_at?: string } | undefined;
-  const elapsedSinceLastMs = lastRow?.started_at ? Date.now() - Date.parse(lastRow.started_at) : Number.POSITIVE_INFINITY;
-
-  // Automatically trigger an initial cycle shortly after startup if no recent cycle ran within 5 minutes
-  if (!Number.isFinite(elapsedSinceLastMs) || elapsedSinceLastMs >= MASTER_LOOP_INTERVAL_MS) {
-    masterLoopStartupTimeout = setTimeout(() => {
-      if (!isFullAutoEnabled() || cycleInFlight) return;
-      void runMasterAutonomousCycle('STARTUP_SYNC').catch((err) => {
-        console.warn('[AutonomousLoop] Startup cycle skipped:', err instanceof Error ? err.message : err);
-      });
-    }, 6000);
-    if (typeof masterLoopStartupTimeout.unref === 'function') {
-      masterLoopStartupTimeout.unref();
-    }
-  }
+  scheduleCatchupCycleIfStale(6000);
 
   console.log('[AutonomousLoop] FULL AUTO active: 5-min Master Cycle + 15-sec SL/TP Protection Monitor.');
 }
@@ -1798,8 +2020,17 @@ export function getAutonomousHealthAndStatus() {
     };
   };
 
-  const engineStatus =
-    riskProfile.halted === 1 ? 'HALTED' : fullAutoEnabled ? 'RUNNING' : 'PAUSED';
+  const masterLoopActive = masterLoopTimer !== null;
+  const engineStatus: 'RUNNING' | 'PAUSED' | 'HALTED' | 'STOPPED' | 'FAILED' =
+    riskProfile.halted === 1
+      ? 'HALTED'
+      : !fullAutoEnabled
+        ? 'PAUSED'
+        : !masterLoopActive
+          ? 'STOPPED'
+          : consecutiveFailures >= FAILED_THRESHOLD_CONSECUTIVE
+            ? 'FAILED'
+            : 'RUNNING';
 
   let lastFullSync: Record<string, unknown> | null = null;
   try {
@@ -1813,6 +2044,34 @@ export function getAutonomousHealthAndStatus() {
     lastFullSync = null;
   }
 
+  let cycleStats = { completed: 0, failed: 0, executedTrades: 0, skippedTrades: 0 };
+  try {
+    const statsRow = db
+      .prepare(
+        `SELECT
+           SUM(CASE WHEN status = 'COMPLETED' THEN 1 ELSE 0 END) AS completed,
+           SUM(CASE WHEN status = 'FAILED' THEN 1 ELSE 0 END) AS failed,
+           SUM(CASE WHEN trade_executed = 1 THEN 1 ELSE 0 END) AS executed_trades,
+           SUM(CASE WHEN status = 'COMPLETED' AND trade_executed = 0 THEN 1 ELSE 0 END) AS skipped_trades
+         FROM autonomous_cycles`
+      )
+      .get() as
+      | { completed?: number | null; failed?: number | null; executed_trades?: number | null; skipped_trades?: number | null }
+      | undefined;
+    cycleStats = {
+      completed: Number(statsRow?.completed ?? 0),
+      failed: Number(statsRow?.failed ?? 0),
+      executedTrades: Number(statsRow?.executed_trades ?? 0),
+      skippedTrades: Number(statsRow?.skipped_trades ?? 0),
+    };
+  } catch {
+    // keep zeros
+  }
+
+  const twelveDataConfigured = Boolean(
+    process.env.TWELVE_DATA_API_KEY?.trim() || process.env.INSTITUTIONAL_API_KEY?.trim()
+  );
+
   return {
     fullAutoEnabled,
     engine: {
@@ -1820,9 +2079,16 @@ export function getAutonomousHealthAndStatus() {
       halted: riskProfile.halted === 1,
       haltReason: riskProfile.halt_reason,
       runningCycle: cycleInFlight,
-      masterLoopActive: masterLoopTimer !== null,
+      masterLoopActive,
       masterLoopIntervalMs: MASTER_LOOP_INTERVAL_MS,
       nextCycleAt,
+      retryScheduledAt,
+      consecutiveFailures,
+      lastFailureAt,
+      lastErrorMessage,
+      lastSuccessfulCycleAt,
+      lastCycleTriggerSource,
+      cycleStats,
       priceMonitorActive: monitorStats.active,
       priceMonitorIntervalMs: monitorStats.intervalMs,
       priceMonitorLastRunAt: monitorStats.lastRunAt,
@@ -1831,7 +2097,7 @@ export function getAutonomousHealthAndStatus() {
       openPositionsCount: openPositions.length,
       maxConcurrentPositions: AUTO_MAX_OPEN_POSITIONS,
       defaultLotSize: AUTO_DEFAULT_LOTS,
-      twelveDataConfigured: false,
+      twelveDataConfigured,
       freeMarketFeedConfigured: true,
       primaryFeedProvider: 'Deriv WS (frxXAUUSD) -> Yahoo (GC=F) + biquote.io',
       offlineMode: isOfflineBuildMode(),
