@@ -5,6 +5,7 @@
  * `error_registry`, `audit_logs`, `connectivity_checks`, `agents`).
  */
 import { appendAuditLog, db } from '../../server/db.ts';
+import { getUnifiedXauusdCandles } from '../../server/engines/unifiedMarketDataHub.ts';
 import type { CentContractSpec, Emp015Timeframe } from '../config/constants.ts';
 import type {
   Emp015CandleBar,
@@ -151,23 +152,8 @@ export function ensureEmp015Database(): void {
 
 export function getVerifiedMarketBars(timeframe: Emp015Timeframe): Emp015CandleBar[] {
   ensureEmp015Database();
-  const rows = db
-    .prepare(
-      `SELECT ts, open, high, low, close, volume, spread, data_source
-       FROM market_data
-       WHERE symbol = 'XAUUSD' AND timeframe = ? AND is_demo = 0
-       ORDER BY ts ASC`
-    )
-    .all(timeframe) as Array<{
-    ts: number;
-    open: number;
-    high: number;
-    low: number;
-    close: number;
-    volume: number;
-    spread: number | null;
-    data_source: string;
-  }>;
+  const unified = getUnifiedXauusdCandles(timeframe, { limit: 240, mode: 'LIVE' });
+  const rows = unified.bars;
 
   return rows.map((r) => ({
     ts: r.ts,

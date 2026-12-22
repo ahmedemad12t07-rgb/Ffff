@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { db } from '../db.ts';
 import { mt5BridgeEngine } from '../engines/mt5BridgeEngine.ts';
+import { getUnifiedMarketHealth } from '../engines/unifiedMarketDataHub.ts';
 import type {
   Candle,
   Emp002DatasetSplit,
@@ -18,15 +19,20 @@ export const TF_DURATION_MS: Record<Emp002Timeframe, number> = {
 
 /**
  * External Read-Only Source Adapter Registry Verification
- * Strictly inspects actual runtime environment configuration — never invents live connections.
+ * Strictly inspects actual runtime environment & unified hub telemetry — never invents live connections.
  */
 export function inspectAndSyncMarketSources(): MarketSource[] {
   const now = new Date().toISOString();
-  const hasMarketApi = Boolean(process.env.MARKET_DATA_API_URL?.trim());
   const hasBrokerApi = Boolean(process.env.BROKER_API_URL?.trim());
   const mt5Status = mt5BridgeEngine.getStatus();
   const hasMt5Bridge = mt5Status.configured && mt5Status.source !== 'FREE_FEED' && mt5Status.source !== 'NONE';
   const mt5Live = hasMt5Bridge && mt5Status.connected && mt5Status.cachedAccount?.server === 'MT5-Bridge';
+  const unified = getUnifiedMarketHealth();
+  const unifiedQuote = unified.unifiedFeed.latestQuote;
+  const unifiedConnected =
+    !unified.offlineBuildMode &&
+    unified.unifiedFeed.operational &&
+    unifiedQuote !== null;
 
   // Update external source connection statuses honestly based on real env config (without claiming CONNECTED_LIVE until MT5 Bridge itself is verified)
   db.prepare(
@@ -52,10 +58,12 @@ export function inspectAndSyncMarketSources(): MarketSource[] {
   db.prepare(
     `UPDATE emp002_sources SET connection_status = ?, connection_evidence = ?, updated_at = ? WHERE source_id = 'SRC-MARKET-API-RO'`
   ).run(
-    'PENDING',
-    hasMarketApi
-      ? 'MARKET_DATA_API_URL configured in server env; live OHLC probe not yet verified.'
-      : 'Adapter interface implemented; MARKET_DATA_API_URL not configured.',
+    unifiedConnected ? 'CONNECTED_LIVE' : 'PENDING',
+    unifiedConnected
+      ? `المركز الموحد للذهب نشط (${unifiedQuote?.dataSource || 'UNIFIED_XAUUSD'}, mid=$${unifiedQuote?.mid}) | M15=${unified.timeframes.M15.candleCount}, H1=${unified.timeframes.H1.candleCount}, H4=${unified.timeframes.H4.candleCount}`
+      : unified.offlineBuildMode
+        ? 'OFFLINE_BUILD_MODE نشط — تغذية المركز الموحد في وضع القراءة المحلية فقط.'
+        : 'Adapter interface implemented; unified XAUUSD market feed awaiting live sync.',
     now
   );
 
@@ -70,6 +78,9 @@ export function probeExternalAdapterHandshake(sourceId: string): {
   timestamp: string;
 } {
   const now = new Date().toISOString();
+  if (sourceId === 'SRC-MARKET-API-RO') {
+    inspectAndSyncMarketSources();
+  }
   const row = db.prepare(`SELECT * FROM emp002_sources WHERE source_id = ?`).get(sourceId) as MarketSource | undefined;
   if (!row) {
     return {
@@ -84,6 +95,15 @@ export function probeExternalAdapterHandshake(sourceId: string): {
     return {
       source_id: sourceId,
       connection_status: 'CONNECTED_LIVE', // local store operational
+      tested: true,
+      evidence: row.connection_evidence,
+      timestamp: now,
+    };
+  }
+  if (sourceId === 'SRC-MARKET-API-RO' && row.connection_status === 'CONNECTED_LIVE') {
+    return {
+      source_id: sourceId,
+      connection_status: 'CONNECTED_LIVE',
       tested: true,
       evidence: row.connection_evidence,
       timestamp: now,

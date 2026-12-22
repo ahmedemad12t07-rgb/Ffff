@@ -176,21 +176,32 @@ export async function syncBiquoteMarketFeed(timeframe = 'M15'): Promise<{
     const low = Number(payload.low || price);
     const nowMs = payload.timestamp ? Date.parse(payload.timestamp) : Date.now();
     const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
-    const tfCfg = TIMEFRAME_MAP[timeframe] ?? TIMEFRAME_MAP.M15;
-    const bucketMs = Math.floor(safeNowMs / (tfCfg.seconds * 1000)) * (tfCfg.seconds * 1000);
-
-    db.prepare(
-      `INSERT INTO market_data (symbol, timeframe, ts, open, high, low, close, volume, spread, data_source, is_demo)
-       VALUES ('XAUUSD', ?, ?, ?, ?, ?, ?, 1, NULL, 'biquote.io', 0)
-       ON CONFLICT(symbol, timeframe, ts, data_source) DO UPDATE SET
-         high = MAX(high, excluded.high),
-         low = MIN(low, excluded.low),
-         close = excluded.close,
-         is_demo = 0`
-    ).run(timeframe, bucketMs, Number(price.toFixed(2)), Number(high.toFixed(2)), Number(low.toFixed(2)), Number(price.toFixed(2)));
-    const barsToSaveCount = 1;
-
     const syncNow = new Date().toISOString();
+    const bidVal = Number(payload.bid || price);
+    const askVal = Number(payload.ask || price);
+    db.prepare(
+      `INSERT INTO institution_settings (key, value_json, updated_by, updated_at)
+       VALUES ('latest_xauusd_quote', ?, 'BIQUOTE_SYNC', ?)
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`
+    ).run(
+      JSON.stringify({
+        symbol: 'XAUUSD',
+        bid: Number(bidVal.toFixed(2)),
+        ask: Number(askVal.toFixed(2)),
+        mid: Number(price.toFixed(2)),
+        spread: Number(Math.max(0.05, askVal - bidVal).toFixed(2)),
+        last: Number(price.toFixed(2)),
+        high: Number.isFinite(high) ? Number(high.toFixed(2)) : null,
+        low: Number.isFinite(low) ? Number(low.toFixed(2)) : null,
+        timestamp: new Date(safeNowMs).toISOString(),
+        dataSource: 'biquote.io (XAUUSD)',
+        keySource: 'BIQUOTE_FREE_SPOT',
+        cached: false,
+      }),
+      syncNow
+    );
+    const barsToSaveCount = 0;
+
     db.prepare(
       `UPDATE connectivity_checks
        SET connection_status = 'CONNECTED', last_successful_check = ?, last_error = NULL, latency_ms = ?, data_freshness = 'LIVE_SYNCED', health_status = 'HEALTHY', updated_at = ?
@@ -233,7 +244,7 @@ export async function syncRealGoldMarketFeed(timeframe = 'M15'): Promise<{
   if (isOfflineBuildMode()) {
     const now = new Date().toISOString();
     const localBars = db
-      .prepare(`SELECT open, close FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = ? ORDER BY ts ASC`)
+      .prepare(`SELECT open, close FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = ? AND is_demo = 0 ORDER BY ts ASC`)
       .all(timeframe) as Array<{ open: number; close: number }>;
     const latestLocal = localBars[localBars.length - 1];
     const firstLocal = localBars[0];
@@ -571,7 +582,12 @@ export function extractContiguousPrimarySourceBars(bars: CandleBar[]): {
     }
   }
 
-  if (trailingSameSource.length >= 20 || !mixedSourcesDetected) {
+  const isSpotTickOnly = (src: string) => src === 'biquote.io' || src === 'biquote.io (XAUUSD)';
+  const hasRealOhlcPool = Array.from(countBySource.entries()).some(
+    ([src, list]) => !isSpotTickOnly(src) && list.length >= 20
+  );
+
+  if ((trailingSameSource.length >= 20 && !(isSpotTickOnly(latestSource) && hasRealOhlcPool)) || !mixedSourcesDetected) {
     return {
       bars: dedupAscending(trailingSameSource),
       primarySource: latestSource,
@@ -580,10 +596,11 @@ export function extractContiguousPrimarySourceBars(bars: CandleBar[]): {
     };
   }
 
-  // Find freshest source with >= 20 bars
+  // Find freshest real OHLC source with >= 20 bars
   let bestSource = latestSource;
   let bestMaxTs = -1;
   for (const [src, list] of countBySource.entries()) {
+    if (isSpotTickOnly(src) && hasRealOhlcPool) continue;
     if (list.length >= 20) {
       const maxTs = list[list.length - 1].ts;
       if (maxTs > bestMaxTs) {
@@ -700,6 +717,7 @@ export function fetchIsolatedMarketBars(
              AND data_source NOT IN ('DEMO SYNTHETIC DATASET', 'M2_UNIT_TEST_FIXTURE', 'UNIT_TEST_FIXTURE', 'CSV_HISTORICAL_UPLOAD')
              AND UPPER(data_source) NOT LIKE '%DEMO%'
              AND UPPER(data_source) NOT LIKE '%CSV%'
+             AND LOWER(data_source) NOT LIKE 'biquote.io%'
            ORDER BY ts DESC
            LIMIT ?`
         )

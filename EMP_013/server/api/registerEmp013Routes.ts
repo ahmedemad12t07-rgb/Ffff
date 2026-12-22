@@ -69,6 +69,7 @@ import {
   saveExecutionCost,
   saveExecutionFillIdempotent,
   saveIncident,
+  saveMarketSnapshot,
   saveReconciliationRecord,
   saveSystemHealth,
   setOperatingMode,
@@ -650,6 +651,45 @@ export function registerEmp013Routes(app: Express): void {
       evidenceReference: `RESOLVED_${target.incidentId}`,
     });
     res.json({ incident: updated });
+  });
+
+  // 11b. Live Unified XAUUSD Quote Snapshot Sync (Read-Only Monitoring Snapshot, NEVER real trading)
+  app.post('/api/v1/emp013/market/sync-live', requireAuth, async (req: Request, res: Response) => {
+    if (!checkPerm(req, res, 'READ_MONITOR')) return;
+    const actor = getActor(req);
+    try {
+      const { getUnifiedXauusdQuote } = await import('../../../server/engines/unifiedMarketDataHub.ts');
+      const q = await getUnifiedXauusdQuote({ forceRefresh: true });
+      const tsMs = Date.parse(q.timestamp);
+      const stale = q.isStoredFallback || !Number.isFinite(tsMs) || Math.abs(Date.now() - tsMs) > 300_000;
+      const snapshot = {
+        snapshotId: `MKT_UNI_${Date.now()}`,
+        symbol: 'XAUUSD' as const,
+        bid: q.bid,
+        ask: q.ask,
+        spreadPoints: Math.round((q.ask - q.bid) * 100),
+        source: q.dataSource,
+        operatingMode: getOperatingMode(),
+        quoteTimestampUtc: q.timestamp,
+        stale,
+      };
+      saveMarketSnapshot(snapshot);
+      appendEmp013AuditLog({
+        actorId: actor.actorId,
+        actorRole: actor.mappedRole,
+        action: 'SYNC_UNIFIED_MARKET_SNAPSHOT',
+        targetType: 'MARKET_SNAPSHOT',
+        targetId: snapshot.snapshotId,
+        outcome: 'SUCCESS',
+        details: { dataSource: q.dataSource, bid: q.bid, ask: q.ask, stale, isLive: q.isLive },
+      });
+      res.status(201).json({ snapshot, quote: q });
+    } catch (err) {
+      res.status(503).json({
+        error_code: 'ERR_UNIFIED_QUOTE_UNAVAILABLE',
+        error: err instanceof Error ? err.message : 'Failed to sync unified XAUUSD quote.',
+      });
+    }
   });
 
   // 12. Probe External MT5 Demo Bridge (honest NOT_CONFIGURED / DISCONNECTED / CONNECTED)

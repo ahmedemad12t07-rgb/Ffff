@@ -5,9 +5,11 @@ import path from 'path';
 import { createServer as createViteServer, type ViteDevServer } from 'vite';
 import { db, initDatabase } from './server/db.ts';
 import {
-  fetchFreeLiveGoldQuote,
-  syncFreeGoldCandlesToDb,
-} from './server/engines/freeGoldFeedEngine.ts';
+  getUnifiedXauusdQuote,
+  startUnifiedMarketAutoRefresh,
+  stopUnifiedMarketAutoRefresh,
+  syncUnifiedXauusdTimeframes,
+} from './server/engines/unifiedMarketDataHub.ts';
 import { probeGeminiConnectivity } from './server/engines/geminiEngine.ts';
 import {
   initAutonomousSystem,
@@ -118,14 +120,18 @@ async function startServer() {
       console.log(`SUPREME GOLD AI INSTITUTION server running on http://0.0.0.0:${PORT}`);
       void (async () => {
         try {
-          const [quote, m15, gemini] = await Promise.all([
-            fetchFreeLiveGoldQuote(true),
-            syncFreeGoldCandlesToDb('M15', 180),
+          const [quote, mtfSync, gemini] = await Promise.all([
+            getUnifiedXauusdQuote({ forceRefresh: true }),
+            syncUnifiedXauusdTimeframes({ timeframes: ['M15', 'H1', 'H4'], count: 240 }),
             probeGeminiConnectivity().catch(() => null),
           ]);
+          const importedSummary = mtfSync.results
+            .map((r) => `${r.timeframe}:${r.candlesImported}`)
+            .join(',');
           console.log(
-            `[MarketFeed] Startup live XAU/USD quote ($${quote.mid} via ${quote.dataSource}) & ${m15.candlesImported} M15 candles synced. Gemini=${gemini?.connected ? `CONNECTED(${gemini.model})` : 'STANDBY'}.`
+            `[MarketFeed] Unified XAUUSD active ($${quote.mid} via ${quote.dataSource}, live=${quote.isLive}, fallback=${quote.fallbackActive}) | Synced [${importedSummary}]. Gemini=${gemini?.connected ? `CONNECTED(${gemini.model})` : 'STANDBY'}.`
           );
+          startUnifiedMarketAutoRefresh(60_000);
         } catch (err) {
           console.warn('[MarketFeed] Startup auto-sync skipped:', err instanceof Error ? err.message : err);
         }
@@ -148,6 +154,7 @@ async function startServer() {
   const shutdown = async () => {
     try {
       console.log('[Server] Shutdown signal received, flushing PostgreSQL sync...');
+      stopUnifiedMarketAutoRefresh();
       stopAutonomousSystem();
       await flushPostgresSync(db, 4000).catch((err) => {
         console.warn('[Server] PostgreSQL shutdown flush warning:', err instanceof Error ? err.message : err);

@@ -4,6 +4,7 @@ import { runInstitutionalAgentBriefing } from '../engines/geminiEngine.ts';
 import {
   READ_ONLY_MARKET_ADAPTERS,
   generateExplicitDemoResearchFixture,
+  getEmp001ReadOnlyAdapters,
   persistCanonicalDataset,
   validateCanonicalOhlcSeries,
 } from './dataValidationModule.ts';
@@ -1072,7 +1073,8 @@ export function evaluateEmp001Gates(actorId: string, actorRole: string) {
   const tests = db.prepare(`SELECT test_id, status FROM emp001_tests`).all() as Array<{ test_id: string; status: string }>;
   const passedCount = tests.filter((t) => t.status === 'PASSED').length;
   const allPassed = tests.length >= 12 && passedCount === tests.length;
-  const liveConnected = READ_ONLY_MARKET_ADAPTERS.some((a) => a.adapterId !== 'ADAPTER-CSV-LOCAL' && a.connectionStatus !== 'PENDING' && a.connectionStatus !== 'NOT_CONFIGURED');
+  const currentAdapters = getEmp001ReadOnlyAdapters();
+  const liveConnected = currentAdapters.some((a) => a.adapterId !== 'ADAPTER-CSV-LOCAL' && a.connectionStatus !== 'PENDING' && a.connectionStatus !== 'NOT_CONFIGURED' && a.connectionStatus !== 'STANDBY_OFFLINE');
 
   const gateStates: Array<[string, string, string, string | null]> = [
     ['EMP001-GATE-01', allPassed ? 'PASSED' : 'FAILED', 'هوية EMP-001 TITAN SUPREME ونطاق XAUUSD للقراءة فقط مفعل ومختبر في T12', null],
@@ -1162,7 +1164,7 @@ export function getEmp001DashboardState() {
       blockedGates,
       totalGates: gates.length,
     },
-    adapters: READ_ONLY_MARKET_ADAPTERS,
+    adapters: getEmp001ReadOnlyAdapters(),
     configVersions,
     datasets,
     recentSwings,

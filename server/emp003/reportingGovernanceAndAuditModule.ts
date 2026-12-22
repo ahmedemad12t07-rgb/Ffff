@@ -724,8 +724,16 @@ export async function probeEmp003SourceConnection(sourceId: string): Promise<Rec
     status = 'CONNECTED_LOCAL';
   } else if (sourceId === 'EMP3-SRC-TWELVEDATA') {
     const { probeFreeMarketConnectivity } = await import('../engines/freeGoldFeedEngine.ts');
+    const { getUnifiedMarketHealth } = await import('../engines/unifiedMarketDataHub.ts');
     await probeFreeMarketConnectivity();
-    return db.prepare(`SELECT * FROM emp003_market_sources WHERE source_id = ?`).get(sourceId) as Record<string, unknown>;
+    const unified = getUnifiedMarketHealth();
+    const connected = !unified.offlineBuildMode && (unified.unifiedFeed.operational || unified.unifiedFeed.latestQuote !== null);
+    status = unified.offlineBuildMode ? 'OFFLINE_MODE' : connected ? 'CONNECTED_LIVE' : 'STANDBY';
+    notes = connected
+      ? `متصل عبر المركز الموحد (${unified.unifiedFeed.activeQuoteSource || 'Deriv WS / Yahoo GC=F'}); مفتاح Twelve Data اختياري.`
+      : unified.offlineBuildMode
+        ? 'وضع OFFLINE_BUILD_MODE نشط؛ لا يتم إرسال طلبات خارجية.'
+        : 'المصدر الموحد في وضع STANDBY بانتظار استجابة المزود الحي.';
   } else if (sourceId === 'EMP3-SRC-MT5') {
     status = 'PENDING';
     notes = 'جسر MetaTrader 5 غير متصل مباشرة في بيئة الويب الحالية (PENDING).';

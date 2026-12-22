@@ -141,6 +141,9 @@ export class PaperBrokerAdapter implements IBrokerAdapter {
       const { getStoredLatestGoldQuote } = await import('../../server/engines/freeGoldFeedEngine.ts');
       const live = getStoredLatestGoldQuote();
       if (live && live.bid > 0 && live.ask > 0) {
+        const tsMs = Date.parse(live.timestamp);
+        const ageSec = Number.isFinite(tsMs) ? Math.max(0, (Date.now() - tsMs) / 1000) : Infinity;
+        const stale = ageSec > 300;
         return {
           snapshotId: `MKT_PAPER_${Date.now()}`,
           symbol: 'XAUUSD',
@@ -150,7 +153,7 @@ export class PaperBrokerAdapter implements IBrokerAdapter {
           source: `INTERNAL_PAPER_BOOK (${live.dataSource})`,
           operatingMode: 'PAPER',
           quoteTimestampUtc: live.timestamp,
-          stale: false,
+          stale,
         };
       }
     } catch {

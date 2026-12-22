@@ -22,6 +22,7 @@ import {
   getActiveRegimeConfig,
 } from '../../EMP_005_QUANT/backend/features/featureAndRegimeEngine.ts';
 import type { Emp005CandleBar } from '../../EMP_005_QUANT/database/schemas/entities.ts';
+import { getUnifiedXauusdCandles } from './unifiedMarketDataHub.ts';
 
 export type Group1MindStatus = 'ACTIVE' | 'IDLE' | 'DEGRADED' | 'ERROR';
 
@@ -65,24 +66,12 @@ const MIN_BARS_FOR_SPECIALISTS = 20;
 
 export function loadContiguousNonDemoM15Bars(limit = 200): RawMarketDataRow[] {
   const safeLimit = Math.max(10, Math.min(500, Math.floor(limit)));
-  const rows = db
-    .prepare(
-      `SELECT ts, open, high, low, close, volume, spread, data_source
-       FROM market_data
-       WHERE symbol = 'XAUUSD'
-         AND timeframe = 'M15'
-         AND is_demo = 0
-         AND data_source NOT IN ('DEMO SYNTHETIC DATASET', 'M2_UNIT_TEST_FIXTURE', 'UNIT_TEST_FIXTURE')
-       ORDER BY ts DESC
-       LIMIT ?`
-    )
-    .all(safeLimit) as RawMarketDataRow[];
+  const unified = getUnifiedXauusdCandles('M15', { limit: safeLimit, mode: 'LIVE' });
+  const rows = unified.bars;
 
-  // Reverse to ascending order and deduplicate/sanitize OHLC strictly
   const seen = new Set<number>();
   const ordered: RawMarketDataRow[] = [];
-  for (let i = rows.length - 1; i >= 0; i--) {
-    const r = rows[i];
+  for (const r of rows) {
     if (!Number.isFinite(r.ts) || r.ts <= 0 || seen.has(r.ts)) continue;
     if (
       !Number.isFinite(r.open) ||
@@ -99,7 +88,16 @@ export function loadContiguousNonDemoM15Bars(limit = 200): RawMarketDataRow[] {
       continue;
     }
     seen.add(r.ts);
-    ordered.push(r);
+    ordered.push({
+      ts: r.ts,
+      open: r.open,
+      high: r.high,
+      low: r.low,
+      close: r.close,
+      volume: r.volume,
+      spread: r.spread,
+      data_source: r.data_source,
+    });
   }
   return ordered;
 }

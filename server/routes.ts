@@ -72,6 +72,13 @@ import {
   syncFreeGoldCandlesToDb,
 } from './engines/freeGoldFeedEngine.ts';
 import {
+  getUnifiedMarketHealth,
+  getUnifiedXauusdCandles,
+  getUnifiedXauusdQuote,
+  syncUnifiedXauusdTimeframes,
+  type UnifiedTimeframe,
+} from './engines/unifiedMarketDataHub.ts';
+import {
   closeDemoTrade,
   getDemoTradingState,
   initOrResetDemoAccount,
@@ -1613,6 +1620,46 @@ export function registerApiRoutes(app: Express): void {
     const result = await syncRealGoldMarketFeed(timeframe);
     appendAuditLog(req.user!.id, req.user!.role_id, 'SYNC_MARKET_FEED', 'market_data', timeframe, result);
     res.status(result.connected || result.offlineMode ? 200 : 503).json(result);
+  });
+
+  app.get('/api/market/unified/health', requireAuth, requirePermission('view_market'), (_req: Request, res: Response) => {
+    res.json(getUnifiedMarketHealth());
+  });
+
+  app.get('/api/market/unified/quote', requireAuth, async (req: Request, res: Response) => {
+    const forceRefresh = req.query.force === '1' || req.query.force === 'true';
+    try {
+      const quote = await getUnifiedXauusdQuote({ forceRefresh });
+      res.json({
+        connected: !quote.isStoredFallback,
+        offlineBuildMode: isOfflineBuildMode(),
+        quote,
+      });
+    } catch (err) {
+      res.status(503).json({
+        connected: false,
+        offlineBuildMode: isOfflineBuildMode(),
+        quote: getStoredLatestGoldQuote(),
+        error: err instanceof Error ? err.message : 'تعذر جلب سعر XAUUSD من المركز الموحد.',
+      });
+    }
+  });
+
+  app.post('/api/market/unified/sync', requireAuth, requirePermission('run_analysis'), async (req: Request, res: Response) => {
+    const b = (req.body || {}) as { timeframes?: string[]; timeframe?: string; count?: number };
+    const reqList = Array.isArray(b.timeframes) && b.timeframes.length > 0
+      ? b.timeframes
+      : b.timeframe
+        ? [b.timeframe]
+        : ['M15', 'H1', 'H4'];
+    const validTfs = reqList
+      .map((t) => String(t).toUpperCase())
+      .filter((t): t is UnifiedTimeframe => ['M5', 'M15', 'M30', 'H1', 'H4', 'D1'].includes(t));
+    const tfs: UnifiedTimeframe[] = validTfs.length > 0 ? validTfs : ['M15', 'H1', 'H4'];
+    const count = Math.min(500, Math.max(20, Number(b.count ?? 240)));
+    const result = await syncUnifiedXauusdTimeframes({ timeframes: tfs, count });
+    appendAuditLog(req.user!.id, req.user!.role_id, 'SYNC_UNIFIED_MARKET_HUB', 'market_data', tfs.join(','), result);
+    res.status(result.allConnected || result.offlineMode ? 200 : 503).json(result);
   });
 
   app.get('/api/market/providers/twelvedata', requireAuth, (_req: Request, res: Response) => {
@@ -4904,6 +4951,51 @@ export function registerApiRoutes(app: Express): void {
     }
   });
 
+  app.post('/api/emp001/sync-live', requireAuth, requirePermission('run_analysis'), async (req: Request, res: Response) => {
+    try {
+      const b = (req.body || {}) as { timeframe?: Emp001Timeframe; count?: number };
+      const tf = ((b.timeframe || 'M15').toUpperCase() as Emp001Timeframe);
+      if (!['M15', 'H1', 'H4'].includes(tf)) {
+        res.status(400).json({ error: 'الإطار الزمني المدعوم هو M15 أو H1 أو H4.' });
+        return;
+      }
+      const count = Math.min(300, Math.max(30, Number(b.count ?? 180)));
+      await syncUnifiedXauusdTimeframes({ timeframes: [tf], count });
+      const loaded = getUnifiedXauusdCandles(tf, { limit: count, mode: 'LIVE' });
+      if (loaded.bars.length < 20) {
+        res.status(503).json({ error: `لا توجد شموع ${tf} حية كافية في المركز الموحد (${loaded.bars.length}).` });
+        return;
+      }
+      const out = persistCanonicalDataset(
+        {
+          timeframe: tf,
+          provider: loaded.dataSource || 'UNIFIED_XAUUSD_HUB',
+          timezone: 'UTC',
+          precisionDigits: 2,
+          tickSize: 0.01,
+          rawCandles: loaded.bars.map((bar) => ({
+            timestamp: bar.ts,
+            open: bar.open,
+            high: bar.high,
+            low: bar.low,
+            close: bar.close,
+            tick_volume: bar.volume,
+            real_volume: null,
+            completeness_status: 'COMPLETE',
+            instrument: 'XAUUSD',
+            provider: loaded.dataSource || 'UNIFIED_XAUUSD_HUB',
+          })),
+          isDemoOrFixture: false,
+        },
+        req.user!.id,
+        req.user!.role_id
+      );
+      res.status(out.summary.blocked ? 422 : 201).json({ ...out, unifiedSource: loaded.dataSource });
+    } catch (err) {
+      res.status(503).json({ error: err instanceof Error ? err.message : 'فشل مزامنة XAUUSD الحية لـ EMP-001.' });
+    }
+  });
+
   app.post('/api/emp001/load-fixture', requireAuth, requirePermission('run_analysis'), (req: Request, res: Response) => {
     const b = (req.body || {}) as { timeframe?: Emp001Timeframe; count?: number };
     const tf = b.timeframe || 'M15';
@@ -5111,6 +5203,53 @@ export function registerApiRoutes(app: Express): void {
       res.status(out.validation.blocked ? 422 : 201).json(out);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'فشل استيراد CSV لـ EMP-002.' });
+    }
+  });
+
+  app.post('/api/emp002/sync-live', requireAuth, requirePermission('run_analysis'), async (req: Request, res: Response) => {
+    try {
+      const b = (req.body || {}) as { timeframe?: Emp002Timeframe; count?: number; datasetSplit?: Emp002DatasetSplit };
+      const tf = ((b.timeframe || 'M15').toUpperCase() as Emp002Timeframe);
+      if (!['M15', 'H1', 'H4'].includes(tf)) {
+        res.status(400).json({ error: 'الإطار الزمني المدعوم لـ EMP-002 هو M15 أو H1 أو H4.' });
+        return;
+      }
+      const count = Math.min(300, Math.max(30, Number(b.count ?? 180)));
+      await syncUnifiedXauusdTimeframes({ timeframes: [tf], count });
+      const loaded = getUnifiedXauusdCandles(tf, { limit: count, mode: 'LIVE' });
+      if (loaded.bars.length < 20) {
+        res.status(503).json({ error: `لا توجد شموع ${tf} حية كافية في المركز الموحد (${loaded.bars.length}).` });
+        return;
+      }
+      const out = ingestAndPersistEmp002Series(
+        {
+          sourceId: 'SRC-MARKET-API-RO',
+          timeframe: tf,
+          provider: loaded.dataSource || 'UNIFIED_XAUUSD_HUB',
+          timezone: 'UTC',
+          precisionDigits: 2,
+          tickSize: 0.01,
+          originTag: 'IMPORTED_HISTORICAL',
+          datasetSplit: b.datasetSplit || 'DEVELOPMENT',
+          rawCandles: loaded.bars.map((bar) => ({
+            timestamp: bar.ts,
+            open: bar.open,
+            high: bar.high,
+            low: bar.low,
+            close: bar.close,
+            tick_volume: bar.volume,
+            real_volume: null,
+            completeness_status: 'COMPLETE',
+            provider: loaded.dataSource || 'UNIFIED_XAUUSD_HUB',
+            timezone: 'UTC',
+          })),
+        },
+        req.user!.id,
+        req.user!.role_id
+      );
+      res.status(out.validation.blocked ? 422 : 201).json({ ...out, unifiedSource: loaded.dataSource });
+    } catch (err) {
+      res.status(503).json({ error: err instanceof Error ? err.message : 'فشل مزامنة XAUUSD الحية لـ EMP-002.' });
     }
   });
 
@@ -5467,7 +5606,7 @@ export function registerApiRoutes(app: Express): void {
     res.status(201).json(out);
   });
 
-  app.post('/api/v1/datasets/sync-twelvedata', requireAuth, requireRole(EMP003_WRITE_ROLES), async (req: Request, res: Response) => {
+  const handleEmp003UnifiedSync = async (req: Request, res: Response) => {
     try {
       const b = (req.body || {}) as { timeframe?: Emp003Timeframe; count?: number };
       const tf = ((b.timeframe || 'M15').toUpperCase() as Emp003Timeframe);
@@ -5476,9 +5615,10 @@ export function registerApiRoutes(app: Express): void {
         return;
       }
       const count = Math.min(350, Math.max(30, Number(b.count ?? 180)));
-      const feed = await fetchFreeGoldCandlesOnly(tf, count);
-      const rawCandles: Emp003RawCandleInput[] = feed.candles.map((c) => ({
-        timestamp_utc: c.timestamp_utc,
+      await syncUnifiedXauusdTimeframes({ timeframes: [tf], count });
+      const loaded = getUnifiedXauusdCandles(tf, { limit: count, mode: 'LIVE' });
+      const rawCandles: Emp003RawCandleInput[] = loaded.bars.map((c) => ({
+        timestamp_utc: new Date(c.ts).toISOString(),
         open: c.open,
         high: c.high,
         low: c.low,
@@ -5493,19 +5633,21 @@ export function registerApiRoutes(app: Express): void {
           sourceId: 'EMP3-SRC-TWELVEDATA',
           originTag: 'IMPORTED_HISTORICAL',
           rawCandles,
-          changelog: `Synced ${rawCandles.length} XAU/USD bars from ${feed.dataSource} (${feed.keySource})`,
+          changelog: `Synced ${rawCandles.length} XAU/USD bars from ${loaded.dataSource || 'UNIFIED_XAUUSD_HUB'}`,
         },
         req.user!.id,
         req.user!.role_id
       );
-      res.status(out.qualityReport.status === 'BLOCKED' ? 422 : 201).json(out);
+      res.status(out.qualityReport.status === 'BLOCKED' ? 422 : 201).json({ ...out, unifiedSource: loaded.dataSource });
     } catch (err) {
       res.status(503).json({
         error_code: 'ERR_FEED_SYNC',
         error: err instanceof Error ? err.message : 'فشل مزامنة بيانات XAUUSD لـ EMP-003.',
       });
     }
-  });
+  };
+  app.post('/api/v1/datasets/sync-twelvedata', requireAuth, requireRole(EMP003_WRITE_ROLES), handleEmp003UnifiedSync);
+  app.post('/api/v1/datasets/sync-live', requireAuth, requireRole(EMP003_WRITE_ROLES), handleEmp003UnifiedSync);
 
   app.get('/api/v1/datasets', requireAuth, (_req: Request, res: Response) => {
     const datasets = db.prepare(`SELECT * FROM emp003_datasets ORDER BY created_at DESC LIMIT 40`).all();
@@ -5987,7 +6129,7 @@ export function registerApiRoutes(app: Express): void {
     }
   });
 
-  app.post('/api/emp004/datasets/sync-twelvedata', requireAuth, requireRole(EMP004_WRITE_ROLES), async (req: Request, res: Response) => {
+  const handleEmp004UnifiedSync = async (req: Request, res: Response) => {
     try {
       const b = (req.body || {}) as { timeframe?: Emp004Timeframe; count?: number };
       const tf = ((b.timeframe || 'M15').toUpperCase() as Emp004Timeframe);
@@ -5996,11 +6138,12 @@ export function registerApiRoutes(app: Express): void {
         return;
       }
       const count = Math.min(360, Math.max(40, Number(b.count ?? 180)));
-      const feed = await fetchFreeGoldCandlesOnly(tf, count);
-      const rawCandles: RawEmp004CandleInput[] = feed.candles.map((c) => ({
+      await syncUnifiedXauusdTimeframes({ timeframes: [tf], count });
+      const loaded = getUnifiedXauusdCandles(tf, { limit: count, mode: 'LIVE' });
+      const rawCandles: RawEmp004CandleInput[] = loaded.bars.map((c) => ({
         instrument: 'XAUUSD',
         timeframe: tf,
-        timestamp: c.timestamp_utc,
+        timestamp: new Date(c.ts).toISOString(),
         open: c.open,
         high: c.high,
         low: c.low,
@@ -6014,24 +6157,25 @@ export function registerApiRoutes(app: Express): void {
           instrument: 'XAUUSD',
           timeframe: tf,
           sourceId: 'EMP4-SRC-TWELVEDATA',
-          datasetVersion: `FREE-${tf}-v${Date.now().toString().slice(-4)}`,
+          datasetVersion: `UNIFIED-${tf}-v${Date.now().toString().slice(-4)}`,
           rawCandles,
           storageMode: 'SQLITE_LOCAL',
         },
         req.user!.id
       );
       evaluateEmp004Monitoring(out.datasetId);
-      appendEmp004AuditLog(req.user!.id, req.user!.role_id, 'SYNC_FREE_DATASET', 'emp004_datasets', out.datasetId, {
+      appendEmp004AuditLog(req.user!.id, req.user!.role_id, 'SYNC_UNIFIED_DATASET', 'emp004_datasets', out.datasetId, {
         timeframe: tf,
         count: rawCandles.length,
-        dataSource: feed.dataSource,
-        keySource: feed.keySource,
+        dataSource: loaded.dataSource,
       });
-      res.status(out.validationReport.blocked ? 422 : 201).json(out);
+      res.status(out.validationReport.blocked ? 422 : 201).json({ ...out, unifiedSource: loaded.dataSource });
     } catch (err) {
       res.status(503).json({ error_code: 'ERR_FEED_SYNC', error: err instanceof Error ? err.message : 'فشل مزامنة XAUUSD لـ EMP-004.' });
     }
-  });
+  };
+  app.post('/api/emp004/datasets/sync-twelvedata', requireAuth, requireRole(EMP004_WRITE_ROLES), handleEmp004UnifiedSync);
+  app.post('/api/emp004/datasets/sync-live', requireAuth, requireRole(EMP004_WRITE_ROLES), handleEmp004UnifiedSync);
 
   app.get('/api/emp004/datasets/:id/analysis', requireAuth, (req: Request, res: Response) => {
     try {

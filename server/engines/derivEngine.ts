@@ -24,6 +24,20 @@ export interface DerivTick {
   spread: number;
   timestamp: string;
   epoch: number;
+  latencyMs?: number;
+  dataSource?: string;
+  isLive?: boolean;
+  isStoredFallback?: boolean;
+  fallbackActive?: boolean;
+}
+
+export interface DerivConnectionTelemetry {
+  lastAttemptAt: string | null;
+  lastSuccessAt: string | null;
+  lastError: string | null;
+  lastLatencyMs: number | null;
+  consecutiveFailures: number;
+  retryCountLastAttempt: number;
 }
 
 export interface DerivExecutedTrade {
@@ -111,9 +125,21 @@ class DerivEngineManager {
   private isConnecting = false;
   private cachedToken: string | null = null;
   private cachedWsUrl: string | null = null;
+  private telemetry: DerivConnectionTelemetry = {
+    lastAttemptAt: null,
+    lastSuccessAt: null,
+    lastError: null,
+    lastLatencyMs: null,
+    consecutiveFailures: 0,
+    retryCountLastAttempt: 0,
+  };
 
   constructor() {
     this.initFromSettings();
+  }
+
+  public getConnectionTelemetry(): DerivConnectionTelemetry {
+    return { ...this.telemetry };
   }
 
   public initFromSettings(): void {
@@ -506,6 +532,76 @@ class DerivEngineManager {
     });
   }
 
+  private async requestDerivWsWithRetry(
+    payload: Record<string, unknown>,
+    timeoutMs = 4500,
+    maxRetries = 1
+  ): Promise<{ data: Record<string, unknown>; retryCount: number; latencyMs: number }> {
+    const startAll = Date.now();
+    let attempt = 0;
+    let lastErr: Error | null = null;
+
+    while (attempt <= maxRetries) {
+      const nowIso = new Date().toISOString();
+      this.telemetry.lastAttemptAt = nowIso;
+      try {
+        const data = await this.requestDerivWs(payload, timeoutMs);
+        const latencyMs = Date.now() - startAll;
+        this.telemetry.lastSuccessAt = new Date().toISOString();
+        this.telemetry.lastError = null;
+        this.telemetry.lastLatencyMs = latencyMs;
+        this.telemetry.consecutiveFailures = 0;
+        this.telemetry.retryCountLastAttempt = attempt;
+        return { data, retryCount: attempt, latencyMs };
+      } catch (err) {
+        lastErr = err instanceof Error ? err : new Error(String(err));
+        const errMsg = lastErr.message || 'Deriv WebSocket error';
+        const isDefinitiveApiError = /^(?:AuthorizationRequired|InvalidToken|InputValidationFailed):/i.test(errMsg);
+        if (attempt >= maxRetries || isDefinitiveApiError) {
+          break;
+        }
+        attempt++;
+        const backoffMs = process.env.VITEST ? 25 : 250 * attempt;
+        await new Promise((r) => setTimeout(r, backoffMs));
+      }
+    }
+
+    const totalLatencyMs = Date.now() - startAll;
+    const message = lastErr?.message || 'Deriv WebSocket connection failed';
+    this.telemetry.lastError = message;
+    this.telemetry.lastLatencyMs = totalLatencyMs;
+    this.telemetry.consecutiveFailures += 1;
+    this.telemetry.retryCountLastAttempt = attempt;
+
+    try {
+      const isHandshakeOrNetwork = /530|520|timeout|timed out|ECONN|ENOTFOUND|handshake|Unexpected server response|closed/i.test(
+        message
+      );
+      const nowIso = new Date().toISOString();
+      db.prepare(
+        `UPDATE connectivity_checks SET
+          connection_status = ?,
+          last_error = ?,
+          latency_ms = ?,
+          data_freshness = ?,
+          health_status = ?,
+          updated_at = ?
+        WHERE service_key = 'deriv_api'`
+      ).run(
+        isHandshakeOrNetwork ? 'STANDBY' : 'DISCONNECTED',
+        message,
+        totalLatencyMs,
+        isHandshakeOrNetwork ? 'WS_HANDSHAKE_BLOCKED_YAHOO_FALLBACK' : 'UNAVAILABLE',
+        isHandshakeOrNetwork ? 'STANDBY' : 'DEGRADED',
+        nowIso
+      );
+    } catch {
+      // Non-fatal in minimal test DB setups
+    }
+
+    throw lastErr ?? new Error(message);
+  }
+
   /**
    * Fetches a live real-time frxXAUUSD quote directly from Deriv WebSocket.
    * Works anonymously via wss://ws.derivws.com/websockets/v3?app_id=1089 or with DERIV_API_TOKEN if set.
@@ -514,9 +610,7 @@ class DerivEngineManager {
     if (!allowAutoOnline && isOfflineBuildMode()) {
       throw new Error('OFFLINE_BUILD_MODE مفعّل حالياً.');
     }
-    const start = Date.now();
-    const res = await this.requestDerivWs({ ticks: 'frxXAUUSD' }, 4500);
-    const latencyMs = Date.now() - start;
+    const { data: res, latencyMs } = await this.requestDerivWsWithRetry({ ticks: 'frxXAUUSD' }, 4500, 1);
     const tickObj = res.tick as
       | { quote?: number; bid?: number; ask?: number; epoch?: number; symbol?: string }
       | undefined;
@@ -541,6 +635,11 @@ class DerivEngineManager {
       spread,
       timestamp: new Date(epoch * 1000).toISOString(),
       epoch,
+      latencyMs,
+      dataSource: 'Deriv WebSocket (frxXAUUSD)',
+      isLive: true,
+      isStoredFallback: false,
+      fallbackActive: false,
     };
     this.lastTick = tick;
 
@@ -595,8 +694,7 @@ class DerivEngineManager {
     const granularity = granularityMap[tfUpper] ?? 900;
     const safeCount = Math.min(500, Math.max(20, Math.floor(count)));
 
-    const start = Date.now();
-    const res = await this.requestDerivWs(
+    const { data: res, latencyMs } = await this.requestDerivWsWithRetry(
       {
         ticks_history: 'frxXAUUSD',
         adjust_start_time: 1,
@@ -605,9 +703,9 @@ class DerivEngineManager {
         style: 'candles',
         granularity,
       },
-      5500
+      5500,
+      1
     );
-    const latencyMs = Date.now() - start;
 
     const rawCandles = Array.isArray(res.candles)
       ? (res.candles as Array<{ epoch?: number; open?: number; high?: number; low?: number; close?: number }>)
@@ -648,7 +746,7 @@ class DerivEngineManager {
 
   /**
    * Reads latest live market prices for Gold (XAUUSD / frxXAUUSD) via Deriv API,
-   * falling back to Yahoo Finance / biquote.io / latest DB close if WS is unreachable.
+   * falling back transparently to Yahoo Finance / biquote.io / non-demo DB close with explicit provenance.
    */
   public async getGoldQuote(): Promise<DerivTick> {
     try {
@@ -659,6 +757,7 @@ class DerivEngineManager {
         const { fetchFreeLiveGoldQuote } = await import('./freeGoldFeedEngine.ts');
         const freeQuote = await fetchFreeLiveGoldQuote();
         const tsMs = Date.parse(freeQuote.timestamp);
+        const isDeriv = freeQuote.dataSource.startsWith('Deriv');
         const tick: DerivTick = {
           symbol: 'XAUUSD',
           deriv_symbol: 'frxXAUUSD',
@@ -668,14 +767,23 @@ class DerivEngineManager {
           spread: freeQuote.spread,
           timestamp: freeQuote.timestamp,
           epoch: Math.floor((Number.isFinite(tsMs) ? tsMs : Date.now()) / 1000),
+          latencyMs: freeQuote.latencyMs,
+          dataSource: freeQuote.dataSource,
+          isLive: freeQuote.isLive ?? true,
+          isStoredFallback: Boolean(freeQuote.isStoredFallback),
+          fallbackActive: !isDeriv,
         };
         this.lastTick = tick;
         return tick;
       } catch {
-        const now = new Date();
         const existing = db
-          .prepare(`SELECT close FROM market_data WHERE symbol = 'XAUUSD' ORDER BY ts DESC LIMIT 1`)
-          .get() as { close: number } | undefined;
+          .prepare(
+            `SELECT close, ts, data_source FROM market_data
+             WHERE symbol = 'XAUUSD' AND is_demo = 0
+               AND UPPER(data_source) NOT LIKE '%DEMO%'
+             ORDER BY ts DESC LIMIT 1`
+          )
+          .get() as { close: number; ts: number; data_source: string } | undefined;
         if (!existing?.close) {
           throw new Error('تعذر جلب سعر XAUUSD من Deriv أو المصادر المجانية.');
         }
@@ -683,6 +791,8 @@ class DerivEngineManager {
         const spread = 0.35;
         const bid = spot - 0.17;
         const ask = spot + 0.18;
+        const tsIso = Number.isFinite(existing.ts) ? new Date(existing.ts).toISOString() : new Date().toISOString();
+        const epoch = Number.isFinite(existing.ts) ? Math.floor(existing.ts / 1000) : Math.floor(Date.now() / 1000);
 
         const tick: DerivTick = {
           symbol: 'XAUUSD',
@@ -691,8 +801,13 @@ class DerivEngineManager {
           bid: Number(bid.toFixed(2)),
           ask: Number(ask.toFixed(2)),
           spread: Number(spread.toFixed(2)),
-          timestamp: now.toISOString(),
-          epoch: Math.floor(now.getTime() / 1000),
+          timestamp: tsIso,
+          epoch,
+          latencyMs: 0,
+          dataSource: `${existing.data_source || 'LOCAL_SQLITE'} (STORED_DB_FALLBACK)`,
+          isLive: false,
+          isStoredFallback: true,
+          fallbackActive: true,
         };
 
         this.lastTick = tick;

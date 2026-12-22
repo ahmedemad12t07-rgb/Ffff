@@ -1445,6 +1445,11 @@ export function runInstitutionalAuditScan(mode: ScanMode = 'QUICK'): Institution
   if (standbyConn.length > 0) {
     const names = standbyConn.map((r) => String(r.service_key));
     const sampleErr = redactSecrets(String(standbyConn[0]?.last_error || 'غير متصل'));
+    const unifiedActive = connectivityRows.some(
+      (r) =>
+        (r.service_key === 'market_data_api' || r.service_key === 'historical_data_api') &&
+        String(r.connection_status) === 'CONNECTED'
+    );
     rootCauses.push({
       findingId: 'RC-CONNECTIVITY-STANDBY',
       titleAr: 'خدمات اتصال خارجية في وضع STANDBY / غير متصلة',
@@ -1457,8 +1462,10 @@ export function runInstitutionalAuditScan(mode: ScanMode = 'QUICK'): Institution
       affectedDirectors: ['MGR-001', 'MGR-003'],
       ceoImpactAr: 'يعمل النظام على المصدر البديل المجاني (Yahoo/biquote) دون انقطاع كلي لكن بدقة وسيط أقل.',
       institutionImpactAr: 'تأخر التحقق المباشر من تغذية الوسيط وعدم اكتمال الربط الحي الكامل.',
-      proposedSolutionAr: 'مراجعة استجابة Deriv من شبكة الإنتاج أو توفير مفاتيح Twelve Data / MT5 Bridge بديلة عند الحاجة.',
-      blockingRequirements: ['DERIV_API_TOKEN', 'MT5_BRIDGE_URL', 'TWELVE_DATA_API_KEY'],
+      proposedSolutionAr: unifiedActive
+        ? 'المركز الموحد للذهب متصل ويعوّض تغذية السوق تلقائياً؛ يمكن مراجعة اتصال Deriv أو توفير MT5_BRIDGE_URL لتنفيذ الوسيط.'
+        : 'مراجعة استجابة Deriv من شبكة الإنتاج أو توفير MT5 Bridge بديلة عند الحاجة.',
+      blockingRequirements: unifiedActive ? ['DERIV_API_TOKEN', 'MT5_BRIDGE_URL'] : ['DERIV_API_TOKEN', 'MT5_BRIDGE_URL'],
       discoveredAt: startedAt,
     });
   }

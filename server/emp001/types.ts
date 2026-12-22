@@ -198,7 +198,7 @@ export interface MarketDataAdapterDescriptor {
   name: string;
   mode: 'READ_ONLY';
   executionAllowed: false;
-  connectionStatus: 'CONNECTED_LOCAL_CSV' | 'PENDING' | 'NOT_CONFIGURED';
+  connectionStatus: 'CONNECTED_LOCAL_CSV' | 'CONNECTED_UNIFIED_LIVE' | 'STANDBY_OFFLINE' | 'PENDING' | 'NOT_CONFIGURED';
   supportedInstrument: 'XAUUSD';
   notes: string;
 }

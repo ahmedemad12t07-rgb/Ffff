@@ -479,24 +479,43 @@ export async function syncTwelveDataHistoricalToMarketDb(
       };
     }
 
-    const msg = 'متغير TWELVE_DATA_API_KEY غير مهيأ في بيئة الخادم.';
-    db.prepare(
-      `UPDATE connectivity_checks
-       SET connection_status = 'NOT_CONFIGURED', last_error = ?, latency_ms = ?, data_freshness = 'UNCONFIGURED', health_status = 'UNCONFIGURED', updated_at = ?
-       WHERE service_key = 'historical_data_api'`
-    ).run(msg, Date.now() - start, now);
+    const msg = 'متغير TWELVE_DATA_API_KEY غير مهيأ (اختياري — تغذية XAUUSD الموحدة نشطة بدونه).';
+    const unifiedActive = db
+      .prepare(
+        `SELECT 1 FROM connectivity_checks
+         WHERE service_key IN ('market_data_api', 'historical_data_api')
+           AND connection_status = 'CONNECTED'
+         LIMIT 1`
+      )
+      .get();
+
+    if (!unifiedActive) {
+      db.prepare(
+        `UPDATE connectivity_checks
+         SET connection_status = 'NOT_CONFIGURED', last_error = ?, latency_ms = ?, data_freshness = 'UNCONFIGURED', health_status = 'UNCONFIGURED', updated_at = ?
+         WHERE service_key = 'historical_data_api'`
+      ).run(msg, Date.now() - start, now);
+    }
 
     db.prepare(
       `UPDATE emp003_market_sources
-       SET connection_status = 'PENDING', required_setup = ?, updated_at = ?
+       SET connection_status = ?, required_setup = ?, updated_at = ?
        WHERE source_id = 'EMP3-SRC-TWELVEDATA'`
-    ).run('TWELVE_DATA_API_KEY غير مهيأ — يظل الاتصال PENDING دون تلفيق.', now);
+    ).run(
+      unifiedActive ? 'OPTIONAL_STANDBY' : 'PENDING',
+      'TWELVE_DATA_API_KEY اختياري — المصدر الموحّد Drive / Free XAUUSD نشط بدون قيود.',
+      now
+    );
 
     db.prepare(
       `UPDATE emp004_sources
-       SET connection_status = 'NOT_CONNECTED', validation_evidence = ?, updated_at = ?
+       SET connection_status = ?, validation_evidence = ?, updated_at = ?
        WHERE source_id = 'EMP4-SRC-TWELVEDATA'`
-    ).run('Not connected: TWELVE_DATA_API_KEY is missing in server environment.', now);
+    ).run(
+      unifiedActive ? 'OPTIONAL_STANDBY' : 'NOT_CONNECTED',
+      'Optional key TWELVE_DATA_API_KEY is unset; unified Drive / Free XAUUSD feed handles institutional data.',
+      now
+    );
 
     return {
       connected: false,
@@ -619,18 +638,33 @@ export async function probeTwelveDataConnection(): Promise<{
       };
     }
 
-    const msg = 'TWELVE_DATA_API_KEY غير مهيأ في بيئة الخادم.';
+    const msg = 'TWELVE_DATA_API_KEY غير مهيأ (اختياري — التغذية الموحدة تعمل بدونه).';
+    const unifiedActive = db
+      .prepare(
+        `SELECT 1 FROM connectivity_checks
+         WHERE service_key IN ('market_data_api', 'historical_data_api')
+           AND connection_status = 'CONNECTED'
+         LIMIT 1`
+      )
+      .get();
+
+    if (!unifiedActive) {
+      db.prepare(
+        `UPDATE connectivity_checks
+         SET connection_status = 'NOT_CONFIGURED', last_error = ?, data_freshness = 'UNCONFIGURED', health_status = 'UNCONFIGURED', updated_at = ?
+         WHERE service_key = 'historical_data_api'`
+      ).run(msg, now);
+    }
     db.prepare(
-      `UPDATE connectivity_checks
-       SET connection_status = 'NOT_CONFIGURED', last_error = ?, data_freshness = 'UNCONFIGURED', health_status = 'UNCONFIGURED', updated_at = ?
-       WHERE service_key = 'historical_data_api'`
-    ).run(msg, now);
+      `UPDATE emp003_market_sources SET connection_status = ?, required_setup = ?, updated_at = ? WHERE source_id = 'EMP3-SRC-TWELVEDATA'`
+    ).run(unifiedActive ? 'OPTIONAL_STANDBY' : 'PENDING', msg, now);
     db.prepare(
-      `UPDATE emp003_market_sources SET connection_status = 'PENDING', required_setup = ?, updated_at = ? WHERE source_id = 'EMP3-SRC-TWELVEDATA'`
-    ).run(msg, now);
-    db.prepare(
-      `UPDATE emp004_sources SET connection_status = 'NOT_CONNECTED', validation_evidence = ?, updated_at = ? WHERE source_id = 'EMP4-SRC-TWELVEDATA'`
-    ).run('Not connected: TWELVE_DATA_API_KEY is missing in server environment.', now);
+      `UPDATE emp004_sources SET connection_status = ?, validation_evidence = ?, updated_at = ? WHERE source_id = 'EMP4-SRC-TWELVEDATA'`
+    ).run(
+      unifiedActive ? 'OPTIONAL_STANDBY' : 'NOT_CONNECTED',
+      'Optional key TWELVE_DATA_API_KEY is unset; unified Drive / Free XAUUSD feed handles institutional data.',
+      now
+    );
 
     return {
       connected: false,

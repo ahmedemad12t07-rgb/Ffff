@@ -663,61 +663,8 @@ function persistQuoteToDb(quote: LiveGoldQuote): void {
     return;
   }
   try {
-    const parsedTs = Date.parse(quote.timestamp);
-    const epochMs = Number.isFinite(parsedTs) ? parsedTs : Date.now();
-    const price = round2(quote.mid);
-    const bidPrice = Number.isFinite(quote.bid) && quote.bid > 0 ? round2(quote.bid) : price;
-    const askPrice = Number.isFinite(quote.ask) && quote.ask >= bidPrice ? round2(quote.ask) : price;
-    const m15Open = quote.open !== null && Number.isFinite(quote.open) && quote.open > 0 ? round2(quote.open) : price;
-    // biquote.io supplies 24h day high/low rather than current intraday candle extremes
-    const isIntradayBarHighLow = quote.keySource === 'YAHOO_GC_F_FREE';
-    const rawBarHigh = isIntradayBarHighLow && quote.high !== null && Number.isFinite(quote.high) ? round2(quote.high) : price;
-    const rawBarLow = isIntradayBarHighLow && quote.low !== null && Number.isFinite(quote.low) ? round2(quote.low) : price;
-
-    const upsertBar = db.prepare(
-      `INSERT INTO market_data (symbol, timeframe, ts, open, high, low, close, volume, spread, data_source, is_demo)
-       VALUES ('XAUUSD', ?, ?, ?, ?, ?, ?, 1, ?, ?, 0)
-       ON CONFLICT(symbol, timeframe, ts, data_source) DO UPDATE SET
-         high = MAX(high, open, excluded.high, excluded.open, excluded.close),
-         low = MIN(low, open, excluded.low, excluded.open, excluded.close),
-         close = excluded.close,
-         spread = COALESCE(excluded.spread, spread),
-         is_demo = 0`
-    );
-
-    const targets: Array<{ tf: 'M5' | 'M15' | 'H1'; ms: number; openVal: number }> = [
-      { tf: 'M5', ms: 5 * 60 * 1000, openVal: price },
-      { tf: 'M15', ms: 15 * 60 * 1000, openVal: m15Open },
-      { tf: 'H1', ms: 60 * 60 * 1000, openVal: price },
-    ];
-
-    // Strictly separate storage data_source: never write Spot biquote ticks into Yahoo GC=F Futures rows
-    const storageDataSource =
-      quote.keySource === 'BIQUOTE_FREE_SPOT' || quote.keySource === 'YAHOO_BIQUOTE_FREE'
-        ? 'biquote.io (XAUUSD)'
-        : quote.keySource === 'YAHOO_GC_F_FREE'
-          ? 'Yahoo Finance (GC=F)'
-          : quote.dataSource;
-
-    const tx = db.transaction(() => {
-      for (const t of targets) {
-        const bucketMs = Math.floor(epochMs / t.ms) * t.ms;
-        const barHigh = round2(Math.max(rawBarHigh, t.openVal, price, askPrice));
-        const barLow = round2(Math.min(rawBarLow, t.openVal, price, bidPrice));
-        upsertBar.run(
-          t.tf,
-          bucketMs,
-          t.openVal,
-          barHigh,
-          barLow,
-          price,
-          t.tf === 'M15' ? quote.spread : null,
-          storageDataSource
-        );
-      }
-    });
-    tx();
-
+    // Store spot quote exclusively in institution_settings.latest_xauusd_quote so 1-tick spot
+    // updates (e.g. biquote.io) never interleave or pollute OHLC historical series in market_data.
     db.prepare(
       `INSERT INTO institution_settings (key, value_json, updated_by, updated_at)
        VALUES ('latest_xauusd_quote', ?, 'SYSTEM', ?)
@@ -759,7 +706,14 @@ export function getStoredLatestGoldQuote(nowMs?: number): LiveGoldQuote | null {
 
   try {
     const bar = db
-      .prepare(`SELECT close, open, high, low, ts, data_source FROM market_data WHERE symbol = 'XAUUSD' ORDER BY ts DESC LIMIT 1`)
+      .prepare(
+        `SELECT close, open, high, low, ts, data_source
+         FROM market_data
+         WHERE symbol = 'XAUUSD' AND is_demo = 0
+           AND UPPER(data_source) NOT LIKE '%DEMO%'
+           AND UPPER(data_source) NOT LIKE '%CSV%'
+         ORDER BY ts DESC LIMIT 1`
+      )
       .get() as { close: number; open: number; high: number; low: number; ts: number; data_source: string } | undefined;
     if (bar && Number.isFinite(bar.close)) {
       const mid = round2(bar.close);
@@ -1214,6 +1168,11 @@ export async function syncFreeGoldCandlesToDb(
     );
 
     const tx = db.transaction(() => {
+      db.prepare(
+        `DELETE FROM market_data
+         WHERE symbol = 'XAUUSD' AND timeframe = ? AND is_demo = 0
+           AND data_source IN ('biquote.io (XAUUSD)', 'biquote.io') AND volume <= 1`
+      ).run(tf);
       for (const c of cleanCandles) {
         insertBar.run(tf, c.ts, c.open, c.high, c.low, c.close, c.volume, fetched.dataSource);
       }

@@ -9,6 +9,7 @@ import type {
   Emp005Timeframe,
 } from '../../database/schemas/entities.ts';
 import { sha256Hex, writeEmp005Artifact } from '../storage/artifactStore.ts';
+import { getUnifiedXauusdCandles } from '../../../server/engines/unifiedMarketDataHub.ts';
 
 export interface Emp005DataQualityReport {
   qualityStatus: Emp005DataQualityStatus;
@@ -305,31 +306,14 @@ export function importMarketDbToEmp005Dataset(
   actorRole: string
 ) {
   ensureEmp005Database();
-  const rows = db
-    .prepare(
-      `SELECT ts, open, high, low, close, volume, spread, data_source, is_demo
-       FROM market_data
-       WHERE symbol = 'XAUUSD' AND timeframe = ?
-       ORDER BY ts ASC`
-    )
-    .all(timeframe) as Array<{
-    ts: number;
-    open: number;
-    high: number;
-    low: number;
-    close: number;
-    volume: number;
-    spread: number | null;
-    data_source: string;
-    is_demo: number;
-  }>;
+  const unified = getUnifiedXauusdCandles(timeframe, { limit: 240, mode: 'LIVE' });
+  const rows = unified.bars;
 
   if (rows.length === 0) {
-    throw new Error(`ERR_NO_MARKET_DATA: No XAUUSD ${timeframe} bars stored in market_data. Sync Twelve Data or Deriv feed first.`);
+    throw new Error(`ERR_NO_MARKET_DATA: No live XAUUSD ${timeframe} bars stored in market_data. Sync unified Drive / Free XAUUSD feed first.`);
   }
 
-  const allReal = rows.every((r) => r.is_demo === 0);
-  const originTag: Emp005DataOrigin = allReal ? 'REAL_MARKET_DATA' : 'IMPORTED_HISTORICAL';
+  const originTag: Emp005DataOrigin = 'REAL_MARKET_DATA';
   const candles: Emp005CandleBar[] = rows.map((r) => ({
     tsMs: r.ts,
     timestampUtc: new Date(r.ts).toISOString(),
@@ -338,15 +322,15 @@ export function importMarketDbToEmp005Dataset(
     low: r.low,
     close: r.close,
     volume: r.volume,
-    spread: r.spread ?? 0.25,
-    bid: Number((r.close - (r.spread ?? 0.25) / 2).toFixed(3)),
-    ask: Number((r.close + (r.spread ?? 0.25) / 2).toFixed(3)),
+    spread: r.spread ?? 0.35,
+    bid: Number((r.close - (r.spread ?? 0.35) / 2).toFixed(3)),
+    ask: Number((r.close + (r.spread ?? 0.35) / 2).toFixed(3)),
   }));
 
   return persistEmp005Dataset({
     datasetVersion: `MKTDB-${timeframe}-${new Date().toISOString().slice(0, 10)}`,
     timeframe,
-    sourceName: rows[rows.length - 1].data_source || 'MARKET_DB',
+    sourceName: unified.dataSource || rows[rows.length - 1].data_source || 'MARKET_DB',
     originTag,
     candles,
     actorId,

@@ -538,12 +538,60 @@ export function getLatestMarketSnapshot(symbol = 'XAUUSD'): MarketPriceSnapshot 
     .get(symbol) as { payload_json: string } | undefined;
   if (row) return JSON.parse(row.payload_json) as MarketPriceSnapshot;
 
-  // Fallback read-only from main institution market_data if live quote exists
+  // Check unified latest_xauusd_quote in institution_settings before bar close fallback
+  if (symbol === 'XAUUSD') {
+    try {
+      const setting = db
+        .prepare(`SELECT value_json FROM institution_settings WHERE key = 'latest_xauusd_quote'`)
+        .get() as { value_json?: string } | undefined;
+      if (setting?.value_json) {
+        const parsed = JSON.parse(setting.value_json) as {
+          bid?: number;
+          ask?: number;
+          spread?: number;
+          timestamp?: string;
+          dataSource?: string;
+        };
+        if (
+          Number.isFinite(Number(parsed.bid)) &&
+          Number.isFinite(Number(parsed.ask)) &&
+          Number(parsed.bid) > 0 &&
+          Number(parsed.ask) >= Number(parsed.bid)
+        ) {
+          const bidNum = Number(parsed.bid);
+          const askNum = Number(parsed.ask);
+          const spreadVal = Number.isFinite(Number(parsed.spread))
+            ? Number(parsed.spread)
+            : Number((askNum - bidNum).toFixed(2));
+          return {
+            symbol,
+            bid: bidNum.toFixed(2),
+            ask: askNum.toFixed(2),
+            spreadPoints: Math.round(spreadVal * 100).toString(),
+            timestampUtc: parsed.timestamp || new Date().toISOString(),
+            source: parsed.dataSource || 'Unified XAUUSD Hub',
+            maxAgeSeconds: 180,
+            isDemo: false,
+          };
+        }
+      }
+    } catch {
+      // Fall through to non-demo market_data bar
+    }
+  }
+
+  // Fallback read-only from strictly non-demo main institution market_data
   const mainBar = db
-    .prepare(`SELECT close, spread, ts, data_source, is_demo FROM market_data WHERE symbol = ? ORDER BY ts DESC LIMIT 1`)
+    .prepare(
+      `SELECT close, spread, ts, data_source, is_demo
+       FROM market_data
+       WHERE symbol = ? AND is_demo = 0
+         AND UPPER(data_source) NOT LIKE '%DEMO%'
+       ORDER BY ts DESC LIMIT 1`
+    )
     .get(symbol) as { close: number; spread: number | null; ts: number; data_source: string; is_demo: number } | undefined;
   if (!mainBar) return null;
-  const spreadPts = mainBar.spread ?? 0.3;
+  const spreadPts = mainBar.spread ?? 0.35;
   const bid = Number(mainBar.close);
   const ask = Number((bid + spreadPts).toFixed(2));
   return {
@@ -554,7 +602,7 @@ export function getLatestMarketSnapshot(symbol = 'XAUUSD'): MarketPriceSnapshot 
     timestampUtc: new Date(mainBar.ts).toISOString(),
     source: mainBar.data_source,
     maxAgeSeconds: 3600,
-    isDemo: mainBar.is_demo === 1,
+    isDemo: false,
   };
 }
 

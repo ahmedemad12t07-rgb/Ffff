@@ -149,6 +149,56 @@ export function registerEmp006Routes(app: Express): void {
     });
   });
 
+  // Live Unified XAUUSD Sync (Read-Only Single-Source Historical Import)
+  app.post('/api/emp006/datasets/sync-live', requireAuth, requireEmp006Roles(ANALYST_WRITERS), async (req: Request, res: Response) => {
+    try {
+      ensureEmp006Database();
+      const b = (req.body || {}) as { timeframe?: Emp006Timeframe; count?: number };
+      const tf = ((b.timeframe || 'M15').toUpperCase() as Emp006Timeframe);
+      if (!['M15', 'H1', 'H4'].includes(tf)) {
+        res.status(400).json({ error_code: 'EMP006_INVALID_TIMEFRAME', error: 'Timeframe must be M15, H1, or H4.' });
+        return;
+      }
+      const count = Math.min(300, Math.max(40, Number(b.count ?? 180)));
+      const { getUnifiedXauusdCandles, syncUnifiedXauusdTimeframes } = await import('../../server/engines/unifiedMarketDataHub.ts');
+      await syncUnifiedXauusdTimeframes({ timeframes: [tf], count });
+      const loaded = getUnifiedXauusdCandles(tf, { limit: count, mode: 'LIVE' });
+      if (loaded.bars.length < 30) {
+        res.status(503).json({
+          error_code: 'EMP006_INSUFFICIENT_LIVE_BARS',
+          error: `Unified feed returned only ${loaded.bars.length} ${tf} bars; minimum 30 required.`,
+        });
+        return;
+      }
+      const candlesInput = loaded.bars.map((bar) => ({
+        timestamp: new Date(bar.ts).toISOString(),
+        open: bar.open,
+        high: bar.high,
+        low: bar.low,
+        close: bar.close,
+        volume: bar.volume,
+        source: loaded.dataSource || 'UNIFIED_XAUUSD_HUB',
+        feedDomain: 'SPOT_XAUUSD' as const,
+      }));
+      const role = resolveEmp006Role(req.user!.id, req.user!.role_id);
+      const { dataset, duplicateOfDatasetId } = ingestAndValidateDataset({
+        name: `UNIFIED LIVE XAUUSD ${tf} (${candlesInput.length} bars · ${loaded.dataSource})`,
+        timeframe: tf,
+        sourceType: 'HISTORICAL_CSV',
+        isSyntheticDemo: false,
+        candlesInput,
+        ownerUid: req.user!.id,
+        actorRole: role,
+      });
+      res.status(201).json({ dataset, duplicateOfDatasetId, unifiedSource: loaded.dataSource });
+    } catch (err) {
+      res.status(503).json({
+        error_code: 'EMP006_UNIFIED_SYNC_FAILED',
+        error: err instanceof Error ? err.message : 'Unified live XAUUSD sync failed.',
+      });
+    }
+  });
+
   // Dataset Ingestion (CSV with configurable column mapping or structured candles)
   app.post('/api/emp006/datasets/ingest', requireAuth, requireEmp006Roles(ANALYST_WRITERS), (req: Request, res: Response) => {
     try {

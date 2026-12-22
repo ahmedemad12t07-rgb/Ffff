@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import type { Express, Request, Response } from 'express';
 import { requireAuth } from '../../../server/auth.ts';
 import { generateInstitutionalGeminiContent, getConfiguredGeminiApiKey } from '../../../server/engines/geminiEngine.ts';
+import { getUnifiedMarketHealth } from '../../../server/engines/unifiedMarketDataHub.ts';
 import {
   EMP012_IDENTITY,
   OFFICIAL_16_GATES,
@@ -153,6 +154,7 @@ export function registerEmp012Routes(app: Express): void {
         uiPages: OFFICIAL_26_UI_PAGES,
         analysis: null,
         integrations: getEmp012IntegrationContracts(null),
+        unifiedMarketContext: getUnifiedMarketHealth(),
         jobs: listEmp012Jobs(20),
         alerts: listEmp012Alerts(),
         escalations: listEmp012Escalations(),
@@ -189,6 +191,7 @@ export function registerEmp012Routes(app: Express): void {
       uiPages: OFFICIAL_26_UI_PAGES,
       analysis,
       integrations: getEmp012IntegrationContracts(analysis.computedAtIso),
+      unifiedMarketContext: getUnifiedMarketHealth(),
       jobs: listEmp012Jobs(20),
       alerts: listEmp012Alerts(),
       escalations: listEmp012Escalations(),

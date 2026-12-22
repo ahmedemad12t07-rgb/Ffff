@@ -111,6 +111,22 @@ export function registerEmp005Routes(app: Express): void {
     }
   });
 
+  app.post('/api/emp005/datasets/sync-live', requireAuth, requireRole(EMP005_WRITE_ROLES), async (req: Request, res: Response) => {
+    try {
+      const tf = (((req.body?.timeframe as string) || 'M15').toUpperCase() as Emp005Timeframe);
+      if (!['M15', 'H1', 'H4'].includes(tf)) {
+        res.status(400).json({ error: 'Timeframe must be M15, H1, or H4.' });
+        return;
+      }
+      const { syncUnifiedXauusdTimeframes } = await import('../../../server/engines/unifiedMarketDataHub.ts');
+      const syncResult = await syncUnifiedXauusdTimeframes({ timeframes: [tf], count: 240 });
+      const imported = importMarketDbToEmp005Dataset(tf, req.user!.id, req.user!.role_id);
+      res.status(201).json({ ...imported, unifiedSync: syncResult });
+    } catch (err) {
+      res.status(503).json({ error: err instanceof Error ? err.message : 'Unified live XAUUSD sync failed for EMP-005.' });
+    }
+  });
+
   app.post('/api/emp005/datasets/generate-synthetic', requireAuth, requireRole(EMP005_WRITE_ROLES), (req: Request, res: Response) => {
     try {
       const count = Math.min(1200, Math.max(60, Number(req.body?.count ?? 260)));

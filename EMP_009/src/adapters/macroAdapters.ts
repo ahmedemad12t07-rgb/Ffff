@@ -493,8 +493,63 @@ export async function probeEmp009Adapter(
     };
   }
 
-  // 2. Enforce credentials check when required
+  // 2. Enforce credentials check when required (SRC-MARKET falls back cleanly to Unified XAUUSD Hub when optional key is absent)
   if (Boolean(row.requires_credentials) && !secret) {
+    if (sourceId === 'SRC-MARKET') {
+      try {
+        const { getUnifiedXauusdQuote } = await import('../../../server/engines/unifiedMarketDataHub.ts');
+        const q = await getUnifiedXauusdQuote({ forceRefresh: true });
+        if (q.mid > 0 && !q.isStoredFallback) {
+          const tsIso = q.timestamp || now;
+          const dt = tsIso.slice(0, 10);
+          let ingested = 0;
+          try {
+            const resIngest = ingestMacroObservation(
+              {
+                indicatorId: 'XAUUSD_SPOT',
+                value: q.mid,
+                releaseTimestamp: tsIso,
+                publicationTimestamp: tsIso,
+                availabilityTimestamp: now,
+                observationPeriod: dt,
+                dataVintage: dt,
+                sourceId: 'SRC-MARKET',
+                sourceVersion: q.primaryStatus === 'CONNECTED' ? 'deriv-ws' : 'unified-xauusd-hub',
+                timezone: 'UTC',
+                dataFrequency: 'DAILY',
+                unit: 'USD/OZ',
+              },
+              actorId,
+              actorRole
+            );
+            if (resIngest.dataId) ingested += 1;
+          } catch {
+            // Non-fatal if vintage already exists
+          }
+          db.prepare(
+            `INSERT INTO emp009_source_retrieval_logs
+             (log_id, source_id, request_url_redacted, http_status, outcome, records_ingested, error_message, latency_ms, created_by, created_at)
+             VALUES (?, ?, 'unified://xauusd-market-hub', 200, 'SUCCESS', ?, NULL, ?, ?, ?)`
+          ).run(logId, sourceId, ingested, q.latencyMs ?? 0, actorId, now);
+          db.prepare(
+            `UPDATE emp009_sources
+             SET connection_status = 'CONNECTED', last_retrieval_at = ?, last_http_status = 200, last_outcome = 'SUCCESS', updated_at = ?
+             WHERE source_id = ?`
+          ).run(now, now, sourceId);
+          return {
+            sourceId,
+            httpStatus: 200,
+            outcome: 'SUCCESS',
+            connectionStatus: 'CONNECTED',
+            offlineBuildMode: false,
+            recordsIngested: ingested,
+            message: `SRC-MARKET connected via Unified XAUUSD Hub (${q.dataSource} @ $${q.mid}); Twelve Data key optional.`,
+          };
+        }
+      } catch {
+        // Fall through to honest CREDENTIALS_MISSING if live hub is unreachable
+      }
+    }
     db.prepare(
       `INSERT INTO emp009_source_retrieval_logs
        (log_id, source_id, request_url_redacted, http_status, outcome, records_ingested, error_message, latency_ms, created_by, created_at)

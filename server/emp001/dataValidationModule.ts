@@ -26,6 +26,15 @@ export const READ_ONLY_MARKET_ADAPTERS: MarketDataAdapterDescriptor[] = [
     notes: 'مستورد ملفات CSV المحلية للشموع التاريخية الخاضع لقواعد التحقق الصارمة.',
   },
   {
+    adapterId: 'ADAPTER-DRIVE-UNIFIED',
+    name: 'Institutional Unified Drive/Deriv + Free Live XAUUSD Feed (Read-Only)',
+    mode: 'READ_ONLY',
+    executionAllowed: false,
+    connectionStatus: 'PENDING',
+    supportedInstrument: 'XAUUSD',
+    notes: 'بوابة القراءة الموحدة لـ XAUUSD (Deriv WS primary مع التحويل التلقائي لـ Yahoo GC=F / biquote.io؛ التنفيذ محظور دائماً).',
+  },
+  {
     adapterId: 'ADAPTER-MT5-RO',
     name: 'MetaTrader 5 Read-Only Terminal Feed',
     mode: 'READ_ONLY',
@@ -41,9 +50,38 @@ export const READ_ONLY_MARKET_ADAPTERS: MarketDataAdapterDescriptor[] = [
     executionAllowed: false,
     connectionStatus: 'NOT_CONFIGURED',
     supportedInstrument: 'XAUUSD',
-    notes: 'حدود واجهة مهيأة برمجياً؛ لا يوجد مفتاح أو نقطة مزود خارجي مفعلة حالياً.',
+    notes: 'اختياري (TWELVE_DATA_API_KEY) — يعمل النظام مركزياً عبر المزود الموحد دون إلزامية هذا المفتاح.',
   },
 ];
+
+export function getEmp001ReadOnlyAdapters(): MarketDataAdapterDescriptor[] {
+  const checks = db
+    .prepare(
+      `SELECT service_key, connection_status, data_freshness FROM connectivity_checks
+       WHERE service_key IN ('market_data_api', 'historical_data_api', 'deriv_api')`
+    )
+    .all() as Array<{ service_key: string; connection_status: string; data_freshness: string | null }>;
+  const map = new Map(checks.map((c) => [c.service_key, c]));
+  const mkt = map.get('market_data_api');
+  const hist = map.get('historical_data_api');
+  const deriv = map.get('deriv_api');
+  const unifiedLive =
+    mkt?.connection_status === 'CONNECTED' || hist?.connection_status === 'CONNECTED' || deriv?.connection_status === 'CONNECTED';
+  const offline = mkt?.connection_status === 'OFFLINE_MODE' || hist?.connection_status === 'OFFLINE_MODE';
+
+  return READ_ONLY_MARKET_ADAPTERS.map((a) => {
+    if (a.adapterId !== 'ADAPTER-DRIVE-UNIFIED') return a;
+    return {
+      ...a,
+      connectionStatus: unifiedLive ? 'CONNECTED_UNIFIED_LIVE' : offline ? 'STANDBY_OFFLINE' : 'PENDING',
+      notes: unifiedLive
+        ? `متصل بالمركز الموحد للذهب (${hist?.data_freshness || mkt?.data_freshness || 'XAUUSD_LIVE'}) للقراءة فقط؛ صلاحية تنفيذ الصفقات محظورة.`
+        : offline
+          ? 'وضع OFFLINE_BUILD_MODE نشط — البوابة الموحدة متوقفة عن الطلبات الخارجية وتعمل بالبيانات المحلية فقط.'
+          : a.notes,
+    };
+  });
+}
 
 export interface RawCandleInput {
   timestamp: string | number;

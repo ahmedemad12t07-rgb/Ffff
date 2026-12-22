@@ -5,6 +5,7 @@
 import type { Express, Request, Response } from 'express';
 import { appendAuditLog, db } from '../../server/db.ts';
 import { getUserPermissions, requireAuth } from '../../server/auth.ts';
+import { getUnifiedMarketHealth, getUnifiedXauusdCandles, syncUnifiedXauusdTimeframes } from '../../server/engines/unifiedMarketDataHub.ts';
 import { runAll40Emp007Tests } from '../tests/emp007TestRunner.ts';
 import {
   ensureEmp007Database,
@@ -89,6 +90,7 @@ export function registerEmp007Routes(app: Express): void {
           noLiveTrading: true,
         },
         seededDemoIds: seeded,
+        unifiedMarketContext: getUnifiedMarketHealth(),
         storageAdapter: getCloudStorageAdapterStatus(),
         bigQueryAdapter: getBigQueryAdapterStatus(),
         auditChain: verifyEmp007AuditChain(),
@@ -152,6 +154,49 @@ export function registerEmp007Routes(app: Express): void {
   });
 
   // 4. Historical Data Ingestion & Preview
+  app.post('/api/emp007/datasets/sync-live', requireEmp007Auth, async (req: Request, res: Response) => {
+    if (!hasWriteAccess(req.user!.role_id)) {
+      res.status(403).json({ error_code: 'ERR_RBAC_FORBIDDEN', error: 'Insufficient role.' });
+      return;
+    }
+    try {
+      const b = (req.body || {}) as { timeframe?: Emp007Timeframe; count?: number; specId?: string | null };
+      const tfRaw = String(b.timeframe || 'M15').toUpperCase();
+      if (tfRaw !== 'M15' && tfRaw !== 'H1' && tfRaw !== 'H4') {
+        res.status(400).json({ error_code: 'ERR_INVALID_TIMEFRAME', error: 'Timeframe must be M15, H1, or H4.' });
+        return;
+      }
+      const tf: 'M15' | 'H1' | 'H4' = tfRaw;
+      const count = Math.min(300, Math.max(30, Number(b.count ?? 180)));
+      await syncUnifiedXauusdTimeframes({ timeframes: [tf], count });
+      const loaded = getUnifiedXauusdCandles(tf, { limit: count, mode: 'LIVE' });
+      const rawContent = JSON.stringify(
+        loaded.bars.map((bar) => ({
+          timestamp: new Date(bar.ts).toISOString(),
+          open: bar.open,
+          high: bar.high,
+          low: bar.low,
+          close: bar.close,
+          volume: bar.volume,
+          isClosed: true,
+        }))
+      );
+      const out = validateAndIngestHistoricalDataset({
+        name: `UNIFIED LIVE XAUUSD ${tf} (${loaded.bars.length} bars · ${loaded.dataSource})`,
+        timeframe: tf,
+        format: 'JSON',
+        rawContent,
+        specId: b.specId ?? null,
+        isSyntheticDemo: false,
+        actorId: req.user!.id,
+        actorRole: req.user!.role_id,
+      });
+      res.status(201).json({ ...out, unifiedSource: loaded.dataSource });
+    } catch (err) {
+      res.status(503).json({ error_code: 'ERR_UNIFIED_SYNC', error: err instanceof Error ? err.message : 'Unified live XAUUSD sync failed.' });
+    }
+  });
+
   app.post('/api/emp007/datasets/ingest', requireEmp007Auth, (req: Request, res: Response) => {
     if (!hasWriteAccess(req.user!.role_id)) {
       res.status(403).json({ error_code: 'ERR_RBAC_FORBIDDEN', error: 'Insufficient role.' });

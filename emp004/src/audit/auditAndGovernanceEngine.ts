@@ -396,6 +396,41 @@ export async function probeEmp004Source(sourceId: string) {
   }
 
   const now = new Date().toISOString();
+  if (sourceId === 'EMP4-SRC-DERIV' || sourceId === 'EMP4-SRC-INSTITUTIONAL') {
+    const { getUnifiedMarketHealth, getUnifiedXauusdQuote } = await import('../../../server/engines/unifiedMarketDataHub.ts');
+    const healthBefore = getUnifiedMarketHealth();
+    if (healthBefore.offlineBuildMode) {
+      db.prepare(
+        `UPDATE emp004_sources SET connection_status = 'OFFLINE_MODE', validation_evidence = ?, updated_at = ? WHERE source_id = ?`
+      ).run('OFFLINE_BUILD_MODE_ACTIVE: outbound market probe suppressed.', now, sourceId);
+      return db.prepare(`SELECT * FROM emp004_sources WHERE source_id = ?`).get(sourceId);
+    }
+    try {
+      const q = await getUnifiedXauusdQuote({ forceRefresh: false });
+      const derivConnected = q.primaryStatus === 'CONNECTED' && q.isLive;
+      const status =
+        sourceId === 'EMP4-SRC-DERIV'
+          ? (derivConnected ? 'CONNECTED_LIVE' : 'STANDBY_FALLBACK_ACTIVE')
+          : q.isLive
+            ? 'CONNECTED_LIVE'
+            : 'CONNECTED_CACHED';
+      const evidence =
+        sourceId === 'EMP4-SRC-DERIV' && !derivConnected
+          ? `Deriv WS fallback active via ${q.dataSource} ($${q.mid}); primary WS awaiting direct edge acceptance.`
+          : `Unified XAUUSD Hub active via ${q.dataSource} ($${q.mid}, live=${q.isLive}).`;
+      db.prepare(
+        `UPDATE emp004_sources SET connection_status = ?, last_successful_retrieval = ?, validation_evidence = ?, updated_at = ? WHERE source_id = ?`
+      ).run(status, now, evidence, now, sourceId);
+      return db.prepare(`SELECT * FROM emp004_sources WHERE source_id = ?`).get(sourceId);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unified XAUUSD hub unavailable';
+      db.prepare(
+        `UPDATE emp004_sources SET connection_status = 'NOT_CONNECTED', validation_evidence = ?, updated_at = ? WHERE source_id = ?`
+      ).run(msg, now, sourceId);
+      return db.prepare(`SELECT * FROM emp004_sources WHERE source_id = ?`).get(sourceId);
+    }
+  }
+
   if (!src.required_env_var) {
     db.prepare(`UPDATE emp004_sources SET last_successful_retrieval = ?, updated_at = ? WHERE source_id = ?`).run(
       now,

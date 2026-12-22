@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import { db } from '../../server/db.ts';
+import { getUnifiedMarketHealth } from '../../server/engines/unifiedMarketDataHub.ts';
 import { isOfflineBuildMode } from '../../server/offlineMode.ts';
 import {
   appendEmp006AuditLog,
@@ -710,8 +711,8 @@ export function generateSyntheticDemoDataset(
 export interface LiveFeedAdapterStatus {
   offlineBuildMode: boolean;
   connected: boolean;
-  provider: 'TWELVE_DATA' | 'DERIV_WS' | 'DISCONNECTED';
-  status: 'OFFLINE_BUILD_MODE_ACTIVE' | 'NOT_CONFIGURED' | 'READY_NO_AUTOMATIC_FETCH';
+  provider: 'TWELVE_DATA' | 'DERIV_WS' | 'UNIFIED_XAUUSD_HUB' | 'DISCONNECTED';
+  status: 'OFFLINE_BUILD_MODE_ACTIVE' | 'CONNECTED_UNIFIED_HUB' | 'NOT_CONFIGURED' | 'READY_NO_AUTOMATIC_FETCH';
   message: string;
 }
 
@@ -722,17 +723,32 @@ export function getLiveMarketAdapterStatus(): LiveFeedAdapterStatus {
       connected: false,
       provider: 'DISCONNECTED',
       status: 'OFFLINE_BUILD_MODE_ACTIVE',
-      message: 'OFFLINE_BUILD_MODE = true is active. External market requests to Twelve Data / Deriv are strictly disabled.',
+      message: 'OFFLINE_BUILD_MODE = true is active. External market requests to Deriv / Twelve Data are strictly disabled.',
     };
   }
-  const hasKey = Boolean(process.env.INSTITUTIONAL_API_KEY?.trim());
+  const unified = getUnifiedMarketHealth();
+  const hasKey = Boolean(process.env.INSTITUTIONAL_API_KEY?.trim() || process.env.TWELVE_DATA_API_KEY?.trim());
+  const hubConnected =
+    unified.unifiedFeed.operational ||
+    unified.primaryDriveSource.connected ||
+    unified.unifiedFeed.latestQuote !== null;
+  if (hubConnected) {
+    const provider = unified.primaryDriveSource.connected ? 'DERIV_WS' : 'UNIFIED_XAUUSD_HUB';
+    return {
+      offlineBuildMode: false,
+      connected: true,
+      provider,
+      status: 'CONNECTED_UNIFIED_HUB',
+      message: `Unified XAUUSD Hub active (${unified.unifiedFeed.activeQuoteSource || 'Deriv WS / Yahoo GC=F'}; M15=${unified.timeframes.M15.candleCount}, H1=${unified.timeframes.H1.candleCount}, H4=${unified.timeframes.H4.candleCount}). Twelve Data key optional.`,
+    };
+  }
   return {
     offlineBuildMode: false,
     connected: false,
-    provider: hasKey ? 'TWELVE_DATA' : 'DISCONNECTED',
-    status: hasKey ? 'READY_NO_AUTOMATIC_FETCH' : 'NOT_CONFIGURED',
+    provider: hasKey ? 'TWELVE_DATA' : 'DERIV_WS',
+    status: 'READY_NO_AUTOMATIC_FETCH',
     message: hasKey
-      ? 'Twelve Data adapter interface configured; awaits explicit manual historical sync.'
-      : 'No external market API key bound.',
+      ? 'Twelve Data + Unified Hub ready; use manual sync endpoint to import verified bars.'
+      : 'Unified Drive/Deriv + Free XAUUSD Hub ready; use /api/emp006/datasets/sync-live to import single-source bars.',
   };
 }

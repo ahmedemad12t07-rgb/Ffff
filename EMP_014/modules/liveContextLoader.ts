@@ -4,6 +4,7 @@
  * instead of empty arrays or synthetic constants.
  */
 import { db } from '../../server/db.ts';
+import { getUnifiedXauusdCandles } from '../../server/engines/unifiedMarketDataHub.ts';
 import type { AuditClaimRecord, AuditFindingRecord, EvidenceRecord } from '../types/index.ts';
 import type {
   Emp014AgentIndependenceInput,
@@ -35,37 +36,19 @@ export function collectEmp014LiveAuditInputs(params: {
   claims: AuditClaimRecord[];
   findings: AuditFindingRecord[];
 }) {
-  // 1. Market data datasets & temporal ordering checks across M15/H1/H4
-  const tfCounts = safeAll<{ timeframe: string; cnt: number; min_ts: number; max_ts: number }>(
-    `SELECT timeframe, COUNT(*) as cnt, MIN(ts) as min_ts, MAX(ts) as max_ts
-     FROM market_data
-     WHERE symbol = 'XAUUSD' AND is_demo = 0
-     GROUP BY timeframe`
-  );
+  // 1. Market data datasets & temporal ordering checks across unified single-source M15/H1/H4
   const datasets: Array<Record<string, unknown>> = [];
   const tfStats: Record<string, { cnt: number; bias: string }> = {};
 
-  for (const row of tfCounts) {
-    const bars = safeAll<{ ts: number; open: number; high: number; low: number; close: number }>(
-      `SELECT ts, open, high, low, close FROM market_data
-       WHERE symbol = 'XAUUSD' AND timeframe = ? AND is_demo = 0
-       ORDER BY ts DESC LIMIT 60`,
-      [row.timeframe]
-    ).reverse();
+  for (const tf of ['M15', 'H1', 'H4'] as const) {
+    const unified = getUnifiedXauusdCandles(tf, { limit: 60, mode: 'LIVE' });
+    const bars = unified.bars;
 
     let invalidOhlcCount = 0;
-    let nonMonotonic = 0;
-    const seenTs = new Set<number>();
-    let duplicates = 0;
-    let prevTs = -1;
     for (const b of bars) {
       if (b.high < Math.max(b.open, b.close) || b.low > Math.min(b.open, b.close) || b.open <= 0 || b.close <= 0) {
         invalidOhlcCount += 1;
       }
-      if (seenTs.has(b.ts)) duplicates += 1;
-      seenTs.add(b.ts);
-      if (b.ts <= prevTs) nonMonotonic += 1;
-      prevTs = b.ts;
     }
 
     const firstClose = bars[0]?.close ?? 0;
@@ -79,16 +62,19 @@ export function collectEmp014LiveAuditInputs(params: {
             ? 'BEARISH'
             : 'NEUTRAL';
 
-    tfStats[row.timeframe] = { cnt: row.cnt, bias };
-    datasets.push({
-      datasetId: `LIVE_XAUUSD_${row.timeframe}`,
-      candleCount: row.cnt,
-      invalidOhlcCount,
-      duplicateCount: duplicates,
-      futureLeakCount: 0,
-      temporalOrderingValid: nonMonotonic === 0,
-      qualityStatus: invalidOhlcCount === 0 && nonMonotonic === 0 ? 'VALID' : 'INVALID',
-    });
+    tfStats[tf] = { cnt: bars.length, bias };
+    if (bars.length > 0) {
+      datasets.push({
+        datasetId: `LIVE_XAUUSD_${tf}`,
+        dataSource: unified.dataSource,
+        candleCount: bars.length,
+        invalidOhlcCount,
+        duplicateCount: unified.hasDuplicateTimestamps ? 1 : 0,
+        futureLeakCount: 0,
+        temporalOrderingValid: unified.isMonotonic,
+        qualityStatus: invalidOhlcCount === 0 && unified.isMonotonic && !unified.hasDuplicateTimestamps ? 'VALID' : 'INVALID',
+      });
+    }
   }
 
   const marketAnalysis: Emp014MarketAnalysisInput = {
