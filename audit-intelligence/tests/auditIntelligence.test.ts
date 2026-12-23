@@ -184,8 +184,8 @@ describe('SUPREME AUTONOMOUS INSTITUTIONAL AUDIT INTELLIGENCE', () => {
       'B_PROGRAMMING_REQUIRED',
       'C_EXTERNAL_SERVICE_REQUIRED',
       'D_CONFIGURATION_REQUIRED',
-      'E_COMPLETED_AND_VERIFIED',
-      'F_BLOCKED_OR_UNKNOWN',
+      'E_COMPLETED_VERIFIED',
+      'F_BLOCKED_UNKNOWN',
     ]);
     const taskIds = new Set<string>();
     const envVarCounts = new Map<string, number>();

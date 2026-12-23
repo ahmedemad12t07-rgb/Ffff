@@ -238,14 +238,20 @@ export function persistAuditSnapshot(snapshot: InstitutionalAuditSnapshot): Inst
     const prev = reqMap.get(req.canonicalKey);
     const taskId = prev ? prev.task_id : `AUD-TSK-${String(nextSeq++).padStart(4, '0')}`;
     const firstDiscoveredAt = prev ? prev.first_discovered_at : req.firstDiscoveredAt;
-    const isNowResolved = req.category === 'E_COMPLETED_VERIFIED' && (req.status === 'VERIFIED' || req.status === 'CONNECTED' || req.status === 'FUNCTIONAL');
-    const registryState: RequirementItem['registryState'] = isNowResolved
-      ? 'RESOLVED_VERIFIED'
-      : req.category === 'F_BLOCKED_UNKNOWN'
-        ? 'BLOCKED'
-        : prev
-          ? 'STILL_OPEN'
-          : 'OPEN';
+    const isNotRequired = req.registryState === 'NOT_REQUIRED';
+    const isNowResolved =
+      !isNotRequired &&
+      req.category === 'E_COMPLETED_VERIFIED' &&
+      (req.status === 'VERIFIED' || req.status === 'CONNECTED' || req.status === 'FUNCTIONAL' || req.status === 'PRESENT');
+    const registryState: RequirementItem['registryState'] = isNotRequired
+      ? 'NOT_REQUIRED'
+      : isNowResolved
+        ? 'RESOLVED_VERIFIED'
+        : req.category === 'F_BLOCKED_UNKNOWN'
+          ? 'BLOCKED'
+          : prev
+            ? 'STILL_OPEN'
+            : 'OPEN';
 
     return {
       ...req,
@@ -338,7 +344,7 @@ export function persistAuditSnapshot(snapshot: InstitutionalAuditSnapshot): Inst
       if (!seenKeys.has(row.canonical_key)) {
         try {
           const parsed = JSON.parse(row.payload_json) as RequirementItem;
-          if (parsed.registryState !== 'RESOLVED_VERIFIED') {
+          if (parsed.registryState !== 'RESOLVED_VERIFIED' && parsed.registryState !== 'NOT_REQUIRED') {
             const updated: RequirementItem = {
               ...parsed,
               registryState: 'BLOCKED',

@@ -77,6 +77,14 @@ const PRIORITY_LABEL_AR: Record<string, string> = {
   LOW: 'منخفضة',
 };
 
+const REGISTRY_STATE_LABEL_AR: Record<RequirementItem['registryState'], string> = {
+  OPEN: 'مفتوح',
+  STILL_OPEN: 'لا يزال مفتوحاً',
+  RESOLVED_VERIFIED: 'محلول وموثق',
+  BLOCKED: 'معاق',
+  NOT_REQUIRED: 'غير مطلوب / مستبعد',
+};
+
 const TABS: Array<{ id: TabId; label: string }> = [
   { id: 'overview', label: 'نظرة عامة' },
   { id: 'my-actions', label: 'المطلوب مني فقط' },
@@ -207,6 +215,7 @@ export function InstitutionalAuditIntelligencePage({ userRole }: { userRole?: st
     const order: Record<string, number> = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
     return (snapshot?.requirements || [])
       .filter((r) => {
+        if (r.registryState === 'NOT_REQUIRED' || r.registryState === 'RESOLVED_VERIFIED') return false;
         if (r.category === 'A_USER_ACTION_REQUIRED') return true;
         return includeExternalInActions && (r.category === 'C_EXTERNAL_SERVICE_REQUIRED' || r.category === 'D_CONFIGURATION_REQUIRED');
       })
@@ -765,6 +774,8 @@ function RequirementCard({ item }: { item: RequirementItem }) {
           <span>{PRIORITY_LABEL_AR[item.priority]}</span>
           <span>·</span>
           <span className={STATUS_TEXT_CLASS[item.status]}>{STATUS_LABEL_AR[item.status]}</span>
+          <span>·</span>
+          <span>{REGISTRY_STATE_LABEL_AR[item.registryState]}</span>
         </div>
       </div>
 

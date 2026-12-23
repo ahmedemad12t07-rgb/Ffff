@@ -158,7 +158,7 @@ export interface Emp006DatasetRecord {
   endIso: string;
   qualityStatus: Emp006DataQualityStatus;
   datasetHash: string;
-  storageMode: 'TEMP_LOCAL_GCS_NOT_BOUND' | 'CLOUD_STORAGE';
+  storageMode: 'TEMP_LOCAL_B2_NOT_BOUND' | 'BACKBLAZE_B2' | 'TEMP_LOCAL_GCS_NOT_BOUND' | 'CLOUD_STORAGE';
   storagePath: string;
   gcsTargetUri: string;
   issues: Emp006DataIssue[];

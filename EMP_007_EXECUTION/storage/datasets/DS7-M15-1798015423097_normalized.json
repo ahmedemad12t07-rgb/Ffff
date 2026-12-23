@@ -1,0 +1,57 @@
+{
+  "dataset": {
+    "datasetId": "DS7-M15-1798015423097",
+    "name": "EMP007_TEST_BAD_VALIDATION",
+    "instrument": "XAUUSD",
+    "timeframe": "M15",
+    "sourceType": "SYNTHETIC_DEMO",
+    "dataClass": "DEMONSTRATION DATA",
+    "isSyntheticDemo": true,
+    "specId": null,
+    "candleCount": 3,
+    "startTs": 1777852800000,
+    "endTs": 1777855500000,
+    "qualityStatus": "BLOCKED",
+    "datasetHash": "962d429e15f37d58be220d625adcc21d298a2321a872349241d95b2a2934eb27",
+    "normalizedVersion": "NORM-V1-3590e090c96c",
+    "originalFilePath": "/app/applet/EMP_007_EXECUTION/storage/originals/DS7-M15-1798015423097_raw.json",
+    "storageMode": "TEMP_LOCAL_B2_NOT_BOUND",
+    "createdBy": "VITEST_EMP007",
+    "createdAt": "2026-12-23T08:43:43.097Z"
+  },
+  "bars": [
+    {
+      "ts": 1777852800000,
+      "isoTime": "2026-05-04T00:00:00.000Z",
+      "open": 2900,
+      "high": 2902,
+      "low": 2898,
+      "close": 2901,
+      "spreadPrice": 0.22,
+      "volume": 100,
+      "isClosed": true
+    },
+    {
+      "ts": 1777854600000,
+      "isoTime": "2026-05-04T00:30:00.000Z",
+      "open": 2903,
+      "high": 2905,
+      "low": 2901,
+      "close": 2904,
+      "spreadPrice": 0.22,
+      "volume": 100,
+      "isClosed": true
+    },
+    {
+      "ts": 1777855500000,
+      "isoTime": "2026-05-04T00:45:00.000Z",
+      "open": 2904,
+      "high": 2906,
+      "low": 2902,
+      "close": 2905,
+      "spreadPrice": 0.22,
+      "volume": 100,
+      "isClosed": true
+    }
+  ]
+}

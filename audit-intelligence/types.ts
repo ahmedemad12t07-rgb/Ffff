@@ -158,7 +158,7 @@ export interface RequirementItem {
   priority: AuditPriority;
   owner: 'USER' | 'ENGINEERING' | 'EXTERNAL_PROVIDER' | 'OPS_CONFIG' | 'NONE';
   status: AuditEvidenceStatus;
-  registryState: 'OPEN' | 'STILL_OPEN' | 'RESOLVED_VERIFIED' | 'BLOCKED';
+  registryState: 'OPEN' | 'STILL_OPEN' | 'RESOLVED_VERIFIED' | 'BLOCKED' | 'NOT_REQUIRED';
   firstDiscoveredAt: string;
   lastVerifiedAt: string;
   lastVerificationResult: string;

@@ -438,5 +438,30 @@ describe('EMP-007 Cloud Replacement, Storage & Resilience Suite (AUD-TSK-0001)',
     expect(configuredStatus.region).toBe('us-west-004');
     expect(JSON.stringify(configuredStatus)).not.toContain('application-key-must-never-appear');
     expect(JSON.stringify(configuredStatus)).not.toContain('key-id-present-check');
+
+    // Clear B2_* and verify EMP007_B2_* alias names work identically
+    delete process.env.B2_BUCKET_NAME;
+    delete process.env.B2_S3_ENDPOINT;
+    delete process.env.B2_APPLICATION_KEY_ID;
+    delete process.env.B2_APPLICATION_KEY;
+    process.env.EMP007_B2_BUCKET = 'emp007-alias-bucket';
+    process.env.EMP007_B2_ENDPOINT = 'https://s3.eu-central-003.backblazeb2.com';
+    process.env.EMP007_B2_KEY_ID = 'alias-key-id-never-leak';
+    process.env.EMP007_B2_APPLICATION_KEY = 'alias-app-key-never-leak';
+    try {
+      const aliasStatus = getBackblazeB2Status();
+      expect(aliasStatus.configured).toBe(true);
+      expect(aliasStatus.mode).toBe('BACKBLAZE_B2');
+      expect(aliasStatus.bucketName).toBe('emp007-alias-bucket');
+      expect(aliasStatus.region).toBe('eu-central-003');
+      expect(aliasStatus.aliasSources?.bucket).toBe('EMP007_B2_BUCKET');
+      expect(JSON.stringify(aliasStatus)).not.toContain('alias-app-key-never-leak');
+      expect(JSON.stringify(aliasStatus)).not.toContain('alias-key-id-never-leak');
+    } finally {
+      delete process.env.EMP007_B2_BUCKET;
+      delete process.env.EMP007_B2_ENDPOINT;
+      delete process.env.EMP007_B2_KEY_ID;
+      delete process.env.EMP007_B2_APPLICATION_KEY;
+    }
   });
 });

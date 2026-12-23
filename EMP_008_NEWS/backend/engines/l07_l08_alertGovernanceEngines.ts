@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import {
   canonicalJsonHash,
+  db,
   EMP008_CONTRACT_VERSION,
   EMP008_MODEL_VERSION,
   resolveSafeEmp008StoragePath,
@@ -410,9 +411,43 @@ export interface BackupRecoveryOutput {
   byteSize: number;
 }
 
+let _cachedEphemeralBackupKey: string | null = null;
+
 function getBackupAesKey(): Buffer {
-  const secret = process.env.EMP008_BACKUP_KEY?.trim() || process.env.SESSION_SECRET?.trim() || 'EMP008_INSTITUTIONAL_RESEARCH_BACKUP_KEY_V3';
-  return crypto.createHash('sha256').update(secret).digest();
+  const envSecret = process.env.EMP008_BACKUP_KEY?.trim() || process.env.SESSION_SECRET?.trim();
+  if (envSecret) {
+    return crypto.createHash('sha256').update(envSecret).digest();
+  }
+  try {
+    const row = db
+      .prepare(`SELECT value_json FROM institution_settings WHERE key = 'emp008_internal_backup_key'`)
+      .get() as { value_json: string } | undefined;
+    if (row?.value_json) {
+      const parsed = JSON.parse(row.value_json);
+      if (typeof parsed === 'string' && parsed.length >= 32) {
+        return crypto.createHash('sha256').update(parsed).digest();
+      }
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    db.prepare(
+      `INSERT INTO institution_settings (key, value_json, updated_by, updated_at)
+       VALUES ('emp008_internal_backup_key', ?, 'SYSTEM_CSPRNG', ?)
+       ON CONFLICT(key) DO NOTHING`
+    ).run(JSON.stringify(generated), new Date().toISOString());
+    const reRead = db
+      .prepare(`SELECT value_json FROM institution_settings WHERE key = 'emp008_internal_backup_key'`)
+      .get() as { value_json: string } | undefined;
+    const effective = reRead?.value_json ? JSON.parse(reRead.value_json) : generated;
+    if (typeof effective === 'string' && effective.length >= 32) {
+      return crypto.createHash('sha256').update(effective).digest();
+    }
+  } catch {
+    // Fall back to process-scoped CSPRNG key if institution_settings is unavailable
+  }
+  if (!_cachedEphemeralBackupKey) {
+    _cachedEphemeralBackupKey = crypto.randomBytes(32).toString('hex');
+  }
+  return crypto.createHash('sha256').update(_cachedEphemeralBackupKey).digest();
 }
 
 export const E26BackupRecoveryEngine: Emp008EngineDescriptor<BackupRecoveryInput, BackupRecoveryOutput> = {

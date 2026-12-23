@@ -101,6 +101,7 @@ export function registerAuditIntelligenceRoutes(app: Express): void {
     const snap = getOrInitializeSnapshot();
     const includeExternal = req.query.includeExternal !== 'false';
     const items = snap.requirements.filter((r) => {
+      if (r.registryState === 'NOT_REQUIRED' || r.registryState === 'RESOLVED_VERIFIED') return false;
       if (r.category === 'A_USER_ACTION_REQUIRED') return true;
       if (includeExternal && (r.category === 'C_EXTERNAL_SERVICE_REQUIRED' || r.category === 'D_CONFIGURATION_REQUIRED')) {
         return true;

@@ -114,7 +114,7 @@ export const EMP008_SOURCE_ADAPTERS: Record<string, SourceAdapterDescriptor> = {
   US_TREASURY: {
     providerId: 'US_TREASURY',
     requestMethod: 'GET',
-    buildEndpointUrl: () => 'https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v2/accounting/od/avg_interest_rates?page[size]=5',
+    buildEndpointUrl: () => 'https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v2/accounting/od/avg_interest_rates?sort=-record_date&page[size]=5',
     buildHeaders: () => ({ Accept: 'application/json' }),
     hasRequiredCredentials: () => true,
     paginationSpec: { style: 'PAGE_NUMBER_AND_SIZE', pageSizeParam: 'page[size]', maxRecordsPerPage: 100 },
@@ -123,8 +123,14 @@ export const EMP008_SOURCE_ADAPTERS: Record<string, SourceAdapterDescriptor> = {
     fallbackProviderId: 'FRED',
     validateResponseSchema: (p) => {
       const obj = p as Record<string, unknown> | null;
-      const ok = Boolean(obj && Array.isArray(obj.data));
-      return { valid: ok, extractedTimestamp: new Date().toISOString(), reason: ok ? 'FiscalData data[] verified' : 'Missing data array' };
+      const rows = Array.isArray(obj?.data) ? (obj!.data as Array<Record<string, unknown>>) : null;
+      const latestDate = rows && rows[0]?.record_date ? String(rows[0].record_date) : null;
+      const ok = Boolean(rows && rows.length > 0);
+      return {
+        valid: ok,
+        extractedTimestamp: latestDate || new Date().toISOString(),
+        reason: ok ? `FiscalData data[] verified (latest record_date=${latestDate || 'unknown'})` : 'Missing data array',
+      };
     },
   },
   FRED: {
@@ -180,7 +186,7 @@ export const EMP008_SOURCE_ADAPTERS: Record<string, SourceAdapterDescriptor> = {
   CFTC: {
     providerId: 'CFTC',
     requestMethod: 'GET',
-    buildEndpointUrl: () => 'https://publicreporting.cftc.gov/resource/6dca-aqww.json?$limit=10',
+    buildEndpointUrl: () => 'https://publicreporting.cftc.gov/resource/6dca-aqww.json?$order=report_date_as_yyyy_mm_dd%20DESC&$limit=10',
     buildHeaders: () => ({ Accept: 'application/json' }),
     hasRequiredCredentials: () => true,
     paginationSpec: { style: 'SOCRATA_OFFSET_LIMIT', pageSizeParam: '$limit', maxRecordsPerPage: 1000 },
@@ -188,8 +194,14 @@ export const EMP008_SOURCE_ADAPTERS: Record<string, SourceAdapterDescriptor> = {
     maxRequestsPerMinute: 30,
     fallbackProviderId: null,
     validateResponseSchema: (p) => {
-      const ok = Array.isArray(p);
-      return { valid: ok, extractedTimestamp: new Date().toISOString(), reason: ok ? 'CFTC Socrata array verified' : 'Expected JSON array' };
+      const rows = Array.isArray(p) ? (p as Array<Record<string, unknown>>) : null;
+      const latestDate = rows && rows[0]?.report_date_as_yyyy_mm_dd ? String(rows[0].report_date_as_yyyy_mm_dd) : null;
+      const ok = Boolean(rows && rows.length > 0);
+      return {
+        valid: ok,
+        extractedTimestamp: latestDate || new Date().toISOString(),
+        reason: ok ? `CFTC Socrata array verified (latest report_date=${latestDate || 'unknown'})` : 'Expected JSON array',
+      };
     },
   },
   IMF: {
@@ -242,7 +254,25 @@ export const EMP008_SOURCE_ADAPTERS: Record<string, SourceAdapterDescriptor> = {
   LICENSED_NEWS_PROVIDER: {
     providerId: 'LICENSED_NEWS_PROVIDER',
     requestMethod: 'GET',
-    buildEndpointUrl: () => process.env.EMP008_NEWS_API_URL?.trim() || 'https://api.financialmodelingprep.com/api/v3/economic_calendar',
+    buildEndpointUrl: () => {
+      const rawUrl = process.env.EMP008_NEWS_API_URL?.trim() || 'https://api.financialmodelingprep.com/api/v3/economic_calendar';
+      const key = process.env.EMP008_NEWS_API_KEY?.trim() || '';
+      if (!key) return rawUrl;
+      try {
+        const parsed = new URL(rawUrl);
+        if (parsed.hostname.includes('financialmodelingprep.com') && !parsed.searchParams.has('apikey')) {
+          parsed.searchParams.set('apikey', key);
+          return parsed.toString();
+        }
+        if (parsed.hostname.includes('finnhub.io') && !parsed.searchParams.has('token')) {
+          parsed.searchParams.set('token', key);
+          return parsed.toString();
+        }
+      } catch {
+        // leave URL untouched for SSRF validator to handle
+      }
+      return rawUrl;
+    },
     buildHeaders: (): Record<string, string> => {
       const key = process.env.EMP008_NEWS_API_KEY?.trim() || '';
       const h: Record<string, string> = { Accept: 'application/json' };

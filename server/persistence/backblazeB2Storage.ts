@@ -4,13 +4,13 @@
  * Zero external SDK dependencies. Replaces unnecessary Google Cloud Storage
  * bindings with S3-compatible object storage backed by Backblaze B2.
  *
- * Required environment variables for live activation:
- *   - B2_BUCKET_NAME
- *   - B2_S3_ENDPOINT (e.g. https://s3.us-west-004.backblazeb2.com)
- *   - B2_APPLICATION_KEY_ID
- *   - B2_APPLICATION_KEY
+ * Required environment variables for live activation (either naming set supported):
+ *   - B2_BUCKET_NAME        (or alias EMP007_B2_BUCKET)
+ *   - B2_S3_ENDPOINT        (or alias EMP007_B2_ENDPOINT, e.g. https://s3.us-west-004.backblazeb2.com)
+ *   - B2_APPLICATION_KEY_ID (or alias EMP007_B2_KEY_ID)
+ *   - B2_APPLICATION_KEY    (or alias EMP007_B2_APPLICATION_KEY)
  * Optional:
- *   - B2_REGION (auto-derived from s3.<region>.backblazeb2.com when omitted)
+ *   - B2_REGION             (or alias EMP007_B2_REGION; auto-derived from s3.<region>.backblazeb2.com)
  *
  * Security controls:
  *   - HTTPS required (except explicit loopback test override)
@@ -50,6 +50,12 @@ export interface BackblazeB2Status {
     B2_S3_ENDPOINT: boolean;
     B2_APPLICATION_KEY_ID: boolean;
     B2_APPLICATION_KEY: boolean;
+  };
+  aliasSources?: {
+    bucket: string | null;
+    endpoint: string | null;
+    keyId: string | null;
+    applicationKey: string | null;
   };
   validationError: string | null;
   limitation: string;
@@ -211,25 +217,34 @@ function sanitizeErrorText(raw: string, secrets: string[]): string {
   return out;
 }
 
+function readEnvWithAlias(primary: string, alias: string): { value: string; source: string | null } {
+  const aliasVal = process.env[alias]?.trim();
+  if (aliasVal) return { value: aliasVal, source: alias };
+  const primaryVal = process.env[primary]?.trim();
+  if (primaryVal) return { value: primaryVal, source: primary };
+  return { value: '', source: null };
+}
+
 export function readBackblazeB2ConfigFromEnv(): BackblazeB2Config | null {
-  const bucketName = process.env.B2_BUCKET_NAME?.trim() || '';
-  const endpoint = process.env.B2_S3_ENDPOINT?.trim() || '';
-  const keyId = process.env.B2_APPLICATION_KEY_ID?.trim() || '';
-  const applicationKey = process.env.B2_APPLICATION_KEY?.trim() || '';
-  if (!bucketName || !endpoint || !keyId || !applicationKey) {
+  const bucket = readEnvWithAlias('B2_BUCKET_NAME', 'EMP007_B2_BUCKET');
+  const endpoint = readEnvWithAlias('B2_S3_ENDPOINT', 'EMP007_B2_ENDPOINT');
+  const keyId = readEnvWithAlias('B2_APPLICATION_KEY_ID', 'EMP007_B2_KEY_ID');
+  const applicationKey = readEnvWithAlias('B2_APPLICATION_KEY', 'EMP007_B2_APPLICATION_KEY');
+  if (!bucket.value || !endpoint.value || !keyId.value || !applicationKey.value) {
     return null;
   }
-  const parsed = validateB2EndpointUrl(endpoint, false);
-  const safeBucket = validateBucketName(bucketName);
-  const region = process.env.B2_REGION?.trim() || deriveRegionFromEndpoint(parsed);
+  const parsed = validateB2EndpointUrl(endpoint.value, false);
+  const safeBucket = validateBucketName(bucket.value);
+  const regionEnv = readEnvWithAlias('B2_REGION', 'EMP007_B2_REGION');
+  const region = regionEnv.value || deriveRegionFromEndpoint(parsed);
   const timeoutRaw = Number(process.env.B2_TIMEOUT_MS || DEFAULT_TIMEOUT_MS);
   const timeoutMs = Number.isFinite(timeoutRaw) ? Math.min(30_000, Math.max(1_000, timeoutRaw)) : DEFAULT_TIMEOUT_MS;
   return {
     bucketName: safeBucket,
     endpoint: parsed.origin,
     region,
-    keyId,
-    applicationKey,
+    keyId: keyId.value,
+    applicationKey: applicationKey.value,
     timeoutMs,
     forcePathStyle: true,
     allowLoopbackForLocalTest: false,
@@ -237,11 +252,23 @@ export function readBackblazeB2ConfigFromEnv(): BackblazeB2Config | null {
 }
 
 export function getBackblazeB2Status(): BackblazeB2Status {
+  const bucket = readEnvWithAlias('B2_BUCKET_NAME', 'EMP007_B2_BUCKET');
+  const endpoint = readEnvWithAlias('B2_S3_ENDPOINT', 'EMP007_B2_ENDPOINT');
+  const keyId = readEnvWithAlias('B2_APPLICATION_KEY_ID', 'EMP007_B2_KEY_ID');
+  const applicationKey = readEnvWithAlias('B2_APPLICATION_KEY', 'EMP007_B2_APPLICATION_KEY');
+  const regionEnv = readEnvWithAlias('B2_REGION', 'EMP007_B2_REGION');
+
   const presence = {
-    B2_BUCKET_NAME: Boolean(process.env.B2_BUCKET_NAME?.trim()),
-    B2_S3_ENDPOINT: Boolean(process.env.B2_S3_ENDPOINT?.trim()),
-    B2_APPLICATION_KEY_ID: Boolean(process.env.B2_APPLICATION_KEY_ID?.trim()),
-    B2_APPLICATION_KEY: Boolean(process.env.B2_APPLICATION_KEY?.trim()),
+    B2_BUCKET_NAME: Boolean(bucket.value),
+    B2_S3_ENDPOINT: Boolean(endpoint.value),
+    B2_APPLICATION_KEY_ID: Boolean(keyId.value),
+    B2_APPLICATION_KEY: Boolean(applicationKey.value),
+  };
+  const aliasSources = {
+    bucket: bucket.source,
+    endpoint: endpoint.source,
+    keyId: keyId.source,
+    applicationKey: applicationKey.source,
   };
   const missingEnvVars = (Object.keys(presence) as Array<keyof typeof presence>).filter((k) => !presence[k]);
   if (missingEnvVars.length > 0) {
@@ -249,13 +276,14 @@ export function getBackblazeB2Status(): BackblazeB2Status {
       provider: 'BACKBLAZE_B2',
       configured: false,
       mode: 'TEMP_LOCAL_B2_NOT_BOUND',
-      bucketName: presence.B2_BUCKET_NAME ? process.env.B2_BUCKET_NAME!.trim() : null,
+      bucketName: bucket.value || null,
       endpointHost: null,
-      region: process.env.B2_REGION?.trim() || null,
+      region: regionEnv.value || null,
       missingEnvVars,
       credentialsPresent: presence,
+      aliasSources,
       validationError: null,
-      limitation: `Backblaze B2 S3 storage is not bound (missing: ${missingEnvVars.join(', ')}); files are stored safely under path-confined EMP_007_EXECUTION/storage/.`,
+      limitation: `Backblaze B2 S3 storage is not bound (missing: ${missingEnvVars.join(', ')}; aliases EMP007_B2_BUCKET/ENDPOINT/KEY_ID/APPLICATION_KEY are also supported). Files are stored safely on local path-confined storage.`,
     };
   }
   try {
@@ -270,23 +298,25 @@ export function getBackblazeB2Status(): BackblazeB2Status {
       region: cfg.region,
       missingEnvVars: [],
       credentialsPresent: presence,
+      aliasSources,
       validationError: null,
       limitation: 'Backblaze B2 S3-compatible bucket configured; local path-confined mirror retained for offline determinism.',
     };
   } catch (err) {
     const message = sanitizeErrorText(err instanceof Error ? err.message : String(err), [
-      process.env.B2_APPLICATION_KEY || '',
-      process.env.B2_APPLICATION_KEY_ID || '',
+      applicationKey.value,
+      keyId.value,
     ]);
     return {
       provider: 'BACKBLAZE_B2',
       configured: false,
       mode: 'TEMP_LOCAL_B2_NOT_BOUND',
-      bucketName: process.env.B2_BUCKET_NAME?.trim() || null,
+      bucketName: bucket.value || null,
       endpointHost: null,
-      region: process.env.B2_REGION?.trim() || null,
+      region: regionEnv.value || null,
       missingEnvVars: [],
       credentialsPresent: presence,
+      aliasSources,
       validationError: message,
       limitation: `Backblaze B2 configuration invalid (${message}); continuing safely on local path-confined storage.`,
     };

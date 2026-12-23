@@ -3,6 +3,7 @@ import fs from 'fs';
 import { db } from '../../server/db.ts';
 import { getUnifiedMarketHealth } from '../../server/engines/unifiedMarketDataHub.ts';
 import { isOfflineBuildMode } from '../../server/offlineMode.ts';
+import { getBackblazeB2Status } from '../../server/persistence/backblazeB2Storage.ts';
 import {
   appendEmp006AuditLog,
   ensureEmp006Database,
@@ -449,8 +450,14 @@ export function ingestAndValidateDataset(input: IngestDatasetInput): {
   const datasetId = `E6DS-${input.timeframe}-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
   const now = new Date().toISOString();
   const storagePath = resolveEmp006StoragePath('datasets', `${datasetId}.json`);
-  const gcsBucket = process.env.EMP006_GCS_BUCKET?.trim() || 'gen-lang-client-0145742209.firebasestorage.app';
-  const gcsTargetUri = `gs://${gcsBucket}/emp006/datasets/${datasetId}.json`;
+  const b2Status = getBackblazeB2Status();
+  const storageMode: Emp006DatasetRecord['storageMode'] = b2Status.configured
+    ? 'BACKBLAZE_B2'
+    : 'TEMP_LOCAL_B2_NOT_BOUND';
+  const storageTargetUri =
+    b2Status.configured && b2Status.bucketName
+      ? `b2://${b2Status.bucketName}/emp006/datasets/${datasetId}.json`
+      : `local://EMP_006_LIQUIDITY/storage/datasets/${datasetId}.json`;
 
   const dataset: Emp006DatasetRecord = {
     datasetId,
@@ -464,9 +471,9 @@ export function ingestAndValidateDataset(input: IngestDatasetInput): {
     endIso: candles[candles.length - 1]?.utcIso || now,
     qualityStatus,
     datasetHash,
-    storageMode: 'TEMP_LOCAL_GCS_NOT_BOUND',
+    storageMode,
     storagePath,
-    gcsTargetUri,
+    gcsTargetUri: storageTargetUri,
     issues,
     stats: {
       gapCount,

@@ -1,0 +1,30 @@
+{
+  "reportId": "DQ7-1798015423102",
+  "datasetId": "DS7-M15-1798015423101",
+  "format": "JSON",
+  "formatValid": true,
+  "missingColumns": [],
+  "duplicateTimestamps": [],
+  "invalidPricesCount": 0,
+  "missingRecordsCount": 0,
+  "chronologicalErrors": 0,
+  "ohlcIntegrityErrors": 0,
+  "timezoneConflicts": [],
+  "detectedGaps": [
+    {
+      "fromTs": 1777854600000,
+      "toTs": 1777863600000,
+      "gapMinutes": 150,
+      "expectedMinutes": 15
+    }
+  ],
+  "qualityStatus": "DEGRADED",
+  "limitations": [
+    "Degraded: 1 intra-week missing bar gaps detected.",
+    "INSTRUMENT SPECIFICATION MISSING: Dataset has no bound broker specification; money & tick simulations require explicit specification binding."
+  ],
+  "datasetHash": "29da553e3cb85a10915b92c78032ee45ffe01b903cb8153ab7011c1e65467182",
+  "originalStoragePath": "/app/applet/EMP_007_EXECUTION/storage/originals/DS7-M15-1798015423101_raw.json",
+  "normalizedVersion": "NORM-V1-18c67b90b75c",
+  "createdAt": "2026-12-23T08:43:43.101Z"
+}

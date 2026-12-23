@@ -259,7 +259,7 @@ export const Emp006ViewsPrimary: React.FC<PrimaryProps> = ({
 
         <div className="rounded-lg border border-[#292E38] bg-[#11141B] p-4 space-y-2">
           <div className="text-xs font-bold text-[#F4D675]">Dataset SHA-256 & Validation Issues ({activeDs.issues.length})</div>
-          <div className="font-mono-num text-[11px] text-[#9298A5]" dir="ltr">Hash: {activeDs.datasetHash} · GCS Target: {activeDs.gcsTargetUri}</div>
+          <div className="font-mono-num text-[11px] text-[#9298A5]" dir="ltr">Hash: {activeDs.datasetHash} · Storage Target: {activeDs.gcsTargetUri}</div>
           {activeDs.issues.length === 0 ? (
             <div className="text-xs text-[#20B486]">Zero data integrity issues detected.</div>
           ) : (
