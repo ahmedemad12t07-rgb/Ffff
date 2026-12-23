@@ -930,15 +930,22 @@ export function Emp008Workbench() {
       )}
 
       {/* SCREEN 9: SECURITY, AUDIT, BACKUPS & 38 TESTS */}
-      {screen === 'SECURITY_TESTS' && (
+      {screen === 'SECURITY_TESTS' && (() => {
+        const latestStoredTs = data.tests
+          .map((t) => String(t.execution_timestamp || ''))
+          .filter(Boolean)
+          .sort()
+          .pop();
+        return (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#292E38] bg-[#11141B] p-4">
             <div>
               <h2 className="text-sm font-semibold text-[#F5F5F5]">
-                Executable 38-Test Suite ({passedTests}/{data.tests.length} PASS) & Governance Controls
+                Executable 38-Test Suite ({passedTests}/{data.tests.length} PASS stored in DB) & Governance Controls
               </h2>
               <p className="text-xs text-[#9298A5]">
                 Includes T01–T30 Mandatory Domain Tests + T31–T38 Security/RBAC/SSRF/Injection/Immutability/Firestore Checks
+                {latestStoredTs ? ` · Last stored run: ${latestStoredTs}` : ' · Not yet executed'}
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -946,7 +953,7 @@ export function Emp008Workbench() {
                 type="button"
                 onClick={() =>
                   void runAction('Creating AES-256-GCM encrypted backup', async () => {
-                    await apiRequest('/api/emp008/backup/create', { method: 'POST' });
+                    await apiRequest('/api/emp008/backup/create', { method: 'POST', body: '{}' });
                   })
                 }
                 className="rounded-md border border-[#292E38] bg-[#151922] px-3 py-1.5 text-xs text-[#F5F5F5]"
@@ -973,7 +980,7 @@ export function Emp008Workbench() {
                 type="button"
                 onClick={() =>
                   void runAction('Running full 38-test EMP-008 verification suite', async () => {
-                    const res = await apiRequest<Record<string, any>>('/api/emp008/tests/run', { method: 'POST' });
+                    const res = await apiRequest<Record<string, any>>('/api/emp008/tests/run', { method: 'POST', body: '{}' });
                     setTestRunResult(res);
                   })
                 }
@@ -992,8 +999,17 @@ export function Emp008Workbench() {
           )}
 
           {testRunResult && (
-            <div className="rounded-lg border border-[#D4AF37]/40 bg-[#151922] px-4 py-2 text-xs text-[#F4D675]">
-              Latest Suite Execution: {testRunResult.passed} / {testRunResult.total} PASS ({testRunResult.failed} FAIL) · Audit Chain Valid: {String(testRunResult.auditChain?.valid)}
+            <div
+              className={`rounded-lg border px-4 py-2 text-xs ${
+                Number(testRunResult.failed || 0) > 0
+                  ? 'border-[#E34D59]/50 bg-[#151922] text-[#E34D59]'
+                  : 'border-[#D4AF37]/40 bg-[#151922] text-[#F4D675]'
+              }`}
+            >
+              Fresh Live Run ({String(testRunResult.runId || 'N/A')}): {testRunResult.passed} / {testRunResult.total} PASS ({testRunResult.failed} FAIL)
+              {testRunResult.durationMs !== undefined ? ` · ${testRunResult.durationMs}ms` : ''}
+              {testRunResult.executedAt ? ` · ${String(testRunResult.executedAt)}` : ''}
+              {' · '}Audit Chain Valid: {String(testRunResult.auditChain?.valid)}
             </div>
           )}
 
@@ -1027,7 +1043,8 @@ export function Emp008Workbench() {
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

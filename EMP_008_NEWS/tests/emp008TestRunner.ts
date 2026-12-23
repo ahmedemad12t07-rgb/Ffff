@@ -4,6 +4,8 @@
  * Every assertion executes real logic against real engines, databases & security rules.
  */
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import {
   EMP008_SOURCE_ADAPTERS,
   probeEmp008SourceAdapter,
@@ -15,6 +17,7 @@ import {
   db,
   EMP008_MODEL_VERSION,
   ensureEmp008Database,
+  resolveSafeEmp008StoragePath,
   verifyEmp008AuditChain,
 } from '../backend/db.ts';
 import { sanitizeCsvCell, validateExternalSourceUrl } from '../backend/engines/engineHelpers.ts';
@@ -52,10 +55,13 @@ import {
   verifyAndStoreNewsItem,
   verifyEmp008BackupRestore,
 } from '../backend/services/newsIntelligenceService.ts';
-import { verifyEmp008FirestoreRulesStatic } from './security/firestore.rules.test.ts';
+import { verifyEmp008FirestoreRulesStatic } from '../backend/security/verifyFirestoreRules.ts';
 
 export async function runAll38Emp008Tests(actorId = 'OWNER', actorRole = 'SUPER ADMIN') {
   ensureEmp008Database();
+  const startedAtMs = Date.now();
+  const runId = `EMP8-RUN-${startedAtMs}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  const executedAt = new Date(startedAtMs).toISOString();
   const updStmt = db.prepare(
     `UPDATE emp008_validation_evidence SET actual_result = ?, evidence = ?, execution_timestamp = ?, software_version = ?, status = ? WHERE test_id = ?`
   );
@@ -555,7 +561,7 @@ export async function runAll38Emp008Tests(actorId = 'OWNER', actorRole = 'SUPER 
 
   // T30: Reporting, Delivery, Audit and Reproducibility
   await exec('T30', async () => {
-    const rpt = await generateEmp008Report('DAILY_ECONOMIC_INTELLIGENCE', actorId, actorRole);
+    const rpt = await generateEmp008Report('DAILY_ECONOMIC_INTELLIGENCE', actorId, actorRole, { skipAiExplanation: true });
     const csv = exportEmp008ReportCsv(rpt.reportId);
     const pdf = exportEmp008ReportPdf(rpt.reportId);
     const contracts = dispatchAll15PeerContracts('EVT8-NFP-202602', actorId, actorRole);
@@ -639,11 +645,26 @@ export async function runAll38Emp008Tests(actorId = 'OWNER', actorRole = 'SUPER 
   // T35: AES-256-GCM Encrypted Backup & Restore Integrity
   await exec('T35', () => {
     const bkp = createEncryptedEmp008Backup(actorId, actorRole);
-    const ver = verifyEmp008BackupRestore(bkp.backupId, actorId, actorRole);
-    assert.equal(ver.encrypted, true);
-    assert.equal(ver.verifiedRestoreMatch, true);
-    assert.equal(ver.plaintextHash, bkp.plaintextHash);
-    return `AES-256-GCM backup ${bkp.backupId} encrypted & restore-verified (${ver.plaintextHash.slice(0, 12)}).`;
+    try {
+      const ver = verifyEmp008BackupRestore(bkp.backupId, actorId, actorRole);
+      assert.equal(ver.encrypted, true);
+      assert.equal(ver.verifiedRestoreMatch, true);
+      assert.equal(ver.plaintextHash, bkp.plaintextHash);
+      return `AES-256-GCM backup ${bkp.backupId} encrypted & restore-verified (${ver.plaintextHash.slice(0, 12)}).`;
+    } finally {
+      // Remove only the ephemeral self-test backup file and index row so repeated suite runs never bloat disk or leave dangling pointers.
+      try {
+        const safePath = resolveSafeEmp008StoragePath('backups', `${bkp.backupId}.enc.json`);
+        if (fs.existsSync(safePath)) fs.unlinkSync(safePath);
+      } catch {
+        // non-fatal cleanup
+      }
+      try {
+        db.prepare(`DELETE FROM emp008_backups WHERE backup_id = ?`).run(bkp.backupId);
+      } catch {
+        // non-fatal cleanup
+      }
+    }
   });
 
   // T36: Alert Idempotency & Duplicate Write Prevention
@@ -701,7 +722,7 @@ export async function runAll38Emp008Tests(actorId = 'OWNER', actorRole = 'SUPER 
     return 'All 12/12 Dirty Dozen security invariants verified in deployed firestore.rules.';
   });
 
-  // Restore clean schedule state for seeded demo calendar events and ensure lifecycle test event added by T37/T36 stays clean
+  // Verify calendar ingest lifecycle sample without leaving an uncaught exception outside JSON reporting
   const dummyLifecycle = manageCalendarLifecycleAction(
     {
       action: 'INGEST',
@@ -720,14 +741,21 @@ export async function runAll38Emp008Tests(actorId = 'OWNER', actorRole = 'SUPER 
 
   const passed = results.filter((r) => r.status === 'PASS').length;
   const failed = results.filter((r) => r.status === 'FAIL').length;
+  const durationMs = Date.now() - startedAtMs;
 
   appendEmp008AuditLog(actorId, actorRole, 'RUN_EMP008_38_TEST_SUITE', 'emp008_validation_evidence', 'T01..T38', {
+    runId,
+    durationMs,
     total: results.length,
     passed,
     failed,
   });
 
   return {
+    runId,
+    executedAt,
+    durationMs,
+    executionSource: 'LIVE_FRESH_RUN' as const,
     total: results.length,
     passed,
     failed,

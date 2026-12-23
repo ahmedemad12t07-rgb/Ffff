@@ -86,6 +86,9 @@ async function startServer() {
   registerApiRoutes(app);
 
   const httpServer = http.createServer(app);
+  // Keep Node idle keep-alive sockets open longer than Render/reverse-proxy pooled connections (prevents intermittent 502 ECONNRESET on POST).
+  httpServer.keepAliveTimeout = 65_000;
+  httpServer.headersTimeout = 66_000;
   const isProd = process.env.NODE_ENV === 'production';
   let vite: ViteDevServer | null = null;
 

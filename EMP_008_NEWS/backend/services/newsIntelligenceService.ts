@@ -1000,7 +1000,8 @@ async function explainEmp008ReportWithGemini(category: Emp008ReportCategory, fac
 export async function generateEmp008Report(
   category: Emp008ReportCategory,
   actorId: string,
-  actorRole: string
+  actorRole: string,
+  options?: { skipAiExplanation?: boolean }
 ) {
   ensureEmp008Database();
   const title = EMP008_REPORT_TITLES[category];
@@ -1035,7 +1036,7 @@ export async function generateEmp008Report(
   const rptEng = E23ReportingEngine.process({ category, title, bodyFields, limitations });
   if (!rptEng.ok || !rptEng.output) throw new Error(rptEng.issues[0]?.message || 'Report build failed');
 
-  const aiExplanation = await explainEmp008ReportWithGemini(category, bodyFields);
+  const aiExplanation = options?.skipAiExplanation ? null : await explainEmp008ReportWithGemini(category, bodyFields);
   const reportId = `RPT8-${category.slice(0, 6)}-${Date.now()}`;
   const now = new Date().toISOString();
 

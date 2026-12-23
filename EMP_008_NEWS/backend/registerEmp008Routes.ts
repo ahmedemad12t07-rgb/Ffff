@@ -6,6 +6,7 @@ import type { Express, Request, Response } from 'express';
 import { getUserPermissions, requireAuth } from '../../server/auth.ts';
 import { db } from '../../server/db.ts';
 import { isOfflineBuildMode } from '../../server/offlineMode.ts';
+import { redactUrlAndSecrets } from '../../server/utils/connectionResilience.ts';
 import { runAll38Emp008Tests } from '../tests/emp008TestRunner.ts';
 import { probeEmp008SourceAdapter } from './adapters/sourceAdapters.ts';
 import {
@@ -407,16 +408,69 @@ export function registerEmp008Routes(app: Express): void {
     }
   });
 
+  const TEST_SUITE_TIMEOUT_MS = 20_000;
+  let emp008TestSuiteInFlight = false;
+
   app.post('/api/emp008/tests/run', requireAuth, async (req: Request, res: Response) => {
+    const reqStartedAt = Date.now();
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+
     try {
-      if (!canWriteEmp008(req.user!.role_id)) {
-        res.status(403).json({ error_code: 'ERR_RBAC_FORBIDDEN', error: 'Operator permission required.' });
+      if (!req.user || !canWriteEmp008(req.user.role_id)) {
+        res.status(403).json({
+          error_code: 'ERR_RBAC_FORBIDDEN',
+          error: 'Operator permission required.',
+        });
         return;
       }
-      const summary = await runAll38Emp008Tests(req.user!.id, req.user!.role_id);
-      res.json(summary);
+
+      if (emp008TestSuiteInFlight) {
+        res.status(409).json({
+          error_code: 'ERR_TEST_SUITE_IN_PROGRESS',
+          error: 'A 38-test EMP-008 suite execution is already running. Please wait for it to finish.',
+        });
+        return;
+      }
+
+      emp008TestSuiteInFlight = true;
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            const err = new Error(`EMP-008 38-test suite exceeded ${TEST_SUITE_TIMEOUT_MS}ms deadline`);
+            (err as Error & { code?: string }).code = 'ERR_TEST_SUITE_TIMEOUT';
+            reject(err);
+          }, TEST_SUITE_TIMEOUT_MS);
+          if (typeof timer.unref === 'function') timer.unref();
+        });
+
+        const summary = await Promise.race([
+          runAll38Emp008Tests(req.user.id, req.user.role_id),
+          timeoutPromise,
+        ]);
+
+        if (res.headersSent) return;
+        res.status(200).json(summary);
+      } finally {
+        if (timer) clearTimeout(timer);
+        emp008TestSuiteInFlight = false;
+      }
     } catch (err) {
-      res.status(500).json({ error_code: 'ERR_TEST_SUITE', error: err instanceof Error ? err.message : '38-test runner error' });
+      const code = (err as { code?: string } | null)?.code;
+      const isTimeout = code === 'ERR_TEST_SUITE_TIMEOUT';
+      const rawMessage = err instanceof Error ? err.message : String(err || '38-test runner error');
+      const safeMessage = redactUrlAndSecrets(rawMessage).slice(0, 400);
+      console.error(
+        `[EMP-008] POST /api/emp008/tests/run failed after ${Date.now() - reqStartedAt}ms (actor=${req.user?.id || 'unknown'}):`,
+        safeMessage
+      );
+      if (res.headersSent) return;
+      res.status(isTimeout ? 504 : 500).json({
+        error_code: isTimeout ? 'ERR_TEST_SUITE_TIMEOUT' : 'ERR_TEST_SUITE',
+        error: safeMessage,
+        durationMs: Date.now() - reqStartedAt,
+      });
     }
   });
 
