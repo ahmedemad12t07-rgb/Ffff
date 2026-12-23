@@ -37,6 +37,61 @@ import {
 } from '../registry/institutionCatalog.ts';
 import { checkEnvPresenceOnly, redactSecrets } from './secretGuard.ts';
 
+interface VerifiedTestRecord {
+  executedAt: string;
+  runner: string;
+  passed: number;
+  failed: number;
+  total: number;
+  fileHashes: Record<string, string>;
+}
+
+let cachedVerifiedTestManifest: Record<string, VerifiedTestRecord> | null = null;
+
+function loadVerifiedTestManifest(): Record<string, VerifiedTestRecord> {
+  if (cachedVerifiedTestManifest) return cachedVerifiedTestManifest;
+  const manifestPath = path.resolve(process.cwd(), 'audit-intelligence', 'registry', 'verifiedTestResults.json');
+  try {
+    if (fs.existsSync(manifestPath)) {
+      cachedVerifiedTestManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as Record<string, VerifiedTestRecord>;
+      return cachedVerifiedTestManifest;
+    }
+  } catch {
+    // ignore malformed manifest
+  }
+  cachedVerifiedTestManifest = {};
+  return cachedVerifiedTestManifest;
+}
+
+function getVerifiedTestEvidence(
+  entityId: string,
+  existingTests: string[]
+): { verified: true; record: VerifiedTestRecord } | { verified: false; reason: string } {
+  const manifest = loadVerifiedTestManifest();
+  const record = manifest[entityId];
+  if (!record) {
+    return { verified: false, reason: 'No recorded test execution result exists for this entity yet.' };
+  }
+  if (record.failed > 0 || record.passed <= 0 || record.total < record.passed) {
+    return { verified: false, reason: `Recorded test run is not clean green (passed=${record.passed}, failed=${record.failed}).` };
+  }
+  for (const relPath of existingTests) {
+    const expectedHash = record.fileHashes?.[relPath];
+    if (!expectedHash) {
+      return { verified: false, reason: `Test file ${relPath} is missing from the executed test manifest.` };
+    }
+    const abs = path.resolve(process.cwd(), relPath);
+    if (!fs.existsSync(abs)) {
+      return { verified: false, reason: `Test file ${relPath} no longer exists on disk.` };
+    }
+    const actualHash = crypto.createHash('sha256').update(fs.readFileSync(abs)).digest('hex');
+    if (actualHash !== expectedHash) {
+      return { verified: false, reason: `Test file ${relPath} changed since last recorded execution (${record.executedAt}).` };
+    }
+  }
+  return { verified: true, record };
+}
+
 function getOperationalDbPath(): string {
   const custom = process.env.SUPREME_GOLD_DB_PATH?.trim();
   if (custom) return path.resolve(custom);
@@ -455,7 +510,17 @@ export function runInstitutionalAuditScan(mode: ScanMode = 'QUICK'): Institution
       }
       if (allTables.includes('emp009_integration_messages')) {
         emp009BlockedPeers = opDb
-          .prepare(`SELECT peer_id, delivery_status, summary FROM emp009_integration_messages WHERE delivery_status = 'BLOCKED' ORDER BY created_at DESC LIMIT 20`)
+          .prepare(
+            `SELECT m.peer_id, m.delivery_status, m.summary
+             FROM emp009_integration_messages m
+             INNER JOIN (
+               SELECT peer_id, MAX(created_at) AS max_ts
+               FROM emp009_integration_messages
+               GROUP BY peer_id
+             ) latest ON latest.peer_id = m.peer_id AND latest.max_ts = m.created_at
+             WHERE m.delivery_status = 'BLOCKED'
+             ORDER BY m.created_at DESC LIMIT 20`
+          )
           .all() as Array<{ peer_id: string; delivery_status: string; summary: string }>;
       }
     } else {
@@ -1065,36 +1130,72 @@ export function runInstitutionalAuditScan(mode: ScanMode = 'QUICK'): Institution
         },
       });
     } else {
-      addRequirement({
-        canonicalKey: `CODE_TEST_${spec.entityId}`,
-        titleAr: `اختبارات وحدة ${spec.entityId} موجودة ومربوطة`,
-        requirementName: `Automated test suite for ${spec.entityId}`,
-        category: 'E_COMPLETED_VERIFIED',
-        requirementType: 'VERIFIED_CAPABILITY',
-        beneficiaries: [spec.entityId],
-        primaryEntityId: spec.entityId,
-        envVarName: null,
-        nonSecretSuggestedValue: null,
-        officialUrl: null,
-        acquisitionStepsAr: ['لا يتطلب إجراءً إضافياً؛ ملفات الاختبار موجودة ومربوطة في السجل.'],
-        whereToAddAr: existingTests.join(', '),
-        reasonAr: `تم رصد ${existingTests.length} ملف اختبار آلي فعلي لهذه الوحدة.`,
-        unlockedCapabilityAr: 'إمكانية التحقق الآلي المستمر لوحدة ' + spec.entityId,
-        priority: 'LOW',
-        owner: 'NONE',
-        status: 'VERIFIED',
-        registryState: 'RESOLVED_VERIFIED',
-        firstDiscoveredAt: startedAt,
-        lastVerifiedAt: startedAt,
-        lastVerificationResult: `تم التحقق من وجود ملفات الاختبار الفعلية: ${existingTests.join('، ')}.`,
-        evidence: {
-          source: existingTests.join(', '),
-          checkedAt: startedAt,
-          method: 'FILE_INSPECTION',
-          actualResult: `PRESENT_${existingTests.length}_TEST_FILES`,
-          confidence: 'HIGH',
-        },
-      });
+      const verifiedExec = getVerifiedTestEvidence(spec.entityId, existingTests);
+      if (verifiedExec.verified) {
+        const rec = verifiedExec.record;
+        addRequirement({
+          canonicalKey: `CODE_TEST_${spec.entityId}`,
+          titleAr: `اختبارات وحدة ${spec.entityId} مُشغّلة وناجحة (${rec.passed}/${rec.total})`,
+          requirementName: `Automated test suite for ${spec.entityId}`,
+          category: 'E_COMPLETED_VERIFIED',
+          requirementType: 'VERIFIED_CAPABILITY',
+          beneficiaries: [spec.entityId],
+          primaryEntityId: spec.entityId,
+          envVarName: null,
+          nonSecretSuggestedValue: null,
+          officialUrl: null,
+          acquisitionStepsAr: ['لا يتطلب إجراءً إضافياً؛ تم تشغيل الاختبارات فعلياً ومطابقة بصمة الملفات.'],
+          whereToAddAr: existingTests.join(', '),
+          reasonAr: `تم التحقق الفعلي عبر ${rec.runner}: نجاح ${rec.passed} من ${rec.total} (فشل ${rec.failed}) بتاريخ ${rec.executedAt}.`,
+          unlockedCapabilityAr: 'تحقق آلي موثق لوحدة ' + spec.entityId,
+          priority: 'LOW',
+          owner: 'NONE',
+          status: 'VERIFIED',
+          registryState: 'RESOLVED_VERIFIED',
+          firstDiscoveredAt: startedAt,
+          lastVerifiedAt: rec.executedAt,
+          lastVerificationResult: `تشغيل فعلي ناجح (${rec.passed}/${rec.total}) عبر ${rec.runner} مع تطابق بصمات SHA-256 لملفات: ${existingTests.join('، ')}.`,
+          evidence: {
+            source: existingTests.join(', '),
+            checkedAt: rec.executedAt,
+            method: 'HASH_INTEGRITY',
+            actualResult: `EXECUTED_PASS_${rec.passed}_OF_${rec.total}`,
+            confidence: 'HIGH',
+          },
+        });
+      } else {
+        addRequirement({
+          canonicalKey: `CODE_TEST_${spec.entityId}`,
+          titleAr: `ملفات اختبار ${spec.entityId} موجودة — يلزم تشغيل موثق`,
+          requirementName: `Automated test suite for ${spec.entityId}`,
+          category: 'D_CONFIGURATION_REQUIRED',
+          requirementType: 'VERIFICATION_GAP',
+          beneficiaries: [spec.entityId],
+          primaryEntityId: spec.entityId,
+          envVarName: null,
+          nonSecretSuggestedValue: null,
+          officialUrl: null,
+          acquisitionStepsAr: ['شغّل حزمة الاختبار الفعلية وحدّث سجل النتائج الموثق بالبصمات.'],
+          whereToAddAr: existingTests.join(', '),
+          reasonAr: `وجود الملف لا يكفي لإثبات النجاح. ${verifiedExec.reason}`,
+          unlockedCapabilityAr: 'تحقق آلي فعلي وموثق لوحدة ' + spec.entityId,
+          priority: 'MEDIUM',
+          owner: 'ENGINEERING',
+          status: 'PRESENT',
+          registryState: 'OPEN',
+          firstDiscoveredAt: startedAt,
+          lastVerifiedAt: startedAt,
+          lastVerificationResult: `ملفات الاختبار موجودة (${existingTests.length}) لكن بدون نتيجة تشغيل مطابقة للبصمة الحالية.`,
+          evidence: {
+            source: existingTests.join(', '),
+            checkedAt: startedAt,
+            method: 'FILE_INSPECTION',
+            actualResult: 'FILE_EXISTS_EXECUTION_REQUIRED',
+            confidence: 'MEDIUM',
+            unableToVerifyReason: verifiedExec.reason,
+          },
+        });
+      }
     }
 
     // Add Data Source dependency edges
@@ -1867,12 +1968,12 @@ export function runInstitutionalAuditScan(mode: ScanMode = 'QUICK'): Institution
     enginesFunctional: functionalFiles,
     enginesMissingOrPartial: missingOrPartialFiles,
     errorsDiscovered: rootCauses.length + engineeringReports.length,
-    userActionCount: rawRequirements.filter((r) => r.category === 'A_USER_ACTION_REQUIRED').length,
-    programmingCount: rawRequirements.filter((r) => r.category === 'B_PROGRAMMING_REQUIRED').length + engineeringReports.length,
-    externalServiceCount: rawRequirements.filter((r) => r.category === 'C_EXTERNAL_SERVICE_REQUIRED').length,
-    configurationCount: rawRequirements.filter((r) => r.category === 'D_CONFIGURATION_REQUIRED').length,
-    completedVerifiedCount: rawRequirements.filter((r) => r.category === 'E_COMPLETED_VERIFIED').length,
-    blockedUnknownCount: rawRequirements.filter((r) => r.category === 'F_BLOCKED_UNKNOWN').length,
+    userActionCount: rawRequirements.filter((r) => r.registryState !== 'NOT_REQUIRED' && r.category === 'A_USER_ACTION_REQUIRED').length,
+    programmingCount: rawRequirements.filter((r) => r.registryState !== 'NOT_REQUIRED' && r.category === 'B_PROGRAMMING_REQUIRED').length,
+    externalServiceCount: rawRequirements.filter((r) => r.registryState !== 'NOT_REQUIRED' && r.category === 'C_EXTERNAL_SERVICE_REQUIRED').length,
+    configurationCount: rawRequirements.filter((r) => r.registryState !== 'NOT_REQUIRED' && r.category === 'D_CONFIGURATION_REQUIRED').length,
+    completedVerifiedCount: rawRequirements.filter((r) => r.registryState !== 'NOT_REQUIRED' && r.category === 'E_COMPLETED_VERIFIED').length,
+    blockedUnknownCount: rawRequirements.filter((r) => r.registryState !== 'NOT_REQUIRED' && r.category === 'F_BLOCKED_UNKNOWN').length,
     institutionalReadinessPct,
     institutionalReadinessLabel:
       institutionalReadinessPct === null

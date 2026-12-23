@@ -1,0 +1,205 @@
+{
+  "CEO-001": {
+    "executedAt": "2026-12-23T12:17:03.145Z",
+    "runner": "vitest",
+    "passed": 6,
+    "failed": 0,
+    "total": 6,
+    "fileHashes": {
+      "server/engines/__tests__/phase3SystemIntegrity.test.ts": "41382ed8fa13c2da61faa6e9c3d1965e720036799a6496d43b4ce5348b059349"
+    }
+  },
+  "MGR-001": {
+    "executedAt": "2026-12-23T12:17:03.145Z",
+    "runner": "vitest",
+    "passed": 6,
+    "failed": 0,
+    "total": 6,
+    "fileHashes": {
+      "server/engines/__tests__/firstTenMindsGroup1.test.ts": "6ed184103ceb51158afc75ebc57ac3987e07daf215c66f41d4abe29bb486ba05"
+    }
+  },
+  "MGR-002": {
+    "executedAt": "2026-12-23T12:17:03.145Z",
+    "runner": "vitest",
+    "passed": 6,
+    "failed": 0,
+    "total": 6,
+    "fileHashes": {
+      "server/engines/__tests__/firstTenMindsGroup1.test.ts": "6ed184103ceb51158afc75ebc57ac3987e07daf215c66f41d4abe29bb486ba05"
+    }
+  },
+  "MGR-003": {
+    "executedAt": "2026-12-23T12:17:03.145Z",
+    "runner": "vitest",
+    "passed": 7,
+    "failed": 0,
+    "total": 7,
+    "fileHashes": {
+      "server/engines/__tests__/unifiedPreExecutionGate.test.ts": "5583e297916779909d3f2e2ed4920654a2d064a9e112af12e1fd2614d0df4315"
+    }
+  },
+  "MGR-004": {
+    "executedAt": "2026-12-23T12:17:03.145Z",
+    "runner": "vitest",
+    "passed": 9,
+    "failed": 0,
+    "total": 9,
+    "fileHashes": {
+      "server/engines/__tests__/interMindIntegrationAudit.test.ts": "44a60bd0566a314207d20f625cec3072c5de1ae0d7f71fd9f197d2f71890bce2"
+    }
+  },
+  "EMP-001": {
+    "executedAt": "2026-12-23T12:17:03.145Z",
+    "runner": "vitest",
+    "passed": 6,
+    "failed": 0,
+    "total": 6,
+    "fileHashes": {
+      "server/engines/__tests__/firstTenMindsGroup1.test.ts": "6ed184103ceb51158afc75ebc57ac3987e07daf215c66f41d4abe29bb486ba05"
+    }
+  },
+  "EMP-002": {
+    "executedAt": "2026-12-23T12:17:03.145Z",
+    "runner": "vitest",
+    "passed": 6,
+    "failed": 0,
+    "total": 6,
+    "fileHashes": {
+      "server/engines/__tests__/firstTenMindsGroup1.test.ts": "6ed184103ceb51158afc75ebc57ac3987e07daf215c66f41d4abe29bb486ba05"
+    }
+  },
+  "EMP-003": {
+    "executedAt": "2026-12-23T12:17:03.145Z",
+    "runner": "vitest",
+    "passed": 6,
+    "failed": 0,
+    "total": 6,
+    "fileHashes": {
+      "server/engines/__tests__/firstTenMindsGroup1.test.ts": "6ed184103ceb51158afc75ebc57ac3987e07daf215c66f41d4abe29bb486ba05"
+    }
+  },
+  "EMP-004": {
+    "executedAt": "2026-12-23T12:17:03.145Z",
+    "runner": "tsx-standalone",
+    "passed": 55,
+    "failed": 0,
+    "total": 55,
+    "fileHashes": {
+      "emp004/tests/testSuite.ts": "2a174ffcfef7785a35aad134494bdcaaf66d05459bc632b1aa6bbf5ebf79d428"
+    }
+  },
+  "EMP-005": {
+    "executedAt": "2026-12-23T12:17:03.145Z",
+    "runner": "tsx-standalone",
+    "passed": 48,
+    "failed": 0,
+    "total": 48,
+    "fileHashes": {
+      "EMP_005_QUANT/tests/emp005TestRunner.ts": "bfe2c01aec540f74d7b37ce051201ef1369e71f05ffa974fd6337c98433286db"
+    }
+  },
+  "EMP-006": {
+    "executedAt": "2026-12-23T12:17:03.145Z",
+    "runner": "tsx-standalone",
+    "passed": 58,
+    "failed": 0,
+    "total": 58,
+    "fileHashes": {
+      "EMP_006_LIQUIDITY/tests/emp006TestRunner.ts": "a71bc83b417b45b5aeb71c48536f9aa10020fb4ecbe2f32f039bf0742c0599e4"
+    }
+  },
+  "EMP-007": {
+    "executedAt": "2026-12-23T12:17:03.145Z",
+    "runner": "vitest",
+    "passed": 8,
+    "failed": 0,
+    "total": 8,
+    "fileHashes": {
+      "EMP_007_EXECUTION/tests/emp007Suite.test.ts": "e617dfbc264a0ac174f89febe6352f109dcc485bc35c629f3d8c372755d106e5",
+      "EMP_007_EXECUTION/tests/emp007CloudAndResilience.test.ts": "bfc93a68ba67b264bdaf7df37ee27a8f031b75d878679501c9a8b54294c150b4"
+    }
+  },
+  "EMP-008": {
+    "executedAt": "2026-12-23T12:17:03.145Z",
+    "runner": "vitest",
+    "passed": 8,
+    "failed": 0,
+    "total": 8,
+    "fileHashes": {
+      "EMP_008_NEWS/tests/emp008Suite.test.ts": "88018978a67dfa3d4e30579b4f816ca8b14c9f78fa67ac559463913a6dabe747",
+      "EMP_008_NEWS/tests/emp008Comprehensive.test.ts": "9be2d7d855df22f072687bdb8221fab5c6293e5cde930e1ac9f19ca633a74520"
+    }
+  },
+  "EMP-009": {
+    "executedAt": "2026-12-23T12:17:03.145Z",
+    "runner": "vitest",
+    "passed": 5,
+    "failed": 0,
+    "total": 5,
+    "fileHashes": {
+      "EMP_009/tests/integration/apiAndContracts.test.ts": "e60fa17aa13391d8efdc7893183454eb1be4c4acc803bb64d2822ed77470948e"
+    }
+  },
+  "EMP-010": {
+    "executedAt": "2026-12-23T12:17:03.145Z",
+    "runner": "vitest",
+    "passed": 8,
+    "failed": 0,
+    "total": 8,
+    "fileHashes": {
+      "server/engines/__tests__/secondTenMindsGroup2.test.ts": "7b754ddf364e5221c862eccbaaa404e78db65a11f12c94e077c06e97c5d7c5f5"
+    }
+  },
+  "EMP-011": {
+    "executedAt": "2026-12-23T12:17:03.145Z",
+    "runner": "vitest",
+    "passed": 8,
+    "failed": 0,
+    "total": 8,
+    "fileHashes": {
+      "server/engines/__tests__/secondTenMindsGroup2.test.ts": "7b754ddf364e5221c862eccbaaa404e78db65a11f12c94e077c06e97c5d7c5f5"
+    }
+  },
+  "EMP-012": {
+    "executedAt": "2026-12-23T12:17:03.145Z",
+    "runner": "vitest",
+    "passed": 9,
+    "failed": 0,
+    "total": 9,
+    "fileHashes": {
+      "EMP_012/tests/emp012.engines.test.ts": "34ea67b9c5e8349afe33d82b1f6d7724353a097fe8ddf737da49dbe480d92804",
+      "EMP_012/tests/emp012.governance_and_api.test.ts": "aca47e289b0e8ee8f6ffe58773bd30c9607c0d4aa468dfabcb45c10eb3f4ca01"
+    }
+  },
+  "EMP-013": {
+    "executedAt": "2026-12-23T12:17:03.145Z",
+    "runner": "vitest",
+    "passed": 5,
+    "failed": 0,
+    "total": 5,
+    "fileHashes": {
+      "EMP_013/tests/emp013.acceptance_and_security.test.ts": "d90b1d5d678468867c3048125be34cb8a034880e8dcec97a34f2a8bce68e4c5e"
+    }
+  },
+  "EMP-014": {
+    "executedAt": "2026-12-23T12:17:03.145Z",
+    "runner": "vitest",
+    "passed": 3,
+    "failed": 0,
+    "total": 3,
+    "fileHashes": {
+      "EMP_014/tests/emp014.comprehensive.test.ts": "6e5e479f40d4216c95430bd41a9a617d05791e7ddac67f2c2f6ccf0616d11b3c"
+    }
+  },
+  "EMP-015": {
+    "executedAt": "2026-12-23T12:17:03.145Z",
+    "runner": "vitest",
+    "passed": 9,
+    "failed": 0,
+    "total": 9,
+    "fileHashes": {
+      "EMP_015/tests/emp015.comprehensive.test.ts": "a8afa9159eb02eaa7fa66b645f624cc4abf954d5a5ba927380f5a91dfd3bc932"
+    }
+  }
+}

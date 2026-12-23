@@ -357,7 +357,7 @@ export function InstitutionalAuditIntelligencePage({ userRole }: { userRole?: st
             <KpiBlock label="حالة الرئيس" value={STATUS_LABEL_AR[snapshot.run.ceoStatus]} sub="CEO-001" valueClass={STATUS_TEXT_CLASS[snapshot.run.ceoStatus]} />
             <KpiBlock label="ملفات ومحركات" value={`${snapshot.run.enginesFunctional}/${snapshot.run.enginesOrFilesScanned}`} sub={`ناقص/جزئي: ${snapshot.run.enginesMissingOrPartial}`} />
             <KpiBlock label="المطلوب منك" value={String(snapshot.run.userActionCount)} sub="فئة A" valueClass="text-[#F4D675]" />
-            <KpiBlock label="تعديلات برمجية" value={String(snapshot.run.programmingCount)} sub="فئة B + تقارير هندسية" valueClass="text-amber-400" />
+            <KpiBlock label="تعديلات برمجية" value={String(snapshot.run.programmingCount)} sub="فئة B (سجل المهام)" valueClass="text-amber-400" />
           </div>
 
           <div className="grid grid-cols-2 gap-4 md:grid-cols-5">

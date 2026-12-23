@@ -1,0 +1,50 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 1102 >>
+stream
+BT
+/F1 10 Tf
+42 750 Td
+14 TL
+(SUPREME GOLD AI INSTITUTION - EMP-007 TITAN EXECUTION SUPREME) Tj T*
+(RESEARCH EVIDENCE & VALIDATION REPORT \(RPT7-RESEAR-1798028159002\)) Tj T*
+(Instrument: XAUUSD | Model: EMP7-ALG-V3.0.0 | Dataset: DS7-M15-1798028157748) Tj T*
+(Report Hash \(SHA-256\): 9fb73d5ad4b8f528d9d82088a22ac2217617ae2d54a0cd36156667f0fad947a3) Tj T*
+(Generated At: 2026-12-23T12:15:59.002Z) Tj T*
+(--------------------------------------------------------------------------) Tj T*
+(Methodology: Deterministic XAUUSD execution optimization using 30 modular engines across M15 data \(NORM-V1-7f239f0849a1\).) Tj T*
+(Limitations:) Tj T*
+(  1. DEMONSTRATION DATA: Report references synthetic XAUUSD demonstration bars.) Tj T*
+(  2. OHLC bars cannot prove tick-level intrabar ordering; simultaneous SL/TP hits are marked ambi) Tj T*
+(  3. EMP-008 live news feed is NOT CONFIGURED.) Tj T*
+(--------------------------------------------------------------------------) Tj T*
+(Experiments Summary:) Tj T*
+(  EXP7-1798028158000-d1a9 | EXECUTION_SIM | N=11 | E[R]=1.0733 | PF=4.5257 | Net=$1530.85) Tj T*
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000001395 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+1465
+%%EOF

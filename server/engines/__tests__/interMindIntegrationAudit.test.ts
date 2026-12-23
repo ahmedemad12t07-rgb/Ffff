@@ -424,10 +424,10 @@ describe('Inter-Mind Integration Deep Audit & Repair Verification', () => {
       )
     ).toThrow(/ERR_CONTRACT_HASH_MISMATCH/);
 
-    // EMP-009 computes real liveExternalFeedsConnected and delivers to agent_messages while keeping EMP-014/015 BLOCKED
+    // EMP-009 computes real liveExternalFeedsConnected and delivers to agent_messages including EMP-014/015 when schemas exist
     const contracts9 = dispatchEmp009PeerContracts(adminUser.id, adminUser.role_id, '2026-03-28T00:00:00Z');
-    expect(contracts9.find((c) => c.peerId === 'EMP-014')?.deliveryStatus).toBe('BLOCKED');
-    expect(contracts9.find((c) => c.peerId === 'EMP-015')?.deliveryStatus).toBe('BLOCKED');
+    expect(contracts9.find((c) => c.peerId === 'EMP-014')?.deliveryStatus).toBe('DELIVERED');
+    expect(contracts9.find((c) => c.peerId === 'EMP-015')?.deliveryStatus).toBe('DELIVERED');
     const ceoPkt = contracts9.find((c) => c.peerId === 'CEO-001')!;
     expect(ceoPkt.deliveryStatus).toBe('DELIVERED');
     const expectedLiveCount = (

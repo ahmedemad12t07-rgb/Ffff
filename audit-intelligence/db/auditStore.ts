@@ -239,13 +239,21 @@ export function persistAuditSnapshot(snapshot: InstitutionalAuditSnapshot): Inst
     const taskId = prev ? prev.task_id : `AUD-TSK-${String(nextSeq++).padStart(4, '0')}`;
     const firstDiscoveredAt = prev ? prev.first_discovered_at : req.firstDiscoveredAt;
     const isNotRequired = req.registryState === 'NOT_REQUIRED';
+    const isRegression = req.status === 'FAILED' || req.status === 'MISSING' || req.status === 'BLOCKED';
     const isNowResolved =
       !isNotRequired &&
       req.category === 'E_COMPLETED_VERIFIED' &&
       (req.status === 'VERIFIED' || req.status === 'CONNECTED' || req.status === 'FUNCTIONAL' || req.status === 'PRESENT');
+    const prevRecord = existingReqs.find((r) => r.canonical_key === req.canonicalKey);
+    const wasResolved =
+      prevRecord &&
+      (db
+        .prepare(`SELECT registry_state FROM audit_requirements WHERE canonical_key = ?`)
+        .get(req.canonicalKey) as { registry_state: string } | undefined)?.registry_state === 'RESOLVED_VERIFIED';
+
     const registryState: RequirementItem['registryState'] = isNotRequired
       ? 'NOT_REQUIRED'
-      : isNowResolved
+      : isNowResolved || (wasResolved && !isRegression)
         ? 'RESOLVED_VERIFIED'
         : req.category === 'F_BLOCKED_UNKNOWN'
           ? 'BLOCKED'

@@ -61,7 +61,7 @@ export async function checkPostgresHealth(): Promise<PostgresHealthStatus> {
     configured: isPostgresConfigured(),
     migrationFile: 'EMP_011/database/migrations/001_emp011_initial.sql',
     prismaSchemaFile: 'EMP_011/database/schema/schema.prisma',
-    requiredEnvVars: ['SQL_HOST', 'SQL_USER', 'SQL_PASSWORD', 'SQL_DB_NAME'],
+    requiredEnvVars: ['DATABASE_URL'],
     checkedAtUtc: now,
   };
 
@@ -71,7 +71,7 @@ export async function checkPostgresHealth(): Promise<PostgresHealthStatus> {
       connected: false,
       status: 'BLOCKED',
       blockerReason:
-        'PostgreSQL provisioning unavailable in AI Studio sandbox (Cloud SQL CheckFeatureEligibility returned NO_VALID_PROJECT). Set SQL_HOST/SQL_USER/SQL_PASSWORD/SQL_DB_NAME or DATABASE_URL and run 001_emp011_initial.sql.',
+        'PostgreSQL is not configured in this environment. Set DATABASE_URL (canonical; legacy SQL_HOST/SQL_USER/SQL_PASSWORD/SQL_DB_NAME remain supported for backward compatibility) and run 001_emp011_initial.sql.',
     };
   }
 
