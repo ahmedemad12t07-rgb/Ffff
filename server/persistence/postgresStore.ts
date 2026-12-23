@@ -3037,7 +3037,24 @@ export async function getPersistenceStatus(sqliteDb: Database.Database, dbFilePa
     mindRewardEvaluations: safeCount(`SELECT COUNT(*) as c FROM pg_mind_reward_evaluations`),
   };
 
+  const outboxPendingCount = safeCount(`SELECT COUNT(*) as c FROM pg_mind_sync_outbox WHERE status = 'PENDING'`);
+  const outboxFailedOrDeadLetterCount = safeCount(
+    `SELECT COUNT(*) as c FROM pg_mind_sync_outbox WHERE status IN ('FAILED', 'DEAD_LETTER')`
+  );
+  const backoffActive = Date.now() < pgNextRetryAt;
+  const silentFallbackActive = !pgConnected && (configured || pgInternalHostBlocked || Boolean(pgLastError));
+  const fallbackReason = pgConnected
+    ? null
+    : pgInternalHostBlocked
+      ? 'INTERNAL_RENDER_HOST_UNREACHABLE_OUTSIDE_RENDER'
+      : backoffActive
+        ? pgBackoffReason || 'POSTGRES_BACKOFF_ACTIVE'
+        : configured
+          ? pgLastError || 'POSTGRES_CONNECTION_UNAVAILABLE'
+          : 'DATABASE_URL_NOT_CONFIGURED_SQLITE_ONLY';
+
   return {
+    activePrimaryReadWriteStore: 'SQLITE_LOCAL',
     sqlite: {
       active: true,
       dbPath: dbFilePath,
@@ -3054,8 +3071,16 @@ export async function getPersistenceStatus(sqliteDb: Database.Database, dbFilePa
           : configured
             ? 'CONNECTION_ERROR'
             : 'NOT_CONFIGURED_ENV_VARS_NEEDED',
+      silentFallbackActive,
+      fallbackReason,
+      backoffActive,
+      backoffReason: backoffActive ? pgBackoffReason : null,
+      inRenderRuntime: process.env.RENDER === 'true',
+      sslMode: process.env.PGSSLMODE?.trim() || 'auto',
       error: pgLastError,
       extendedSnapshotKey: EXTENDED_SNAPSHOT_KEY,
+      outboxPendingCount,
+      outboxFailedOrDeadLetterCount,
     },
     renderFreeCompatible: pgConnected,
     firestoreCloudSync: {

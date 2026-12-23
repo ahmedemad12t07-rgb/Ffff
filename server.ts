@@ -18,6 +18,7 @@ import {
 import {
   flushPostgresSync,
   hydrateFromPostgresOnDemand,
+  isPostgresConfigured,
 } from './server/persistence/postgresStore.ts';
 import { requireAuth, requirePermission } from './server/auth.ts';
 import { mindStatusHandler, registerApiRoutes } from './server/routes.ts';
@@ -37,19 +38,42 @@ if (process.env.NODE_ENV === 'production' && !process.env.SESSION_SECRET?.trim()
   console.warn('[Security] WARNING: SESSION_SECRET env var is unset in production. Set a strong SESSION_SECRET in Render environment settings.');
 }
 
+let startupHydrationStatus: 'PENDING' | 'HYDRATED' | 'SKIPPED_NOT_CONFIGURED' | 'FAILED' = 'PENDING';
+let startupHydrationError: string | null = null;
+let isShuttingDown = false;
+
+function buildHealthPayload() {
+  db.prepare('SELECT 1').get();
+  const pgConfigured = isPostgresConfigured();
+  const postgresqlStatus = !pgConfigured
+    ? 'not_configured'
+    : startupHydrationStatus === 'HYDRATED'
+      ? 'hydrated_dual_persistence'
+      : startupHydrationStatus === 'FAILED'
+        ? 'fallback_sqlite_only'
+        : 'not_verified';
+  return {
+    status: 'healthy',
+    database: 'connected',
+    sqlite: 'connected',
+    postgresql: postgresqlStatus,
+    storageMode: pgConfigured ? 'DUAL_PERSISTENCE_CONFIGURED' : 'SQLITE_ONLY',
+    startupHydrationStatus,
+    startupHydrationError,
+    timestamp: new Date().toISOString(),
+  };
+}
+
 // Register GET /health and GET /api/health at the top of the main server before any global middleware, 404 handler, or SPA fallback
 app.get('/health', (_req, res) => {
   try {
-    db.prepare('SELECT 1').get();
-    res.status(200).json({
-      status: 'healthy',
-      database: 'connected',
-      timestamp: new Date().toISOString(),
-    });
-  } catch (err) {
+    res.status(200).json(buildHealthPayload());
+  } catch {
     res.status(500).json({
       status: 'unhealthy',
       database: 'disconnected',
+      sqlite: 'disconnected',
+      postgresql: isPostgresConfigured() ? 'not_verified' : 'not_configured',
       timestamp: new Date().toISOString(),
     });
   }
@@ -57,16 +81,13 @@ app.get('/health', (_req, res) => {
 
 app.get('/api/health', (_req, res) => {
   try {
-    db.prepare('SELECT 1').get();
-    res.status(200).json({
-      status: 'healthy',
-      database: 'connected',
-      timestamp: new Date().toISOString(),
-    });
-  } catch (err) {
+    res.status(200).json(buildHealthPayload());
+  } catch {
     res.status(500).json({
       status: 'unhealthy',
       database: 'disconnected',
+      sqlite: 'disconnected',
+      postgresql: isPostgresConfigured() ? 'not_verified' : 'not_configured',
       timestamp: new Date().toISOString(),
     });
   }
@@ -76,9 +97,29 @@ app.get('/api/mind/status', requireAuth, requirePermission('manage_memory'), min
 
 async function startServer() {
   initDatabase();
-  await hydrateFromPostgresOnDemand(db).catch((err) => {
-    console.warn('[Persistence] PostgreSQL startup hydration skipped:', err instanceof Error ? err.message : err);
-  });
+  if (!isPostgresConfigured()) {
+    startupHydrationStatus = 'SKIPPED_NOT_CONFIGURED';
+    startupHydrationError = null;
+  } else {
+    try {
+      const hyd = await hydrateFromPostgresOnDemand(db);
+      if (hyd && typeof hyd === 'object' && 'hydrated' in hyd && hyd.hydrated) {
+        startupHydrationStatus = 'HYDRATED';
+        startupHydrationError = null;
+      } else {
+        startupHydrationStatus = 'FAILED';
+        startupHydrationError =
+          hyd && typeof hyd === 'object' && 'reason' in hyd && hyd.reason
+            ? String(hyd.reason)
+            : 'Startup PostgreSQL hydration did not complete; running on local SQLite.';
+        console.warn('[Persistence] PostgreSQL startup hydration incomplete:', startupHydrationError);
+      }
+    } catch (err) {
+      startupHydrationStatus = 'FAILED';
+      startupHydrationError = err instanceof Error ? err.message : String(err);
+      console.warn('[Persistence] PostgreSQL startup hydration failed:', startupHydrationError);
+    }
+  }
 
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '5mb' }));
@@ -155,6 +196,8 @@ async function startServer() {
   });
 
   const shutdown = async () => {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
     try {
       console.log('[Server] Shutdown signal received, flushing PostgreSQL sync...');
       stopUnifiedMarketAutoRefresh();

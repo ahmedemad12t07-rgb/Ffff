@@ -205,7 +205,7 @@ export const MarketPage: React.FC = () => {
         <div>
           <h1 className="text-xl font-bold text-[#F5F5F5]">غرفة استخبارات السوق · XAUUSD</h1>
           <p className="mt-1 text-xs text-[#9298A5]">
-            مخطط شموع يابانية وأسعار حية مباشرة عبر Deriv WebSocket (frxXAUUSD) وبديل Yahoo Finance (GC=F) + biquote.io لجميع الفريمات.
+            مخطط شموع يابانية وأسعار حية مباشرة عبر Deriv WebSocket (frxXAUUSD الفوري) وبديل biquote.io الفوري · أما Yahoo Finance (GC=F) فهو عقد ذهب آجل COMEX Futures وليس سعر XAUUSD الفوري.
           </p>
         </div>
 

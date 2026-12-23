@@ -2,11 +2,13 @@ import { addSystemEvent, createAlert, db } from '../db.ts';
 import { isOfflineBuildMode } from '../offlineMode.ts';
 import { derivEngine } from './derivEngine.ts';
 import {
+  classifyGoldInstrument,
   fetchFreeLiveGoldQuote,
   getStoredLatestGoldQuote,
   isGoldMarketClosedUtc,
   MAX_LIVE_QUOTE_AGE_SECONDS,
   syncFreeGoldCandlesToDb,
+  type GoldInstrumentType,
   type LiveGoldQuote,
   type SupportedGoldTimeframe,
 } from './freeGoldFeedEngine.ts';
@@ -55,6 +57,10 @@ export interface UnifiedCandlesResult {
   isLiveSource: boolean;
   isMonotonic: boolean;
   hasDuplicateTimestamps: boolean;
+  instrumentType: GoldInstrumentType;
+  isFuturesProxy: boolean;
+  instrumentLabelEn: string;
+  instrumentLabelAr: string;
 }
 
 export interface UnifiedTimeframeSyncOutcome {
@@ -202,6 +208,7 @@ export async function getUnifiedXauusdQuote(options?: {
         isStoredFallback: false,
         ageSeconds: Number((Math.max(0, nowMs - Date.parse(derivTick.timestamp)) / 1000).toFixed(1)),
         staleReason: null,
+        ...classifyGoldInstrument('Deriv WebSocket (frxXAUUSD)'),
       };
       return {
         ...quote,
@@ -305,6 +312,8 @@ export function getUnifiedXauusdCandles(
       ? ageMs === null || ageMs > effectiveMaxAgeMinutes * 60_000
       : false;
 
+  const instrument = classifyGoldInstrument(dataSource);
+
   return {
     symbol: 'XAUUSD',
     timeframe: tf,
@@ -322,6 +331,10 @@ export function getUnifiedXauusdCandles(
     isLiveSource: mode === 'LIVE' && bars.length > 0 && !isStale,
     isMonotonic,
     hasDuplicateTimestamps,
+    instrumentType: instrument.instrumentType,
+    isFuturesProxy: instrument.isFuturesProxy,
+    instrumentLabelEn: instrument.instrumentLabelEn,
+    instrumentLabelAr: instrument.instrumentLabelAr,
   };
 }
 

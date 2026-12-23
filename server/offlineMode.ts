@@ -131,7 +131,7 @@ export function getPreservedIntegrationsStatus(): PreservedIntegrationItem[] {
 
   const derivWsEnv = process.env.DERIV_WS_URL?.trim() || '';
   const derivWsDb = readStringSetting('deriv_ws_url') || '';
-  const derivWs = derivWsDb || derivWsEnv || 'wss://ws.derivws.com/websockets/v3?app_id=1089';
+  const derivWs = derivWsDb || derivWsEnv || 'wss://api.derivws.com/trading/v1/options/ws/public';
 
   const emp003Py = process.env.EMP003_PYTHON_WORKER_URL?.trim() || '';
   const emp005Py = process.env.EMP005_PYTHON_WORKER_URL?.trim() || '';

@@ -185,7 +185,7 @@ export async function runFullConnectivityProbe(
              last_task = ?,
              last_updated = ?
          WHERE id = 'EMP-009'`
-      ).run(`رصد مؤشر DXY (${dxyVal ?? '—'}) وعوائد US10Y (${tnxVal ?? '—'}%) حياً`, now);
+      ).run(`[CONNECTIVITY_PROBE] رصد مؤشر DXY (${dxyVal ?? '—'}) وعوائد US10Y (${tnxVal ?? '—'}%) حياً`, now);
     } else {
       throw new Error('تعذر جلب بيانات الماكرو من المصادر الحية');
     }
@@ -252,7 +252,7 @@ export async function runFullConnectivityProbe(
              last_task = ?,
              last_updated = ?
          WHERE id IN ('EMP-008', 'EMP-010')`
-      ).run(`تغطية الأخبار والجلسات متصلة (${liveSources.map((s) => s.providerId).join(', ')})`, now);
+      ).run(`[CONNECTIVITY_PROBE] تغطية الأخبار والجلسات متصلة (${liveSources.map((s) => s.providerId).join(', ')})`, now);
 
       if (emp009Sync && emp009Sync.syncedSources.length > 0) {
         db.prepare(
@@ -263,7 +263,7 @@ export async function runFullConnectivityProbe(
                last_updated = ?
            WHERE id = 'EMP-009'`
         ).run(
-          `مزامنة حية EMP-009: ${emp009Sync.syncedSources.join(', ')} (+${emp009Sync.ingestedObservations.length} رصد حقيقي)`,
+          `[CONNECTIVITY_PROBE] مزامنة حية EMP-009: ${emp009Sync.syncedSources.join(', ')} (+${emp009Sync.ingestedObservations.length} رصد حقيقي)`,
           now
         );
       }
@@ -327,6 +327,8 @@ export async function runFullConnectivityProbe(
       .all() as Array<{ status: string; c: number }>;
     const totalUnits = agentCounts.reduce((s, r) => s + r.c, 0);
     const activeUnits = agentCounts.find((r) => r.status === 'ACTIVE')?.c ?? 0;
+    const idleUnits = agentCounts.find((r) => r.status === 'IDLE')?.c ?? 0;
+    const degradedUnits = agentCounts.find((r) => r.status === 'DEGRADED')?.c ?? 0;
     const errorUnits = agentCounts.find((r) => r.status === 'ERROR')?.c ?? 0;
     const latestEvent = db
       .prepare(`SELECT COUNT(*) as c FROM system_events WHERE severity IN ('CRITICAL', 'ERROR') AND created_at >= ?`)
@@ -346,7 +348,7 @@ export async function runFullConnectivityProbe(
     ).run(
       now,
       monLatency,
-      `AGENTS_ACTIVE=${activeUnits}/${totalUnits}|ERR_1H=${latestEvent.c}`,
+      `AGENTS_ACTIVE=${activeUnits}/${totalUnits}|IDLE=${idleUnits}|DEGRADED=${degradedUnits}|ERR_1H=${latestEvent.c}`,
       monHealth,
       now
     );

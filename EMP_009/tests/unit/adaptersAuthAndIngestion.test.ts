@@ -98,10 +98,11 @@ describe('EMP-009 Source Adapters: Per-Provider Auth, Redaction, Schema Validati
     expect(parsedBody.registrationkey).toBe('bls-test-secret-xyz');
     expect(parsedBody.seriesid).toContain('LNS14000000');
 
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+    const bls429Spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response('Too Many Requests', { status: 429 })
     );
     const rateRes = await probeEmp009Adapter('SRC-BLS', 'VITEST-RUNNER', 'SYSTEM_ADMIN');
+    bls429Spy.mockRestore();
     expect(rateRes.outcome).toBe('HTTP_ERROR');
     expect(rateRes.httpStatus).toBe(429);
     expect(rateRes.connectionStatus).toBe('DEGRADED');
@@ -187,6 +188,6 @@ describe('EMP-009 Source Adapters: Per-Provider Auth, Redaction, Schema Validati
     vi.spyOn(offlineMode, 'isOfflineBuildMode').mockReturnValue(true);
     const blockedSync = await ingestPublicLiveObservations('VITEST-RUNNER', 'SYSTEM_ADMIN');
     expect(blockedSync.syncedSources.length).toBe(0);
-    expect(blockedSync.degradedOrOfflineSources.length).toBe(5);
+    expect(blockedSync.degradedOrOfflineSources.length).toBe(6);
   });
 });

@@ -1349,13 +1349,13 @@ export function runInstitutionalAuditScan(mode: ScanMode = 'QUICK'): Institution
         weight: 1.0,
         category: hasPg ? 'D_CONFIGURATION_REQUIRED' : 'A_USER_ACTION_REQUIRED',
         detail: hasPg
-          ? 'DATABASE_URL موجود (لم يُختبر الاتصال الحي من الفاحص القرائي).'
-          : 'DATABASE_URL غير موجود في البيئة المحلية.',
+          ? 'DATABASE_URL موجود (NOT_VERIFIED: لم يُختبر الاتصال الحي من الفاحص القرائي — استخدم /api/persistence/postgres-selftest على Render).'
+          : 'NOT_CONFIGURED: DATABASE_URL غير موجود في البيئة المحلية (لا يعكس حالة Render الإنتاجية).',
         evidence: {
           source: 'process.env (DATABASE_URL boolean)',
           checkedAt: startedAt,
           method: 'ENV_PRESENCE_CHECK',
-          actualResult: hasPg ? 'PRESENT_UNVERIFIED_LIVE' : 'MISSING',
+          actualResult: hasPg ? 'NOT_VERIFIED_LIVE' : 'NOT_CONFIGURED',
           confidence: 'HIGH',
         },
       });
@@ -1564,13 +1564,13 @@ export function runInstitutionalAuditScan(mode: ScanMode = 'QUICK'): Institution
       weight: 1.2,
       category: checkEnvPresenceOnly('DATABASE_URL').present ? 'D_CONFIGURATION_REQUIRED' : 'A_USER_ACTION_REQUIRED',
       detail: checkEnvPresenceOnly('DATABASE_URL').present
-        ? 'DATABASE_URL مضبوط محلياً (لم يُجرَ اتصال شبكي قسري).'
-        : 'DATABASE_URL غير موجود في البيئة الحالية.',
+        ? 'DATABASE_URL مضبوط محلياً (NOT_VERIFIED: لم يُجرَ SELECT 1 حي من الفاحص القرائي — تحقق عبر /api/persistence/postgres-selftest).'
+        : 'NOT_CONFIGURED: DATABASE_URL غير موجود في البيئة الحالية (فحص محلي فقط ولا يمثل حالة PostgreSQL على Render).',
       evidence: {
         source: 'process.env (DATABASE_URL)',
         checkedAt: startedAt,
         method: 'ENV_PRESENCE_CHECK',
-        actualResult: checkEnvPresenceOnly('DATABASE_URL').present ? 'PRESENT' : 'MISSING',
+        actualResult: checkEnvPresenceOnly('DATABASE_URL').present ? 'NOT_VERIFIED' : 'NOT_CONFIGURED',
         confidence: 'HIGH',
       },
     },

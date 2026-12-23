@@ -55,7 +55,7 @@ export interface DerivStatusResponse {
 export const DerivBrokerPanel: React.FC = () => {
   const [token, setToken] = useState('');
   const [showToken, setShowToken] = useState(false);
-  const [wsUrl, setWsUrl] = useState('wss://ws.derivws.com/websockets/v3?app_id=1089');
+  const [wsUrl, setWsUrl] = useState('wss://api.derivws.com/trading/v1/options/ws/public');
   const [status, setStatus] = useState<DerivStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
@@ -288,12 +288,12 @@ export const DerivBrokerPanel: React.FC = () => {
                   dir="ltr"
                   value={wsUrl}
                   onChange={(e) => setWsUrl(e.target.value)}
-                  placeholder="wss://ws.derivws.com/websockets/v3?app_id=1089"
+                  placeholder="wss://api.derivws.com/trading/v1/options/ws/public"
                   className="font-en w-full rounded-lg border border-[#292E38] bg-[#08090D] px-3 py-2 text-[#F5F5F5] focus:border-[#D4AF37] focus:outline-none"
                 />
               </div>
               <p className="mt-1 text-[10px] text-[#9298A5]">
-                يدعم كلاً من <span className="font-en">wss://ws.derivws.com</span> أو الرابط <span className="font-en">wss://https://derivws.com</span> مع التصحيح التلقائي.
+                البث العام الفوري لـ <span className="font-en">frxXAUUSD</span> يستخدم <span className="font-en">wss://api.derivws.com/trading/v1/options/ws/public</span> تلقائياً (الرابط القديم <span className="font-en">ws.derivws.com</span> متوقف بـ HTTP 530).
               </p>
             </div>
 

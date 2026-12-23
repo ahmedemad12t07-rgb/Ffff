@@ -137,11 +137,11 @@ export const ConnectivityPage: React.FC = () => {
               <span className="flex h-5 w-5 items-center justify-center rounded bg-[#D4AF37]/20 text-[#D4AF37]">
                 <Zap className="h-3.5 w-3.5" />
               </span>
-              <span className="font-en font-bold text-[#F5F5F5]">Yahoo Finance (GC=F) + biquote.io (Auto Fallback)</span>
+              <span className="font-en font-bold text-[#F5F5F5]">Yahoo Finance (GC=F — Gold Futures) + biquote.io (Spot XAUUSD Fallback)</span>
               <span className="rounded bg-[#D4AF37]/20 px-2 py-0.5 text-[10px] font-bold text-[#F4D675]">FREE FALLBACK</span>
             </div>
             <div className="text-[11px] text-[#9298A5]">
-              مفعّل تلقائياً كبديل ثانٍ مجاني للأسعار الفورية والشموع التاريخية (M5, M15, H1, H4, D1) دون حدود أو مفاتيح مدفوعة.
+              بديل ثانٍ مجاني: biquote.io يوفر السعر الفوري Spot XAUUSD، بينما Yahoo Finance (GC=F) يمثل عقود الذهب الآجلة COMEX Futures وليس السعر الفوري XAUUSD.
             </div>
           </div>
         </div>

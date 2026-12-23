@@ -16,6 +16,42 @@ export interface FreeGoldCandle {
   isClosed: boolean;
 }
 
+export type GoldInstrumentType = 'SPOT_XAUUSD' | 'GOLD_FUTURES_PROXY' | 'MIXED_OR_UNKNOWN';
+
+export interface GoldInstrumentMetadata {
+  instrumentType: GoldInstrumentType;
+  isFuturesProxy: boolean;
+  instrumentLabelEn: string;
+  instrumentLabelAr: string;
+}
+
+export function classifyGoldInstrument(dataSource?: string | null): GoldInstrumentMetadata {
+  const src = String(dataSource || '').trim();
+  const upper = src.toUpperCase();
+  if (upper.includes('GC=F') && !upper.includes('BIQUOTE')) {
+    return {
+      instrumentType: 'GOLD_FUTURES_PROXY',
+      isFuturesProxy: true,
+      instrumentLabelEn: 'COMEX Gold Futures (GC=F) — NOT spot XAUUSD',
+      instrumentLabelAr: 'عقود الذهب الآجلة COMEX (GC=F) — وليست سعر XAUUSD الفوري',
+    };
+  }
+  if (upper.includes('DERIV') || upper.includes('FRXXAUUSD') || upper.includes('BIQUOTE')) {
+    return {
+      instrumentType: 'SPOT_XAUUSD',
+      isFuturesProxy: false,
+      instrumentLabelEn: 'Spot XAUUSD',
+      instrumentLabelAr: 'ذهب فوري (Spot XAUUSD)',
+    };
+  }
+  return {
+    instrumentType: 'MIXED_OR_UNKNOWN',
+    isFuturesProxy: false,
+    instrumentLabelEn: src || 'Unknown Instrument',
+    instrumentLabelAr: src || 'أداة غير محددة',
+  };
+}
+
 export interface LiveGoldQuote {
   symbol: string;
   bid: number;
@@ -39,6 +75,10 @@ export interface LiveGoldQuote {
   ageSeconds?: number;
   staleReason?: string | null;
   dualSourceConfirmed?: boolean;
+  instrumentType?: GoldInstrumentType;
+  isFuturesProxy?: boolean;
+  instrumentLabelEn?: string;
+  instrumentLabelAr?: string;
 }
 
 const YAHOO_TF_MAP: Record<SupportedGoldTimeframe, { interval: string; range: string; seconds: number }> = {
@@ -187,12 +227,18 @@ export function annotateQuoteLiveStatus(
       ? 'STALE_QUOTE'
       : null;
 
+  const instrument = classifyGoldInstrument(quote.dataSource);
+
   return {
     ...quote,
     isLive,
     isStoredFallback,
     ageSeconds,
     staleReason,
+    instrumentType: quote.instrumentType ?? instrument.instrumentType,
+    isFuturesProxy: quote.isFuturesProxy ?? instrument.isFuturesProxy,
+    instrumentLabelEn: quote.instrumentLabelEn ?? instrument.instrumentLabelEn,
+    instrumentLabelAr: quote.instrumentLabelAr ?? instrument.instrumentLabelAr,
   };
 }
 

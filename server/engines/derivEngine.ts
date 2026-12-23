@@ -57,15 +57,18 @@ export interface DerivExecutedTrade {
   executedAt: string;
 }
 
+export const DEFAULT_DERIV_PUBLIC_WS_URL = 'wss://api.derivws.com/trading/v1/options/ws/public';
+const LEGACY_RETIRED_DERIV_WS_HOSTS = new Set(['ws.derivws.com', 'ws.binaryws.com']);
+
 /**
  * Sanitizes Deriv WebSocket URL gracefully.
- * Handles inputs like "wss://https://derivws.com", "wss://derivws.com",
- * "https://derivws.com", or default "wss://ws.derivws.com/websockets/v3?app_id=1089".
+ * Default public endpoint uses wss://api.derivws.com/trading/v1/options/ws/public
+ * (legacy ws.derivws.com returns Cloudflare HTTP 530 / error 1016).
  */
 export function sanitizeDerivWsUrl(rawUrl?: string): string {
   let url = (rawUrl || process.env.DERIV_WS_URL || '').trim();
   if (!url) {
-    return 'wss://ws.derivws.com/websockets/v3?app_id=1089';
+    return DEFAULT_DERIV_PUBLIC_WS_URL;
   }
 
   // Remove duplicate/misformatted protocols (e.g. wss://https://)
@@ -109,13 +112,33 @@ export function sanitizeDerivWsUrl(rawUrl?: string): string {
   }
 
   if (!parsed.pathname || parsed.pathname === '/') {
-    parsed.pathname = '/websockets/v3';
+    parsed.pathname = host === 'api.derivws.com' ? '/trading/v1/options/ws/public' : '/websockets/v3';
   }
-  if (!parsed.searchParams.has('app_id')) {
+  const isNewPublicOptionsEndpoint =
+    host === 'api.derivws.com' && parsed.pathname.startsWith('/trading/v1/options/ws/public');
+  if (!isNewPublicOptionsEndpoint && !parsed.searchParams.has('app_id')) {
     const appId = process.env.DERIV_APP_ID?.trim() || '1089';
     parsed.searchParams.set('app_id', appId);
   }
   return parsed.toString();
+}
+
+/**
+ * Returns the verified public Deriv market-data WebSocket URL.
+ * Automatically routes legacy retired hosts (ws.derivws.com / ws.binaryws.com -> Cloudflare 530/1016)
+ * to the live api.derivws.com public options feed for read-only ticks & candles.
+ */
+export function resolveDerivPublicMarketWsUrl(rawUrl?: string): string {
+  const sanitized = sanitizeDerivWsUrl(rawUrl);
+  try {
+    const parsed = new URL(sanitized);
+    if (LEGACY_RETIRED_DERIV_WS_HOSTS.has(parsed.hostname.toLowerCase())) {
+      return DEFAULT_DERIV_PUBLIC_WS_URL;
+    }
+  } catch {
+    return DEFAULT_DERIV_PUBLIC_WS_URL;
+  }
+  return sanitized;
 }
 
 class DerivEngineManager {
@@ -187,6 +210,10 @@ class DerivEngineManager {
 
   public getEffectiveWsUrl(): string {
     return sanitizeDerivWsUrl(this.cachedWsUrl || process.env.DERIV_WS_URL);
+  }
+
+  public getEffectivePublicMarketWsUrl(): string {
+    return resolveDerivPublicMarketWsUrl(this.cachedWsUrl || process.env.DERIV_WS_URL);
   }
 
   public saveConfig(token: string, wsUrl?: string, updatedBy = 'USER'): void {
@@ -371,7 +398,7 @@ class DerivEngineManager {
       const timer = setTimeout(() => {
         finish({
           success: false,
-          error: 'انتهت مهلة اتصال Deriv WebSocket (Handshake Timeout) — يعمل النظام حالياً على تغذية Yahoo Finance (GC=F) + biquote.io لحين توفر منفذ WebSocket.',
+          error: 'انتهت مهلة اتصال Deriv WebSocket (Handshake Timeout) — يعمل النظام حالياً على بديل biquote.io (فوري) + Yahoo Finance (GC=F — عقود ذهب آجلة وليست XAUUSD الفوري).',
         });
       }, timeoutMs);
 
@@ -430,6 +457,16 @@ class DerivEngineManager {
           }
         });
 
+        ws.on('unexpected-response', (_req, res) => {
+          clearTimeout(timer);
+          const serverHdr = res.headers?.server ? ` server=${String(res.headers.server)}` : '';
+          const cfRay = res.headers?.['cf-ray'] ? ` cf-ray=${String(res.headers['cf-ray'])}` : '';
+          finish({
+            success: false,
+            error: `Deriv WS connection rejected: HTTP ${res.statusCode ?? 'UNKNOWN'}${serverHdr}${cfRay}`,
+          });
+        });
+
         ws.on('error', (err: Error) => {
           clearTimeout(timer);
           finish({ success: false, error: `تعذر اتصال Deriv WebSocket: ${err.message}` });
@@ -442,8 +479,9 @@ class DerivEngineManager {
   }
 
   private async requestDerivWs(payload: Record<string, unknown>, timeoutMs = 4500): Promise<Record<string, unknown>> {
-    const wsUrl = this.getEffectiveWsUrl();
+    const wsUrl = this.getEffectivePublicMarketWsUrl();
     const token = this.getEffectiveToken();
+    const isPublicOptionsWs = wsUrl.includes('/trading/v1/options/ws/public');
 
     return new Promise((resolve, reject) => {
       let settled = false;
@@ -485,7 +523,8 @@ class DerivEngineManager {
 
       ws.on('open', () => {
         try {
-          if (token && token.length >= 8) {
+          // /trading/v1/options/ws/public rejects `authorize` with UnknownMethod; send public market requests directly.
+          if (!isPublicOptionsWs && token && token.length >= 8) {
             ws.send(JSON.stringify({ authorize: token, req_id: 1 }));
           } else {
             ws.send(JSON.stringify({ ...payload, req_id: 2 }));
@@ -505,7 +544,7 @@ class DerivEngineManager {
               ws.send(JSON.stringify({ ...payload, req_id: 2 }));
               return;
             }
-            done(new Error(`${errObj.code || 'DERIV_ERR'}: ${errObj.message || 'Deriv WebSocket error'}`));
+            done(new Error(`DERIV_SUBSCRIBE_OR_API_ERROR(${errObj.code || 'DERIV_ERR'}): ${errObj.message || 'Deriv WebSocket error'}`));
             return;
           }
 
@@ -520,8 +559,14 @@ class DerivEngineManager {
         }
       });
 
+      ws.on('unexpected-response', (_req, res) => {
+        const serverHdr = res.headers?.server ? ` server=${String(res.headers.server)}` : '';
+        const cfRay = res.headers?.['cf-ray'] ? ` cf-ray=${String(res.headers['cf-ray'])}` : '';
+        done(new Error(`DERIV_CONNECT_ERROR: HTTP ${res.statusCode ?? 'UNKNOWN'}${serverHdr}${cfRay} (${wsUrl})`));
+      });
+
       ws.on('error', (err: Error) => {
-        done(err);
+        done(new Error(`DERIV_WS_ERROR: ${err.message}`));
       });
 
       ws.on('close', () => {

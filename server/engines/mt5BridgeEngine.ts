@@ -635,9 +635,25 @@ export class Mt5BridgeEngine {
   private updateConnectivityRecord(status: string, health: string, latencyMs: number, err: string | null): void {
     try {
       const now = new Date().toISOString();
+      const mt5Configured = Boolean(this.getEffectiveUrl().url);
+      if (!mt5Configured) {
+        db.prepare(
+          `INSERT INTO connectivity_checks (service_key, service_name, connection_status, last_successful_check, last_error, latency_ms, data_freshness, health_status, updated_at)
+           VALUES ('mt5_bridge', 'MT5 Bridge (Disabled / Not Required)', 'DISABLED', NULL, NULL, 0, 'NOT_REQUIRED_EXCLUDED', 'DISABLED', ?)
+           ON CONFLICT(service_key) DO UPDATE SET
+             service_name = 'MT5 Bridge (Disabled / Not Required)',
+             connection_status = 'DISABLED',
+             last_error = NULL,
+             latency_ms = 0,
+             data_freshness = 'NOT_REQUIRED_EXCLUDED',
+             health_status = 'DISABLED',
+             updated_at = excluded.updated_at`
+        ).run(now);
+        return;
+      }
       db.prepare(
         `INSERT INTO connectivity_checks (service_key, service_name, connection_status, last_successful_check, last_error, latency_ms, data_freshness, health_status, updated_at)
-         VALUES ('mt5_bridge', 'Deriv / Yahoo+Biquote Quote & Demo Ledger Gateway', ?, ?, ?, ?, 'DERIV_YAHOO_LIVE', ?, ?)
+         VALUES ('mt5_bridge', 'MetaTrader 5 Bridge REST API', ?, ?, ?, ?, 'MT5_BRIDGE_CONFIGURED', ?, ?)
          ON CONFLICT(service_key) DO UPDATE SET
            service_name = excluded.service_name,
            connection_status = excluded.connection_status,

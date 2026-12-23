@@ -16,6 +16,7 @@ import {
   selectSingleSourceSeries,
   type CandleBar,
 } from '../marketEngine.ts';
+import { derivEngine } from '../derivEngine.ts';
 import * as freeGoldFeed from '../freeGoldFeedEngine.ts';
 import { runQuantitativeBacktest } from '../backtestEngine.ts';
 import {
@@ -234,7 +235,8 @@ describe('Historical Data Pipeline Isolation, CSV Archive & Six-Mind Safety', ()
       runAndCompareExperiment(exp.id, 'M15', false, 'MGR-002', 'DIRECTOR', mixedCustom)
     ).toThrow();
 
-    // Yahoo candles fallback must label 'Yahoo Finance (GC=F)', never '+ biquote.io'
+    // Yahoo candles fallback must label 'Yahoo Finance (GC=F)', never '+ biquote.io', and classify as GOLD_FUTURES_PROXY
+    vi.spyOn(derivEngine, 'fetchLiveCandles').mockRejectedValueOnce(new Error('Simulated Deriv WS outage'));
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response(
         JSON.stringify({
@@ -263,6 +265,9 @@ describe('Historical Data Pipeline Isolation, CSV Archive & Six-Mind Safety', ()
     );
     const yfOnly = await freeGoldFeed.fetchFreeGoldCandlesOnly('M15', 25);
     expect(yfOnly.dataSource).toBe('Yahoo Finance (GC=F)');
+    expect(freeGoldFeed.classifyGoldInstrument(yfOnly.dataSource).instrumentType).toBe('GOLD_FUTURES_PROXY');
+    expect(freeGoldFeed.classifyGoldInstrument(yfOnly.dataSource).isFuturesProxy).toBe(true);
+    expect(freeGoldFeed.classifyGoldInstrument('Deriv WebSocket (frxXAUUSD)').instrumentType).toBe('SPOT_XAUUSD');
   });
 
   it('runs real HISTORICAL_REPLAY via CSV Spot archive when market_data is empty and never mislabels SYNTHETIC_SCENARIO', () => {

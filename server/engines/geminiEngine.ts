@@ -11,6 +11,50 @@ import {
 export const GEMINI_PRIMARY_FLASH_MODEL = 'gemini-4-hydrogen';
 export const GEMINI_FALLBACK_FLASH_MODEL = 'gemini-3.5-flash-lite';
 
+export type GeminiProviderState =
+  | 'KEY_MISSING'
+  | 'OFFLINE_BLOCKED'
+  | 'CIRCUIT_OPEN'
+  | 'REQUEST_SUCCESS'
+  | 'QUOTA_EXCEEDED'
+  | 'AUTH_ERROR'
+  | 'MODEL_UNAVAILABLE'
+  | 'TIMEOUT'
+  | 'TRANSIENT_ERROR';
+
+export function classifyGeminiErrorState(err: unknown): GeminiProviderState {
+  const msg = (err instanceof Error ? err.message : String(err)).toUpperCase();
+  if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('QUOTA')) {
+    return 'QUOTA_EXCEEDED';
+  }
+  if (msg.includes('401') || msg.includes('403') || msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED')) {
+    return 'AUTH_ERROR';
+  }
+  if (msg.includes('404') || msg.includes('NOT_FOUND') || msg.includes('MODEL_NOT_FOUND')) {
+    return 'MODEL_UNAVAILABLE';
+  }
+  if (msg.includes('TIMEOUT') || msg.includes('ETIMEDOUT') || msg.includes('ABORT')) {
+    return 'TIMEOUT';
+  }
+  return 'TRANSIENT_ERROR';
+}
+
+function formatAgentServicesFreshnessWithUnits(baseTag: string): string {
+  try {
+    const row = db
+      .prepare(`SELECT data_freshness FROM connectivity_checks WHERE service_key = 'agent_services'`)
+      .get() as { data_freshness?: string | null } | undefined;
+    const prev = String(row?.data_freshness || '');
+    const unitsIdx = prev.indexOf('|UNITS=');
+    if (unitsIdx !== -1) {
+      return `${baseTag}${prev.slice(unitsIdx)}`;
+    }
+  } catch {
+    // non-fatal
+  }
+  return baseTag;
+}
+
 export function getConfiguredGeminiApiKey(allowGoogleApiKeyFallback = false): string | null {
   const candidates = allowGoogleApiKeyFallback
     ? [process.env.GEMINI_API_KEY, process.env.GOOGLE_API_KEY]
@@ -135,6 +179,7 @@ export interface InstitutionalGeminiGenerationResult {
   ok: boolean;
   configured: boolean;
   offlineBlocked: boolean;
+  aiState: GeminiProviderState;
   model: string | null;
   primaryModel: string;
   fallbackUsed: boolean;
@@ -160,6 +205,7 @@ export async function generateInstitutionalGeminiContent(params: {
       ok: false,
       configured: false,
       offlineBlocked: true,
+      aiState: 'OFFLINE_BLOCKED',
       model: null,
       primaryModel: GEMINI_PRIMARY_FLASH_MODEL,
       fallbackUsed: false,
@@ -175,6 +221,7 @@ export async function generateInstitutionalGeminiContent(params: {
       ok: false,
       configured: false,
       offlineBlocked: false,
+      aiState: 'KEY_MISSING',
       model: null,
       primaryModel: GEMINI_PRIMARY_FLASH_MODEL,
       fallbackUsed: false,
@@ -190,6 +237,7 @@ export async function generateInstitutionalGeminiContent(params: {
       ok: false,
       configured: true,
       offlineBlocked: false,
+      aiState: 'CIRCUIT_OPEN',
       model: null,
       primaryModel: GEMINI_PRIMARY_FLASH_MODEL,
       fallbackUsed: false,
@@ -223,6 +271,7 @@ export async function generateInstitutionalGeminiContent(params: {
       ok: true,
       configured: true,
       offlineBlocked: false,
+      aiState: 'REQUEST_SUCCESS',
       model: result.model,
       primaryModel: GEMINI_PRIMARY_FLASH_MODEL,
       fallbackUsed: result.fallbackUsed,
@@ -232,11 +281,13 @@ export async function generateInstitutionalGeminiContent(params: {
   } catch (err) {
     const latencyMs = Date.now() - start;
     const safeErr = redactUrlAndSecrets(err instanceof Error ? err.message : String(err), apiKey);
+    const aiState = classifyGeminiErrorState(err);
     recordServiceFailure('GEMINI_API', safeErr, latencyMs, { failureThreshold: 4, cooldownMs: 25_000 }, apiKey);
     return {
       ok: false,
       configured: true,
       offlineBlocked: false,
+      aiState,
       model: null,
       primaryModel: GEMINI_PRIMARY_FLASH_MODEL,
       fallbackUsed: false,
@@ -293,15 +344,24 @@ export async function runInstitutionalAgentBriefing(params: {
   if (result.ok) {
     const text = result.text || 'لم يُرجع المحرك مخرجات نصية.';
 
+    const nextFreshness = formatAgentServicesFreshnessWithUnits('REALTIME_AI');
     db.prepare(
       `UPDATE connectivity_checks
-       SET connection_status = 'CONNECTED', last_successful_check = ?, last_error = NULL, latency_ms = ?, data_freshness = 'REALTIME_AI', health_status = 'HEALTHY', updated_at = ?
+       SET connection_status = 'CONNECTED', last_successful_check = ?, last_error = NULL, latency_ms = ?, data_freshness = ?, health_status = 'HEALTHY', updated_at = ?
        WHERE service_key = 'agent_services'`
-    ).run(now, result.latencyMs, now);
+    ).run(now, result.latencyMs, nextFreshness, now);
 
-    db.prepare(
-      `UPDATE agents SET status = 'ACTIVE', last_report = ?, task_count = task_count + 1, last_updated = ? WHERE id = ?`
-    ).run(text.slice(0, 180), now, params.agentId);
+    // Do NOT auto-activate gated IDLE minds (EMP-012 / EMP-015) purely from a text briefing.
+    const isGatedMind = params.agentId === 'EMP-012' || params.agentId === 'EMP-015';
+    if (isGatedMind) {
+      db.prepare(
+        `UPDATE agents SET last_report = ?, task_count = task_count + 1, last_updated = ? WHERE id = ?`
+      ).run(text.slice(0, 180), now, params.agentId);
+    } else {
+      db.prepare(
+        `UPDATE agents SET status = 'ACTIVE', last_report = ?, task_count = task_count + 1, last_updated = ? WHERE id = ?`
+      ).run(text.slice(0, 180), now, params.agentId);
+    }
 
     return {
       ok: true,
@@ -331,6 +391,7 @@ export async function runInstitutionalAgentBriefing(params: {
 export async function probeGeminiConnectivity(): Promise<{
   connected: boolean;
   configured: boolean;
+  aiState: GeminiProviderState;
   model?: string;
   fallbackUsed?: boolean;
   latencyMs: number;
@@ -349,18 +410,26 @@ export async function probeGeminiConnectivity(): Promise<{
        SET connection_status = 'NOT_CONFIGURED', last_error = 'GEMINI_API_KEY غير مهيأ', latency_ms = ?, health_status = 'UNCONFIGURED', updated_at = ?
        WHERE service_key = 'agent_services'`
     ).run(result.latencyMs, now);
-    return { connected: false, configured: false, latencyMs: result.latencyMs, error: 'GEMINI_API_KEY غير مهيأ' };
+    return {
+      connected: false,
+      configured: false,
+      aiState: result.aiState,
+      latencyMs: result.latencyMs,
+      error: 'GEMINI_API_KEY غير مهيأ',
+    };
   }
 
   if (result.ok) {
+    const nextFreshness = formatAgentServicesFreshnessWithUnits('REALTIME_AI');
     db.prepare(
       `UPDATE connectivity_checks
-       SET connection_status = 'CONNECTED', last_successful_check = ?, last_error = NULL, latency_ms = ?, data_freshness = 'REALTIME_AI', health_status = 'HEALTHY', updated_at = ?
+       SET connection_status = 'CONNECTED', last_successful_check = ?, last_error = NULL, latency_ms = ?, data_freshness = ?, health_status = 'HEALTHY', updated_at = ?
        WHERE service_key = 'agent_services'`
-    ).run(now, result.latencyMs, now);
+    ).run(now, result.latencyMs, nextFreshness, now);
     return {
       connected: true,
       configured: true,
+      aiState: result.aiState,
       model: result.model ?? GEMINI_PRIMARY_FLASH_MODEL,
       fallbackUsed: result.fallbackUsed,
       latencyMs: result.latencyMs,
@@ -373,5 +442,11 @@ export async function probeGeminiConnectivity(): Promise<{
      SET connection_status = 'DISCONNECTED', last_error = ?, latency_ms = ?, health_status = 'ERROR', updated_at = ?
      WHERE service_key = 'agent_services'`
   ).run(message, result.latencyMs, now);
-  return { connected: false, configured: true, latencyMs: result.latencyMs, error: message };
+  return {
+    connected: false,
+    configured: true,
+    aiState: result.aiState,
+    latencyMs: result.latencyMs,
+    error: message,
+  };
 }
