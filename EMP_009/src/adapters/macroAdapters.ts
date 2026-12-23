@@ -8,6 +8,7 @@
  */
 import crypto from 'node:crypto';
 import { isOfflineBuildMode } from '../../../server/offlineMode.ts';
+import { fetchWithResilience } from '../../../server/utils/connectionResilience.ts';
 import { appendEmp009Audit, db, ensureEmp009Database } from '../database/db.ts';
 import type { AdapterConfigSummary, ConnectionStatus } from '../core/types.ts';
 import { adminSourceConfigSchema } from '../validation/schemas.ts';
@@ -501,16 +502,17 @@ export async function probeEmp009Adapter(
         const q = await getUnifiedXauusdQuote({ forceRefresh: true });
         if (q.mid > 0 && !q.isStoredFallback) {
           const tsIso = q.timestamp || now;
+          const availIso = new Date(Math.max(Date.parse(tsIso) || 0, Date.parse(now))).toISOString();
           const dt = tsIso.slice(0, 10);
           let ingested = 0;
           try {
-            const resIngest = ingestMacroObservation(
+            const saved = persistLiveObservationIfNew(
               {
                 indicatorId: 'XAUUSD_SPOT',
                 value: q.mid,
                 releaseTimestamp: tsIso,
                 publicationTimestamp: tsIso,
-                availabilityTimestamp: now,
+                availabilityTimestamp: availIso,
                 observationPeriod: dt,
                 dataVintage: dt,
                 sourceId: 'SRC-MARKET',
@@ -522,9 +524,9 @@ export async function probeEmp009Adapter(
               actorId,
               actorRole
             );
-            if (resIngest.dataId) ingested += 1;
-          } catch {
-            // Non-fatal if vintage already exists
+            if (saved.inserted) ingested += 1;
+          } catch (ingestErr) {
+            console.warn('EMP-009 SRC-MARKET live observation ingest skipped:', ingestErr instanceof Error ? ingestErr.message : String(ingestErr));
           }
           db.prepare(
             `INSERT INTO emp009_source_retrieval_logs
@@ -580,14 +582,28 @@ export async function probeEmp009Adapter(
 
   const start = Date.now();
   try {
-    const resp = await fetch(built.url, {
-      method: built.method,
-      headers: built.headers,
-      body: built.body,
-      signal: AbortSignal.timeout(10000),
-    });
-    const latency = Date.now() - start;
-    const text = await resp.text();
+    const res = await fetchWithResilience(
+      `EMP009_${sourceId}`,
+      built.url,
+      {
+        method: built.method,
+        headers: built.headers,
+        body: built.body,
+      },
+      {
+        timeoutMs: sourceId === 'SRC-GLOBAL-CB' ? 6000 : 9000,
+        maxRetries: sourceId === 'SRC-GLOBAL-CB' ? 1 : 2,
+        dedupKey: built.method === 'GET' ? `EMP009:${sourceId}:${built.redactedUrl}` : undefined,
+        extraSecretToRedact: secret,
+        circuitBreaker: { failureThreshold: 3, cooldownMs: 30_000 },
+      }
+    );
+    const latency = res.latencyMs || Date.now() - start;
+    if (!res.response) {
+      throw new Error(res.error || 'Upstream connection failed');
+    }
+    const resp = res.response;
+    const text = res.text;
     const ct = resp.headers.get('content-type') || '';
 
     let outcome: 'SUCCESS' | 'HTTP_ERROR' | 'SCHEMA_INVALID' = resp.ok ? 'SUCCESS' : 'HTTP_ERROR';
@@ -1020,7 +1036,7 @@ export async function ingestPublicLiveObservations(
   errors: Array<{ sourceId: string; error: string }>;
 }> {
   ensureEmp009Database();
-  const publicSourceIds = ['SRC-FED', 'SRC-TREASURY', 'SRC-CFTC', 'SRC-ETF', 'SRC-GLOBAL-CB'];
+  const publicSourceIds = ['SRC-FED', 'SRC-TREASURY', 'SRC-CFTC', 'SRC-MARKET', 'SRC-ETF', 'SRC-GLOBAL-CB'];
   const syncedSources: string[] = [];
   const degradedOrOfflineSources: string[] = [];
   const errors: Array<{ sourceId: string; error: string }> = [];

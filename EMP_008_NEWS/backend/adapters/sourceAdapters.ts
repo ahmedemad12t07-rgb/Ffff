@@ -9,6 +9,7 @@
  * - Never silently swaps sources on failure; logs explicit error into emp008_source_failure_registry
  */
 import { isOfflineBuildMode, logOfflineBypass } from '../../../server/offlineMode.ts';
+import { fetchWithResilience, redactUrlAndSecrets } from '../../../server/utils/connectionResilience.ts';
 import { appendEmp008AuditLog, db } from '../db.ts';
 import { E02SourceConnectivityEngine, E03DataAcquisitionEngine } from '../engines/l01_sourceEngines.ts';
 import { validateExternalSourceUrl } from '../engines/engineHelpers.ts';
@@ -207,17 +208,29 @@ export const EMP008_SOURCE_ADAPTERS: Record<string, SourceAdapterDescriptor> = {
   IMF: {
     providerId: 'IMF',
     requestMethod: 'GET',
-    buildEndpointUrl: () => 'https://dataservices.imf.org/REST/SDMX_JSON.svc/Dataflow',
-    buildHeaders: () => ({ Accept: 'application/json' }),
+    buildEndpointUrl: () => 'https://www.imf.org/external/datamapper/api/v1/PCPIPCH/USA',
+    buildHeaders: () => ({ Accept: 'application/json', 'User-Agent': 'SupremeGold-EMP008/3.0' }),
     hasRequiredCredentials: () => true,
-    paginationSpec: { style: 'SDMX_KEY_SERIES', maxRecordsPerPage: 500 },
+    paginationSpec: { style: 'DATAMAPPER_JSON', maxRecordsPerPage: 500 },
     timeoutMs: 10000,
     maxRequestsPerMinute: 20,
     fallbackProviderId: 'WORLD_BANK',
     validateResponseSchema: (p) => {
-      const obj = p as Record<string, unknown> | null;
-      const ok = Boolean(obj && obj.Structure);
-      return { valid: ok, extractedTimestamp: new Date().toISOString(), reason: ok ? 'IMF SDMX Structure valid' : 'Invalid SDMX payload' };
+      const obj = p as { values?: { PCPIPCH?: { USA?: Record<string, number> } } } | null;
+      const usaSeries = obj?.values?.PCPIPCH?.USA;
+      const maxRealizedYear = new Date().getUTCFullYear();
+      const years = usaSeries
+        ? Object.keys(usaSeries)
+            .filter((y) => /^\d{4}$/.test(y) && Number(y) <= maxRealizedYear && Number.isFinite(usaSeries[y]))
+            .sort()
+        : [];
+      const latestYear = years.length > 0 ? years[years.length - 1] : null;
+      const ok = Boolean(usaSeries && latestYear);
+      return {
+        valid: ok,
+        extractedTimestamp: latestYear ? `${latestYear}-01-01` : new Date().toISOString(),
+        reason: ok ? `IMF DataMapper PCPIPCH/USA verified (latest=${latestYear}, value=${usaSeries![latestYear!]})` : 'Invalid IMF DataMapper payload',
+      };
     },
   },
   OECD: {
@@ -328,11 +341,12 @@ export function logSourceFailure(
   errorDetail: string,
   fallbackProviderId: string | null
 ): void {
+  const safeDetail = redactUrlAndSecrets(errorDetail).slice(0, 500);
   const failureId = `FAIL8-${providerId}-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
   db.prepare(
     `INSERT INTO emp008_source_failure_registry (failure_id, provider_id, http_status, error_class, error_detail, fallback_provider_id, status, detected_at)
      VALUES (?, ?, ?, ?, ?, ?, 'OPEN', ?)`
-  ).run(failureId, providerId, httpStatus, errorClass, errorDetail.slice(0, 500), fallbackProviderId, new Date().toISOString());
+  ).run(failureId, providerId, httpStatus, errorClass, safeDetail, fallbackProviderId, new Date().toISOString());
 }
 
 export async function probeEmp008SourceAdapter(
@@ -480,67 +494,69 @@ export async function probeEmp008SourceAdapter(
     };
   }
 
-  // 6. Live Network Probe with AbortController Timeout + Retry (max 2 attempts)
-  let lastHttp: number | null = null;
-  let lastErr = 'Unknown network error';
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), adapter.timeoutMs);
-    try {
-      const resp = await fetch(targetUrl, {
-        method: adapter.requestMethod,
-        headers: adapter.buildHeaders(),
-        signal: controller.signal,
-        body: adapter.requestMethod === 'POST' ? JSON.stringify({ seriesid: ['CUSR0000SA0'], registrationkey: process.env.BLS_API_KEY?.trim() }) : undefined,
-      });
-      clearTimeout(timer);
-      lastHttp = resp.status;
-      if (resp.ok) {
-        const rawText = await resp.text().catch(() => '');
-        let parsedPayload: unknown = rawText;
-        try {
-          parsedPayload = JSON.parse(rawText);
-        } catch {
-          parsedPayload = rawText;
-        }
-        const schema = adapter.validateResponseSchema(parsedPayload);
-        const evalRes = E02SourceConnectivityEngine.process({
-          providerId,
-          targetUrl,
-          offlineBuildMode: false,
-          httpStatus: resp.status,
-          schemaValid: schema.valid,
-          isHomepageOnly: false,
-        });
-        const finalStatus = evalRes.output?.evaluatedStatus || 'DEGRADED';
-        const now = new Date().toISOString();
-        db.prepare(
-          `UPDATE emp008_news_sources SET connection_status = ?, last_successful_retrieval = ?, last_http_status = ?, last_data_validation = ?, evidence_reference = ?, updated_at = ? WHERE provider_id = ?`
-        ).run(finalStatus, schema.valid ? now : null, resp.status, now, schema.reason, now, providerId);
-        return {
-          providerId,
-          offlineBuildMode: false,
-          evaluatedStatus: finalStatus,
-          httpStatus: resp.status,
-          rateLimitAllowed: true,
-          ssrfAllowed: true,
-          evidenceReference: schema.reason,
-          message: `${providerId} probed -> HTTP ${resp.status} (${schema.reason})`,
-        };
-      }
-      lastErr = `HTTP ${resp.status}`;
-    } catch (err) {
-      clearTimeout(timer);
-      lastErr = err instanceof Error ? err.message : 'Fetch error';
+  // 6. Live Network Probe with Circuit Breaker + AbortController Timeout + Exponential Backoff + 429 Retry-After
+  const res = await fetchWithResilience(
+    `EMP008_${providerId}`,
+    targetUrl,
+    {
+      method: adapter.requestMethod,
+      headers: adapter.buildHeaders(),
+      body:
+        adapter.requestMethod === 'POST'
+          ? JSON.stringify({ seriesid: ['CUSR0000SA0'], registrationkey: process.env.BLS_API_KEY?.trim() })
+          : undefined,
+    },
+    {
+      timeoutMs: adapter.timeoutMs,
+      maxRetries: 2,
+      dedupKey: adapter.requestMethod === 'GET' ? `EMP008:${providerId}:${targetUrl}` : undefined,
+      circuitBreaker: { failureThreshold: 3, cooldownMs: 30_000 },
     }
-    if (attempt === 0) await new Promise((r) => setTimeout(r, 400));
+  );
+
+  if (res.ok) {
+    let parsedPayload: unknown = res.text;
+    try {
+      parsedPayload = JSON.parse(res.text);
+    } catch {
+      parsedPayload = res.text;
+    }
+    const schema = adapter.validateResponseSchema(parsedPayload);
+    const evalRes = E02SourceConnectivityEngine.process({
+      providerId,
+      targetUrl,
+      offlineBuildMode: false,
+      httpStatus: res.httpStatus ?? 200,
+      schemaValid: schema.valid,
+      isHomepageOnly: false,
+    });
+    const finalStatus = evalRes.output?.evaluatedStatus || 'DEGRADED';
+    const now = new Date().toISOString();
+    const freshnessNote = schema.extractedTimestamp ? ` | latest=${schema.extractedTimestamp}` : '';
+    const evidence = `${schema.reason}${freshnessNote}`;
+    db.prepare(
+      `UPDATE emp008_news_sources SET connection_status = ?, last_successful_retrieval = ?, last_http_status = ?, last_data_validation = ?, evidence_reference = ?, updated_at = ? WHERE provider_id = ?`
+    ).run(finalStatus, schema.valid ? now : null, res.httpStatus ?? 200, now, evidence, now, providerId);
+    return {
+      providerId,
+      offlineBuildMode: false,
+      evaluatedStatus: finalStatus,
+      httpStatus: res.httpStatus ?? 200,
+      rateLimitAllowed: true,
+      ssrfAllowed: true,
+      evidenceReference: evidence,
+      message: `${providerId} probed -> HTTP ${res.httpStatus ?? 200} (${evidence})`,
+    };
   }
 
+  const lastHttp = res.httpStatus;
+  const lastErr = redactUrlAndSecrets(res.error || 'Unknown network error');
   const now = new Date().toISOString();
-  logSourceFailure(providerId, lastHttp, 'HTTP_PROBE_FAILURE', lastErr, adapter.fallbackProviderId);
-  db.prepare(`UPDATE emp008_news_sources SET connection_status = 'DEGRADED', last_failed_retrieval = ?, last_http_status = ?, updated_at = ? WHERE provider_id = ?`).run(
+  logSourceFailure(providerId, lastHttp, res.circuitOpen ? 'CIRCUIT_OPEN' : 'HTTP_PROBE_FAILURE', lastErr, adapter.fallbackProviderId);
+  db.prepare(`UPDATE emp008_news_sources SET connection_status = 'DEGRADED', last_failed_retrieval = ?, last_http_status = ?, evidence_reference = ?, updated_at = ? WHERE provider_id = ?`).run(
     now,
     lastHttp,
+    lastErr,
     now,
     providerId
   );
@@ -549,7 +565,7 @@ export async function probeEmp008SourceAdapter(
     offlineBuildMode: false,
     evaluatedStatus: 'DEGRADED',
     httpStatus: lastHttp,
-    rateLimitAllowed: true,
+    rateLimitAllowed: lastHttp !== 429,
     ssrfAllowed: true,
     evidenceReference: lastErr,
     message: `Probe failed cleanly (${lastErr}); failure logged with fallback ${adapter.fallbackProviderId || 'NONE'}.`,

@@ -105,7 +105,7 @@ describe('EMP-008 Comprehensive Source, Adapter & Security Suite (AUD-TSK-0002)'
       FRED: { observations: [{ date: '2026-01-01', value: '2.1' }] },
       ALFRED: { vintage_dates: ['2026-01-01'] },
       CFTC: [{ report_date_as_yyyy_mm_dd: '2026-01-06' }],
-      IMF: { Structure: { Dataflows: {} } },
+      IMF: { values: { PCPIPCH: { USA: { '2026': 3.6 } } } },
       OECD: { data: { dataSets: [] } },
       WORLD_BANK: [{ page: 1 }, [{ value: 2.8 }]],
       LICENSED_NEWS_PROVIDER: [{ event: 'US CPI', actual: 0.3 }],

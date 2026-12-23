@@ -1,6 +1,12 @@
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { db } from '../db.ts';
 import { isOfflineBuildMode, setOfflineBuildMode } from '../offlineMode.ts';
+import {
+  canAttemptServiceCall,
+  recordServiceFailure,
+  recordServiceSuccess,
+  redactUrlAndSecrets,
+} from '../utils/connectionResilience.ts';
 
 export const GEMINI_PRIMARY_FLASH_MODEL = 'gemini-4-hydrogen';
 export const GEMINI_FALLBACK_FLASH_MODEL = 'gemini-3.5-flash-lite';
@@ -178,10 +184,26 @@ export async function generateInstitutionalGeminiContent(params: {
     };
   }
 
+  const breaker = canAttemptServiceCall('GEMINI_API', { failureThreshold: 4, cooldownMs: 25_000 });
+  if (!breaker.allowed) {
+    return {
+      ok: false,
+      configured: true,
+      offlineBlocked: false,
+      model: null,
+      primaryModel: GEMINI_PRIMARY_FLASH_MODEL,
+      fallbackUsed: false,
+      text: null,
+      error: `CIRCUIT_OPEN for GEMINI_API (retry after ${Math.ceil(breaker.retryAfterMs / 1000)}s)`,
+      latencyMs: Date.now() - start,
+    };
+  }
+
   try {
     const ai = new GoogleGenAI({
       apiKey,
       httpOptions: {
+        timeout: 25_000,
         headers: {
           'User-Agent': 'aistudio-build',
         },
@@ -194,6 +216,8 @@ export async function generateInstitutionalGeminiContent(params: {
       responseMimeType: params.responseMimeType,
       useThinkingConfig: params.useThinkingConfig,
     });
+    const latencyMs = Date.now() - start;
+    recordServiceSuccess('GEMINI_API', latencyMs, { failureThreshold: 4, cooldownMs: 25_000 });
     clearSystemOfflineIfNeeded();
     return {
       ok: true,
@@ -203,9 +227,12 @@ export async function generateInstitutionalGeminiContent(params: {
       primaryModel: GEMINI_PRIMARY_FLASH_MODEL,
       fallbackUsed: result.fallbackUsed,
       text: result.text,
-      latencyMs: Date.now() - start,
+      latencyMs,
     };
   } catch (err) {
+    const latencyMs = Date.now() - start;
+    const safeErr = redactUrlAndSecrets(err instanceof Error ? err.message : String(err), apiKey);
+    recordServiceFailure('GEMINI_API', safeErr, latencyMs, { failureThreshold: 4, cooldownMs: 25_000 }, apiKey);
     return {
       ok: false,
       configured: true,
@@ -214,8 +241,8 @@ export async function generateInstitutionalGeminiContent(params: {
       primaryModel: GEMINI_PRIMARY_FLASH_MODEL,
       fallbackUsed: false,
       text: null,
-      error: err instanceof Error ? err.message : String(err),
-      latencyMs: Date.now() - start,
+      error: safeErr,
+      latencyMs,
     };
   }
 }

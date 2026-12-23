@@ -682,12 +682,43 @@ export function runSpecialistEmp009() {
     macroBias = 'BULLISH_TAILWIND_SOFT_USD';
   }
 
+  let liveMacroObs: Array<{ indicator_id: string; value: number; observation_period: string; source_id: string }> = [];
+  try {
+    const hasEmp009Obs = Boolean(
+      db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'emp009_macro_observations'`).get()
+    );
+    if (hasEmp009Obs) {
+      liveMacroObs = db
+        .prepare(
+          `SELECT o.indicator_id, o.original_release_value AS value, o.observation_period, o.source_id
+           FROM emp009_macro_observations o
+           INNER JOIN (
+             SELECT indicator_id, MAX(observation_period) AS max_period
+             FROM emp009_macro_observations
+             WHERE is_demo = 0
+             GROUP BY indicator_id
+           ) latest ON latest.indicator_id = o.indicator_id AND latest.max_period = o.observation_period
+           WHERE o.is_demo = 0
+           GROUP BY o.indicator_id`
+        )
+        .all() as Array<{ indicator_id: string; value: number; observation_period: string; source_id: string }>;
+    }
+  } catch {
+    liveMacroObs = [];
+  }
+
+  const liveObsSummary =
+    liveMacroObs.length > 0
+      ? ` | VerifiedLiveObs(${liveMacroObs.length}): ${liveMacroObs.map((o) => `${o.indicator_id}=${o.value}@${o.observation_period}`).join(', ')}`
+      : '';
+
   return {
     specialistId: 'EMP-009',
-    status: snap.is_live_feed === 1 ? 'LIVE_MACRO_CONNECTED' : 'MANUAL_SNAPSHOT_AVAILABLE',
-    liveFeedConnected: snap.is_live_feed === 1,
+    status: snap.is_live_feed === 1 || liveMacroObs.length > 0 ? 'LIVE_MACRO_CONNECTED' : 'MANUAL_SNAPSHOT_AVAILABLE',
+    liveFeedConnected: snap.is_live_feed === 1 || liveMacroObs.length > 0,
     macroBias,
-    summary: `DXY=${snap.dxy_value ?? 'N/A'} | US10Y=${snap.us10y_yield ?? 'N/A'}% | ${snap.monetary_policy_note ?? ''}`,
+    summary: `DXY=${snap.dxy_value ?? 'N/A'} | US10Y=${snap.us10y_yield ?? 'N/A'}% | ${snap.monetary_policy_note ?? ''}${liveObsSummary}`,
+    liveObservations: liveMacroObs,
     snapshot: snap,
   };
 }

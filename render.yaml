@@ -13,17 +13,31 @@ services:
         value: "true"
       - key: PGSSLMODE
         value: require
+      - key: OFFLINE_BUILD_MODE
+        value: "false"
       - key: DATABASE_URL
         sync: false
       - key: SESSION_SECRET
         generateValue: true
       - key: GEMINI_API_KEY
         sync: false
-      - key: TWELVE_DATA_API_KEY
+      - key: FRED_API_KEY
         sync: false
-      - key: INSTITUTIONAL_API_KEY
+      - key: BLS_API_KEY
+        sync: false
+      - key: BEA_API_KEY
         sync: false
       - key: DERIV_API_TOKEN
         sync: false
-      - key: EMP013_MT5_BRIDGE_HMAC_SECRET
+      - key: EMP008_NEWS_API_URL
+        sync: false
+      - key: EMP008_NEWS_API_KEY
+        sync: false
+      - key: B2_BUCKET_NAME
+        sync: false
+      - key: B2_S3_ENDPOINT
+        sync: false
+      - key: B2_APPLICATION_KEY_ID
+        sync: false
+      - key: B2_APPLICATION_KEY
         sync: false

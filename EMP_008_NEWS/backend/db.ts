@@ -841,7 +841,7 @@ function seedEmp008InitialState(): void {
       providerId: 'IMF',
       providerName: 'International Monetary Fund Data API',
       officialUrl: 'https://www.imf.org',
-      apiBaseUrl: 'https://dataservices.imf.org/REST/SDMX_JSON.svc/',
+      apiBaseUrl: 'https://www.imf.org/external/datamapper/api/v1/',
       documentationUrl: 'https://datahelp.imf.org/knowledgebase/articles/667681',
       dataCategory: 'OFFICIAL_DATABASE',
       accessMethod: 'REST_JSON',

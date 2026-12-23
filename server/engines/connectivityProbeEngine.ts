@@ -2,6 +2,7 @@ import { appendAuditLog, db } from '../db.ts';
 import { isOfflineBuildMode } from '../offlineMode.ts';
 import { schedulePostgresSnapshotSync } from '../persistence/postgresStore.ts';
 import { probeEmp008SourceAdapter } from '../../EMP_008_NEWS/backend/adapters/sourceAdapters.ts';
+import { ingestPublicLiveObservations } from '../../EMP_009/src/adapters/macroAdapters.ts';
 import { derivEngine } from './derivEngine.ts';
 import { probeFreeMarketConnectivity } from './freeGoldFeedEngine.ts';
 import { probeGeminiConnectivity } from './geminiEngine.ts';
@@ -93,10 +94,25 @@ export async function runFullConnectivityProbe(
     }
   }
 
-  // 5. Hybrid Quote & Account Gateway probe (Deriv/Yahoo+Biquote + optional MT5 Bridge)
-  await mt5BridgeEngine.testConnection().catch(() => null);
+  // 5. MT5 Bridge stays explicitly DISABLED unless MT5_BRIDGE_URL is configured (never falsely stamp DERIV_YAHOO_LIVE as mt5_bridge CONNECTED)
+  const mt5Configured = Boolean(process.env.MT5_BRIDGE_URL?.trim());
+  if (mt5Configured) {
+    await mt5BridgeEngine.testConnection().catch(() => null);
+  } else {
+    db.prepare(
+      `UPDATE connectivity_checks
+       SET service_name = 'MT5 Bridge (Disabled / Not Required)',
+           connection_status = 'DISABLED',
+           last_error = NULL,
+           latency_ms = 0,
+           data_freshness = 'NOT_REQUIRED_EXCLUDED',
+           health_status = 'DISABLED',
+           updated_at = ?
+       WHERE service_key = 'mt5_bridge'`
+    ).run(now);
+  }
 
-  // 6. Economic Calendar & Macro Feed probe (Yahoo DXY + ^TNX + US Treasury FiscalData)
+  // 6. Economic Calendar & Macro Feed probe (Yahoo DXY + ^TNX + US Treasury FiscalData sorted newest-first)
   const macroStart = Date.now();
   try {
     const [dxyRes, tnxRes, treasRes] = await Promise.allSettled([
@@ -108,7 +124,7 @@ export async function runFullConnectivityProbe(
         headers: { 'User-Agent': 'SupremeGoldInstitution/3.0' },
         signal: AbortSignal.timeout(5000),
       }).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`TNX HTTP ${r.status}`)))),
-      fetch('https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v2/accounting/od/avg_interest_rates?page[size]=3', {
+      fetch('https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v2/accounting/od/avg_interest_rates?sort=-record_date&page[size]=3', {
         headers: { Accept: 'application/json' },
         signal: AbortSignal.timeout(5000),
       }).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Treasury HTTP ${r.status}`)))),
@@ -182,19 +198,25 @@ export async function runFullConnectivityProbe(
     ).run(msg, Date.now() - macroStart, now);
   }
 
-  // 7. Institutional News & Official Release Feeds probe (FED RSS + CFTC + US_TREASURY)
+  // 7. Institutional News & Official Release Feeds probe (EMP-008: FED, CFTC, US_TREASURY, WORLD_BANK, IMF, LICENSED_XAUUSD_PROVIDER)
   const newsStart = Date.now();
   try {
-    const [fedOut, cftcOut, treasOut] = await Promise.allSettled([
+    const emp008Probes = await Promise.allSettled([
       probeEmp008SourceAdapter('FED', actorId, actorRole),
       probeEmp008SourceAdapter('CFTC', actorId, actorRole),
       probeEmp008SourceAdapter('US_TREASURY', actorId, actorRole),
+      probeEmp008SourceAdapter('WORLD_BANK', actorId, actorRole),
+      probeEmp008SourceAdapter('IMF', actorId, actorRole),
+      probeEmp008SourceAdapter('LICENSED_XAUUSD_PROVIDER', actorId, actorRole),
     ]);
-    const outcomes = [fedOut, cftcOut, treasOut]
+    const outcomes = emp008Probes
       .filter((r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof probeEmp008SourceAdapter>>> => r.status === 'fulfilled')
       .map((r) => r.value);
     const liveSources = outcomes.filter((o) => o.evaluatedStatus === 'CONNECTED');
     const newsLatency = Date.now() - newsStart;
+
+    // Also run EMP-009 live public observation ingestion so real non-demo macro rows flow into EMP-009 automatically
+    const emp009Sync = await ingestPublicLiveObservations(actorId, actorRole).catch(() => null);
 
     if (liveSources.length > 0) {
       db.prepare(
@@ -206,7 +228,7 @@ export async function runFullConnectivityProbe(
         now,
         `Official Macro Releases Active (${liveSources.map((s) => s.providerId).join(', ')})`,
         liveSources.map((s) => s.providerId).join(' + '),
-        'تغذية البيانات الرسمية النشطة من الاحتياطي الفيدرالي وCFTC والخزانة الأمريكية.',
+        'تغذية البيانات الرسمية النشطة من المصادر الحكومية والعالمية المعتمدة.',
         actorId,
         now
       );
@@ -231,6 +253,20 @@ export async function runFullConnectivityProbe(
              last_updated = ?
          WHERE id IN ('EMP-008', 'EMP-010')`
       ).run(`تغطية الأخبار والجلسات متصلة (${liveSources.map((s) => s.providerId).join(', ')})`, now);
+
+      if (emp009Sync && emp009Sync.syncedSources.length > 0) {
+        db.prepare(
+          `UPDATE agents
+           SET status = 'ACTIVE',
+               implementation_status = 'IMPLEMENTED',
+               last_task = ?,
+               last_updated = ?
+           WHERE id = 'EMP-009'`
+        ).run(
+          `مزامنة حية EMP-009: ${emp009Sync.syncedSources.join(', ')} (+${emp009Sync.ingestedObservations.length} رصد حقيقي)`,
+          now
+        );
+      }
     } else {
       throw new Error('لم تستجب مصادر الأخبار الرسمية خلال المهلة المحددة');
     }
