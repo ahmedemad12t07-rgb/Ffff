@@ -1,0 +1,27 @@
+{
+  "reportId": "DQ7-1798013705889",
+  "datasetId": "DS7-M15-1798013705886",
+  "format": "JSON",
+  "formatValid": true,
+  "missingColumns": [],
+  "duplicateTimestamps": [
+    1777852800000
+  ],
+  "invalidPricesCount": 0,
+  "missingRecordsCount": 0,
+  "chronologicalErrors": 0,
+  "ohlcIntegrityErrors": 1,
+  "timezoneConflicts": [],
+  "detectedGaps": [],
+  "qualityStatus": "BLOCKED",
+  "limitations": [
+    "Blocked: 1 duplicate timestamps detected.",
+    "Blocked: 1 OHLC integrity violations detected.",
+    "Blocked: Fewer than 5 valid normalized bars.",
+    "INSTRUMENT SPECIFICATION MISSING: Dataset has no bound broker specification; money & tick simulations require explicit specification binding."
+  ],
+  "datasetHash": "962d429e15f37d58be220d625adcc21d298a2321a872349241d95b2a2934eb27",
+  "originalStoragePath": "/app/applet/EMP_007_EXECUTION/storage/originals/DS7-M15-1798013705886_raw.json",
+  "normalizedVersion": "NORM-V1-3590e090c96c",
+  "createdAt": "2026-12-23T08:15:05.886Z"
+}

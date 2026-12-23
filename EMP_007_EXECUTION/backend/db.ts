@@ -1,12 +1,18 @@
 /**
  * EMP-007 – TITAN EXECUTION SUPREME
  * SQLite Persistent Registry, Immutable Triggers, Path-Confined Local Storage,
- * BigQuery & Cloud Storage Adapter Interfaces, and SHA-256 Audit Chain.
+ * Backblaze B2 (S3-Compatible) & Render PostgreSQL Adapter Interfaces, and SHA-256 Audit Chain.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { db } from '../../server/db.ts';
+import {
+  createBackblazeB2ClientFromEnv,
+  getBackblazeB2Status,
+  type BackblazeB2StorageClient,
+} from '../../server/persistence/backblazeB2Storage.ts';
+import { getPostgresPoolHealth, isPostgresConfigured } from '../../server/persistence/postgresStore.ts';
 import type { Emp007TestExecutionRecord, InstrumentSpecification } from './types.ts';
 
 export const EMP007_MODEL_VERSION = 'EMP7-ALG-V3.0.0';
@@ -21,49 +27,109 @@ export const EMP007_STORAGE_DIRS = {
 };
 
 export interface CloudStorageAdapterStatus {
-  mode: 'TEMP_LOCAL_GCS_NOT_BOUND' | 'CLOUD_STORAGE';
+  provider: 'BACKBLAZE_B2';
+  mode: 'TEMP_LOCAL_B2_NOT_BOUND' | 'BACKBLAZE_B2';
   configured: boolean;
   bucketName: string | null;
+  endpointHost: string | null;
+  region: string | null;
+  missingEnvVars: string[];
+  validationError: string | null;
   localRoot: string;
   limitation: string;
 }
 
 export interface BigQueryWarehouseAdapterStatus {
-  status: 'NOT CONFIGURED' | 'CONFIGURED';
+  provider: 'RENDER_POSTGRESQL';
+  status: 'CONNECTED' | 'CONFIGURED' | 'NOT CONFIGURED';
+  legacyBigQueryRemoved: true;
   projectId: string | null;
   datasetId: string | null;
+  connected: boolean;
+  schemaReady: boolean;
+  inBackoff: boolean;
+  lastError: string | null;
   limitation: string;
 }
 
 export function getCloudStorageAdapterStatus(): CloudStorageAdapterStatus {
-  const bucket = process.env.EMP007_GCS_BUCKET?.trim() || null;
+  const b2 = getBackblazeB2Status();
   return {
-    mode: bucket ? 'CLOUD_STORAGE' : 'TEMP_LOCAL_GCS_NOT_BOUND',
-    configured: Boolean(bucket),
-    bucketName: bucket,
+    provider: 'BACKBLAZE_B2',
+    mode: b2.mode,
+    configured: b2.configured,
+    bucketName: b2.bucketName,
+    endpointHost: b2.endpointHost,
+    region: b2.region,
+    missingEnvVars: b2.missingEnvVars,
+    validationError: b2.validationError,
     localRoot: 'EMP_007_EXECUTION/storage',
-    limitation: bucket
-      ? 'Configured bucket detected; local mirror retained for offline determinism.'
-      : 'Cloud Storage bucket binding is not configured; files are stored safely under path-confined EMP_007_EXECUTION/storage/ (TEMP_LOCAL_GCS_NOT_BOUND).',
+    limitation: b2.limitation,
   };
 }
 
+export function getEmp007CloudStorageClient(): BackblazeB2StorageClient | null {
+  return createBackblazeB2ClientFromEnv();
+}
+
 export function getBigQueryAdapterStatus(): BigQueryWarehouseAdapterStatus {
-  const bqDataset = process.env.EMP007_BQ_DATASET?.trim() || null;
-  const project = process.env.GOOGLE_CLOUD_PROJECT?.trim() || null;
-  if (bqDataset && project) {
-    return {
-      status: 'CONFIGURED',
-      projectId: project,
-      datasetId: bqDataset,
-      limitation: 'BigQuery connector configured; SQLite remains primary operational ledger.',
+  const pgHealth = getPostgresPoolHealth();
+  const configured = pgHealth.configured || isPostgresConfigured();
+  const status: BigQueryWarehouseAdapterStatus['status'] = pgHealth.connected
+    ? 'CONNECTED'
+    : configured
+      ? 'CONFIGURED'
+      : 'NOT CONFIGURED';
+  const limitation = pgHealth.connected
+    ? 'Render PostgreSQL connected via DATABASE_URL; legacy BigQuery dependency removed.'
+    : configured
+      ? `Render PostgreSQL configured via DATABASE_URL${pgHealth.lastError ? ` (status note: ${pgHealth.lastError})` : ''}; SQLite operates safely as primary/fallback ledger. Legacy BigQuery dependency removed.`
+      : 'Legacy BigQuery dependency removed. Render PostgreSQL (DATABASE_URL) is not configured in this environment; all quantitative analytics execute locally in SQLite.';
+  return {
+    provider: 'RENDER_POSTGRESQL',
+    status,
+    legacyBigQueryRemoved: true,
+    projectId: null,
+    datasetId: null,
+    connected: pgHealth.connected,
+    schemaReady: pgHealth.schemaReady,
+    inBackoff: pgHealth.inBackoff,
+    lastError: pgHealth.lastError,
+    limitation,
+  };
+}
+
+export async function checkEmp007StorageAndDbHealth(): Promise<{
+  objectStorage: CloudStorageAdapterStatus;
+  objectStorageProbe: { ok: boolean; errorCode?: string; message: string; latencyMs?: number } | null;
+  relationalDb: BigQueryWarehouseAdapterStatus;
+  sqliteHealthy: boolean;
+}> {
+  const objectStorage = getCloudStorageAdapterStatus();
+  let objectStorageProbe: { ok: boolean; errorCode?: string; message: string; latencyMs?: number } | null = null;
+  const client = getEmp007CloudStorageClient();
+  if (client) {
+    const res = await client.checkConnection();
+    objectStorageProbe = {
+      ok: res.ok,
+      errorCode: res.errorCode,
+      message: res.message,
+      latencyMs: res.latencyMs,
     };
   }
+  let sqliteHealthy = false;
+  try {
+    ensureEmp007Database();
+    db.prepare('SELECT 1 AS ok').get();
+    sqliteHealthy = true;
+  } catch {
+    sqliteHealthy = false;
+  }
   return {
-    status: 'NOT CONFIGURED',
-    projectId: project,
-    datasetId: bqDataset,
-    limitation: 'BigQuery analytical warehouse credentials/dataset are NOT CONFIGURED; all quantitative analytics execute locally in SQLite.',
+    objectStorage,
+    objectStorageProbe,
+    relationalDb: getBigQueryAdapterStatus(),
+    sqliteHealthy,
   };
 }
 

@@ -499,9 +499,9 @@ export function Emp007Workbench() {
               <div className="text-[10px] font-mono text-[#9298A5]">{overview.auditChain.totalEntries} immutable hashes</div>
             </div>
             <div className="rounded-lg border border-[#292E38] bg-[#11141B] p-3">
-              <div className="text-[11px] text-[#9298A5]">Storage Adapter</div>
+              <div className="text-[11px] text-[#9298A5]">Storage Adapter (B2)</div>
               <div className="mt-1 font-mono text-xs font-bold text-amber-300">{overview.storageAdapter.mode}</div>
-              <div className="mt-1 text-[10px] text-[#9298A5]">BigQuery: {overview.bigQueryAdapter.status}</div>
+              <div className="mt-1 text-[10px] text-[#9298A5]">PostgreSQL: {overview.bigQueryAdapter.status}</div>
             </div>
             <div className="rounded-lg border border-[#292E38] bg-[#11141B] p-3">
               <div className="text-[11px] text-[#9298A5]">Peer Contracts</div>
@@ -1383,12 +1383,12 @@ export function Emp007Workbench() {
           </h2>
           <div className="grid gap-3 md:grid-cols-2 text-xs">
             <div className="rounded border border-[#292E38] bg-[#08090D] p-3">
-              <div className="font-bold text-[#F4D675]">Cloud Storage Adapter</div>
+              <div className="font-bold text-[#F4D675]">Backblaze B2 Object Storage Adapter</div>
               <div className="mt-1 font-mono text-amber-300">{overview.storageAdapter.mode}</div>
               <div className="mt-1 text-[11px] text-[#9298A5]">{overview.storageAdapter.limitation}</div>
             </div>
             <div className="rounded border border-[#292E38] bg-[#08090D] p-3">
-              <div className="font-bold text-[#F4D675]">BigQuery Analytical Warehouse Adapter</div>
+              <div className="font-bold text-[#F4D675]">Render PostgreSQL Ledger Compatibility</div>
               <div className="mt-1 font-mono text-amber-300">{overview.bigQueryAdapter.status}</div>
               <div className="mt-1 text-[11px] text-[#9298A5]">{overview.bigQueryAdapter.limitation}</div>
             </div>

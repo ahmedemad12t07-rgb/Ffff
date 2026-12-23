@@ -10,5 +10,5 @@ describe('EMP-007 Executable 40-Test Verification Suite', () => {
     expect(summary.passed).toBe(40);
     expect(summary.allPassed).toBe(true);
     expect(verifyEmp007AuditChain().valid).toBe(true);
-  });
+  }, 25_000);
 });

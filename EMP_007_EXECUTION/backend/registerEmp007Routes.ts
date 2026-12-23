@@ -8,6 +8,7 @@ import { getUserPermissions, requireAuth } from '../../server/auth.ts';
 import { getUnifiedMarketHealth, getUnifiedXauusdCandles, syncUnifiedXauusdTimeframes } from '../../server/engines/unifiedMarketDataHub.ts';
 import { runAll40Emp007Tests } from '../tests/emp007TestRunner.ts';
 import {
+  checkEmp007StorageAndDbHealth,
   ensureEmp007Database,
   getBigQueryAdapterStatus,
   getCloudStorageAdapterStatus,
@@ -118,6 +119,16 @@ export function registerEmp007Routes(app: Express): void {
       });
     } catch (err) {
       res.status(500).json({ error_code: 'ERR_EMP007_OVERVIEW', error: err instanceof Error ? err.message : 'Overview failure' });
+    }
+  });
+
+  // 1b. Storage & Database Health (Backblaze B2 + Render PostgreSQL + SQLite, zero secrets)
+  app.get('/api/emp007/storage/health', requireEmp007Auth, async (_req: Request, res: Response) => {
+    try {
+      const health = await checkEmp007StorageAndDbHealth();
+      res.json(health);
+    } catch (err) {
+      res.status(500).json({ error_code: 'ERR_EMP007_STORAGE_HEALTH', error: err instanceof Error ? err.message : 'Storage health failure' });
     }
   });
 

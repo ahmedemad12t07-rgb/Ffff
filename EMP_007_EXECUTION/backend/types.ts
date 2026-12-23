@@ -133,7 +133,7 @@ export interface DatasetRecord {
   datasetHash: string;
   normalizedVersion: string;
   originalFilePath: string;
-  storageMode: 'TEMP_LOCAL_GCS_NOT_BOUND' | 'CLOUD_STORAGE';
+  storageMode: 'TEMP_LOCAL_B2_NOT_BOUND' | 'BACKBLAZE_B2' | 'TEMP_LOCAL_GCS_NOT_BOUND' | 'CLOUD_STORAGE';
   createdBy: string;
   createdAt: string;
 }

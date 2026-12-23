@@ -1,0 +1,90 @@
+{
+  "dataset": {
+    "datasetId": "DS7-M15-1798013616066",
+    "name": "EMP007_TEST_GAP_VALIDATION",
+    "instrument": "XAUUSD",
+    "timeframe": "M15",
+    "sourceType": "SYNTHETIC_DEMO",
+    "dataClass": "DEMONSTRATION DATA",
+    "isSyntheticDemo": true,
+    "specId": null,
+    "candleCount": 6,
+    "startTs": 1777852800000,
+    "endTs": 1777865400000,
+    "qualityStatus": "DEGRADED",
+    "datasetHash": "29da553e3cb85a10915b92c78032ee45ffe01b903cb8153ab7011c1e65467182",
+    "normalizedVersion": "NORM-V1-18c67b90b75c",
+    "originalFilePath": "/app/applet/EMP_007_EXECUTION/storage/originals/DS7-M15-1798013616066_raw.json",
+    "storageMode": "TEMP_LOCAL_B2_NOT_BOUND",
+    "createdBy": "VITEST_EMP007",
+    "createdAt": "2026-12-23T08:13:36.066Z"
+  },
+  "bars": [
+    {
+      "ts": 1777852800000,
+      "isoTime": "2026-05-04T00:00:00.000Z",
+      "open": 2900,
+      "high": 2902,
+      "low": 2899,
+      "close": 2901,
+      "spreadPrice": 0.22,
+      "volume": 100,
+      "isClosed": true
+    },
+    {
+      "ts": 1777853700000,
+      "isoTime": "2026-05-04T00:15:00.000Z",
+      "open": 2901,
+      "high": 2903,
+      "low": 2900,
+      "close": 2902,
+      "spreadPrice": 0.22,
+      "volume": 100,
+      "isClosed": true
+    },
+    {
+      "ts": 1777854600000,
+      "isoTime": "2026-05-04T00:30:00.000Z",
+      "open": 2902,
+      "high": 2904,
+      "low": 2901,
+      "close": 2903,
+      "spreadPrice": 0.22,
+      "volume": 100,
+      "isClosed": true
+    },
+    {
+      "ts": 1777863600000,
+      "isoTime": "2026-05-04T03:00:00.000Z",
+      "open": 2903,
+      "high": 2905,
+      "low": 2902,
+      "close": 2904,
+      "spreadPrice": 0.22,
+      "volume": 100,
+      "isClosed": true
+    },
+    {
+      "ts": 1777864500000,
+      "isoTime": "2026-05-04T03:15:00.000Z",
+      "open": 2904,
+      "high": 2906,
+      "low": 2903,
+      "close": 2905,
+      "spreadPrice": 0.22,
+      "volume": 100,
+      "isClosed": true
+    },
+    {
+      "ts": 1777865400000,
+      "isoTime": "2026-05-04T03:30:00.000Z",
+      "open": 2905,
+      "high": 2907,
+      "low": 2904,
+      "close": 2906,
+      "spreadPrice": 0.22,
+      "volume": 100,
+      "isClosed": true
+    }
+  ]
+}
