@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { appendAuditLog, db } from '../db.ts';
 import { runInstitutionalAgentBriefing } from '../engines/geminiEngine.ts';
+import { schedulePostgresSnapshotSync } from '../persistence/postgresStore.ts';
 import {
   READ_ONLY_MARKET_ADAPTERS,
   generateExplicitDemoResearchFixture,
@@ -374,6 +375,7 @@ export function runStructuralAnalysisAndPersist(
     eventsCount: events.length,
     structureClassification,
   });
+  schedulePostgresSnapshotSync(db);
 
   return {
     runId,
@@ -431,6 +433,7 @@ export function recordGroundTruthAnnotation(
     input.adjudicationStatus || 'PENDING'
   );
   appendAuditLog(actorId, actorRole, 'EMP001_RECORD_GROUND_TRUTH', 'emp001_ground_truth', gtId, { datasetId: input.datasetId });
+  schedulePostgresSnapshotSync(db);
   return db.prepare(`SELECT * FROM emp001_ground_truth WHERE gt_id = ?`).get(gtId) as Record<string, unknown>;
 }
 
@@ -754,6 +757,7 @@ export function runQuantStructureExperiment(
     calibrationStatus,
     eventsEvaluated: continuationFlags.length,
   });
+  schedulePostgresSnapshotSync(db);
 
   return db.prepare(`SELECT * FROM emp001_experiments WHERE experiment_id = ?`).get(experimentId) as Record<string, unknown>;
 }
@@ -1038,6 +1042,7 @@ export function runEmp001TestSuite(actorId = 'EMP-001', actorRole = 'ANALYST') {
     db.exec(`ROLLBACK TO SAVEPOINT emp001_test_box; RELEASE SAVEPOINT emp001_test_box;`);
   }
 
+  const allTestsPassed = results.length === 12 && results.every((r) => r.status === 'PASSED');
   const upd = db.prepare(
     `UPDATE emp001_tests SET actual_result = ?, status = ?, evidence = ?, executed_at = ? WHERE test_id = ?`
   );
@@ -1045,8 +1050,16 @@ export function runEmp001TestSuite(actorId = 'EMP-001', actorRole = 'ANALYST') {
     for (const r of results) {
       upd.run(r.actual_result, r.status, r.evidence, now, r.test_id);
     }
-    if (results.length === 12 && results.every((r) => r.status === 'PASSED')) {
-      db.prepare(`UPDATE agents SET test_status = 'TESTED', last_updated = ? WHERE id = 'EMP-001'`).run(now);
+    db.prepare(`UPDATE agents SET test_status = ?, last_updated = ? WHERE id = 'EMP-001'`).run(
+      allTestsPassed ? 'TESTED' : 'FAILED',
+      now
+    );
+    try {
+      db.prepare(
+        `UPDATE mgr1_specialists SET test_status = ?, last_run_at = ?, updated_at = ? WHERE specialist_id = 'EMP-001'`
+      ).run(allTestsPassed ? 'PASS' : 'FAIL', now, now);
+    } catch {
+      // Optional table in minimal test harnesses
     }
   });
   tx();
@@ -1055,18 +1068,22 @@ export function runEmp001TestSuite(actorId = 'EMP-001', actorRole = 'ANALYST') {
     passed: results.filter((r) => r.status === 'PASSED').length,
     total: results.length,
   });
+  schedulePostgresSnapshotSync(db);
 
   return results;
 }
 
 /**
  * 16 Acceptance Gates Review — STRICTLY restricted to MGR-004 / AUDITOR / SUPER ADMIN.
- * EMP-001 / ANALYST / CEO cannot self-approve EMP-001!
+ * EMP-001 / ANALYST / MGR-001 / CEO cannot self-approve EMP-001!
  */
 export function evaluateEmp001Gates(actorId: string, actorRole: string) {
-  const roleUpper = actorRole.toUpperCase();
-  if (actorId === 'EMP-001' || (roleUpper !== 'AUDITOR' && roleUpper !== 'SUPER ADMIN')) {
-    throw new Error('مرفوض (Audit Independence): يُحظر على EMP-001 أو المحللين اعتماد بوابات EMP-001 ذاتياً؛ المراجعة حصرية لـ MGR-004 (AUDITOR).');
+  const actorUpper = actorId.trim().toUpperCase();
+  const roleUpper = actorRole.trim().toUpperCase();
+  const allowedReviewerRole =
+    roleUpper === 'AUDITOR' || roleUpper === 'MGR_004' || roleUpper === 'MGR-004' || roleUpper === 'SUPER ADMIN';
+  if (actorUpper === 'EMP-001' || actorUpper === 'MGR-001' || !allowedReviewerRole) {
+    throw new Error('مرفوض (Audit Independence): يُحظر على EMP-001 أو MGR-001 أو المحللين اعتماد بوابات EMP-001 ذاتياً؛ المراجعة حصرية لـ MGR-004 (AUDITOR).');
   }
 
   const now = new Date().toISOString();
@@ -1074,7 +1091,13 @@ export function evaluateEmp001Gates(actorId: string, actorRole: string) {
   const passedCount = tests.filter((t) => t.status === 'PASSED').length;
   const allPassed = tests.length >= 12 && passedCount === tests.length;
   const currentAdapters = getEmp001ReadOnlyAdapters();
-  const liveConnected = currentAdapters.some((a) => a.adapterId !== 'ADAPTER-CSV-LOCAL' && a.connectionStatus !== 'PENDING' && a.connectionStatus !== 'NOT_CONFIGURED' && a.connectionStatus !== 'STANDBY_OFFLINE');
+  const liveConnected = currentAdapters.some(
+    (a) =>
+      a.adapterId !== 'ADAPTER-CSV-LOCAL' &&
+      a.connectionStatus !== 'PENDING' &&
+      a.connectionStatus !== 'NOT_CONFIGURED' &&
+      a.connectionStatus !== 'STANDBY_OFFLINE'
+  );
 
   const gateStates: Array<[string, string, string, string | null]> = [
     ['EMP001-GATE-01', allPassed ? 'PASSED' : 'FAILED', 'هوية EMP-001 TITAN SUPREME ونطاق XAUUSD للقراءة فقط مفعل ومختبر في T12', null],
@@ -1092,8 +1115,22 @@ export function evaluateEmp001Gates(actorId: string, actorRole: string) {
     ['EMP001-GATE-13', allPassed ? 'PASSED' : 'PENDING', 'سلسلة التتبع Report->Event->Swing->Candle->Dataset وإصدارات الإعدادات محفوظة', null],
     ['EMP001-GATE-14', allPassed ? 'PASSED' : 'PENDING', 'منع تنفيذ الصفقات (403) ومفاتيح Gemini على الخادم فقط وعزل الصلاحيات', null],
     ['EMP001-GATE-15', 'PASSED', 'تقارير 24 حقلاً، منع الحذف بـ trigger، وسجل audit_logs مفعّل', null],
-    ['EMP001-GATE-16', liveConnected && allPassed ? 'PASSED' : 'BLOCKED', liveConnected ? 'مكتمل ومتصل بوسيط قراءة فقط' : 'مقيد محلياً: بانتظار توصيل بيانات XAUUSD حية خارجية (MT5/Broker Read-Only)', liveConnected ? null : 'EXTERNAL_INFRASTRUCTURE_REQUIRED: Live/Broker OHLC Read-Only Feed Not Connected'],
+    [
+      'EMP001-GATE-16',
+      liveConnected && allPassed ? 'PASSED' : 'BLOCKED',
+      liveConnected
+        ? 'متصل بمزود XAUUSD الموحد (Deriv WS / Yahoo GC=F) للقراءة فقط؛ موصل MT5 Read-Only الاختياري غير متصل'
+        : 'مقيد محلياً: بانتظار توصيل بيانات XAUUSD حية خارجية (Unified/MT5 Read-Only)',
+      liveConnected ? null : 'EXTERNAL_INFRASTRUCTURE_REQUIRED: Live/Broker OHLC Read-Only Feed Not Connected',
+    ],
   ];
+
+  const hasLimitations = gateStates.some(([, st]) => st === 'PASSED_WITH_LIMITATIONS' || st === 'BLOCKED');
+  const statusToSet = allPassed
+    ? liveConnected && !hasLimitations
+      ? 'APPROVED'
+      : 'APPROVED_WITH_LIMITATIONS'
+    : 'NOT_APPROVED';
 
   const upd = db.prepare(
     `UPDATE emp001_gates SET status = ?, evidence = ?, blocker = ?, reviewed_by_mgr4 = 1, updated_at = ? WHERE gate_id = ?`
@@ -1102,7 +1139,6 @@ export function evaluateEmp001Gates(actorId: string, actorRole: string) {
     for (const [gid, st, ev, blk] of gateStates) {
       upd.run(st, ev, blk, now, gid);
     }
-    const statusToSet = allPassed ? (liveConnected ? 'APPROVED' : 'APPROVED_WITH_LIMITATIONS') : 'NOT_APPROVED';
     db.prepare(`UPDATE agents SET approval_status = ?, last_updated = ? WHERE id = 'EMP-001'`).run(statusToSet, now);
   });
   tx();
@@ -1110,7 +1146,9 @@ export function evaluateEmp001Gates(actorId: string, actorRole: string) {
   appendAuditLog(actorId, actorRole, 'MGR4_REVIEW_EMP001_GATES', 'emp001_gates', 'EMP001-GATE-01..16', {
     passedTests: passedCount,
     liveConnected,
+    approvalStatus: statusToSet,
   });
+  schedulePostgresSnapshotSync(db);
 
   return db.prepare(`SELECT * FROM emp001_gates ORDER BY gate_id ASC`).all();
 }
@@ -1129,8 +1167,14 @@ export function getEmp001DashboardState() {
   const candleCount = (db.prepare(`SELECT COUNT(*) as c FROM emp001_candles`).get() as { c: number }).c;
 
   const passedTests = tests.filter((t: any) => t.status === 'PASSED').length;
-  const passedGates = gates.filter((g: any) => g.status === 'PASSED' || g.status === 'PASSED_WITH_LIMITATIONS').length;
+  const passedStrictGates = gates.filter((g: any) => g.status === 'PASSED').length;
+  const limitationGates = gates.filter((g: any) => g.status === 'PASSED_WITH_LIMITATIONS').length;
+  const passedGates = passedStrictGates + limitationGates;
   const blockedGates = gates.filter((g: any) => g.status === 'BLOCKED' || g.status === 'FAILED').length;
+  const adapters = getEmp001ReadOnlyAdapters();
+  const isLiveConnected = adapters.some(
+    (a) => a.adapterId === 'ADAPTER-DRIVE-UNIFIED' && a.connectionStatus === 'CONNECTED_UNIFIED_LIVE'
+  );
 
   return {
     identity: {
@@ -1145,8 +1189,9 @@ export function getEmp001DashboardState() {
       executionForbidden: true,
       selfApprovalForbidden: true,
       implementationStatus: agent?.implementation_status || 'IMPLEMENTED',
-      testStatus: passedTests === 12 ? 'TESTED' : 'NOT_TESTED',
-      approvalStatus: agent?.approval_status || 'NOT_APPROVED',
+      testStatus: agent?.test_status ? String(agent.test_status) : passedTests === 12 ? 'TESTED' : 'NOT_TESTED',
+      approvalStatus: agent?.approval_status ? String(agent.approval_status) : 'NOT_APPROVED',
+      isLiveConnected,
       v7ExternalSuiteImported: false,
       v7ExternalSuiteNote: 'مصفوفة V7.0 (TEST-001..100) غير مدرجة لأنها لم تُرفق؛ الاختبارات الحقيقية المنفذة هنا هي EMP001-T01..T12.',
     },
@@ -1160,11 +1205,13 @@ export function getEmp001DashboardState() {
       reportsCount: reports.length,
       passedTests,
       totalTests: tests.length,
+      passedStrictGates,
+      limitationGates,
       passedGates,
       blockedGates,
       totalGates: gates.length,
     },
-    adapters: getEmp001ReadOnlyAdapters(),
+    adapters,
     configVersions,
     datasets,
     recentSwings,

@@ -13,6 +13,7 @@ import {
   GitBranch,
   Lock,
   Play,
+  RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Upload,
@@ -47,6 +48,7 @@ interface Emp001State {
     implementationStatus: string;
     testStatus: string;
     approvalStatus: string;
+    isLiveConnected?: boolean;
     v7ExternalSuiteImported: boolean;
     v7ExternalSuiteNote: string;
   };
@@ -60,6 +62,8 @@ interface Emp001State {
     reportsCount: number;
     passedTests: number;
     totalTests: number;
+    passedStrictGates?: number;
+    limitationGates?: number;
     passedGates: number;
     blockedGates: number;
     totalGates: number;
@@ -293,6 +297,31 @@ export const Emp001Page: React.FC = () => {
               type="button"
               disabled={busy !== null}
               onClick={() =>
+                void runAction('sync-live', async () => {
+                  const res = await apiRequest<{ datasetId: string; storedCandles: number; unifiedSource?: string }>(
+                    '/api/emp001/sync-live',
+                    {
+                      method: 'POST',
+                      body: JSON.stringify({ timeframe: 'M15', count: 180 }),
+                    }
+                  );
+                  setSelectedDatasetId(res.datasetId);
+                  setFeedback({
+                    type: 'ok',
+                    text: `تمت مزامنة XAUUSD الحية (${res.datasetId} · ${res.storedCandles} شمعة M15 من ${res.unifiedSource || 'UNIFIED HUB'}).`,
+                  });
+                })
+              }
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-3 py-2 text-xs font-bold text-[#38BDF8]"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>{busy === 'sync-live' ? 'جارٍ المزامنة...' : 'مزامنة XAUUSD حي M15'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() =>
                 void runAction('load-fixture', async () => {
                   const res = await apiRequest<{ datasetId: string; storedCandles: number }>('/api/emp001/load-fixture', {
                     method: 'POST',
@@ -383,7 +412,9 @@ export const Emp001Page: React.FC = () => {
           </div>
           <div>
             <span className="text-[#9298A5]">البوابات الـ 16: </span>
-            <span className="font-mono-num font-bold text-[#F5F5F5]" dir="ltr">{sm.passedGates} PASS · {sm.blockedGates} BLK</span>
+            <span className="font-mono-num font-bold text-[#F5F5F5]" dir="ltr">
+              {sm.passedStrictGates ?? sm.passedGates} PASS · {sm.limitationGates ?? 0} LIM · {sm.blockedGates} BLK
+            </span>
           </div>
           <div>
             <span className="text-[#9298A5]">الشموع المخزنة: </span>
@@ -486,23 +517,49 @@ export const Emp001Page: React.FC = () => {
               <input value={csvProvider} onChange={(e) => setCsvProvider(e.target.value)} className="rounded border border-[#292E38] bg-[#08090D] px-2.5 py-1.5 font-en text-[#F5F5F5]" placeholder="Provider" />
             </div>
             <textarea rows={6} value={csvText} onChange={(e) => setCsvText(e.target.value)} className="w-full rounded border border-[#292E38] bg-[#08090D] p-2.5 font-mono-num text-[11px] text-[#F5F5F5]" dir="ltr" />
-            <button
-              type="button"
-              disabled={busy !== null}
-              onClick={() =>
-                void runAction('ingest-csv', async () => {
-                  const r = await apiRequest<{ datasetId: string; validationStatus: string; storedCandles: number }>('/api/emp001/ingest-csv', {
-                    method: 'POST',
-                    body: JSON.stringify({ csvText, timeframe: csvTf, provider: csvProvider, timezone: 'UTC', precisionDigits: 2, tickSize: 0.01 }),
-                  });
-                  setSelectedDatasetId(r.datasetId);
-                  setFeedback({ type: 'ok', text: `تم التحقق من CSV (${r.datasetId}): الحالة=${r.validationStatus}، المخزنة=${r.storedCandles}` });
-                })
-              }
-              className="rounded-lg bg-[#D4AF37] px-4 py-2 font-bold text-[#08090D]"
-            >
-              فحص واستيراد CSV
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() =>
+                  void runAction('ingest-csv', async () => {
+                    const r = await apiRequest<{ datasetId: string; validationStatus: string; storedCandles: number }>('/api/emp001/ingest-csv', {
+                      method: 'POST',
+                      body: JSON.stringify({ csvText, timeframe: csvTf, provider: csvProvider, timezone: 'UTC', precisionDigits: 2, tickSize: 0.01 }),
+                    });
+                    setSelectedDatasetId(r.datasetId);
+                    setFeedback({ type: 'ok', text: `تم التحقق من CSV (${r.datasetId}): الحالة=${r.validationStatus}، المخزنة=${r.storedCandles}` });
+                  })
+                }
+                className="rounded-lg bg-[#D4AF37] px-4 py-2 font-bold text-[#08090D]"
+              >
+                فحص واستيراد CSV
+              </button>
+
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() =>
+                  void runAction('sync-live-b', async () => {
+                    const r = await apiRequest<{ datasetId: string; storedCandles: number; unifiedSource?: string }>(
+                      '/api/emp001/sync-live',
+                      {
+                        method: 'POST',
+                        body: JSON.stringify({ timeframe: csvTf, count: 180 }),
+                      }
+                    );
+                    setSelectedDatasetId(r.datasetId);
+                    setFeedback({
+                      type: 'ok',
+                      text: `تم استيراد ${r.storedCandles} شمعة ${csvTf} حية (${r.datasetId}) من ${r.unifiedSource || 'UNIFIED HUB'}.`,
+                    });
+                  })
+                }
+                className="rounded-lg border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-4 py-2 font-bold text-[#38BDF8]"
+              >
+                مزامنة حي {csvTf} (Deriv / Yahoo)
+              </button>
+            </div>
           </div>
 
           <div className="rounded-xl border border-[#292E38] bg-[#11141B] p-4 space-y-3 text-xs">

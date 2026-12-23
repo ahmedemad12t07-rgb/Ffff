@@ -1293,6 +1293,78 @@ export async function hydrateExtendedSqliteSnapshotFromPostgres(
   let tablesRestored = 0;
   let rowsRestored = 0;
 
+  const SEED_MUTABLE_STATE_TABLES = new Set<string>([
+    'agents',
+    'emp001_tests',
+    'emp001_gates',
+    'emp001_config_versions',
+    'emp002_tests',
+    'emp002_gates',
+    'emp003_tests',
+    'emp003_gates',
+    'mgr1_specialists',
+    'mgr1_engines',
+    'mgr1_lifecycle',
+    'mgr1_tests',
+    'mgr2_gates',
+    'mgr3_gates',
+    'mgr4_quality_gates',
+    'mgr4_test_runs',
+    'mgr4_ultimate_gates',
+  ]);
+
+  const toSqlValue = (v: unknown): unknown => {
+    if (v === undefined) return null;
+    if (v !== null && typeof v === 'object') return JSON.stringify(v);
+    return v;
+  };
+
+  const isSeedStateValue = (val: unknown): boolean => {
+    const s = String(val ?? '').trim().toUpperCase();
+    return (
+      s === '' ||
+      s === 'NOT_TESTED' ||
+      s === 'NOT_APPROVED' ||
+      s === 'NOT RUN' ||
+      s === 'NOT_RUN' ||
+      s === 'NOT STARTED' ||
+      s === 'PENDING' ||
+      s === 'UNVALIDATED'
+    );
+  };
+
+  const isRemoteRowFresherOrSeedOverwrite = (
+    tableName: string,
+    localRow: Record<string, unknown>,
+    remoteRow: Record<string, unknown>
+  ): boolean => {
+    if (tableName === 'agents') {
+      const localUntouched = isSeedStateValue(localRow.test_status) && isSeedStateValue(localRow.approval_status);
+      const remoteHasProgress =
+        !isSeedStateValue(remoteRow.test_status) || !isSeedStateValue(remoteRow.approval_status);
+      if (localUntouched && remoteHasProgress) return true;
+    } else if (
+      tableName.endsWith('_tests') ||
+      tableName.endsWith('_gates') ||
+      tableName === 'mgr1_specialists'
+    ) {
+      const localState = tableName === 'mgr1_specialists' ? localRow.test_status : localRow.status;
+      const remoteState = tableName === 'mgr1_specialists' ? remoteRow.test_status : remoteRow.status;
+      if (isSeedStateValue(localState) && !isSeedStateValue(remoteState)) return true;
+    }
+
+    for (const tsCol of ['executed_at', 'updated_at', 'last_updated', 'last_run_at', 'created_at']) {
+      if (remoteRow[tsCol] !== undefined) {
+        const remoteTs = String(remoteRow[tsCol] ?? '');
+        const localTs = String(localRow[tsCol] ?? '');
+        if (remoteTs && (!localTs || remoteTs > localTs)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
   const prevFk = Number(sqliteDb.pragma('foreign_keys', { simple: true }) || 0);
   if (prevFk) {
     sqliteDb.pragma('foreign_keys = OFF');
@@ -1303,9 +1375,11 @@ export async function hydrateExtendedSqliteSnapshotFromPostgres(
         if (!shouldIncludeInExtendedSnapshot(tableName)) continue;
         if (!existingTables.has(tableName) || !Array.isArray(rows) || rows.length === 0) continue;
 
-        const tableCols = (sqliteDb.prepare(`PRAGMA table_info("${tableName}")`).all() as Array<{ name: string }>).map(
-          (c) => c.name
-        );
+        const tableInfo = sqliteDb.prepare(`PRAGMA table_info("${tableName}")`).all() as Array<{
+          name: string;
+          pk: number;
+        }>;
+        const tableCols = tableInfo.map((c) => c.name);
         const colSet = new Set(tableCols);
         const sampleKeys = Object.keys(rows[0] || {}).filter((k) => SAFE_SQLITE_IDENT_RE.test(k) && colSet.has(k));
         if (sampleKeys.length === 0) continue;
@@ -1316,21 +1390,50 @@ export async function hydrateExtendedSqliteSnapshotFromPostgres(
           `INSERT OR IGNORE INTO "${tableName}" (${quotedCols}) VALUES (${placeholders})`
         );
 
-        let insertedForTable = 0;
+        const pkCols = tableInfo
+          .filter((c) => Number(c.pk) > 0 && SAFE_SQLITE_IDENT_RE.test(c.name))
+          .sort((a, b) => Number(a.pk) - Number(b.pk))
+          .map((c) => c.name);
+        const pkSet = new Set(pkCols);
+        const updateCols = sampleKeys.filter((c) => !pkSet.has(c));
+        const canSafeUpdate =
+          SEED_MUTABLE_STATE_TABLES.has(tableName) &&
+          pkCols.length > 0 &&
+          pkCols.every((pk) => sampleKeys.includes(pk)) &&
+          updateCols.length > 0;
+
+        const whereClause = pkCols.map((pk) => `"${pk}" = ?`).join(' AND ');
+        const selectExistingStmt = canSafeUpdate
+          ? sqliteDb.prepare(`SELECT * FROM "${tableName}" WHERE ${whereClause}`)
+          : null;
+        const updateStmt = canSafeUpdate
+          ? sqliteDb.prepare(
+              `UPDATE "${tableName}" SET ${updateCols.map((c) => `"${c}" = ?`).join(', ')} WHERE ${whereClause}`
+            )
+          : null;
+
+        let changedForTable = 0;
         for (const row of rows) {
           if (!row || typeof row !== 'object') continue;
-          const values = sampleKeys.map((col) => {
-            const v = row[col];
-            if (v === undefined) return null;
-            if (v !== null && typeof v === 'object') return JSON.stringify(v);
-            return v;
-          });
+          const values = sampleKeys.map((col) => toSqlValue(row[col]));
           const info = stmt.run(...values);
-          insertedForTable += info.changes;
+          if (info.changes > 0) {
+            changedForTable += info.changes;
+            continue;
+          }
+          if (canSafeUpdate && selectExistingStmt && updateStmt) {
+            const pkVals = pkCols.map((pk) => toSqlValue(row[pk]));
+            const localExisting = selectExistingStmt.get(...pkVals) as Record<string, unknown> | undefined;
+            if (localExisting && isRemoteRowFresherOrSeedOverwrite(tableName, localExisting, row)) {
+              const updVals = [...updateCols.map((col) => toSqlValue(row[col])), ...pkVals];
+              const updInfo = updateStmt.run(...updVals);
+              changedForTable += updInfo.changes;
+            }
+          }
         }
-        if (insertedForTable > 0) {
+        if (changedForTable > 0) {
           tablesRestored += 1;
-          rowsRestored += insertedForTable;
+          rowsRestored += changedForTable;
         }
       }
     });

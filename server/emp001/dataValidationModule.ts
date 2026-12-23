@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { appendAuditLog, db } from '../db.ts';
+import { schedulePostgresSnapshotSync } from '../persistence/postgresStore.ts';
 import type {
   CanonicalCandle,
   DataValidationIssue,
@@ -483,6 +484,7 @@ export function persistCanonicalDataset(
     validCount: summary.validCount,
     isDemoOrFixture: params.isDemoOrFixture,
   });
+  schedulePostgresSnapshotSync(db);
 
   return { datasetId, validationStatus, summary, storedCandles: summary.blocked ? 0 : candles.length };
 }

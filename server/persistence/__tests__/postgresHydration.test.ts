@@ -1423,6 +1423,98 @@ describe('PostgreSQL Hydration & Sync Layer', () => {
       else process.env.RENDER = prevRender;
     }
   });
+
+  it('overwrites untouched boot-seeded EMP-001 agent/test/gate rows from PostgreSQL snapshot without deleting immutable reports', async () => {
+    const srcDb = new Database(':memory:');
+    const dstDb = new Database(':memory:');
+    const schemaSql = `
+      CREATE TABLE agents (
+        id TEXT PRIMARY KEY,
+        test_status TEXT NOT NULL DEFAULT 'NOT_TESTED',
+        approval_status TEXT NOT NULL DEFAULT 'NOT_APPROVED',
+        last_updated TEXT NOT NULL
+      );
+      CREATE TABLE emp001_tests (
+        test_id TEXT PRIMARY KEY,
+        status TEXT NOT NULL DEFAULT 'NOT RUN',
+        actual_result TEXT NOT NULL DEFAULT 'not run',
+        executed_at TEXT
+      );
+      CREATE TABLE emp001_gates (
+        gate_id TEXT PRIMARY KEY,
+        status TEXT NOT NULL DEFAULT 'NOT_RUN',
+        reviewed_by_mgr4 INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE emp001_reports (
+        report_id TEXT PRIMARY KEY,
+        status_label TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TRIGGER trg_emp001_reports_no_delete
+      BEFORE DELETE ON emp001_reports
+      BEGIN
+        SELECT RAISE(ABORT, 'EMP-001 IMMUTABLE REPORT: DELETE FORBIDDEN');
+      END;
+    `;
+    try {
+      srcDb.exec(schemaSql);
+      dstDb.exec(schemaSql);
+
+      // Remote/source DB already executed tests & MGR-004 gate review
+      srcDb
+        .prepare(`INSERT INTO agents VALUES ('EMP-001', 'TESTED', 'APPROVED_WITH_LIMITATIONS', '2026-12-23T12:00:00.000Z')`)
+        .run();
+      srcDb
+        .prepare(`INSERT INTO emp001_tests VALUES ('EMP001-T01', 'PASSED', 'blocked=true', '2026-12-23T12:00:00.000Z')`)
+        .run();
+      srcDb
+        .prepare(`INSERT INTO emp001_gates VALUES ('EMP001-GATE-01', 'PASSED', 1, '2026-12-23T12:00:05.000Z')`)
+        .run();
+      srcDb.prepare(`INSERT INTO emp001_reports VALUES ('E1RPT-1', 'UNVALIDATED', '2026-12-23T12:00:00.000Z')`).run();
+
+      // Fresh container boot DB ran initDatabase() first and has untouched NOT_TESTED/NOT RUN seeds
+      dstDb
+        .prepare(`INSERT INTO agents VALUES ('EMP-001', 'NOT_TESTED', 'NOT_APPROVED', '2026-12-23T12:05:00.000Z')`)
+        .run();
+      dstDb.prepare(`INSERT INTO emp001_tests VALUES ('EMP001-T01', 'NOT RUN', 'not run', NULL)`).run();
+      dstDb
+        .prepare(`INSERT INTO emp001_gates VALUES ('EMP001-GATE-01', 'NOT_RUN', 0, '2026-12-23T12:05:00.000Z')`)
+        .run();
+      dstDb.prepare(`INSERT INTO emp001_reports VALUES ('E1RPT-1', 'UNVALIDATED', '2026-12-23T12:00:00.000Z')`).run();
+
+      const pgState = createEmptyMockState();
+      const mockPool = createMockPool(pgState);
+      const pushRes = await pushExtendedSqliteSnapshotToPostgres(srcDb, mockPool, { force: true });
+      expect(pushRes.pushed).toBe(true);
+
+      const hydRes = await hydrateExtendedSqliteSnapshotFromPostgres(dstDb, mockPool);
+      expect(hydRes.hydrated).toBe(true);
+      expect(hydRes.rowsRestored).toBe(3);
+
+      const agent = dstDb.prepare(`SELECT * FROM agents WHERE id = 'EMP-001'`).get() as {
+        test_status: string;
+        approval_status: string;
+      };
+      const testRow = dstDb.prepare(`SELECT * FROM emp001_tests WHERE test_id = 'EMP001-T01'`).get() as {
+        status: string;
+      };
+      const gateRow = dstDb.prepare(`SELECT * FROM emp001_gates WHERE gate_id = 'EMP001-GATE-01'`).get() as {
+        status: string;
+        reviewed_by_mgr4: number;
+      };
+
+      expect(agent.test_status).toBe('TESTED');
+      expect(agent.approval_status).toBe('APPROVED_WITH_LIMITATIONS');
+      expect(testRow.status).toBe('PASSED');
+      expect(gateRow.status).toBe('PASSED');
+      expect(gateRow.reviewed_by_mgr4).toBe(1);
+    } finally {
+      srcDb.close();
+      dstDb.close();
+    }
+  });
 });
+
 
 

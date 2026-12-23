@@ -572,10 +572,12 @@ export function extractContiguousPrimarySourceBars(bars: CandleBar[]): {
     countBySource.set(b.data_source, arr);
   }
 
-  const latestSource = bars[bars.length - 1].data_source;
+  const latestBar = bars[bars.length - 1];
+  const latestSource = latestBar.data_source;
+  const latestIsDemo = latestBar.is_demo;
   const trailingSameSource: CandleBar[] = [];
   for (let i = bars.length - 1; i >= 0; i--) {
-    if (bars[i].data_source === latestSource && bars[i].is_demo === bars[bars.length - 1].is_demo) {
+    if (bars[i].data_source === latestSource && bars[i].is_demo === latestIsDemo) {
       trailingSameSource.unshift(bars[i]);
     } else {
       break;
@@ -587,9 +589,30 @@ export function extractContiguousPrimarySourceBars(bars: CandleBar[]): {
     ([src, list]) => !isSpotTickOnly(src) && list.length >= 20
   );
 
-  if ((trailingSameSource.length >= 20 && !(isSpotTickOnly(latestSource) && hasRealOhlcPool)) || !mixedSourcesDetected) {
+  // Extract homogeneous contiguous sequence for latestSource (up to 7-day weekend/holiday gap)
+  // so older interleaved fallback bars (e.g., earlier Yahoo GC=F rows) do not truncate Deriv WS history.
+  const sameSourceOrdered = dedupAscending(
+    bars.filter((b) => b.data_source === latestSource && b.is_demo === latestIsDemo)
+  );
+  const MAX_CONTIGUOUS_GAP_MS = 7 * 24 * 60 * 60_000;
+  const homogeneousTail: CandleBar[] = [];
+  for (let i = sameSourceOrdered.length - 1; i >= 0; i--) {
+    const cur = sameSourceOrdered[i];
+    if (homogeneousTail.length === 0 || homogeneousTail[0].ts - cur.ts <= MAX_CONTIGUOUS_GAP_MS) {
+      homogeneousTail.unshift(cur);
+    } else {
+      break;
+    }
+  }
+
+  if (
+    ((homogeneousTail.length >= 20 || trailingSameSource.length >= 20) &&
+      !(isSpotTickOnly(latestSource) && hasRealOhlcPool)) ||
+    !mixedSourcesDetected
+  ) {
+    const selectedTail = homogeneousTail.length >= trailingSameSource.length ? homogeneousTail : dedupAscending(trailingSameSource);
     return {
-      bars: dedupAscending(trailingSameSource),
+      bars: selectedTail,
       primarySource: latestSource,
       mixedSourcesDetected,
       distinctSources,
@@ -704,6 +727,8 @@ export function fetchIsolatedMarketBars(
   const tf = timeframe.toUpperCase();
   const safeLimit = Math.max(1, Math.min(2000, Math.floor(limit)));
 
+  const queryLimit = opts?.consistentSourceOnly === false ? safeLimit : Math.min(2000, safeLimit * 3);
+
   let rows: CandleBar[];
   if (mode === 'LIVE') {
     rows = (
@@ -721,7 +746,7 @@ export function fetchIsolatedMarketBars(
            ORDER BY ts DESC
            LIMIT ?`
         )
-        .all(tf, safeLimit) as CandleBar[]
+        .all(tf, queryLimit) as CandleBar[]
     ).reverse();
   } else if (mode === 'DEMO') {
     rows = (
@@ -735,7 +760,7 @@ export function fetchIsolatedMarketBars(
            ORDER BY ts DESC
            LIMIT ?`
         )
-        .all(tf, safeLimit) as CandleBar[]
+        .all(tf, queryLimit) as CandleBar[]
     ).reverse();
   } else {
     rows = (
@@ -749,14 +774,14 @@ export function fetchIsolatedMarketBars(
            ORDER BY ts DESC
            LIMIT ?`
         )
-        .all(tf, safeLimit) as CandleBar[]
+        .all(tf, queryLimit) as CandleBar[]
     ).reverse();
   }
 
   if (opts?.consistentSourceOnly === false) {
-    return rows;
+    return rows.slice(-safeLimit);
   }
-  return extractContiguousPrimarySourceBars(rows).bars;
+  return extractContiguousPrimarySourceBars(rows).bars.slice(-safeLimit);
 }
 
 export function checkCandleSeriesFreshness(

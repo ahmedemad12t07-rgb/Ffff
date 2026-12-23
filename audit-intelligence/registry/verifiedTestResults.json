@@ -50,12 +50,13 @@
     }
   },
   "EMP-001": {
-    "executedAt": "2026-12-23T12:17:03.145Z",
+    "executedAt": "2026-12-23T14:45:13.000Z",
     "runner": "vitest",
-    "passed": 6,
+    "passed": 14,
     "failed": 0,
-    "total": 6,
+    "total": 14,
     "fileHashes": {
+      "server/emp001/__tests__/emp001Certification.test.ts": "df647c4a59def53fba74d75f22eaa607779575fc44c9760c051f91e253714fe8",
       "server/engines/__tests__/firstTenMindsGroup1.test.ts": "6ed184103ceb51158afc75ebc57ac3987e07daf215c66f41d4abe29bb486ba05"
     }
   },

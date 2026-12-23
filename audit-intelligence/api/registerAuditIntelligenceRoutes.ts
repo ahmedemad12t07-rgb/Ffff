@@ -1,3 +1,6 @@
+import fs from 'fs';
+import path from 'path';
+import Database from 'better-sqlite3';
 import type { Express, Request, Response } from 'express';
 import { requireAuth, requireRole } from '../../server/auth.ts';
 import { listAuditRunHistory, loadLatestAuditSnapshot } from '../db/auditStore.ts';
@@ -14,9 +17,46 @@ function csvCell(val: unknown): string {
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
+function isAuditSnapshotStale(latest: InstitutionalAuditSnapshot): boolean {
+  const snapTime = latest.run?.startedAt || '';
+  if (!snapTime) return true;
+  const opDbPath = path.resolve(process.cwd(), 'data', 'supreme_gold.db');
+  if (!fs.existsSync(opDbPath)) return false;
+
+  let ro: Database.Database | null = null;
+  try {
+    ro = new Database(opDbPath, { readonly: true, fileMustExist: true });
+    const queries = [
+      `SELECT MAX(last_updated) AS ts FROM agents`,
+      `SELECT MAX(executed_at) AS ts FROM emp001_tests`,
+      `SELECT MAX(updated_at) AS ts FROM emp001_gates`,
+      `SELECT MAX(checked_at) AS ts FROM connectivity_checks`,
+    ];
+    for (const q of queries) {
+      try {
+        const row = ro.prepare(q).get() as { ts?: string | null } | undefined;
+        if (row?.ts && row.ts > snapTime) {
+          return true;
+        }
+      } catch {
+        // Ignore if table not present yet
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    try {
+      ro?.close();
+    } catch {
+      // ignore close error
+    }
+  }
+}
+
 function getOrInitializeSnapshot(): InstitutionalAuditSnapshot {
   const latest = loadLatestAuditSnapshot();
-  if (latest) return latest;
+  if (latest && !isAuditSnapshotStale(latest)) return latest;
   return runInstitutionalAuditScan('QUICK');
 }
 

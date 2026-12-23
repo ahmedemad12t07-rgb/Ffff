@@ -450,6 +450,8 @@ export function runInstitutionalAuditScan(mode: ScanMode = 'QUICK'): Institution
   let recentErrorRegistryCount = 0;
   let recentSysErrors: Array<Record<string, unknown>> = [];
   let emp009BlockedPeers: Array<{ peer_id: string; delivery_status: string; summary: string }> = [];
+  let emp001TestsSummary: { total: number; passed: number; failed: number; notRun: number } | null = null;
+  let emp001GatesSummary: { total: number; passed: number; limited: number; blocked: number; failed: number } | null = null;
 
   try {
     if (fs.existsSync(opDbPath)) {
@@ -522,6 +524,25 @@ export function runInstitutionalAuditScan(mode: ScanMode = 'QUICK'): Institution
              ORDER BY m.created_at DESC LIMIT 20`
           )
           .all() as Array<{ peer_id: string; delivery_status: string; summary: string }>;
+      }
+      if (allTables.includes('emp001_tests')) {
+        const tRows = opDb.prepare(`SELECT status FROM emp001_tests`).all() as Array<{ status: string }>;
+        emp001TestsSummary = {
+          total: tRows.length,
+          passed: tRows.filter((r) => r.status === 'PASSED').length,
+          failed: tRows.filter((r) => r.status === 'FAILED').length,
+          notRun: tRows.filter((r) => r.status === 'NOT RUN' || r.status === 'NOT_RUN').length,
+        };
+      }
+      if (allTables.includes('emp001_gates')) {
+        const gRows = opDb.prepare(`SELECT status FROM emp001_gates`).all() as Array<{ status: string }>;
+        emp001GatesSummary = {
+          total: gRows.length,
+          passed: gRows.filter((r) => r.status === 'PASSED').length,
+          limited: gRows.filter((r) => r.status === 'PASSED_WITH_LIMITATIONS').length,
+          blocked: gRows.filter((r) => r.status === 'BLOCKED').length,
+          failed: gRows.filter((r) => r.status === 'FAILED').length,
+        };
       }
     } else {
       unaccessibleSystems.push({
@@ -1001,36 +1022,54 @@ export function runInstitutionalAuditScan(mode: ScanMode = 'QUICK'): Institution
     }
 
     // 6. Automated test & governance approval check (honest!)
+    const isUnconditionallyApproved = approvalStatus === 'APPROVED';
+    const isApprovedWithLimitations = approvalStatus === 'APPROVED_WITH_LIMITATIONS';
+    const emp1SummarySuffix =
+      spec.entityId === 'EMP-001' && emp001TestsSummary && emp001GatesSummary
+        ? ` · اختبارات الوحدة: ${emp001TestsSummary.passed}/${emp001TestsSummary.total} PASSED · البوابات: ${emp001GatesSummary.passed} PASSED / ${emp001GatesSummary.limited} LIMITED / ${emp001GatesSummary.blocked} BLOCKED`
+        : '';
+
     checks.push({
       checkId: `${spec.entityId}-TESTS`,
       labelAr: 'ملفات الاختبار وحالة الاعتماد في السجل',
       labelEn: 'Tests & Approval State',
       status:
-        testStatus === 'TESTED' && approvalStatus === 'APPROVED'
+        testStatus === 'TESTED' && isUnconditionallyApproved
           ? 'VERIFIED'
-          : existingTests.length > 0
-            ? 'PARTIAL'
-            : 'MISSING',
+          : testStatus === 'TESTED' && isApprovedWithLimitations
+            ? 'FUNCTIONAL'
+            : existingTests.length > 0
+              ? 'PARTIAL'
+              : 'MISSING',
       weight: 0.8,
       category:
-        testStatus === 'TESTED' && approvalStatus === 'APPROVED'
+        testStatus === 'TESTED' && (isUnconditionallyApproved || isApprovedWithLimitations)
           ? 'E_COMPLETED_VERIFIED'
           : 'B_PROGRAMMING_REQUIRED',
-      detail: `ملفات اختبار موجودة: ${existingTests.length} · حالة test_status=${testStatus} · approval_status=${approvalStatus}.`,
+      detail: `ملفات اختبار موجودة: ${existingTests.length} · حالة test_status=${testStatus} · approval_status=${approvalStatus}${emp1SummarySuffix}.`,
       evidence: {
         source: 'agents + test file existence',
         checkedAt: startedAt,
         method: 'FILE_INSPECTION',
-        actualResult: `testFiles=${existingTests.length}, test_status=${testStatus}, approval_status=${approvalStatus}`,
+        actualResult: `testFiles=${existingTests.length}, test_status=${testStatus}, approval_status=${approvalStatus}${emp1SummarySuffix}`,
         confidence: 'HIGH',
-        unableToVerifyReason: existingTests.length > 0 ? 'لم يُنفَّذ إعادة تشغيل الاختبارات التفاعلية أثناء الفحص القرائي.' : null,
+        unableToVerifyReason:
+          existingTests.length > 0 && !isUnconditionallyApproved
+            ? 'يوجد اعتماد مشروط بقيود مسجلة أو لم يُعد تشغيل جميع اختبارات Vitest أثناء الفحص القرائي.'
+            : null,
       },
     });
     if (existingTests.length === 0) {
       gapsSummaryAr.push('لا توجد ملفات اختبار آلي مخصصة ومسجلة لهذه الوحدة.');
     }
-    if (testStatus !== 'TESTED' || approvalStatus !== 'APPROVED') {
-      unverifiedItemsAr.push(`حالة السجل ما زالت test_status=${testStatus} و approval_status=${approvalStatus}.`);
+    if (testStatus !== 'TESTED' || !isUnconditionallyApproved) {
+      if (isApprovedWithLimitations) {
+        unverifiedItemsAr.push(
+          `حالة السجل: test_status=${testStatus} و approval_status=APPROVED_WITH_LIMITATIONS (جاهزية مشروطة بوجود قيود معايرة أو مزود خارجي).`
+        );
+      } else {
+        unverifiedItemsAr.push(`حالة السجل ما زالت test_status=${testStatus} و approval_status=${approvalStatus}.`);
+      }
     }
 
     // 7. Special honesty note for IDLE units
