@@ -661,13 +661,24 @@ export function runQuantStructureExperiment(
   let logLoss: number | null = null;
   let ece: number | null = null;
   if (calibrationSufficient) {
-    const pHat = bayesianPosteriorMean;
     const n = continuationFlags.length;
-    brierScore = Number((continuationFlags.reduce((acc, y) => acc + Math.pow(pHat - y, 2), 0) / n).toFixed(4));
     const eps = 1e-6;
-    const pc = Math.min(1 - eps, Math.max(eps, pHat));
-    logLoss = Number((-continuationFlags.reduce((acc, y) => acc + (y * Math.log(pc) + (1 - y) * Math.log(1 - pc)), 0) / n).toFixed(4));
-    ece = Number(Math.abs(pHat - (empiricalRate ?? pHat)).toFixed(4));
+    let brierSum = 0;
+    let logLossSum = 0;
+    let predSum = 0;
+    for (let i = 0; i < n; i++) {
+      const y = continuationFlags[i];
+      // Leave-one-out Beta(1,1) posterior prevents in-sample target leakage
+      const pLoo = (1 + (bayesSuccess - y)) / (2 + (n - 1));
+      const pc = Math.min(1 - eps, Math.max(eps, pLoo));
+      brierSum += Math.pow(pLoo - y, 2);
+      logLossSum += -(y * Math.log(pc) + (1 - y) * Math.log(1 - pc));
+      predSum += pLoo;
+    }
+    const meanPLoo = predSum / n;
+    brierScore = Number((brierSum / n).toFixed(4));
+    logLoss = Number((logLossSum / n).toFixed(4));
+    ece = Number(Math.abs(meanPLoo - (empiricalRate ?? meanPLoo)).toFixed(4));
   }
 
   // Parameter Sensitivity Matrix across DC volatility multipliers

@@ -8,6 +8,7 @@ import type { Express, Request, Response } from 'express';
 import { requireAuth } from '../../../server/auth.ts';
 import { generateInstitutionalGeminiContent, getConfiguredGeminiApiKey } from '../../../server/engines/geminiEngine.ts';
 import { getUnifiedMarketHealth } from '../../../server/engines/unifiedMarketDataHub.ts';
+import { createBoundedRateLimiter } from '../../../server/security/boundedRateLimiter.ts';
 import {
   EMP012_IDENTITY,
   OFFICIAL_16_GATES,
@@ -84,14 +85,9 @@ import { getEmp012IntegrationContracts } from '../integrations/contracts.ts';
 import { cancelSimulationJob, enqueueAsyncJob } from '../jobs/jobRunner.ts';
 import { sha256Hex } from '../../utils/math.ts';
 
-const rateBuckets = new Map<string, number[]>();
+const emp012RateLimiter = createBoundedRateLimiter({ windowMs: 60_000, maxEntries: 2000 });
 function allowRate(actorId: string, maxPerMin = 120): boolean {
-  const now = Date.now();
-  const prev = (rateBuckets.get(actorId) || []).filter((t) => now - t < 60_000);
-  if (prev.length >= maxPerMin) return false;
-  prev.push(now);
-  rateBuckets.set(actorId, prev);
-  return true;
+  return emp012RateLimiter.allow(actorId, maxPerMin);
 }
 
 function getActor(req: Request): { actorId: string; roleId: string } {
@@ -346,8 +342,16 @@ export function registerEmp012Routes(app: Express): void {
       return;
     }
 
-    const existingVersions = listEmp012Datasets().filter((d) => d.name === data.name).length;
-    const version = data.replaceExisting ? existingVersions + 1 : existingVersions + 1;
+    const sameNameDatasets = listEmp012Datasets().filter((d) => d.name === data.name);
+    if (sameNameDatasets.length > 0 && !data.replaceExisting) {
+      res.status(409).json({
+        error_code: 'ERR_DATASET_VERSION_CONFLICT',
+        error: `Dataset "${data.name}" already exists (v${Math.max(...sameNameDatasets.map((d) => d.version))}). Set replaceExisting=true to create a new versioned revision.`,
+      });
+      return;
+    }
+    const maxVersion = sameNameDatasets.reduce((m, d) => Math.max(m, d.version), 0);
+    const version = maxVersion + 1;
     const datasetId = `DS_${Date.now()}_${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
 
     const record: QuantitativeDatasetRecord = {
@@ -424,6 +428,11 @@ export function registerEmp012Routes(app: Express): void {
   };
 
   app.post('/api/v1/analysis/expectancy', requireAuth, (req: Request, res: Response) => {
+    const actor = getActor(req);
+    if (!hasEmp012Permission(actor.roleId, 'RUN_ANALYSIS')) {
+      res.status(403).json({ error_code: 'ERR_ROLE_FORBIDDEN', error: 'RUN_ANALYSIS permission required.' });
+      return;
+    }
     const ctx = extractReturnsAndTrades(req.body || {});
     if ('error' in ctx) {
       res.status(400).json({ error_code: 'ERR_INVALID_INPUT', details: ctx.error });
@@ -433,6 +442,11 @@ export function registerEmp012Routes(app: Express): void {
   });
 
   app.post('/api/v1/analysis/statistics', requireAuth, (req: Request, res: Response) => {
+    const actor = getActor(req);
+    if (!hasEmp012Permission(actor.roleId, 'RUN_ANALYSIS')) {
+      res.status(403).json({ error_code: 'ERR_ROLE_FORBIDDEN', error: 'RUN_ANALYSIS permission required.' });
+      return;
+    }
     const ctx = extractReturnsAndTrades(req.body || {});
     if ('error' in ctx) {
       res.status(400).json({ error_code: 'ERR_INVALID_INPUT', details: ctx.error });
@@ -446,6 +460,11 @@ export function registerEmp012Routes(app: Express): void {
   });
 
   app.post('/api/v1/analysis/drawdown', requireAuth, (req: Request, res: Response) => {
+    const actor = getActor(req);
+    if (!hasEmp012Permission(actor.roleId, 'RUN_ANALYSIS')) {
+      res.status(403).json({ error_code: 'ERR_ROLE_FORBIDDEN', error: 'RUN_ANALYSIS permission required.' });
+      return;
+    }
     const ctx = extractReturnsAndTrades(req.body || {});
     if ('error' in ctx) {
       res.status(400).json({ error_code: 'ERR_INVALID_INPUT', details: ctx.error });
@@ -456,6 +475,11 @@ export function registerEmp012Routes(app: Express): void {
   });
 
   app.post('/api/v1/analysis/risk-of-ruin', requireAuth, (req: Request, res: Response) => {
+    const actor = getActor(req);
+    if (!hasEmp012Permission(actor.roleId, 'RUN_ANALYSIS')) {
+      res.status(403).json({ error_code: 'ERR_ROLE_FORBIDDEN', error: 'RUN_ANALYSIS permission required.' });
+      return;
+    }
     const ctx = extractReturnsAndTrades(req.body || {});
     if ('error' in ctx) {
       res.status(400).json({ error_code: 'ERR_INVALID_INPUT', details: ctx.error });
@@ -471,6 +495,11 @@ export function registerEmp012Routes(app: Express): void {
   });
 
   app.post('/api/v1/analysis/var', requireAuth, (req: Request, res: Response) => {
+    const actor = getActor(req);
+    if (!hasEmp012Permission(actor.roleId, 'RUN_ANALYSIS')) {
+      res.status(403).json({ error_code: 'ERR_ROLE_FORBIDDEN', error: 'RUN_ANALYSIS permission required.' });
+      return;
+    }
     const parsed = VarCvarRequestSchema.safeParse(req.body || {});
     if (!parsed.success) {
       res.status(400).json({ error_code: 'ERR_VALIDATION', details: parsed.error.flatten() });
@@ -489,6 +518,11 @@ export function registerEmp012Routes(app: Express): void {
   });
 
   app.post('/api/v1/analysis/cvar', requireAuth, (req: Request, res: Response) => {
+    const actor = getActor(req);
+    if (!hasEmp012Permission(actor.roleId, 'RUN_ANALYSIS')) {
+      res.status(403).json({ error_code: 'ERR_ROLE_FORBIDDEN', error: 'RUN_ANALYSIS permission required.' });
+      return;
+    }
     const parsed = VarCvarRequestSchema.safeParse(req.body || {});
     if (!parsed.success) {
       res.status(400).json({ error_code: 'ERR_VALIDATION', details: parsed.error.flatten() });
@@ -508,6 +542,10 @@ export function registerEmp012Routes(app: Express): void {
   // 7. Monte Carlo & Async Jobs
   app.post('/api/v1/simulations/monte-carlo', requireAuth, (req: Request, res: Response) => {
     const actor = getActor(req);
+    if (!hasEmp012Permission(actor.roleId, 'RUN_SIMULATION')) {
+      res.status(403).json({ error_code: 'ERR_ROLE_FORBIDDEN', error: 'RUN_SIMULATION permission required.' });
+      return;
+    }
     if (!allowRate(actor.actorId, 40)) {
       res.status(429).json({ error_code: 'ERR_RATE_LIMIT', error: 'Rate limit exceeded.' });
       return;
@@ -564,6 +602,11 @@ export function registerEmp012Routes(app: Express): void {
   });
 
   app.post('/api/v1/emp012/jobs/:jobId/cancel', requireAuth, (req: Request, res: Response) => {
+    const actor = getActor(req);
+    if (!hasEmp012Permission(actor.roleId, 'RUN_SIMULATION')) {
+      res.status(403).json({ error_code: 'ERR_ROLE_FORBIDDEN', error: 'RUN_SIMULATION permission required to cancel jobs.' });
+      return;
+    }
     const updated = cancelSimulationJob(req.params.jobId, { saveJob: saveEmp012Job, getJob: getEmp012Job });
     if (!updated) {
       res.status(404).json({ error_code: 'ERR_NOT_FOUND', error: 'Job not found.' });
@@ -574,6 +617,11 @@ export function registerEmp012Routes(app: Express): void {
 
   // 8. Validation Endpoints (OOS, Walk-Forward, Robustness, Independent Recalculation)
   app.post('/api/v1/validation/out-of-sample', requireAuth, (req: Request, res: Response) => {
+    const actor = getActor(req);
+    if (!hasEmp012Permission(actor.roleId, 'RUN_ANALYSIS')) {
+      res.status(403).json({ error_code: 'ERR_ROLE_FORBIDDEN', error: 'RUN_ANALYSIS permission required.' });
+      return;
+    }
     const parsed = OutOfSampleRequestSchema.safeParse(req.body || {});
     if (!parsed.success) {
       res.status(400).json({ error_code: 'ERR_VALIDATION', details: parsed.error.flatten() });
@@ -593,6 +641,11 @@ export function registerEmp012Routes(app: Express): void {
   });
 
   app.post('/api/v1/validation/walk-forward', requireAuth, (req: Request, res: Response) => {
+    const actor = getActor(req);
+    if (!hasEmp012Permission(actor.roleId, 'RUN_ANALYSIS')) {
+      res.status(403).json({ error_code: 'ERR_ROLE_FORBIDDEN', error: 'RUN_ANALYSIS permission required.' });
+      return;
+    }
     const parsed = WalkForwardRequestSchema.safeParse(req.body || {});
     if (!parsed.success) {
       res.status(400).json({ error_code: 'ERR_VALIDATION', details: parsed.error.flatten() });
@@ -613,6 +666,11 @@ export function registerEmp012Routes(app: Express): void {
   });
 
   app.post('/api/v1/validation/robustness', requireAuth, (req: Request, res: Response) => {
+    const actor = getActor(req);
+    if (!hasEmp012Permission(actor.roleId, 'RUN_ANALYSIS')) {
+      res.status(403).json({ error_code: 'ERR_ROLE_FORBIDDEN', error: 'RUN_ANALYSIS permission required.' });
+      return;
+    }
     const parsed = RobustnessRequestSchema.safeParse(req.body || {});
     if (!parsed.success) {
       res.status(400).json({ error_code: 'ERR_VALIDATION', details: parsed.error.flatten() });
@@ -639,6 +697,11 @@ export function registerEmp012Routes(app: Express): void {
   });
 
   app.post('/api/v1/validation/independent-recalculation', requireAuth, (req: Request, res: Response) => {
+    const actor = getActor(req);
+    if (!hasEmp012Permission(actor.roleId, 'RUN_ANALYSIS')) {
+      res.status(403).json({ error_code: 'ERR_ROLE_FORBIDDEN', error: 'RUN_ANALYSIS permission required.' });
+      return;
+    }
     const ds = resolveDatasetOrThrow(req.body?.datasetId);
     if (!ds) {
       res.status(404).json({ error_code: 'ERR_NOT_FOUND', error: 'Dataset not found.' });
@@ -739,6 +802,10 @@ export function registerEmp012Routes(app: Express): void {
 
   app.post('/api/v1/emp012/reports/generate', requireAuth, (req: Request, res: Response) => {
     const actor = getActor(req);
+    if (!hasEmp012Permission(actor.roleId, 'GENERATE_REPORT')) {
+      res.status(403).json({ error_code: 'ERR_ROLE_FORBIDDEN', error: 'GENERATE_REPORT permission required.' });
+      return;
+    }
     const parsed = ReportGenerateSchema.safeParse(req.body || {});
     if (!parsed.success) {
       res.status(400).json({ error_code: 'ERR_VALIDATION', details: parsed.error.flatten() });
@@ -811,6 +878,10 @@ export function registerEmp012Routes(app: Express): void {
   // 11. Verified-Record-Only Gemini Explainer (NEVER computes numbers, explains verified outputs only)
   app.post('/api/v1/emp012/explain', requireAuth, async (req: Request, res: Response) => {
     const actor = getActor(req);
+    if (!hasEmp012Permission(actor.roleId, 'GENERATE_REPORT')) {
+      res.status(403).json({ error_code: 'ERR_ROLE_FORBIDDEN', error: 'GENERATE_REPORT permission required.' });
+      return;
+    }
     const parsed = GeminiExplainRequestSchema.safeParse(req.body || {});
     if (!parsed.success) {
       res.status(400).json({ error_code: 'ERR_VALIDATION', details: parsed.error.flatten() });

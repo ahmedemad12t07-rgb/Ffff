@@ -3,9 +3,12 @@
  * Enforces RBAC, Zod validation, hash-chained audit logging, and verified-record Gemini explainer.
  */
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { Express, Request, Response } from 'express';
 import { requireAuth } from '../../../server/auth.ts';
 import { generateInstitutionalGeminiContent, getConfiguredGeminiApiKey } from '../../../server/engines/geminiEngine.ts';
+import { createBoundedRateLimiter } from '../../../server/security/boundedRateLimiter.ts';
 import { EMP014_IDENTITY, OFFICIAL_18_AUDIT_ENGINES, OFFICIAL_9_REPORTS, OFFICIAL_21_UI_PAGES, OFFICIAL_18_TEST_FIXTURES } from '../../config/constants.ts';
 import { AuditTaskCreateSchema, AuditClaimCreateSchema, EvidenceUploadSchema, FindingCreateSchema, FindingStatusUpdateSchema, ReportGenerateSchema, GeminiExplainSchema } from '../../schemas/index.ts';
 import type { AuditTaskRecord, AuditClaimRecord, EvidenceRecord, AuditFindingRecord, AuditReportRecord } from '../../types/index.ts';
@@ -31,14 +34,9 @@ import { hasEmp014Permission, mapRawRoleToEmp014Role, type Emp014Permission } fr
 import { generateOfficialEmp014Report } from '../../reports/index.ts';
 import { executeEmp014AcceptanceSuite } from '../../services/acceptanceSuite.ts';
 
-const rateBuckets = new Map<string, number[]>();
+const emp014RateLimiter = createBoundedRateLimiter({ windowMs: 60_000, maxEntries: 2000 });
 function allowRate(actorId: string, maxPerMin = 150): boolean {
-  const now = Date.now();
-  const prev = (rateBuckets.get(actorId) || []).filter((t) => now - t < 60_000);
-  if (prev.length >= maxPerMin) return false;
-  prev.push(now);
-  rateBuckets.set(actorId, prev);
-  return true;
+  return emp014RateLimiter.allow(actorId, maxPerMin);
 }
 
 function getActor(req: Request) {
@@ -173,7 +171,7 @@ export function registerEmp014Routes(app: Express): void {
       sourceType: d.sourceType,
       assertedBy: d.assertedBy,
       reliabilityClass: d.reliabilityClass,
-      status: 'VERIFIED',
+      status: 'PENDING_REVIEW',
       ownerUid: actor.actorId,
       createdAt: now,
       updatedAt: now,
@@ -192,18 +190,46 @@ export function registerEmp014Routes(app: Express): void {
       return;
     }
     const d = parsed.data;
-    const fileHash = crypto.createHash('sha256').update(d.fileContentBase64).digest('hex');
+    let decoded: Buffer;
+    try {
+      decoded = Buffer.from(d.fileContentBase64, 'base64');
+    } catch {
+      res.status(400).json({ error_code: 'ERR_INVALID_BASE64', error: 'Evidence file content is not valid base64.' });
+      return;
+    }
+    if (decoded.length === 0 || decoded.length > 5 * 1024 * 1024) {
+      res.status(400).json({ error_code: 'ERR_INVALID_FILE_SIZE', error: 'Evidence file must be between 1 byte and 5 MB.' });
+      return;
+    }
+    const fileHash = crypto.createHash('sha256').update(decoded).digest('hex');
+    const evidenceId = `EVD14_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+    const vaultRoot = path.resolve(process.cwd(), 'data', 'emp014_evidence');
+    fs.mkdirSync(vaultRoot, { recursive: true });
+    const safeFileName = `${evidenceId}_${fileHash.slice(0, 12)}.bin`;
+    const resolvedTarget = path.resolve(vaultRoot, safeFileName);
+    if (!resolvedTarget.startsWith(vaultRoot + path.sep)) {
+      res.status(400).json({ error_code: 'ERR_INVALID_PATH', error: 'Invalid evidence storage path.' });
+      return;
+    }
+    fs.writeFileSync(resolvedTarget, decoded);
+    const persistedBytes = fs.readFileSync(resolvedTarget);
+    const verifiedHash = crypto.createHash('sha256').update(persistedBytes).digest('hex');
+    if (verifiedHash !== fileHash) {
+      try { fs.unlinkSync(resolvedTarget); } catch { /* ignore */ }
+      res.status(500).json({ error_code: 'ERR_EVIDENCE_INTEGRITY', error: 'Stored evidence failed SHA-256 verification.' });
+      return;
+    }
     const now = new Date().toISOString();
     const evidence: EvidenceRecord = {
-      evidenceId: `EVD14_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+      evidenceId,
       taskId: d.taskId,
       claimId: d.claimId,
-      fileName: d.fileName,
-      fileSize: d.fileSize,
+      fileName: path.basename(d.fileName),
+      fileSize: decoded.length,
       mimeType: d.mimeType,
       reliabilityClass: d.reliabilityClass,
-      fileHashSha256: fileHash,
-      storageUri: `gcs://supremegold-evidence/${d.fileName}`,
+      fileHashSha256: verifiedHash,
+      storageUri: `local-vault://emp014_evidence/${safeFileName}`,
       ownerUid: actor.actorId,
       createdAt: now,
     };

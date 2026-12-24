@@ -35,7 +35,7 @@ export const EMP011_MANDATORY_PRINCIPLES = [
   'NO FALSE COMPLETION CLAIM',
 ] as const;
 
-export type Emp011Role = 'CEO' | 'MGR-003' | 'EMP-011' | 'OTHER_EMPLOYEE';
+export type Emp011Role = 'CEO' | 'MGR-003' | 'EMP-011' | 'OTHER_EMPLOYEE' | 'VIEWER';
 
 export const ROLE_PERMISSION_MATRIX: Record<Emp011Role, readonly string[]> = {
   CEO: [
@@ -74,8 +74,10 @@ export const ROLE_PERMISSION_MATRIX: Record<Emp011Role, readonly string[]> = {
   ],
   OTHER_EMPLOYEE: [
     'view_summary',
-    'submit_trade_validation',
-    'calculate_position_size',
+    'view_decisions',
+  ],
+  VIEWER: [
+    'view_summary',
     'view_decisions',
   ],
 };

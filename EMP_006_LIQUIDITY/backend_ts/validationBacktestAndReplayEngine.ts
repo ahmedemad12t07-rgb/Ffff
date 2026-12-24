@@ -158,12 +158,14 @@ export function runStatisticalValidation(
     ];
     let brierSum = 0;
     let eceSum = 0;
-    const baseRate = modelHits.reduce((s: number, h) => s + h, 0) / completedOutcomes.length;
+    const totalHits = modelHits.reduce((s: number, h) => s + h, 0);
 
     const pairs = completedOutcomes.map((b, idx) => {
       const ev = confirmedEvents.find((e) => e.eventId === b.eventId)!;
-      // Platt-style shrinking toward empirical baseRate (prevents exposing heuristicQualityScore directly as probability)
-      const calibratedProb = Math.min(0.95, Math.max(0.05, 0.5 * baseRate + 0.5 * ev.heuristicQualityScore));
+      // Leave-one-out empirical base rate avoids leaking outcome[idx] into its own predicted probability
+      const looBaseRate =
+        completedOutcomes.length > 1 ? (totalHits - modelHits[idx]) / (completedOutcomes.length - 1) : 0.5;
+      const calibratedProb = Math.min(0.95, Math.max(0.05, 0.5 * looBaseRate + 0.5 * ev.heuristicQualityScore));
       return { prob: calibratedProb, y: modelHits[idx] };
     });
 
@@ -214,11 +216,18 @@ export function runStatisticalValidation(
       const hits = sampledReturns.filter((r) => r > 0.2).length;
       bootHitRates.push(hits / sampledReturns.length);
       bootMeans.push(sampledReturns.reduce((s, v) => s + v, 0) / sampledReturns.length);
-      bootSweepRatios.push(
-        failedBreakouts.length + sweeps.length > 0
-          ? sweeps.length / Math.max(1, sweeps.length + failedBreakouts.length)
-          : 0.5
-      );
+      const totalSwFb = sweeps.length + failedBreakouts.length;
+      if (totalSwFb > 0) {
+        let sampledSweeps = 0;
+        for (let k = 0; k < totalSwFb; k++) {
+          if (Math.floor(rng() * totalSwFb) < sweeps.length) {
+            sampledSweeps += 1;
+          }
+        }
+        bootSweepRatios.push(sampledSweeps / totalSwFb);
+      } else {
+        bootSweepRatios.push(0);
+      }
     }
   } else {
     bootHitRates.push(0);

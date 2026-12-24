@@ -1069,8 +1069,14 @@ export function analyzeTimeframeStructure(
     if (diff >= 0) gains += diff;
     else losses += Math.abs(diff);
   }
-  const rs = losses === 0 ? 100 : gains / losses;
-  const rsi14 = Number((100 - 100 / (1 + rs)).toFixed(1));
+  const rsi14 =
+    gains === 0 && losses === 0
+      ? 50.0
+      : losses === 0
+        ? 100.0
+        : gains === 0
+          ? 0.0
+          : Number((100 - 100 / (1 + gains / losses)).toFixed(1));
 
   // Swing Highs / Lows for Support, Resistance, BOS/CHOCH
   const swingHighs: Array<{ ts: number; price: number }> = [];

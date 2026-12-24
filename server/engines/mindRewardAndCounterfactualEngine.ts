@@ -1030,7 +1030,6 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
 
   const nowMs = Date.now();
   const maturedCutoffIso = new Date(nowMs - horizonMs).toISOString();
-  const minWaitAgeIso = new Date(nowMs - Math.min(horizonMs, 4 * 60_000)).toISOString();
 
   const pendingWaits = db
     .prepare(
@@ -1045,7 +1044,7 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
        ORDER BY started_at ASC
        LIMIT ?`
     )
-    .all(params.currentCycleId, minWaitAgeIso, mode, batchLimit) as Array<{
+    .all(params.currentCycleId, maturedCutoffIso, mode, batchLimit) as Array<{
     id: string;
     confidence: number | null;
     market_price: number;
@@ -1078,10 +1077,8 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
           .get(decisionTs, horizonTs) as { close: number; ts: number } | undefined)
       : undefined;
 
-    // Never evaluate an expired historical wait against a much-later currentMarketPrice (temporal leakage!)
-    const priceAfterHorizon = isMarketClosed
-      ? null
-      : (horizonBar?.close ?? (isStaleBeyondHorizonWindow ? null : params.currentMarketPrice));
+    // Strict temporal integrity: NEVER substitute currentMarketPrice for a missing historical horizon bar.
+    const priceAfterHorizon = isMarketClosed ? null : (horizonBar?.close ?? null);
     let prevRawSignal: 'BUY' | 'SELL' | 'WAIT' = 'WAIT';
     let prevAtr14: number | null = params.atr14;
 

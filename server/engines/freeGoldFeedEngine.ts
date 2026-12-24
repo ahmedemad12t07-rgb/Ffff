@@ -799,14 +799,18 @@ async function fetchBiquoteSpotQuote(): Promise<LiveGoldQuote> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
 
-  const res = await fetch(endpoint, {
-    signal: controller.signal,
-    headers: {
-      'User-Agent': 'SupremeGoldInstitution/3.0',
-      Accept: 'application/json',
-    },
-  });
-  clearTimeout(timer);
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'SupremeGoldInstitution/3.0',
+        Accept: 'application/json',
+      },
+    });
+  } finally {
+    clearTimeout(timer);
+  }
 
   if (!res.ok) {
     throw new Error(`biquote.io HTTP ${res.status}`);
@@ -872,14 +876,18 @@ async function fetchYahooGoldCandlesRaw(
   const start = Date.now();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 6500);
-  const res = await fetch(endpoint, {
-    signal: controller.signal,
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (compatible; SupremeGoldInstitution/3.0)',
-      Accept: 'application/json',
-    },
-  });
-  clearTimeout(timer);
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; SupremeGoldInstitution/3.0)',
+        Accept: 'application/json',
+      },
+    });
+  } finally {
+    clearTimeout(timer);
+  }
   const latencyMs = Date.now() - start;
 
   if (!res.ok) {

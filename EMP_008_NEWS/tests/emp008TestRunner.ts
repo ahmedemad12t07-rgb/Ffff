@@ -722,22 +722,29 @@ export async function runAll38Emp008Tests(actorId = 'OWNER', actorRole = 'SUPER 
     return 'All 12/12 Dirty Dozen security invariants verified in deployed firestore.rules.';
   });
 
-  // Verify calendar ingest lifecycle sample without leaving an uncaught exception outside JSON reporting
-  const dummyLifecycle = manageCalendarLifecycleAction(
-    {
-      action: 'INGEST',
-      eventName: 'T-Suite Audited Sample Placeholder',
-      indicatorId: 'US_ISM_PMI',
-      referencePeriod: '2026-12',
-      scheduledAt: '2026-12-15T15:00:00.000Z',
-      officialSource: 'ISM',
-      importance: 'MEDIUM',
-      consensus: 50.2,
-    },
-    actorId,
-    actorRole
-  ) as Record<string, unknown>;
-  assert.ok(dummyLifecycle.event_id);
+  // Verify calendar ingest lifecycle inside a rolled-back check so repeated test runs do not bloat emp008_economic_calendar
+  const savepointName = 'emp008_tsuite_lifecycle_chk';
+  db.exec(`SAVEPOINT ${savepointName}`);
+  try {
+    const dummyLifecycle = manageCalendarLifecycleAction(
+      {
+        action: 'INGEST',
+        eventName: 'T-Suite Ephemeral Verification Sample',
+        indicatorId: 'US_ISM_PMI',
+        referencePeriod: '2026-12',
+        scheduledAt: '2026-12-15T15:00:00.000Z',
+        officialSource: 'ISM',
+        importance: 'MEDIUM',
+        consensus: 50.2,
+      },
+      actorId,
+      actorRole
+    ) as Record<string, unknown>;
+    assert.ok(dummyLifecycle.event_id);
+  } finally {
+    db.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`);
+    db.exec(`RELEASE SAVEPOINT ${savepointName}`);
+  }
 
   const passed = results.filter((r) => r.status === 'PASS').length;
   const failed = results.filter((r) => r.status === 'FAIL').length;

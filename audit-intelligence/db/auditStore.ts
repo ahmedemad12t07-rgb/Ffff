@@ -14,40 +14,112 @@ import type {
   SelfAuditReport,
 } from '../types.ts';
 
-function resolveAuditDbPath(): string {
-  if (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test') {
-    const tmpDir = path.join(os.tmpdir(), 'supreme-audit-intelligence-tests');
-    fs.mkdirSync(tmpDir, { recursive: true });
-    return path.join(tmpDir, `audit-intel-${process.pid}.db`);
-  }
+import { db as mainInstitutionDb } from '../../server/db.ts';
+
+function resolveLegacyAuditDbPath(): string {
   const dataDir = path.resolve(process.cwd(), 'data');
-  fs.mkdirSync(dataDir, { recursive: true });
   return path.join(dataDir, 'institutional_audit_intelligence.db');
 }
 
-export const AUDIT_DB_PATH = resolveAuditDbPath();
+export const LEGACY_AUDIT_DB_PATH = resolveLegacyAuditDbPath();
+export const AUDIT_DB_PATH = mainInstitutionDb.name || path.resolve(process.cwd(), 'data', 'supreme_gold_ai.db');
 
-let _auditDb: Database.Database | null = null;
+const AUDIT_INTEL_TABLES = [
+  'audit_runs',
+  'audit_file_cache',
+  'audit_entity_snapshots',
+  'audit_requirements',
+  'audit_engineering_reports',
+  'audit_root_causes',
+  'audit_dependency_edges',
+  'audit_protection_baseline',
+] as const;
+
+let _schemaReady = false;
+let _legacyMigrationAttempted = false;
 
 export function getAuditDb(): Database.Database {
-  if (_auditDb) return _auditDb;
-  const db = new Database(AUDIT_DB_PATH);
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
-  initAuditSchema(db);
-  _auditDb = db;
-  return db;
+  if (!_schemaReady) {
+    initAuditSchema(mainInstitutionDb);
+    _schemaReady = true;
+  }
+  if (!_legacyMigrationAttempted) {
+    _legacyMigrationAttempted = true;
+    migrateLegacyAuditIntelligenceIfPresent(mainInstitutionDb);
+  }
+  return mainInstitutionDb;
+}
+
+export function ensureAuditIntelligenceSchema(): void {
+  getAuditDb();
+}
+
+export function migrateLegacyAuditIntelligenceIfPresent(
+  targetDb: Database.Database = mainInstitutionDb,
+  legacyPath: string = LEGACY_AUDIT_DB_PATH
+): { migrated: boolean; rowsCopied: number; legacyPreserved: boolean } {
+  if (process.env.VITEST === 'true' && legacyPath === LEGACY_AUDIT_DB_PATH) {
+    return { migrated: false, rowsCopied: 0, legacyPreserved: true };
+  }
+  if (!fs.existsSync(legacyPath) || path.resolve(legacyPath) === path.resolve(AUDIT_DB_PATH)) {
+    return { migrated: false, rowsCopied: 0, legacyPreserved: true };
+  }
+
+  let legacyDb: Database.Database | null = null;
+  let rowsCopied = 0;
+  try {
+    initAuditSchema(targetDb);
+    legacyDb = new Database(legacyPath, { readonly: true, fileMustExist: true });
+    const legacyTables = new Set(
+      (legacyDb.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all() as Array<{ name: string }>).map(
+        (r) => r.name
+      )
+    );
+
+    const copyTx = targetDb.transaction(() => {
+      for (const table of AUDIT_INTEL_TABLES) {
+        if (!legacyTables.has(table)) continue;
+        const rows = legacyDb!.prepare(`SELECT * FROM "${table}"`).all() as Array<Record<string, unknown>>;
+        if (rows.length === 0) continue;
+        const targetCols = new Set(
+          (targetDb.prepare(`PRAGMA table_info("${table}")`).all() as Array<{ name: string }>).map((c) => c.name)
+        );
+        const cols = Object.keys(rows[0]).filter((c) => targetCols.has(c));
+        if (cols.length === 0) continue;
+        const quoted = cols.map((c) => `"${c}"`).join(', ');
+        const placeholders = cols.map(() => '?').join(', ');
+        const stmt = targetDb.prepare(`INSERT OR IGNORE INTO "${table}" (${quoted}) VALUES (${placeholders})`);
+        for (const row of rows) {
+          const info = stmt.run(...cols.map((c) => (row[c] === undefined ? null : row[c])));
+          rowsCopied += info.changes;
+        }
+      }
+    });
+    copyTx();
+    if (rowsCopied > 0) {
+      console.log(`[AuditStore] Safely migrated ${rowsCopied} legacy rows into unified DB (legacy file preserved).`);
+    }
+    return { migrated: rowsCopied > 0, rowsCopied, legacyPreserved: true };
+  } catch (err) {
+    console.warn(
+      '[AuditStore] Legacy audit intelligence migration warning:',
+      err instanceof Error ? err.message : err
+    );
+    return { migrated: false, rowsCopied, legacyPreserved: true };
+  } finally {
+    if (legacyDb) {
+      try {
+        legacyDb.close();
+      } catch {
+        // ignore close errors
+      }
+    }
+  }
 }
 
 export function closeAuditDb(): void {
-  if (_auditDb) {
-    try {
-      _auditDb.close();
-    } catch {
-      // ignore close errors
-    }
-    _auditDb = null;
-  }
+  // Unified main database lifecycle is managed by server/db.ts; reset readiness flag safely.
+  _schemaReady = false;
 }
 
 function initAuditSchema(db: Database.Database): void {

@@ -7,6 +7,7 @@
 import type { Express, Request, Response } from 'express';
 import { appendAuditLog } from '../../../server/db.ts';
 import { requireAuth } from '../../../server/auth.ts';
+import { createBoundedRateLimiter } from '../../../server/security/boundedRateLimiter.ts';
 import { EMP015_IDENTITY, XAUUSD_CENT_REFERENCE_SPEC } from '../../config/constants.ts';
 import {
   CompareVersionsSchema,
@@ -36,14 +37,9 @@ import {
   runEmp015VersionComparison,
 } from '../../services/emp015Service.ts';
 
-const rateBuckets = new Map<string, number[]>();
+const emp015RateLimiter = createBoundedRateLimiter({ windowMs: 60_000, maxEntries: 2000 });
 function allowRate(actorId: string, maxPerMin = 120): boolean {
-  const now = Date.now();
-  const prev = (rateBuckets.get(actorId) || []).filter((t) => now - t < 60_000);
-  if (prev.length >= maxPerMin) return false;
-  prev.push(now);
-  rateBuckets.set(actorId, prev);
-  return true;
+  return emp015RateLimiter.allow(actorId, maxPerMin);
 }
 
 function canExecuteEmp015(req: Request): boolean {
@@ -146,9 +142,14 @@ export function registerEmp015Routes(app: Express): void {
       return;
     }
 
-    const info = createAndSaveSyntheticBars(parsed.data);
-    appendAuditLog(actorId, req.user!.role_id, 'EMP015_GENERATE_SYNTHETIC_DATA', 'emp015_synthetic_bars', parsed.data.timeframe, info);
-    res.status(201).json(info);
+    try {
+      const info = createAndSaveSyntheticBars(parsed.data);
+      appendAuditLog(actorId, req.user!.role_id, 'EMP015_GENERATE_SYNTHETIC_DATA', 'emp015_synthetic_bars', parsed.data.timeframe, info);
+      res.status(201).json(info);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'فشل توليد البيانات التجريبية.';
+      res.status(500).json({ error_code: 'ERR_EMP015_SYNTHETIC', error: msg });
+    }
   });
 
   app.post('/api/v1/emp015/evaluate', requireAuth, (req: Request, res: Response) => {
@@ -201,8 +202,13 @@ export function registerEmp015Routes(app: Express): void {
       return;
     }
 
-    const result = runEmp015MonteCarloStandalone(parsed.data, actorId, req.user!.role_id);
-    res.status(result.idempotentReplay ? 200 : 201).json(result);
+    try {
+      const result = runEmp015MonteCarloStandalone(parsed.data, actorId, req.user!.role_id);
+      res.status(result.idempotentReplay ? 200 : 201).json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'فشل تشغيل محاكاة مونت كارلو في EMP-015.';
+      res.status(500).json({ error_code: 'ERR_EMP015_MONTE_CARLO', error: msg });
+    }
   });
 
   app.post('/api/v1/emp015/compare-versions', requireAuth, (req: Request, res: Response) => {
@@ -222,8 +228,13 @@ export function registerEmp015Routes(app: Express): void {
       return;
     }
 
-    const result = runEmp015VersionComparison(parsed.data, actorId, req.user!.role_id);
-    res.status(201).json(result);
+    try {
+      const result = runEmp015VersionComparison(parsed.data, actorId, req.user!.role_id);
+      res.status(201).json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'فشل مقارنة الإصدارات في EMP-015.';
+      res.status(500).json({ error_code: 'ERR_EMP015_COMPARE', error: msg });
+    }
   });
 
   app.post('/api/v1/emp015/tests/run', requireAuth, (req: Request, res: Response) => {
@@ -237,13 +248,18 @@ export function registerEmp015Routes(app: Express): void {
       return;
     }
 
-    const tests = executeEmp015SelfTestSuite(actorId, req.user!.role_id);
-    appendAuditLog(actorId, req.user!.role_id, 'EMP015_RUN_SELF_TESTS', 'emp015_test_executions', 'SUITE', {
-      total: tests.length,
-      passed: tests.filter((t) => t.status === 'PASS').length,
-      failed: tests.filter((t) => t.status === 'FAIL').length,
-    });
-    res.json({ tests });
+    try {
+      const tests = executeEmp015SelfTestSuite(actorId, req.user!.role_id);
+      appendAuditLog(actorId, req.user!.role_id, 'EMP015_RUN_SELF_TESTS', 'emp015_test_executions', 'SUITE', {
+        total: tests.length,
+        passed: tests.filter((t) => t.status === 'PASS').length,
+        failed: tests.filter((t) => t.status === 'FAIL').length,
+      });
+      res.json({ tests });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'فشل تشغيل اختبارات EMP-015.';
+      res.status(500).json({ error_code: 'ERR_EMP015_TESTS', error: msg });
+    }
   });
 
   // Strict Constitutional Boundary: EMP-015 can NEVER self-approve itself or a strategy!

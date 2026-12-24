@@ -5,6 +5,7 @@
 import type { Express, Request, Response } from 'express';
 import { getUserPermissions, requireAuth } from '../../../server/auth.ts';
 import { isOfflineBuildMode } from '../../../server/offlineMode.ts';
+import { createBoundedRateLimiter } from '../../../server/security/boundedRateLimiter.ts';
 import { EMP009_IDENTITY, type Emp009EngineId } from '../core/types.ts';
 import { runUnifiedEmp009RepairTestsAndGates, submitIndependentReviewDecision } from '../core/acceptanceRunner.ts';
 import { appendEmp009Audit, db, ensureEmp009Database, verifyEmp009AuditChain } from '../database/db.ts';
@@ -41,14 +42,9 @@ function canAuditEmp009(roleId: string): boolean {
 }
 
 // Simple per-user sliding window rate limiter for heavy compute/probe actions
-const rateBucket = new Map<string, number[]>();
+const emp009RateLimiter = createBoundedRateLimiter({ windowMs: 60_000, maxEntries: 1500 });
 function checkRateLimit(actorId: string, maxPerMinute = 45): boolean {
-  const now = Date.now();
-  const prev = (rateBucket.get(actorId) || []).filter((ts) => now - ts < 60_000);
-  if (prev.length >= maxPerMinute) return false;
-  prev.push(now);
-  rateBucket.set(actorId, prev);
-  return true;
+  return emp009RateLimiter.allow(actorId, maxPerMinute);
 }
 
 export function registerEmp009Routes(app: Express): void {
@@ -58,7 +54,7 @@ export function registerEmp009Routes(app: Express): void {
       ensureEmp009Database();
       const asOfIso = typeof req.query.asOfIso === 'string' && req.query.asOfIso.length >= 10
         ? req.query.asOfIso
-        : '2026-03-28T00:00:00Z';
+        : new Date().toISOString();
 
       const ctx = createEngineContext(asOfIso);
       const engines = runAll20Emp009Engines(asOfIso);
@@ -341,8 +337,9 @@ export function registerEmp009Routes(app: Express): void {
       res.status(404).json({ error: 'Report not found' });
       return;
     }
+    const safeExportId = String(req.params.reportId || 'report').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80) || 'report';
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="${String(req.params.reportId)}.json"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${safeExportId}.json"`);
     res.send(row.payload_json);
   });
 
@@ -355,10 +352,17 @@ export function registerEmp009Routes(app: Express): void {
       res.status(404).json({ error: 'Report not found' });
       return;
     }
-    const payload = JSON.parse(row.payload_json) as InstitutionalMacroReportPayload;
+    let payload: InstitutionalMacroReportPayload;
+    try {
+      payload = JSON.parse(row.payload_json) as InstitutionalMacroReportPayload;
+    } catch {
+      res.status(500).json({ error_code: 'ERR_CORRUPT_REPORT_JSON', error: 'Stored report payload is invalid JSON.' });
+      return;
+    }
     const pdfBuf = renderEmp009ReportPdf(payload);
+    const safeExportId = String(payload.reportId || req.params.reportId || 'report').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80) || 'report';
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="${payload.reportId}.pdf"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${safeExportId}.pdf"`);
     res.send(pdfBuf);
   });
 

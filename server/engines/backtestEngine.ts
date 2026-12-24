@@ -51,6 +51,23 @@ export interface TradeSimRecord {
   swap_cost: number;
   net_pnl: number;
   balance_after: number;
+  mae_usd?: number;
+  mae_pct?: number;
+}
+
+export interface WalkForwardFoldSummary {
+  foldIndex: number;
+  trainStartTs: number;
+  trainEndTs: number;
+  testStartTs: number;
+  testEndTs: number;
+  trainBars: number;
+  testBars: number;
+  embargoBars: number;
+  netProfit: number;
+  maxDrawdown: number;
+  totalTrades: number;
+  profitFactor: number;
 }
 
 export interface SimulationSummary {
@@ -64,6 +81,8 @@ export interface SimulationSummary {
   profitFactor: number;
   winRate: number;
   maxDrawdown: number;
+  maxUnrealizedDrawdownPct?: number;
+  intrabarModel?: string;
   expectancy: number;
   grossExpectancy: number;
   avgWin: number;
@@ -74,6 +93,7 @@ export interface SimulationSummary {
   equityCurve: Array<{ ts: number; equity: number; label: string }>;
   drawdownCurve: Array<{ ts: number; drawdownPct: number }>;
   monthlyReturns: Array<{ month: string; pnl: number }>;
+  walkForwardFolds?: WalkForwardFoldSummary[];
 }
 
 export function simulateStrategyOnBars(
@@ -98,8 +118,9 @@ export function simulateStrategyOnBars(
   const swapRate = Math.max(0, opts.swapPerNight ?? 0);
 
   let balance = opts.initialBalance;
-  let peakBalance = opts.initialBalance;
+  let peakEquity = opts.initialBalance;
   let maxDrawdownPct = 0;
+  let maxUnrealizedDrawdownPct = 0;
 
   const equityCurve: Array<{ ts: number; equity: number; label: string }> = [
     { ts: activeBars[0]?.ts ?? Date.now(), equity: balance, label: 'البداية' },
@@ -135,6 +156,7 @@ export function simulateStrategyOnBars(
     sl: number;
     tp: number;
     lots: number;
+    maxAdversePriceDiff: number;
   } | null = null;
 
   // Spread/Slippage in price units for Gold (1 pip = $0.10 per oz), scaled by market regime multiplier
@@ -144,6 +166,46 @@ export function simulateStrategyOnBars(
     const bar = activeBars[i];
 
     if (openPosition) {
+      // Conservative intrabar model: evaluate adverse extreme first (BUY: bar.low, SELL: bar.high)
+      // to capture true unrealized drawdown / MAE even if the trade later closes in profit.
+      const adversePrice = openPosition.direction === 'BUY' ? Math.max(bar.low, openPosition.sl) : Math.min(bar.high, openPosition.sl);
+      const adverseDiff =
+        openPosition.direction === 'BUY'
+          ? Math.max(0, openPosition.entryPrice - adversePrice)
+          : Math.max(0, adversePrice - openPosition.entryPrice);
+      if (adverseDiff > openPosition.maxAdversePriceDiff) {
+        openPosition.maxAdversePriceDiff = adverseDiff;
+      }
+
+      const favorablePrice = openPosition.direction === 'BUY' ? Math.min(bar.high, openPosition.tp) : Math.max(bar.low, openPosition.tp);
+      const favorablePnl =
+        (openPosition.direction === 'BUY'
+          ? favorablePrice - openPosition.entryPrice
+          : openPosition.entryPrice - favorablePrice) *
+        100 *
+        openPosition.lots;
+      const adverseUnrealizedPnl = -(adverseDiff * 100 * openPosition.lots);
+      const equityAtAdverse = balance + adverseUnrealizedPnl;
+      const mtmClosePnl =
+        (openPosition.direction === 'BUY'
+          ? bar.close - openPosition.entryPrice
+          : openPosition.entryPrice - bar.close) *
+        100 *
+        openPosition.lots;
+      const equityAtClose = balance + mtmClosePnl;
+
+      if (balance + favorablePnl > peakEquity && bar.low > openPosition.sl && bar.high < openPosition.tp) {
+        // Track favorable peak cautiously only using close-to-close unrealized peak to avoid impossible ordering
+        if (equityAtClose > peakEquity) peakEquity = equityAtClose;
+      } else if (equityAtClose > peakEquity) {
+        peakEquity = equityAtClose;
+      }
+
+      const unrealizedDdPct =
+        peakEquity > 0 ? Number((((peakEquity - equityAtAdverse) / peakEquity) * 100).toFixed(2)) : 0;
+      if (unrealizedDdPct > maxUnrealizedDrawdownPct) maxUnrealizedDrawdownPct = unrealizedDdPct;
+      if (unrealizedDdPct > maxDrawdownPct) maxDrawdownPct = unrealizedDdPct;
+
       let exitPrice: number | null = null;
       if (openPosition.direction === 'BUY') {
         if (bar.low <= openPosition.sl) exitPrice = openPosition.sl;
@@ -165,9 +227,11 @@ export function simulateStrategyOnBars(
         const execCosts = Number(((costPrice * 100 + Math.max(0, opts.commissionPerLot) * mult) * openPosition.lots).toFixed(2));
         const totalTradeCost = Number((execCosts + swapCost).toFixed(2));
         const netPnl = Number((grossPnl - totalTradeCost).toFixed(2));
+        const maeUsd = Number((openPosition.maxAdversePriceDiff * 100 * openPosition.lots).toFixed(2));
+        const maePct = balance > 0 ? Number(((maeUsd / balance) * 100).toFixed(2)) : 0;
         balance = Number((balance + netPnl).toFixed(2));
-        if (balance > peakBalance) peakBalance = balance;
-        const ddPct = peakBalance > 0 ? Number((((peakBalance - balance) / peakBalance) * 100).toFixed(2)) : 0;
+        if (balance > peakEquity) peakEquity = balance;
+        const ddPct = peakEquity > 0 ? Number((((peakEquity - balance) / peakEquity) * 100).toFixed(2)) : 0;
         if (ddPct > maxDrawdownPct) maxDrawdownPct = ddPct;
 
         trades.push({
@@ -183,11 +247,15 @@ export function simulateStrategyOnBars(
           swap_cost: swapCost,
           net_pnl: netPnl,
           balance_after: balance,
+          mae_usd: maeUsd,
+          mae_pct: maePct,
         });
 
         equityCurve.push({ ts: bar.ts, equity: balance, label: `#${trades.length}` });
-        drawdownCurve.push({ ts: bar.ts, drawdownPct: ddPct });
+        drawdownCurve.push({ ts: bar.ts, drawdownPct: Math.max(ddPct, unrealizedDdPct) });
         openPosition = null;
+      } else {
+        drawdownCurve.push({ ts: bar.ts, drawdownPct: unrealizedDdPct });
       }
       continue;
     }
@@ -211,6 +279,7 @@ export function simulateStrategyOnBars(
           sl: Number((bar.close - slDist).toFixed(2)),
           tp: Number((bar.close + slDist * rrRatio).toFixed(2)),
           lots,
+          maxAdversePriceDiff: 0,
         };
       } else if (fastPrev >= slowPrev && fastNow < slowNow) {
         openPosition = {
@@ -220,6 +289,7 @@ export function simulateStrategyOnBars(
           sl: Number((bar.close + slDist).toFixed(2)),
           tp: Number((bar.close - slDist * rrRatio).toFixed(2)),
           lots,
+          maxAdversePriceDiff: 0,
         };
       }
     }
@@ -269,6 +339,8 @@ export function simulateStrategyOnBars(
     profitFactor,
     winRate,
     maxDrawdown: maxDrawdownPct,
+    maxUnrealizedDrawdownPct,
+    intrabarModel: 'CONSERVATIVE_ADVERSE_EXTREME_FIRST',
     expectancy,
     grossExpectancy,
     avgWin,
@@ -279,6 +351,122 @@ export function simulateStrategyOnBars(
     equityCurve,
     drawdownCurve,
     monthlyReturns,
+  };
+}
+
+/**
+ * Executes true Rolling Walk-Forward validation with strictly non-overlapping sequential
+ * train -> embargo -> OOS test windows so test bars never leak into training windows.
+ */
+export function runRollingWalkForwardOnBars(
+  bars: CandleBar[],
+  params: StrategyParams,
+  opts: {
+    initialBalance: number;
+    spreadPips: number;
+    commissionPerLot: number;
+    slippagePips: number;
+    swapPerNight?: number;
+    riskPerTradePct?: number;
+    foldCount?: number;
+    embargoBars?: number;
+  }
+): SimulationSummary & { walkForwardFolds: WalkForwardFoldSummary[] } {
+  const folds: WalkForwardFoldSummary[] = [];
+  const allTrades: TradeSimRecord[] = [];
+  const allEquity: Array<{ ts: number; equity: number; label: string }> = [
+    { ts: bars[0]?.ts ?? Date.now(), equity: opts.initialBalance, label: 'WF-Start' },
+  ];
+  const allDd: Array<{ ts: number; drawdownPct: number }> = [
+    { ts: bars[0]?.ts ?? Date.now(), drawdownPct: 0 },
+  ];
+
+  const desiredFolds = Math.max(2, Math.min(6, opts.foldCount ?? 3));
+  const embargo = Math.max(1, opts.embargoBars ?? Math.min(8, Math.floor(bars.length * 0.02)));
+  const minWindow = Math.max(25, Math.floor(bars.length / (desiredFolds + 2)));
+  let runningBalance = opts.initialBalance;
+  let runningPeak = opts.initialBalance;
+  let maxDd = 0;
+
+  for (let f = 0; f < desiredFolds; f++) {
+    const trainStart = f * minWindow;
+    const trainEnd = trainStart + minWindow * 2;
+    const testStart = trainEnd + embargo;
+    const testEnd = f === desiredFolds - 1 ? bars.length : Math.min(bars.length, testStart + minWindow);
+    if (trainEnd >= bars.length || testStart >= testEnd || testEnd - testStart < 15) break;
+
+    const trainSlice = bars.slice(trainStart, trainEnd);
+    const testSlice = bars.slice(testStart, testEnd);
+    assertNonOverlappingIsOos(trainSlice, testSlice);
+
+    const foldSim = simulateStrategyOnBars(testSlice, params, {
+      ...opts,
+      initialBalance: runningBalance,
+    });
+    runningBalance = foldSim.finalBalance;
+    if (runningBalance > runningPeak) runningPeak = runningBalance;
+    if (foldSim.maxDrawdown > maxDd) maxDd = foldSim.maxDrawdown;
+
+    for (const t of foldSim.trades) {
+      allTrades.push({ ...t, trade_no: allTrades.length + 1 });
+    }
+    allEquity.push(...foldSim.equityCurve.slice(1));
+    allDd.push(...foldSim.drawdownCurve.slice(1));
+
+    folds.push({
+      foldIndex: f + 1,
+      trainStartTs: trainSlice[0].ts,
+      trainEndTs: trainSlice[trainSlice.length - 1].ts,
+      testStartTs: testSlice[0].ts,
+      testEndTs: testSlice[testSlice.length - 1].ts,
+      trainBars: trainSlice.length,
+      testBars: testSlice.length,
+      embargoBars: embargo,
+      netProfit: foldSim.netProfit,
+      maxDrawdown: foldSim.maxDrawdown,
+      totalTrades: foldSim.totalTrades,
+      profitFactor: foldSim.profitFactor,
+    });
+  }
+
+  const wins = allTrades.filter((t) => t.net_pnl > 0);
+  const losses = allTrades.filter((t) => t.net_pnl <= 0);
+  const netWinSum = wins.reduce((s, t) => s + t.net_pnl, 0);
+  const netLossSum = Math.abs(losses.reduce((s, t) => s + t.net_pnl, 0));
+  const gWins = allTrades.filter((t) => t.gross_pnl > 0).reduce((s, t) => s + t.gross_pnl, 0);
+  const gLosses = Math.abs(allTrades.filter((t) => t.gross_pnl <= 0).reduce((s, t) => s + t.gross_pnl, 0));
+  const grossProfit = Number(allTrades.reduce((s, t) => s + t.gross_pnl, 0).toFixed(2));
+  const netProfit = Number((runningBalance - opts.initialBalance).toFixed(2));
+  const totalCosts = Number(allTrades.reduce((s, t) => s + t.costs, 0).toFixed(2));
+  const totalSwapCost = Number(allTrades.reduce((s, t) => s + t.swap_cost, 0).toFixed(2));
+
+  return {
+    initialBalance: opts.initialBalance,
+    finalBalance: runningBalance,
+    grossProfit,
+    netProfit,
+    totalCosts,
+    totalSwapCost,
+    grossProfitFactor: gLosses > 0 ? Number((gWins / gLosses).toFixed(2)) : gWins > 0 ? 99 : 0,
+    profitFactor: netLossSum > 0 ? Number((netWinSum / netLossSum).toFixed(2)) : netWinSum > 0 ? 99 : 0,
+    winRate: allTrades.length > 0 ? Number(((wins.length / allTrades.length) * 100).toFixed(1)) : 0,
+    maxDrawdown: maxDd,
+    maxUnrealizedDrawdownPct: maxDd,
+    intrabarModel: 'CONSERVATIVE_ADVERSE_EXTREME_FIRST',
+    expectancy: allTrades.length > 0 ? Number((netProfit / allTrades.length).toFixed(2)) : 0,
+    grossExpectancy: allTrades.length > 0 ? Number((grossProfit / allTrades.length).toFixed(2)) : 0,
+    avgWin: wins.length > 0 ? Number((netWinSum / wins.length).toFixed(2)) : 0,
+    avgLoss: losses.length > 0 ? Number((netLossSum / losses.length).toFixed(2)) : 0,
+    totalTrades: allTrades.length,
+    avgHoldingMinutes:
+      allTrades.length > 0
+        ? Number((allTrades.reduce((s, t) => s + (t.exit_ts - t.entry_ts) / 60000, 0) / allTrades.length).toFixed(1))
+        : 0,
+    trades: allTrades,
+    equityCurve: allEquity,
+    drawdownCurve: allDd,
+    monthlyReturns: [],
+    walkForwardFolds: folds,
   };
 }
 
@@ -402,14 +590,24 @@ export function runQuantitativeBacktest(req: BacktestRequest, actorId: string, a
   }
 
   const params = JSON.parse(strategy.params_json) as StrategyParams;
-  const sim = simulateStrategyOnBars(activeBars, params, {
-    initialBalance: req.initialBalance,
-    spreadPips: effectiveSpread,
-    commissionPerLot: req.commissionPerLot,
-    slippagePips: effectiveSlippage,
-    swapPerNight: req.swapPerNight ?? 0,
-    riskPerTradePct: req.riskPerTradePct ?? 0.5,
-  });
+  const sim =
+    req.testType === 'Walk-Forward'
+      ? runRollingWalkForwardOnBars(bars, params, {
+          initialBalance: req.initialBalance,
+          spreadPips: effectiveSpread,
+          commissionPerLot: req.commissionPerLot,
+          slippagePips: effectiveSlippage,
+          swapPerNight: req.swapPerNight ?? 0,
+          riskPerTradePct: req.riskPerTradePct ?? 0.5,
+        })
+      : simulateStrategyOnBars(activeBars, params, {
+          initialBalance: req.initialBalance,
+          spreadPips: effectiveSpread,
+          commissionPerLot: req.commissionPerLot,
+          slippagePips: effectiveSlippage,
+          swapPerNight: req.swapPerNight ?? 0,
+          riskPerTradePct: req.riskPerTradePct ?? 0.5,
+        });
 
   const {
     grossProfit,

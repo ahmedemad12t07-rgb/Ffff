@@ -42,8 +42,15 @@ interface BreakerEntry {
   cooldownMs: number;
 }
 
+interface BufferedInFlightResponse {
+  ok: boolean;
+  status: number;
+  headers: Array<[string, string]>;
+  text: string;
+}
+
 const breakers = new Map<string, BreakerEntry>();
-const inFlightRequests = new Map<string, Promise<Response>>();
+const inFlightRequests = new Map<string, Promise<BufferedInFlightResponse>>();
 
 const SENSITIVE_PARAM_RE = /([?&](?:api[-_]?key|apikey|userid|token|registrationkey|secret|password|sig|signature|key)=)[^&\s"']+/gi;
 const BEARER_RE = /(Bearer\s+)[A-Za-z0-9\-._~+/=]{8,}/gi;
@@ -219,11 +226,20 @@ export async function fetchWithResilience(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const execFetch = () => fetch(url, { ...init, signal: controller.signal });
+      const execFetch = async (): Promise<BufferedInFlightResponse> => {
+        const rawResp = await fetch(url, { ...init, signal: controller.signal });
+        const rawText = await rawResp.text().catch(() => '');
+        return {
+          ok: rawResp.ok,
+          status: rawResp.status,
+          headers: Array.from(rawResp.headers.entries()),
+          text: rawText,
+        };
+      };
       const dedupKey = options.dedupKey && (init.method || 'GET').toUpperCase() === 'GET' ? options.dedupKey : null;
-      let respPromise: Promise<Response>;
+      let respPromise: Promise<BufferedInFlightResponse>;
       if (dedupKey && inFlightRequests.has(dedupKey)) {
-        respPromise = inFlightRequests.get(dedupKey)!.then((r) => r.clone());
+        respPromise = inFlightRequests.get(dedupKey)!;
       } else {
         const rawPromise = execFetch();
         if (dedupKey) {
@@ -233,13 +249,17 @@ export async function fetchWithResilience(
         respPromise = rawPromise;
       }
 
-      const resp = await respPromise;
+      const buffered = await respPromise;
       clearTimeout(timer);
+      const resp = new Response(buffered.status === 204 || buffered.status === 304 ? null : buffered.text, {
+        status: buffered.status,
+        headers: buffered.headers,
+      });
       lastHttp = resp.status;
-      const text = await resp.text().catch(() => '');
+      const text = buffered.text;
       const latency = Date.now() - overallStart;
 
-      if (resp.ok) {
+      if (buffered.ok) {
         recordServiceSuccess(serviceKey, latency, options.circuitBreaker);
         return {
           ok: true,

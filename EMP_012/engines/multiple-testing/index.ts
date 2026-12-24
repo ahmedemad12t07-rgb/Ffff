@@ -148,7 +148,7 @@ export function runEngine022MultipleTesting(
     dsrProb = normalCdf(zDsr);
   }
 
-  // Empirical split-half PBO proxy (CSCV across 4 contiguous blocks = 6 combinations)
+  // Empirical 4-block split-half OOS sign-flip proxy (NOT full combinatorial CSCV rank-logit PBO).
   let pboEstimate: number | null = null;
   if (n >= 16) {
     const blocks = 4;
@@ -207,6 +207,7 @@ export function runEngine022MultipleTesting(
       expectedMaxSharpeBenchmark: sr0 !== null ? roundTo(sr0, 6) : null,
       deflatedSharpeProbability: dsrProb !== null ? roundTo(dsrProb, 6) : null,
       pboEstimate: pboEstimate !== null ? roundTo(pboEstimate, 4) : null,
+      pboMethod: pboEstimate !== null ? 'FOUR_BLOCK_SPLIT_HALF_PROXY' : 'INSUFFICIENT_SAMPLE',
       correctedHypotheses,
       passesFalseDiscoveryControl: passes,
     },

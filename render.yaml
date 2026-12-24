@@ -41,3 +41,14 @@ services:
         sync: false
       - key: B2_APPLICATION_KEY
         sync: false
+      # Optional external Python workers (research-worker, EMP_005_QUANT/quant_engine, EMP_006_LIQUIDITY/backend)
+      # are NOT bundled in this Node.js free-tier service. Configure URLs/tokens only if deployed separately.
+      - key: EMP005_PYTHON_WORKER_URL
+        sync: false
+      - key: EMP005_PYTHON_WORKER_TOKEN
+        sync: false
+      - key: RESEARCH_WORKER_URL
+        sync: false
+      - key: RESEARCH_WORKER_TOKEN
+        sync: false
+

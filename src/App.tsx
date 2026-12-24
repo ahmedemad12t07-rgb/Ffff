@@ -237,7 +237,9 @@ export default function App() {
     setActivePage(page);
     setMobileMenuOpen(false);
     void persistWorkspaceState({ lastPage: page });
-    void syncInstitutionWorkspaceToFirestore({ lastPage: page }).catch(() => {});
+    void syncInstitutionWorkspaceToFirestore({ lastPage: page }).catch((err) => {
+      console.warn('[FirestoreSync] Workspace navigation sync failed:', err instanceof Error ? err.message : String(err));
+    });
   };
 
   const canAccessCeo = permissions.includes('ceo_command');

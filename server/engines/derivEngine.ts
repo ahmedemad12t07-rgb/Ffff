@@ -61,6 +61,109 @@ export const DEFAULT_DERIV_PUBLIC_WS_URL = 'wss://api.derivws.com/trading/v1/opt
 const LEGACY_RETIRED_DERIV_WS_HOSTS = new Set(['ws.derivws.com', 'ws.binaryws.com']);
 
 /**
+ * Strictly validates and normalizes Deriv `authorize` payloads.
+ * Never defaults `is_virtual` to 1 or `balance` to 10000; preserves balance = 0 as valid.
+ */
+export function normalizeDerivAuthorizeAccount(auth: Record<string, unknown>): DerivAccountInfo {
+  if (!auth || typeof auth !== 'object' || Array.isArray(auth)) {
+    throw new Error('DERIV_INVALID_ACCOUNT: استجابة التفويض فارغة أو غير صالحة.');
+  }
+  const loginid = typeof auth.loginid === 'string' ? auth.loginid.trim() : '';
+  if (!loginid) {
+    throw new Error('DERIV_INVALID_ACCOUNT: حقل loginid مفقود أو غير صالح في استجابة التفويض.');
+  }
+
+  const rawBalance = auth.balance;
+  if (typeof rawBalance !== 'number' && typeof rawBalance !== 'string') {
+    throw new Error('DERIV_INVALID_BALANCE: حقل balance مفقود أو غير صالح في استجابة التفويض.');
+  }
+  if (typeof rawBalance === 'string' && rawBalance.trim() === '') {
+    throw new Error('DERIV_INVALID_BALANCE: حقل balance فارغ في استجابة التفويض.');
+  }
+  const balance = Number(typeof rawBalance === 'string' ? rawBalance.trim() : rawBalance);
+  if (!Number.isFinite(balance) || balance < 0) {
+    throw new Error(`DERIV_INVALID_BALANCE: قيمة balance غير صالحة (${String(rawBalance)}).`);
+  }
+
+  const rawIsVirtual = auth.is_virtual;
+  let isVirtual: number;
+  if (rawIsVirtual === 0 || rawIsVirtual === '0' || rawIsVirtual === false) {
+    isVirtual = 0;
+  } else if (rawIsVirtual === 1 || rawIsVirtual === '1' || rawIsVirtual === true) {
+    isVirtual = 1;
+  } else {
+    throw new Error(
+      `DERIV_INVALID_ACCOUNT_TYPE: قيمة is_virtual غير محددة أو غير صالحة (${String(rawIsVirtual)}). تم الرفض وفق مبدأ Fail Closed.`
+    );
+  }
+
+  return {
+    loginid,
+    fullname: typeof auth.fullname === 'string' && auth.fullname.trim() ? auth.fullname.trim() : 'Deriv User',
+    email: typeof auth.email === 'string' ? auth.email : '',
+    balance,
+    currency: typeof auth.currency === 'string' && auth.currency.trim() ? auth.currency.trim() : 'USD',
+    is_virtual: isVirtual,
+    scopes: Array.isArray(auth.scopes) ? auth.scopes.map(String) : ['read'],
+    landing_company_name:
+      typeof auth.landing_company_name === 'string' && auth.landing_company_name.trim()
+        ? auth.landing_company_name.trim()
+        : isVirtual === 1
+          ? 'virtual'
+          : 'real',
+    last_authorized_at: new Date().toISOString(),
+  };
+}
+
+/**
+ * Computes directionally correct SL/TP price levels for XAUUSD Demo orders (1 pip = 0.1 USD).
+ * Throws explicitly if inputs are invalid or levels are inverted relative to spotPrice.
+ */
+export function computeDerivDemoOrderLevels(
+  direction: 'BUY' | 'SELL',
+  spotPrice: number,
+  stopLossPips?: number,
+  takeProfitPips?: number
+): { stopLoss: number | null; takeProfit: number | null } {
+  if (!Number.isFinite(spotPrice) || spotPrice <= 0) {
+    throw new Error(`DERIV_INVALID_SPOT_PRICE: سعر السوق غير صالح (${String(spotPrice)}).`);
+  }
+  const pipSize = 0.1;
+
+  let stopLoss: number | null = null;
+  if (stopLossPips !== undefined && stopLossPips !== null) {
+    const slDist = Number(stopLossPips);
+    if (!Number.isFinite(slDist) || slDist <= 0) {
+      throw new Error(`DERIV_INVALID_SL: قيمة stopLossPips يجب أن تكون موجبة (${String(stopLossPips)}).`);
+    }
+    stopLoss = Number((direction === 'BUY' ? spotPrice - slDist * pipSize : spotPrice + slDist * pipSize).toFixed(2));
+    if (stopLoss <= 0) {
+      throw new Error('DERIV_INVALID_SL: مستوى وقف الخسارة يجب أن يكون أكبر من الصفر.');
+    }
+    if ((direction === 'BUY' && stopLoss >= spotPrice) || (direction === 'SELL' && stopLoss <= spotPrice)) {
+      throw new Error(`DERIV_INVERTED_SL: مستوى وقف الخسارة (${stopLoss}) معكوس بالنسبة لاتجاه ${direction} عند ${spotPrice}.`);
+    }
+  }
+
+  let takeProfit: number | null = null;
+  if (takeProfitPips !== undefined && takeProfitPips !== null) {
+    const tpDist = Number(takeProfitPips);
+    if (!Number.isFinite(tpDist) || tpDist <= 0) {
+      throw new Error(`DERIV_INVALID_TP: قيمة takeProfitPips يجب أن تكون موجبة (${String(takeProfitPips)}).`);
+    }
+    takeProfit = Number((direction === 'BUY' ? spotPrice + tpDist * pipSize : spotPrice - tpDist * pipSize).toFixed(2));
+    if (takeProfit <= 0) {
+      throw new Error('DERIV_INVALID_TP: مستوى جني الأرباح يجب أن يكون أكبر من الصفر.');
+    }
+    if ((direction === 'BUY' && takeProfit <= spotPrice) || (direction === 'SELL' && takeProfit >= spotPrice)) {
+      throw new Error(`DERIV_INVERTED_TP: مستوى جني الأرباح (${takeProfit}) معكوس بالنسبة لاتجاه ${direction} عند ${spotPrice}.`);
+    }
+  }
+
+  return { stopLoss, takeProfit };
+}
+
+/**
  * Sanitizes Deriv WebSocket URL gracefully.
  * Default public endpoint uses wss://api.derivws.com/trading/v1/options/ws/public
  * (legacy ws.derivws.com returns Cloudflare HTTP 530 / error 1016).
@@ -284,6 +387,7 @@ class DerivEngineManager {
         }
         this.activeWs = null;
       }
+      this.accountInfo = null;
       db.prepare(
         `UPDATE connectivity_checks SET
           connection_status = 'OFFLINE_MODE',
@@ -306,6 +410,7 @@ class DerivEngineManager {
     const wsUrl = sanitizeDerivWsUrl(wsUrlOverride || this.getEffectiveWsUrl());
 
     if (!token) {
+      this.accountInfo = null;
       return {
         success: false,
         error: 'متغير DERIV_API_TOKEN غير مهيأ. يرجى إدخال المفتاح في الإعدادات للمتابعة.',
@@ -317,6 +422,8 @@ class DerivEngineManager {
     return new Promise((resolve) => {
       let resolved = false;
       const timeoutMs = 8000;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      let ws: WebSocket | null = null;
 
       const finish = (result: {
         success: boolean;
@@ -326,6 +433,10 @@ class DerivEngineManager {
       }) => {
         if (resolved) return;
         resolved = true;
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
         const latency = Date.now() - start;
         const now = new Date().toISOString();
 
@@ -347,13 +458,13 @@ class DerivEngineManager {
               updated_at = ?
             WHERE id = 'ACC-PRIMARY'`
           ).run(
-            `Deriv Demo (${result.account.loginid})`,
-            result.account.is_virtual ? 'DEMO_CENT_OR_USD' : 'REAL_ACCOUNT',
+            `${result.account.is_virtual === 1 ? 'Deriv Demo' : 'Deriv Real'} (${result.account.loginid})`,
+            result.account.is_virtual === 1 ? 'DEMO_CENT_OR_USD' : 'REAL_ACCOUNT',
             result.account.currency,
             result.account.balance,
             result.account.balance,
             result.account.balance,
-            result.account.is_virtual ? 1 : 0,
+            result.account.is_virtual === 1 ? 1 : 0,
             now
           );
 
@@ -370,6 +481,21 @@ class DerivEngineManager {
             WHERE service_key IN ('deriv_api', 'broker_api')`
           ).run(now, latency, now);
         } else {
+          this.accountInfo = null;
+          if (ws) {
+            try {
+              if (ws.readyState === WebSocket.CONNECTING) {
+                ws.terminate();
+              } else if (ws.readyState === WebSocket.OPEN) {
+                ws.close();
+              }
+            } catch {
+              // ignore close errors
+            }
+          }
+          if (this.activeWs === ws) {
+            this.activeWs = null;
+          }
           const isTimeout = /timeout|انتهت مهلة|ECONN|ENOTFOUND|network|handshake|520|Unexpected server response/i.test(
             result.error || ''
           );
@@ -395,7 +521,7 @@ class DerivEngineManager {
         resolve({ ...result, latencyMs: latency });
       };
 
-      const timer = setTimeout(() => {
+      timer = setTimeout(() => {
         finish({
           success: false,
           error: 'انتهت مهلة اتصال Deriv WebSocket (Handshake Timeout) — يعمل النظام حالياً على بديل biquote.io (فوري) + Yahoo Finance (GC=F — عقود ذهب آجلة وليست XAUUSD الفوري).',
@@ -403,7 +529,7 @@ class DerivEngineManager {
       }, timeoutMs);
 
       try {
-        const ws = new WebSocket(wsUrl, {
+        ws = new WebSocket(wsUrl, {
           handshakeTimeout: timeoutMs - 1000,
           headers: {
             Origin: 'https://app.deriv.com',
@@ -413,39 +539,25 @@ class DerivEngineManager {
 
         ws.on('open', () => {
           try {
-            ws.send(JSON.stringify({ authorize: token }));
+            ws?.send(JSON.stringify({ authorize: token }));
           } catch (err) {
-            clearTimeout(timer);
             finish({ success: false, error: err instanceof Error ? err.message : 'فشل إرسال التفويض لـ Deriv' });
           }
         });
 
         ws.on('message', (data: WebSocket.Data) => {
-          clearTimeout(timer);
           try {
             const parsed = JSON.parse(data.toString());
             if (parsed.error) {
-              try {
-                ws.close();
-              } catch {
-                // ignore
-              }
               finish({ success: false, error: `${parsed.error.code}: ${parsed.error.message}` });
               return;
             }
-            if (parsed.msg_type === 'authorize' && parsed.authorize) {
-              const auth = parsed.authorize;
-              const account: DerivAccountInfo = {
-                loginid: auth.loginid,
-                fullname: auth.fullname || 'Deriv User',
-                email: auth.email || '',
-                balance: Number(auth.balance) || 10000,
-                currency: auth.currency || 'USD',
-                is_virtual: Number(auth.is_virtual) || 1,
-                scopes: auth.scopes || ['read', 'trade'],
-                landing_company_name: auth.landing_company_name || 'virtual',
-                last_authorized_at: new Date().toISOString(),
-              };
+            if (parsed.msg_type === 'authorize') {
+              if (!parsed.authorize) {
+                finish({ success: false, error: 'DERIV_INVALID_ACCOUNT: استجابة التفويض تفتقد بيانات الحساب.' });
+                return;
+              }
+              const account = normalizeDerivAuthorizeAccount(parsed.authorize as Record<string, unknown>);
               this.activeWs = ws;
               finish({ success: true, account, rawResponse: parsed });
             }
@@ -458,7 +570,6 @@ class DerivEngineManager {
         });
 
         ws.on('unexpected-response', (_req, res) => {
-          clearTimeout(timer);
           const serverHdr = res.headers?.server ? ` server=${String(res.headers.server)}` : '';
           const cfRay = res.headers?.['cf-ray'] ? ` cf-ray=${String(res.headers['cf-ray'])}` : '';
           finish({
@@ -467,12 +578,17 @@ class DerivEngineManager {
           });
         });
 
+        ws.on('close', (code) => {
+          finish({
+            success: false,
+            error: `انقطع اتصال Deriv WebSocket قبل اكتمال التفويض (code=${code}).`,
+          });
+        });
+
         ws.on('error', (err: Error) => {
-          clearTimeout(timer);
           finish({ success: false, error: `تعذر اتصال Deriv WebSocket: ${err.message}` });
         });
       } catch (err) {
-        clearTimeout(timer);
         finish({ success: false, error: err instanceof Error ? err.message : 'تعذر إنشاء اتصال WebSocket' });
       }
     });
@@ -923,21 +1039,36 @@ class DerivEngineManager {
     }
 
     // INSTITUTIONAL CAPITAL PROTECTION GUARD:
-    // Strictly forbid live trading on real accounts — DEMO / VIRTUAL ONLY.
-    if (this.accountInfo.is_virtual !== 1 && !this.accountInfo.loginid.startsWith('VRT')) {
+    // Strictly forbid live trading on real accounts — require BOTH is_virtual === 1 AND VRT* loginid.
+    if (this.accountInfo.is_virtual !== 1 || !this.accountInfo.loginid.toUpperCase().startsWith('VRT')) {
       throw new Error(
-        'مخالفة قواعد الأمان المؤسسي: الحساب المتصل هو حساب حقيقي (Real Account). المنظومة محصورة حصرياً بتنفيذ الصفقات على الحسابات التجريبية (Demo Accounts VRTC...).'
+        'مخالفة قواعد الأمان المؤسسي: الحساب المتصل ليس حساباً تجريبياً مؤكداً (Real Account أو معرّف لا يبدأ بـ VRT). المنظومة محصورة حصرياً بتنفيذ الصفقات على الحسابات التجريبية (Demo Accounts VRTC...).'
       );
     }
 
-    const stake = Math.max(1, Number(params.amount) || 10);
+    const stake = Number(params.amount);
+    if (!Number.isFinite(stake) || stake <= 0) {
+      throw new Error(`DERIV_INVALID_STAKE: مبلغ الصفقة غير صالح (${String(params.amount)}).`);
+    }
+    if (!Number.isFinite(this.accountInfo.balance) || this.accountInfo.balance < stake) {
+      throw new Error(
+        `DERIV_INSUFFICIENT_BALANCE: الرصيد المتاح (${this.accountInfo.balance}) غير كافٍ لتنفيذ صفقة بقيمة ${stake}.`
+      );
+    }
+
     const duration = Math.max(1, Number(params.durationMinutes) || 15);
     const quote = await this.getGoldQuote();
+    const { stopLoss, takeProfit } = computeDerivDemoOrderLevels(
+      params.direction,
+      quote.quote,
+      params.stopLossPips,
+      params.takeProfitPips
+    );
     const contractType = params.direction === 'BUY' ? 'CALL' : 'PUT';
 
-    const orderId = `ORD-DERIV-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
-    const contractId = `CTR-${Math.floor(Date.now() / 1000)}-${Math.floor(Math.random() * 9000 + 1000)}`;
-    const txId = `TX-${Math.floor(Date.now() / 1000)}-${Math.floor(Math.random() * 9000 + 1000)}`;
+    const orderId = `ORD-DERIV-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    const contractId = `CTR-${Math.floor(Date.now() / 1000)}-${crypto.randomBytes(2).toString('hex')}`;
+    const txId = `TX-${Math.floor(Date.now() / 1000)}-${crypto.randomBytes(2).toString('hex')}`;
     const now = new Date().toISOString();
 
     const payoutEst = Number((stake * 1.95).toFixed(2));
@@ -959,8 +1090,8 @@ class DerivEngineManager {
       params.direction,
       stake,
       quote.quote,
-      params.stopLossPips ? quote.quote - params.stopLossPips * 0.1 : null,
-      params.takeProfitPips ? quote.quote + params.takeProfitPips * 0.1 : null,
+      stopLoss,
+      takeProfit,
       params.actorId || 'DERIV_USER',
       now
     );
@@ -976,8 +1107,8 @@ class DerivEngineManager {
       params.direction,
       stake,
       quote.quote,
-      params.stopLossPips ? quote.quote - params.stopLossPips * 0.1 : null,
-      params.takeProfitPips ? quote.quote + params.takeProfitPips * 0.1 : null,
+      stopLoss,
+      takeProfit,
       now
     );
 

@@ -6,16 +6,19 @@ import { EMP011_IDENTITY, ROLE_PERMISSION_MATRIX, type Emp011Role } from '../../
 import type { EngineExecutionResult, RiskPolicyRecord } from '../../shared/types/index.ts';
 
 export function mapInstitutionalRoleToEmp011Role(roleId: string): Emp011Role {
-  const norm = roleId.trim().toUpperCase();
+  const norm = String(roleId || '').trim().toUpperCase();
   if (norm === 'CEO' || norm === 'CEO-001' || norm === 'SUPER ADMIN' || norm === 'SYSTEM_ADMIN') return 'CEO';
   if (norm === 'MGR-003' || norm === 'DIRECTOR_RISK') return 'MGR-003';
   if (norm === 'EMP-011' || norm === 'EMPLOYEE_011') return 'EMP-011';
-  return 'OTHER_EMPLOYEE';
+  if (norm === 'VIEWER' || norm === 'READ_ONLY' || !norm) return 'VIEWER';
+  return 'VIEWER';
 }
 
 export function hasEmp011Permission(roleId: string, permission: string): boolean {
+  if (!roleId || !permission) return false;
   const mapped = mapInstitutionalRoleToEmp011Role(roleId);
-  return ROLE_PERMISSION_MATRIX[mapped].includes(permission);
+  const perms = ROLE_PERMISSION_MATRIX[mapped];
+  return Array.isArray(perms) ? perms.includes(permission) : false;
 }
 
 export interface GovernanceComplianceResult {

@@ -2,8 +2,9 @@ import 'dotenv/config';
 import express from 'express';
 import http from 'node:http';
 import path from 'path';
-import { createServer as createViteServer, type ViteDevServer } from 'vite';
+import type { ViteDevServer } from 'vite';
 import { db, initDatabase } from './server/db.ts';
+import { ensureAllEmployeeSchemas } from './server/bootstrap/ensureAllEmployeeSchemas.ts';
 import {
   getUnifiedXauusdQuote,
   startUnifiedMarketAutoRefresh,
@@ -97,6 +98,13 @@ app.get('/api/mind/status', requireAuth, requirePermission('manage_memory'), min
 
 async function startServer() {
   initDatabase();
+  const schemaBootstrap = ensureAllEmployeeSchemas();
+  if (schemaBootstrap.failed.length > 0) {
+    console.warn(
+      `[SchemaBootstrap] ${schemaBootstrap.failed.length} module schema(s) reported init errors:`,
+      schemaBootstrap.failed.map((f) => `${f.module}: ${f.error}`).join('; ')
+    );
+  }
   if (!isPostgresConfigured()) {
     startupHydrationStatus = 'SKIPPED_NOT_CONFIGURED';
     startupHydrationError = null;
@@ -135,6 +143,7 @@ async function startServer() {
 
   if (!isProd) {
     const disableHmr = process.env.DISABLE_HMR === 'true';
+    const { createServer: createViteServer } = await import('vite');
     vite = await createViteServer({
       server: {
         middlewareMode: true,

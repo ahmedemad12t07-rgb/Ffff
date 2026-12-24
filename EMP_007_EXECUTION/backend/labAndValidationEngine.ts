@@ -774,7 +774,7 @@ export function runExecutionSimulation(
       `INSERT INTO emp007_stop_loss_research (record_id, experiment_id, stop_type, stop_param, win_rate_pct, net_expectancy_r, stop_out_rate_pct, max_drawdown_pct, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
-      `SLR-${Date.now()}`,
+      `SLR-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
       experimentId,
       config.stopEngineId,
       config.stopParamValue,
@@ -789,7 +789,7 @@ export function runExecutionSimulation(
       `INSERT INTO emp007_take_profit_research (record_id, experiment_id, target_type, target_rr, hit_rate_pct, net_expectancy_r, capture_ratio_pct, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
-      `TPR-${Date.now()}`,
+      `TPR-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
       experimentId,
       config.targetEngineId,
       config.targetRR,
@@ -827,7 +827,7 @@ export function runExecutionSimulation(
       `INSERT INTO emp007_trade_cost_records (record_id, experiment_id, cost_basis, gross_pnl_usd, spread_cost_usd, slippage_cost_usd, commission_usd, swap_usd, other_costs_usd, net_pnl_usd, double_count_verified, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 1, ?)`
     ).run(
-      `COST-${Date.now()}`,
+      `COST-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
       experimentId,
       config.costBasis,
       performance.grossTotalPnlUsd,
@@ -843,7 +843,7 @@ export function runExecutionSimulation(
       `INSERT INTO emp007_execution_delays (record_id, experiment_id, latency_bars, slippage_base_price, missed_entries, gap_events, expectancy_delta_r, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
-      `DLY-${Date.now()}`,
+      `DLY-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
       experimentId,
       config.latencyBars,
       config.slippageBasePrice,
@@ -1047,18 +1047,37 @@ export function runWalkForwardAndRobustness(
     highSlippageExpectancyR: stressedSlipPerf.netExpectancyR ?? 0,
   });
 
+  // Real programmatic look-ahead / chronological isolation verification
+  let barsStrictlyAscending = true;
+  for (let i = 1; i < bars.length; i++) {
+    if (bars[i].ts <= bars[i - 1].ts) {
+      barsStrictlyAscending = false;
+      break;
+    }
+  }
+  const trainValDisjoint =
+    trainBars.length > 0 &&
+    valBars.length > 0 &&
+    trainBars[trainBars.length - 1].ts < valBars[0].ts;
+  const valOosEmbargoed =
+    valBars.length > 0 &&
+    untouchedOosBars.length > 0 &&
+    valEndIdx <= oosStartIdx - embargoBars &&
+    valBars[valBars.length - 1].ts < untouchedOosBars[0].ts;
+  const computedLookAheadChecksPassed = barsStrictlyAscending && trainValDisjoint && valOosEmbargoed;
+
   const overfitRes = E29OverfittingFailureEngine.process({
     sampleSize: trainPerf.filledTrades + valPerf.filledTrades,
     inSampleExpectancyR: avgIs,
     oosExpectancyR: untouchedPerf.netExpectancyR ?? 0,
     trialsTestedCount: perturbations.length,
     stabilityIndex: robRes.output?.stabilityIndex ?? 0.5,
-    lookAheadChecksPassed: true,
+    lookAheadChecksPassed: computedLookAheadChecksPassed,
   });
 
   const now = new Date().toISOString();
-  const wfId = `WF7-${Date.now()}`;
-  const sensId = `SENS7-${Date.now()}`;
+  const wfId = `WF7-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+  const sensId = `SENS7-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
   const repHash = canonicalJsonHash({ datasetId, folds, untouchedOosStartTs: untouchedOosBars[0].ts, perturbations });
 
   const wfPassed = (overfitRes.output?.overfittingRisk === 'LOW' || overfitRes.output?.overfittingRisk === 'MEDIUM') && (robRes.output?.stabilityIndex ?? 0) >= 0.45;

@@ -246,6 +246,7 @@ import {
   syncTwentyQualityGates,
   updateMgr4FindingClosure,
   verifyBackupRestoreIntegrity,
+  verifyCoreAuditLogChain,
   type FindingSeverity,
   type Mgr4ReportType,
   type ViolationType,
@@ -1069,8 +1070,8 @@ export function registerApiRoutes(app: Express): void {
       | undefined;
 
     if (user) {
-      const resetId = `RST-${Date.now()}`;
-      const rawToken = crypto.randomBytes(12).toString('hex').toUpperCase();
+      const resetId = `RST-${Date.now()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+      const rawToken = crypto.randomBytes(16).toString('hex').toUpperCase();
       const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
       const expiresAt = new Date(Date.now() + 1000 * 60 * 30).toISOString();
       db.prepare(
@@ -2496,47 +2497,98 @@ export function registerApiRoutes(app: Express): void {
       res.status(400).json({ error: 'حالة تدقيق غير صالحة.' });
       return;
     }
+    const cleanRetest = typeof retestResult === 'string' ? retestResult.trim() : '';
+    if (status === 'VERIFIED_FIXED') {
+      const upperRetest = cleanRetest.toUpperCase();
+      if (
+        cleanRetest.length < 8 ||
+        upperRetest.includes('NOT_RETESTED') ||
+        upperRetest.includes('PENDING') ||
+        /\bFAIL(?:ED)?\b/.test(upperRetest)
+      ) {
+        res.status(400).json({
+          error_code: 'RETEST_EVIDENCE_REQUIRED',
+          error: 'يُمنع تعيين VERIFIED_FIXED دون نتيجة إعادة اختبار ناجحة وموثقة (8 أحرف على الأقل).',
+        });
+        return;
+      }
+      if (!['AUDITOR', 'SUPER ADMIN', 'MGR-004'].includes(req.user!.role_id.toUpperCase())) {
+        res.status(403).json({
+          error_code: 'AUDITOR_REQUIRED_FOR_VERIFICATION',
+          error: 'اعتماد الإغلاق كـ VERIFIED_FIXED محصور بصلاحية المدقق المستقل أو مدير النظام الأعلى.',
+        });
+        return;
+      }
+    }
     const now = new Date().toISOString();
     db.prepare(`UPDATE audit_findings SET status = ?, retest_result = ?, updated_at = ? WHERE id = ?`).run(
       status,
-      retestResult || null,
+      cleanRetest || null,
       now,
       req.params.id
     );
-    appendAuditLog(req.user!.id, req.user!.role_id, 'UPDATE_AUDIT_FINDING', 'audit_findings', req.params.id, { status, retestResult });
+    appendAuditLog(req.user!.id, req.user!.role_id, 'UPDATE_AUDIT_FINDING', 'audit_findings', req.params.id, {
+      status,
+      retestResult: cleanRetest || null,
+    });
     res.json(db.prepare(`SELECT * FROM audit_findings WHERE id = ?`).get(req.params.id));
   });
 
   app.post('/api/audit/quality-gates/run', requireAuth, requireRole(['AUDITOR', 'CEO', 'DIRECTOR', 'SUPER ADMIN']), (_req: Request, res: Response) => {
-    // Live programmatic evaluation of the 15 Quality Gates against real DB & runtime state
+    // Live programmatic evaluation of all 15 Quality Gates against real DB, files & runtime state
+    const rootDir = process.cwd();
     const tablesCount = (db.prepare(`SELECT COUNT(*) as cnt FROM sqlite_master WHERE type='table'`).get() as { cnt: number }).cnt;
-    const usersCount = (db.prepare(`SELECT COUNT(*) as cnt FROM users`).get() as { cnt: number }).cnt;
+    const integrityRow = db.pragma('integrity_check') as Array<{ integrity_check?: string }>;
+    const sqliteIntegrityOk = integrityRow?.[0]?.integrity_check === 'ok';
+    const usersRows = db.prepare(`SELECT password_hash FROM users`).all() as Array<{ password_hash: string }>;
+    const usersCount = usersRows.length;
+    const allHashesScrypt = usersCount > 0 && usersRows.every((u) => typeof u.password_hash === 'string' && u.password_hash.includes(':'));
     const permsCount = (db.prepare(`SELECT COUNT(*) as cnt FROM permissions WHERE role_id='CEO' AND permission_key='override_risk' AND allowed=1`).get() as { cnt: number }).cnt;
     const agentsCount = (db.prepare(`SELECT COUNT(*) as cnt FROM agents`).get() as { cnt: number }).cnt;
     const riskProfile = getRiskProfile();
-    const auditLogs = db.prepare(`SELECT * FROM audit_logs ORDER BY id ASC`).all() as Array<{
-      id: number;
-      actor_id: string;
-      actor_role: string;
-      action: string;
-      target_type: string;
-      target_id: string | null;
-      details_json: string;
-      prev_hash: string;
-      record_hash: string;
-      created_at: string;
-    }>;
+    const chainCheck = verifyCoreAuditLogChain();
+    const chainValid = chainCheck.valid;
+    const auditTriggers = db
+      .prepare(`SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='audit_logs'`)
+      .all() as Array<{ name: string }>;
+    const hasAuditImmutabilityTriggers =
+      auditTriggers.some((t) => t.name.includes('no_delete')) &&
+      auditTriggers.some((t) => t.name.includes('no_update'));
 
-    // Verify hash chain integrity
-    let chainValid = true;
-    for (let i = 0; i < auditLogs.length; i++) {
-      const row = auditLogs[i];
-      const expectedPrev = i === 0 ? 'GENESIS_SUPREME_GOLD_AI_V1' : auditLogs[i - 1].record_hash;
-      if (row.prev_hash !== expectedPrev) {
-        chainValid = false;
-        break;
-      }
-    }
+    // Gate 1: Visual Quality — real file/CSS checks
+    const indexCssPath = path.join(rootDir, 'src', 'index.css');
+    const indexHtmlPath = path.join(rootDir, 'index.html');
+    const cssText = fs.existsSync(indexCssPath) ? fs.readFileSync(indexCssPath, 'utf8') : '';
+    const htmlText = fs.existsSync(indexHtmlPath) ? fs.readFileSync(indexHtmlPath, 'utf8') : '';
+    const visualOk = cssText.includes('@import "tailwindcss"') && htmlText.length > 0 && /Cairo|Manrope|JetBrains/i.test(cssText + htmlText);
+
+    // Gate 2: Responsiveness — real breakpoint & mobile shell checks
+    const appTsxPath = path.join(rootDir, 'src', 'App.tsx');
+    const appTsx = fs.existsSync(appTsxPath) ? fs.readFileSync(appTsxPath, 'utf8') : '';
+    const responsiveOk = /\b(?:md|lg|xl):/.test(appTsx) && /min-h-screen/.test(appTsx) && /mobile/i.test(appTsx);
+
+    // Gate 5: Navigation — verify core routed pages exist on disk
+    const requiredPages = ['DashboardPage.tsx', 'MarketPage.tsx', 'AgentsPage.tsx', 'SettingsConnectivityAlertsPage.tsx'];
+    const missingPages = requiredPages.filter((p) => !fs.existsSync(path.join(rootDir, 'src', 'pages', p)));
+    const navigationOk = missingPages.length === 0;
+
+    // Gate 6: Functionality — real runtime table & core engine checks
+    const emp003Tables = (db.prepare(`SELECT COUNT(*) as cnt FROM sqlite_master WHERE type='table' AND name LIKE 'emp003_%'`).get() as { cnt: number }).cnt;
+    const emp004Tables = (db.prepare(`SELECT COUNT(*) as cnt FROM sqlite_master WHERE type='table' AND name LIKE 'emp004_%'`).get() as { cnt: number }).cnt;
+    const functionalityOk = agentsCount > 0 && emp003Tables > 0 && emp004Tables > 0;
+
+    // Gate 12: Reporting — verify reporting tables + formula sanitizer presence
+    const reportsTableExists = Boolean(db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name='reports'`).get());
+    const reportsCount = reportsTableExists ? (db.prepare(`SELECT COUNT(*) as cnt FROM reports`).get() as { cnt: number }).cnt : 0;
+    const reportingOk = reportsTableExists && typeof exportEmp003ReportToCsv === 'function' && typeof exportEmp004ReportToCsv === 'function';
+
+    // Gate 13: Security — verify signing key is stored safely, CSRF helper active, and auth protections present
+    const signingKeyRow = db.prepare(`SELECT value_json FROM institution_settings WHERE key = 'internal_session_signing_key'`).get() as
+      | { value_json?: string }
+      | undefined;
+    const hasSigningKey = Boolean(signingKeyRow?.value_json && signingKeyRow.value_json.length > 16);
+    const csrfActive = typeof isValidCookieCsrfRequest === 'function';
+    const securityOk = hasSigningKey && csrfActive && permsCount === 0 && hasAuditImmutabilityTriggers;
 
     const marketConn = db.prepare(`SELECT connection_status FROM connectivity_checks WHERE service_key='market_data_api'`).get() as
       | { connection_status: string }
@@ -2546,19 +2598,19 @@ export function registerApiRoutes(app: Express): void {
     const brokerSpecsMissing = !riskProfile.broker_contract_size || !riskProfile.broker_tick_size;
 
     const gates = [
-      { id: 'GATE 1', name: 'VISUAL QUALITY', status: 'PASS', evidence: 'Black & Gold Institutional CSS + Cairo/Manrope/JetBrains Mono + Three.js 3D verified' },
-      { id: 'GATE 2', name: 'RESPONSIVENESS', status: 'PASS', evidence: 'Sidebar Desktop + Bottom Navigation & Drawer Mobile + RTL layout' },
-      { id: 'GATE 3', name: 'AUTHENTICATION', status: usersCount > 0 ? 'PASS' : 'WARN', evidence: `حسابات مفعلة: ${usersCount} · تشفير scrypt + توكن HMAC` },
-      { id: 'GATE 4', name: 'PERMISSIONS', status: permsCount === 0 ? 'PASS' : 'FAIL', evidence: 'صلاحيات الخادم وSQLite تمنع تجاوز المخاطر أو حذف التدقيق' },
-      { id: 'GATE 5', name: 'NAVIGATION', status: 'PASS', evidence: 'جميع الأقسام الـ 12 + التنبيهات والاتصالات مرتبطة فعلياً' },
-      { id: 'GATE 6', name: 'FUNCTIONALITY', status: 'PASS', evidence: 'معالجات فعلية لكل الأزرار والنماذج بدون نصوص وهمية' },
-      { id: 'GATE 7', name: 'DATABASE', status: tablesCount >= 29 ? 'PASS' : 'FAIL', evidence: `جداول قاعدة البيانات المترابطة: ${tablesCount}` },
-      { id: 'GATE 8', name: 'AGENT INTEGRATION', status: agentsCount === 20 ? 'PASS' : 'FAIL', evidence: `20 وحدة مسجلة بالحالة الفعلية · ربط Gemini من الخادم` },
+      { id: 'GATE 1', name: 'VISUAL QUALITY', status: visualOk ? 'PASS' : 'FAIL', evidence: visualOk ? 'Tailwind CSS & institutional typography assets verified on disk' : 'Missing src/index.css, index.html, or institutional typography declarations' },
+      { id: 'GATE 2', name: 'RESPONSIVENESS', status: responsiveOk ? 'PASS' : 'FAIL', evidence: responsiveOk ? 'Responsive breakpoints & mobile shell verified in src/App.tsx' : 'Missing responsive breakpoints or mobile shell markup in src/App.tsx' },
+      { id: 'GATE 3', name: 'AUTHENTICATION', status: usersCount > 0 && allHashesScrypt ? 'PASS' : 'FAIL', evidence: `حسابات مفعلة: ${usersCount} · تجزئة كلمات المرور: ${allHashesScrypt ? 'VALID' : 'INVALID'}` },
+      { id: 'GATE 4', name: 'PERMISSIONS', status: permsCount === 0 ? 'PASS' : 'FAIL', evidence: permsCount === 0 ? 'صلاحيات الخادم تمنع override_risk للرئيس التنفيذي' : 'خطر: override_risk مفعل لدور CEO' },
+      { id: 'GATE 5', name: 'NAVIGATION', status: navigationOk ? 'PASS' : 'FAIL', evidence: navigationOk ? `تم التحقق من وجود جميع الصفحات الأساسية (${requiredPages.length}/${requiredPages.length})` : `صفحات مفقودة: ${missingPages.join(', ')}` },
+      { id: 'GATE 6', name: 'FUNCTIONALITY', status: functionalityOk ? 'PASS' : 'FAIL', evidence: functionalityOk ? `الجداول التشغيلية فعالة (agents=${agentsCount}, emp003=${emp003Tables}, emp004=${emp004Tables})` : 'نقص في الجداول التشغيلية أو سجل الوحدات' },
+      { id: 'GATE 7', name: 'DATABASE', status: tablesCount >= 29 && sqliteIntegrityOk ? 'PASS' : 'FAIL', evidence: `جداول قاعدة البيانات: ${tablesCount} · integrity_check=${sqliteIntegrityOk ? 'ok' : 'FAILED'}` },
+      { id: 'GATE 8', name: 'AGENT INTEGRATION', status: agentsCount === 20 ? 'PASS' : 'FAIL', evidence: `الوحدات المسجلة فعلياً: ${agentsCount}/20` },
       { id: 'GATE 9', name: 'MARKET DATA', status: marketConn?.connection_status === 'CONNECTED' ? 'PASS' : 'WARN', evidence: `الحالة الحالية لمصدر السوق: ${marketConn?.connection_status ?? 'NOT_TESTED'}` },
       { id: 'GATE 10', name: 'RISK ENGINE', status: brokerSpecsMissing ? 'WARN' : 'PASS', evidence: brokerSpecsMissing ? 'حماية نشطة: يرفض حاسبة العقد لنقص مواصفات الوسيط' : 'مواصفات الوسيط والـ Kill Switch مفعّلة' },
-      { id: 'GATE 11', name: 'AUDIT', status: chainValid ? 'PASS' : 'FAIL', evidence: `سجل تدقيق غير قابل للتعديل (${auditLogs.length} سجل · سلسلة التجزئة سليمة)` },
-      { id: 'GATE 12', name: 'REPORTING', status: 'PASS', evidence: `10 قوالب تقارير مؤسسية + تصدير CSV وطباعة PDF` },
-      { id: 'GATE 13', name: 'SECURITY', status: 'PASS', evidence: 'حظر SSRF · استعلامات معلمة · إخفاء الأسرار عن المتصفح' },
+      { id: 'GATE 11', name: 'AUDIT', status: chainValid && hasAuditImmutabilityTriggers ? 'PASS' : 'FAIL', evidence: `سجل تدقيق (${chainCheck.checked} سجل) · السلسلة=${chainValid ? 'VALID' : 'BROKEN'} · hashRecompute=${chainCheck.reason ? `FAIL(${chainCheck.reason})` : 'OK'} · triggers=${hasAuditImmutabilityTriggers ? 'ACTIVE' : 'MISSING'}` },
+      { id: 'GATE 12', name: 'REPORTING', status: reportingOk ? 'PASS' : 'FAIL', evidence: reportingOk ? `جدول التقارير ومصدرات CSV الآمنة مفعّلة (${reportsCount} تقرير)` : 'نقص في بنية التقارير أو مصدرات CSV' },
+      { id: 'GATE 13', name: 'SECURITY', status: securityOk ? 'PASS' : 'FAIL', evidence: `signingKey=${hasSigningKey ? 'OK' : 'MISSING'} · csrfGuard=${csrfActive ? 'OK' : 'MISSING'} · auditTriggers=${hasAuditImmutabilityTriggers ? 'OK' : 'MISSING'} · permsLock=${permsCount === 0 ? 'OK' : 'FAIL'}` },
       { id: 'GATE 14', name: 'PERFORMANCE', status: backtestsCount > 0 ? 'PASS' : 'INFO', evidence: `عدد الاختبارات الكمية المنفذة: ${backtestsCount}` },
       { id: 'GATE 15', name: 'RECOVERY', status: backupsCount > 0 ? 'PASS' : 'WARN', evidence: `سجلات النسخ الاحتياطي المحفوظة: ${backupsCount}` },
     ];
@@ -2978,7 +3030,8 @@ export function registerApiRoutes(app: Express): void {
 
   const isSensitiveSettingKey = (key: string): boolean =>
     key === 'internal_session_signing_key' ||
-    /(?:signing_key|secret|private_key|api_key|api_token|password)/i.test(key);
+    key === 'emp008_internal_backup_key' ||
+    /(?:signing_key|backup_key|encryption_key|secret|private_key|api_key|api_token|password)/i.test(key);
 
   app.get('/api/settings', requireAuth, (_req: Request, res: Response) => {
     const rows = db.prepare(`SELECT key, value_json, updated_at FROM institution_settings`).all() as Array<{
@@ -3036,13 +3089,34 @@ export function registerApiRoutes(app: Express): void {
 
   app.put('/api/settings', requireAuth, requirePermission('manage_settings'), (req: Request, res: Response) => {
     const updates = (req.body || {}) as Record<string, unknown>;
-    const blockedKeys = Object.keys(updates).filter((k) => k === 'internal_session_signing_key');
+    const blockedKeys = Object.keys(updates).filter((k) => isSensitiveSettingKey(k));
     if (blockedKeys.length > 0) {
       res.status(403).json({
         error_code: 'PROTECTED_SETTING_FORBIDDEN',
-        error: 'لا يمكن تعديل مفتاح توقيع الجلسات الداخلي عبر واجهة الإعدادات.',
+        error: 'لا يمكن تعديل مفاتيح التوقيع أو الأسرار الحساسة عبر واجهة الإعدادات.',
       });
       return;
+    }
+    const sanitizedUpdates: Record<string, unknown> = { ...updates };
+    for (const [k, v] of Object.entries(sanitizedUpdates)) {
+      if (k === 'MT5_BRIDGE_URL' || k === 'mt5_bridge_url') {
+        if (typeof v !== 'string') {
+          res.status(400).json({
+            error_code: 'INVALID_MT5_BRIDGE_URL',
+            error: 'MT5_BRIDGE_URL must be a valid HTTP/HTTPS URL string.',
+          });
+          return;
+        }
+        try {
+          sanitizedUpdates[k] = v.trim() === '' ? '' : mt5BridgeEngine.sanitizeUrl(v);
+        } catch (err) {
+          res.status(400).json({
+            error_code: 'INVALID_MT5_BRIDGE_URL',
+            error: err instanceof Error ? err.message : 'Blocked or invalid MT5 Bridge URL.',
+          });
+          return;
+        }
+      }
     }
     const now = new Date().toISOString();
     const upsert = db.prepare(
@@ -3051,7 +3125,7 @@ export function registerApiRoutes(app: Express): void {
        ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`
     );
     const tx = db.transaction(() => {
-      for (const [k, v] of Object.entries(updates)) {
+      for (const [k, v] of Object.entries(sanitizedUpdates)) {
         if (k === 'OFFLINE_BUILD_MODE' || k === 'offline_build_mode') {
           setOfflineBuildMode(Boolean(v), req.user!.id);
         } else {
@@ -3060,7 +3134,7 @@ export function registerApiRoutes(app: Express): void {
       }
     });
     tx();
-    appendAuditLog(req.user!.id, req.user!.role_id, 'UPDATE_SETTINGS', 'institution_settings', null, { keys: Object.keys(updates) });
+    appendAuditLog(req.user!.id, req.user!.role_id, 'UPDATE_SETTINGS', 'institution_settings', null, { keys: Object.keys(sanitizedUpdates) });
     res.json({ ok: true, offlineBuildMode: isOfflineBuildMode() });
   });
 
@@ -3315,17 +3389,23 @@ export function registerApiRoutes(app: Express): void {
   });
 
   app.post('/api/users/:id/reset-token', requireAuth, requirePermission('manage_users'), (req: Request, res: Response) => {
-    const rawToken = crypto.randomBytes(8).toString('hex').toUpperCase();
+    if (!isValidCookieCsrfRequest(req)) {
+      res.status(403).json({ error_code: 'CSRF_REJECTED', error: 'طلب إصدار رمز الاستعادة مرفوض أمنياً (CSRF).' });
+      return;
+    }
+    const rawToken = crypto.randomBytes(16).toString('hex').toUpperCase();
     const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
     const expiresAt = new Date(Date.now() + 1000 * 60 * 30).toISOString();
+    const resetId = `RST-${Date.now()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
     db.prepare(`INSERT INTO password_resets (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)`).run(
-      `RST-${Date.now()}`,
+      resetId,
       req.params.id,
       tokenHash,
       expiresAt,
       new Date().toISOString()
     );
-    appendAuditLog(req.user!.id, req.user!.role_id, 'ISSUE_USER_RESET_TOKEN', 'users', req.params.id, {});
+    appendAuditLog(req.user!.id, req.user!.role_id, 'ISSUE_USER_RESET_TOKEN', 'users', req.params.id, { resetId });
+    res.setHeader('Cache-Control', 'no-store');
     res.json({ resetToken: rawToken, expiresAt });
   });
 
@@ -4282,7 +4362,7 @@ export function registerApiRoutes(app: Express): void {
   });
 
   // MGR-003 V2.0 Endpoints: Independent Recalc, 10-Scenario Stress Test, V2 Diagnostics, 4-Level Kill Switch & Recovery
-  app.post('/api/mgr3/recalculate', requireAuth, (req: Request, res: Response) => {
+  app.post('/api/mgr3/recalculate', requireAuth, requirePermission('manage_risk'), (req: Request, res: Response) => {
     try {
       const b = req.body as Record<string, unknown>;
       const out = independentRiskRecalculate(
@@ -4326,13 +4406,28 @@ export function registerApiRoutes(app: Express): void {
 
   app.post('/api/mgr3/stress-test', requireAuth, requirePermission('manage_risk'), (req: Request, res: Response) => {
     try {
-      const b = req.body as Record<string, unknown>;
+      const b = (req.body || {}) as Record<string, unknown>;
+      const accountEquity = Number(b.accountEquity);
+      const proposedLots = Number(b.proposedLots);
+      const stopLossDistancePrice = Number(b.stopLossDistancePrice);
+      if (!Number.isFinite(accountEquity) || accountEquity <= 0) {
+        res.status(400).json({ error_code: 'INVALID_ACCOUNT_EQUITY', error: 'accountEquity must be a finite positive number (no default fallback).' });
+        return;
+      }
+      if (!Number.isFinite(proposedLots) || proposedLots <= 0) {
+        res.status(400).json({ error_code: 'INVALID_PROPOSED_LOTS', error: 'proposedLots must be a finite positive number.' });
+        return;
+      }
+      if (!Number.isFinite(stopLossDistancePrice) || stopLossDistancePrice <= 0) {
+        res.status(400).json({ error_code: 'INVALID_SL_DISTANCE', error: 'stopLossDistancePrice must be a finite positive number.' });
+        return;
+      }
       const out = runExtremeScenarioStressSuite(
         {
           strategyId: b.strategyId ? String(b.strategyId) : 'GENERAL',
-          accountEquity: Number(b.accountEquity || 10000),
-          proposedLots: Number(b.proposedLots || 0.05),
-          stopLossDistancePrice: Number(b.stopLossDistancePrice || 10),
+          accountEquity,
+          proposedLots,
+          stopLossDistancePrice,
           atr14: b.atr14 !== undefined && b.atr14 !== '' ? Number(b.atr14) : undefined,
           commissionPerLot: Number(b.commissionPerLot ?? 0),
         },
@@ -4643,7 +4738,7 @@ export function registerApiRoutes(app: Express): void {
     res.status(201).json(out);
   });
 
-  app.post('/api/mgr4/sync-governance', requireAuth, (_req: Request, res: Response) => {
+  app.post('/api/mgr4/sync-governance', requireAuth, requirePermission('audit_actions'), (_req: Request, res: Response) => {
     const governance = syncTestingGovernanceMatrix();
     const workforce = evaluateInstitutionalWorkforce();
     const backup = verifyBackupRestoreIntegrity();
@@ -5878,7 +5973,11 @@ export function registerApiRoutes(app: Express): void {
       res.status(404).json({ error_code: 'ERR_NOT_FOUND', error: 'التقرير غير موجود.' });
       return;
     }
-    res.json(JSON.parse(row.payload_json));
+    try {
+      res.json(JSON.parse(row.payload_json));
+    } catch {
+      res.status(500).json({ error_code: 'ERR_CORRUPT_REPORT_JSON', error: 'تعذر قراءة بيانات التقرير.' });
+    }
   });
 
   app.get('/api/v1/reports/:id/export.csv', requireAuth, (req: Request, res: Response) => {
@@ -5889,10 +5988,17 @@ export function registerApiRoutes(app: Express): void {
       res.status(404).json({ error_code: 'ERR_NOT_FOUND', error: 'التقرير غير موجود.' });
       return;
     }
-    const report = JSON.parse(row.payload_json);
+    let report;
+    try {
+      report = JSON.parse(row.payload_json);
+    } catch {
+      res.status(500).json({ error_code: 'ERR_CORRUPT_REPORT_JSON', error: 'تعذر قراءة بيانات التقرير للتصدير.' });
+      return;
+    }
+    const safeId = String(req.params.id).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80) || 'report';
     const csv = exportEmp003ReportToCsv(report);
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="${req.params.id}.csv"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${safeId}.csv"`);
     res.send(csv);
   });
 
@@ -6377,10 +6483,17 @@ export function registerApiRoutes(app: Express): void {
       res.status(404).json({ error_code: 'ERR_NOT_FOUND', error: 'التقرير غير موجود.' });
       return;
     }
-    const report = JSON.parse(row.payload_json) as Emp004ReportPayload;
+    let report: Emp004ReportPayload;
+    try {
+      report = JSON.parse(row.payload_json) as Emp004ReportPayload;
+    } catch {
+      res.status(500).json({ error_code: 'ERR_CORRUPT_REPORT_JSON', error: 'تعذر قراءة بيانات التقرير للتصدير.' });
+      return;
+    }
+    const safeId = String(req.params.id).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80) || 'report';
     const csv = exportEmp004ReportToCsv(report);
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="${req.params.id}.csv"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${safeId}.csv"`);
     res.send(csv);
   });
 
@@ -8177,6 +8290,8 @@ export function registerApiRoutes(app: Express): void {
 export async function mindStatusHandler(_req: Request, res: Response): Promise<void> {
   const minds = ['CEO-001', 'MGR-001', 'MGR-002', 'EMP-005', 'EMP-006', 'EMP-007'];
   let dataSource = 'SQLITE';
+  let dataSourceStatus: 'HEALTHY' | 'CONNECTION_FAILED' | 'QUERY_FAILED' | 'TABLE_UNINITIALIZED' | 'SYNC_DEGRADED' | 'EMPTY' = 'HEALTHY';
+  let pgConnectionError: string | null = null;
   let pgPool: any = null;
 
   try {
@@ -8184,15 +8299,25 @@ export async function mindStatusHandler(_req: Request, res: Response): Promise<v
       pgPool = await getPostgresPool();
       if (pgPool) {
         dataSource = 'POSTGRESQL';
+      } else {
+        dataSourceStatus = 'CONNECTION_FAILED';
+        pgConnectionError = 'PostgreSQL pool returned null; fell back to SQLite mirror.';
+        dataSource = 'SQLITE';
       }
     }
-  } catch {
+  } catch (err) {
     dataSource = 'SQLITE';
+    dataSourceStatus = 'CONNECTION_FAILED';
+    pgConnectionError = err instanceof Error ? err.message.slice(0, 200) : 'PostgreSQL connection failed';
   }
 
   const outboxStats = getMindSyncOutboxStats();
   const watermark = getLastMindSyncWatermark();
   const results: Record<string, any> = {};
+  const queryErrors: Record<string, string> = {};
+  let anyUninitialized = false;
+  let anyQueryError = false;
+  let totalRowsFound = 0;
 
   for (const mindId of minds) {
     let activeVersion: string | null = null;
@@ -8204,6 +8329,8 @@ export async function mindStatusHandler(_req: Request, res: Response): Promise<v
     let candidateComparisonsCount = 0;
     let lifetimeShadowEvalsCount = 0;
     let lifetimeComparisonsCount = 0;
+    let mindStatus: 'HEALTHY' | 'EMPTY' | 'QUERY_FAILED' | 'TABLE_UNINITIALIZED' = 'HEALTHY';
+    let mindError: string | null = null;
 
     try {
       if (dataSource === 'POSTGRESQL' && pgPool) {
@@ -8309,16 +8436,29 @@ export async function mindStatusHandler(_req: Request, res: Response): Promise<v
           candidateComparisonsCount = Number(candCmpRow?.cnt || 0);
         }
       }
-    } catch {
-      // fallback
+      if (!activeVersion && !latestShadowId && activeEvalsCount === 0 && lifetimeShadowEvalsCount === 0 && lifetimeComparisonsCount === 0) {
+        mindStatus = 'EMPTY';
+      } else {
+        totalRowsFound += 1;
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || 'Database query error');
+      const isMissingTable = /no such table|does not exist|relation .* does not exist/i.test(msg);
+      mindStatus = isMissingTable ? 'TABLE_UNINITIALIZED' : 'QUERY_FAILED';
+      mindError = msg.slice(0, 200);
+      queryErrors[mindId] = mindError;
+      if (isMissingTable) anyUninitialized = true;
+      else anyQueryError = true;
     }
 
     const remainingEvals = Math.max(0, 15 - candidateShadowEvalsCount);
     const remainingComparisons = Math.max(0, 10 - candidateComparisonsCount);
-    const conditionsMet = Boolean(latestShadowId) && candidateShadowEvalsCount >= 15 && candidateComparisonsCount >= 10;
+    const conditionsMet = mindStatus === 'HEALTHY' && Boolean(latestShadowId) && candidateShadowEvalsCount >= 15 && candidateComparisonsCount >= 10;
 
     results[mindId] = {
-      activeVersion: activeVersion ?? 'v1 (Baseline)',
+      status: mindStatus,
+      error: mindError,
+      activeVersion: mindStatus === 'QUERY_FAILED' || mindStatus === 'TABLE_UNINITIALIZED' ? null : (activeVersion ?? 'UNINITIALIZED'),
       latestShadowVersion: latestShadowVersion ?? 'None',
       latestShadowLifecycle: latestShadowLifecycle ?? null,
       candidateShadowEvaluationsCount: candidateShadowEvalsCount,
@@ -8337,8 +8477,17 @@ export async function mindStatusHandler(_req: Request, res: Response): Promise<v
     };
   }
 
-  res.status(200).json({
+  if (anyQueryError) dataSourceStatus = 'QUERY_FAILED';
+  else if (anyUninitialized) dataSourceStatus = 'TABLE_UNINITIALIZED';
+  else if (dataSourceStatus === 'CONNECTION_FAILED') dataSourceStatus = 'CONNECTION_FAILED';
+  else if (outboxStats.failed > 0 || outboxStats.deadLetter > 0) dataSourceStatus = 'SYNC_DEGRADED';
+  else if (totalRowsFound === 0) dataSourceStatus = 'EMPTY';
+
+  res.status(anyQueryError ? 500 : 200).json({
     dataSource,
+    dataSourceStatus,
+    pgConnectionError,
+    queryErrors: Object.keys(queryErrors).length > 0 ? queryErrors : undefined,
     lastSyncedAt: watermark.lastSyncedAt,
     outboxStats,
     timestamp: new Date().toISOString(),

@@ -371,8 +371,10 @@ export class Mt5BridgeEngine {
   }> {
     const { url } = this.getEffectiveUrl();
     if (!url) {
-      const demo = this.loadOrInitLocalDemoAccount();
-      return { success: true, account: demo, accountSource: 'LOCAL_DEMO_LEDGER' };
+      return {
+        success: false,
+        error: 'MT5_BRIDGE_NOT_CONFIGURED: No MT5 Bridge URL is configured; refusing to synthesize a fake demo balance.',
+      };
     }
 
     const candidateEndpoints = [
@@ -439,8 +441,10 @@ export class Mt5BridgeEngine {
     }
 
     if (!accountData) {
-      const demo = this.loadOrInitLocalDemoAccount();
-      return { success: true, account: demo, accountSource: 'LOCAL_DEMO_LEDGER' };
+      return {
+        success: false,
+        error: 'MT5_BRIDGE_UNREACHABLE: Could not fetch real account info from MT5 Bridge; refusing to synthesize a fake demo balance.',
+      };
     }
 
     const latencyMs = Date.now() - start;
@@ -592,8 +596,7 @@ export class Mt5BridgeEngine {
         errors.push(acctRes.value.error);
       }
     } else {
-      account = this.loadOrInitLocalDemoAccount();
-      accountSource = 'LOCAL_DEMO_LEDGER';
+      errors.push(`Account Sync Exception: ${acctRes.reason}`);
     }
 
     if (quoteRes.status === 'fulfilled') {
@@ -613,10 +616,6 @@ export class Mt5BridgeEngine {
       } else if (histRes.value.error && !quote) {
         errors.push(histRes.value.error);
       }
-    }
-
-    if (accountSource === 'LOCAL_DEMO_LEDGER') {
-      account = this.loadOrInitLocalDemoAccount();
     }
 
     return {

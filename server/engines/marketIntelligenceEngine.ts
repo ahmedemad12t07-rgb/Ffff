@@ -433,7 +433,14 @@ export function runSpecialistEmp004(
     else losses += Math.abs(diff);
   }
   const atr14 = atrCheck.valid ? atrCheck.atr14 : null;
-  const rsi14 = Number((100 - 100 / (1 + (losses === 0 ? 100 : gains / losses))).toFixed(1));
+  const rsi14 =
+    gains === 0 && losses === 0
+      ? 50.0
+      : losses === 0
+        ? 100.0
+        : gains === 0
+          ? 0.0
+          : Number((100 - 100 / (1 + gains / losses)).toFixed(1));
   const lastClose = closes[closes.length - 1];
 
   let volatilityClassification = 'UNKNOWN';

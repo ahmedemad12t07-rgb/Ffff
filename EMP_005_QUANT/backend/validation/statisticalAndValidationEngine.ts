@@ -84,6 +84,7 @@ export interface StatisticalValidationSummary {
   avgDrawdownPct: number;
   maxDrawdownDurationBars: number;
   sharpeRatio: number;
+  tStatistic: number;
   sortinoRatio: number;
   calmarRatio: number;
   var95Pct: number;
@@ -129,9 +130,10 @@ export function computeStatisticalValidation(
   const downSquares = excessRets.map((r) => (r < 0 ? r * r : 0));
   const downsideDev = n > 1 ? Math.sqrt(downSquares.reduce((s, v) => s + v, 0) / n) : 0;
 
-  const scaleFactor = Math.sqrt(Math.max(1, n));
-  const sharpeRatio = stdRet > 1e-9 ? Number(((meanExcess / stdRet) * scaleFactor).toFixed(4)) : 0;
-  const sortinoRatio = downsideDev > 1e-9 ? Number(((meanExcess / downsideDev) * scaleFactor).toFixed(4)) : sharpeRatio;
+  const perTradeSharpe = stdRet > 1e-9 ? meanExcess / stdRet : 0;
+  const tStatistic = n > 1 && stdRet > 1e-9 ? Number((perTradeSharpe * Math.sqrt(n)).toFixed(4)) : 0;
+  const sharpeRatio = stdRet > 1e-9 ? Number(perTradeSharpe.toFixed(4)) : 0;
+  const sortinoRatio = downsideDev > 1e-9 ? Number((meanExcess / downsideDev).toFixed(4)) : 0;
   const totalReturnPct = Number((((sim.finalEquity - sim.initialEquity) / sim.initialEquity) * 100).toFixed(4));
   const calmarRatio = sim.maxDrawdownPct > 0.01 ? Number((totalReturnPct / sim.maxDrawdownPct).toFixed(4)) : 0;
 
@@ -210,6 +212,7 @@ export function computeStatisticalValidation(
     avgDrawdownPct,
     maxDrawdownDurationBars,
     sharpeRatio,
+    tStatistic,
     sortinoRatio,
     calmarRatio,
     var95Pct,
@@ -225,7 +228,7 @@ export function computeStatisticalValidation(
     maxConsecutiveLosses,
     expectancy95CiLow: Number((exp - 1.96 * se).toFixed(4)),
     expectancy95CiHigh: Number((exp + 1.96 * se).toFixed(4)),
-    annualizationAssumption: 'Sqrt(N) trade-horizon Sharpe scaling (M15 FX 252d)',
+    annualizationAssumption: 'Per-trade non-annualized Sharpe (mean excess / stdDev); t-statistic reported separately without sqrt(N) inflation',
     riskFreeRateAnnualPct: riskFreeAnnualPct,
   };
 }

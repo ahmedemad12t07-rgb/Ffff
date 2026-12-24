@@ -246,6 +246,10 @@ export function registerEmp008Routes(app: Express): void {
   // 5. Surprise & Point-in-Time Query
   app.post('/api/emp008/surprise/compute', requireAuth, (req: Request, res: Response) => {
     try {
+      if (!canWriteEmp008(req.user!.role_id)) {
+        res.status(403).json({ error_code: 'ERR_RBAC_FORBIDDEN', error: 'Operator permission required.' });
+        return;
+      }
       const { eventId } = (req.body || {}) as { eventId: string };
       res.json(computeAndSaveEventSurprise(eventId, req.user!.id, req.user!.role_id));
     } catch (err) {
@@ -255,6 +259,10 @@ export function registerEmp008Routes(app: Express): void {
 
   app.post('/api/emp008/pit/query', requireAuth, (req: Request, res: Response) => {
     try {
+      if (!canWriteEmp008(req.user!.role_id) && !canAuditEmp008(req.user!.role_id)) {
+        res.status(403).json({ error_code: 'ERR_RBAC_FORBIDDEN', error: 'Operator or auditor permission required.' });
+        return;
+      }
       const { asOfIso, canonicalEventId } = (req.body || {}) as { asOfIso: string; canonicalEventId?: string };
       res.json(queryPointInTimeWorldState(asOfIso, canonicalEventId));
     } catch (err) {
@@ -265,6 +273,10 @@ export function registerEmp008Routes(app: Express): void {
   // 6. XAUUSD Event Studies & Separation-of-Duties Review
   app.post('/api/emp008/event-studies/run', requireAuth, (req: Request, res: Response) => {
     try {
+      if (!canWriteEmp008(req.user!.role_id)) {
+        res.status(403).json({ error_code: 'ERR_RBAC_FORBIDDEN', error: 'Operator permission required.' });
+        return;
+      }
       const { eventId, newsId, interval } = (req.body || {}) as { eventId: string; newsId?: string; interval?: 'M15' | 'H1' | 'H4' };
       const study = runAndPersistXauusdEventStudy({ eventId, newsId, interval }, req.user!.id, req.user!.role_id);
       res.json({ study });
@@ -290,6 +302,10 @@ export function registerEmp008Routes(app: Express): void {
   // 7. Alerts & Peer Contracts
   app.post('/api/emp008/alerts/emit', requireAuth, (req: Request, res: Response) => {
     try {
+      if (!canWriteEmp008(req.user!.role_id)) {
+        res.status(403).json({ error_code: 'ERR_RBAC_FORBIDDEN', error: 'Operator permission required.' });
+        return;
+      }
       const body = (req.body || {}) as {
         eventId: string;
         newsId?: string;
@@ -306,6 +322,10 @@ export function registerEmp008Routes(app: Express): void {
 
   app.post('/api/emp008/contracts/dispatch', requireAuth, (req: Request, res: Response) => {
     try {
+      if (!canWriteEmp008(req.user!.role_id)) {
+        res.status(403).json({ error_code: 'ERR_RBAC_FORBIDDEN', error: 'Operator permission required.' });
+        return;
+      }
       const { eventId } = (req.body || {}) as { eventId?: string };
       const contracts = dispatchAll15PeerContracts(eventId || 'EVT8-NFP-202602', req.user!.id, req.user!.role_id);
       res.json({ count: contracts.length, contracts });
@@ -317,6 +337,10 @@ export function registerEmp008Routes(app: Express): void {
   // 8. Official Reports (JSON + Formula-Safe CSV + Binary %PDF-1.4)
   app.post('/api/emp008/reports/generate', requireAuth, async (req: Request, res: Response) => {
     try {
+      if (!canWriteEmp008(req.user!.role_id)) {
+        res.status(403).json({ error_code: 'ERR_RBAC_FORBIDDEN', error: 'Operator permission required.' });
+        return;
+      }
       const { category } = (req.body || {}) as { category: Emp008ReportCategory };
       const rpt = await generateEmp008Report(category || 'DAILY_ECONOMIC_INTELLIGENCE', req.user!.id, req.user!.role_id);
       res.json(rpt);
@@ -327,9 +351,10 @@ export function registerEmp008Routes(app: Express): void {
 
   app.get('/api/emp008/reports/:reportId/csv', requireAuth, (req: Request, res: Response) => {
     try {
+      const safeId = String(req.params.reportId).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80) || 'report';
       const csv = exportEmp008ReportCsv(String(req.params.reportId));
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="${String(req.params.reportId)}.csv"`);
+      res.setHeader('Content-Disposition', `attachment; filename="${safeId}.csv"`);
       res.send(csv);
     } catch (err) {
       res.status(404).json({ error_code: 'ERR_REPORT_CSV', error: err instanceof Error ? err.message : 'CSV export error' });
@@ -338,9 +363,10 @@ export function registerEmp008Routes(app: Express): void {
 
   app.get('/api/emp008/reports/:reportId/pdf', requireAuth, (req: Request, res: Response) => {
     try {
+      const safeId = String(req.params.reportId).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80) || 'report';
       const buf = exportEmp008ReportPdf(String(req.params.reportId));
       res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename="${String(req.params.reportId)}.pdf"`);
+      res.setHeader('Content-Disposition', `attachment; filename="${safeId}.pdf"`);
       res.send(buf);
     } catch (err) {
       res.status(404).json({ error_code: 'ERR_REPORT_PDF', error: err instanceof Error ? err.message : 'PDF export error' });
@@ -362,6 +388,10 @@ export function registerEmp008Routes(app: Express): void {
 
   app.post('/api/emp008/backup/:backupId/verify-restore', requireAuth, (req: Request, res: Response) => {
     try {
+      if (!canWriteEmp008(req.user!.role_id) && !canAuditEmp008(req.user!.role_id)) {
+        res.status(403).json({ error_code: 'ERR_RBAC_FORBIDDEN', error: 'Admin/Operator or Auditor required.' });
+        return;
+      }
       res.json(verifyEmp008BackupRestore(String(req.params.backupId), req.user!.id, req.user!.role_id));
     } catch (err) {
       res.status(400).json({ error_code: 'ERR_BACKUP_RESTORE', error: err instanceof Error ? err.message : 'Verify restore failed' });
@@ -402,6 +432,10 @@ export function registerEmp008Routes(app: Express): void {
 
   app.post('/api/emp008/engines/:engineId/run', requireAuth, (req: Request, res: Response) => {
     try {
+      if (!canWriteEmp008(req.user!.role_id)) {
+        res.status(403).json({ error_code: 'ERR_RBAC_FORBIDDEN', error: 'Operator permission required.' });
+        return;
+      }
       res.json(runEmp008EngineById(String(req.params.engineId), (req.body || {}) as Record<string, unknown>));
     } catch (err) {
       res.status(400).json({ error_code: 'ERR_ENGINE_RUN', error: err instanceof Error ? err.message : 'Engine execution failed' });
@@ -410,6 +444,34 @@ export function registerEmp008Routes(app: Express): void {
 
   const TEST_SUITE_TIMEOUT_MS = 20_000;
   let emp008TestSuiteInFlight = false;
+  let emp008ActiveRunId: string | null = null;
+  let emp008ActiveStartedAt: number | null = null;
+  let emp008LastRunOutcome: {
+    runId: string;
+    status: 'COMPLETED' | 'FAILED';
+    startedAt: string;
+    finishedAt: string;
+    durationMs: number;
+    passedCount?: number;
+    totalCount?: number;
+    error?: string;
+  } | null = null;
+
+  app.get('/api/emp008/tests/status', requireAuth, (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!req.user || (!canWriteEmp008(req.user.role_id) && !canAuditEmp008(req.user.role_id))) {
+      res.status(403).json({ error_code: 'ERR_RBAC_FORBIDDEN', error: 'Operator or auditor permission required.' });
+      return;
+    }
+    res.status(200).json({
+      inFlight: emp008TestSuiteInFlight,
+      activeRunId: emp008ActiveRunId,
+      activeStartedAt: emp008ActiveStartedAt ? new Date(emp008ActiveStartedAt).toISOString() : null,
+      elapsedMs: emp008TestSuiteInFlight && emp008ActiveStartedAt ? Date.now() - emp008ActiveStartedAt : 0,
+      timeoutMs: TEST_SUITE_TIMEOUT_MS,
+      lastRunOutcome: emp008LastRunOutcome,
+    });
+  });
 
   app.post('/api/emp008/tests/run', requireAuth, async (req: Request, res: Response) => {
     const reqStartedAt = Date.now();
@@ -426,15 +488,61 @@ export function registerEmp008Routes(app: Express): void {
       }
 
       if (emp008TestSuiteInFlight) {
+        const elapsedMs = emp008ActiveStartedAt ? Date.now() - emp008ActiveStartedAt : 0;
+        const retryAfterSec = Math.max(5, Math.ceil(Math.max(5_000, TEST_SUITE_TIMEOUT_MS - elapsedMs) / 1000));
+        res.setHeader('Retry-After', String(retryAfterSec));
         res.status(409).json({
           error_code: 'ERR_TEST_SUITE_IN_PROGRESS',
           error: 'A 38-test EMP-008 suite execution is already running. Please wait for it to finish.',
+          inFlight: true,
+          activeRunId: emp008ActiveRunId,
+          elapsedMs,
+          retryAfterSeconds: retryAfterSec,
+          statusEndpoint: '/api/emp008/tests/status',
         });
         return;
       }
 
+      const runId = `EMP008_RUN_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       emp008TestSuiteInFlight = true;
+      emp008ActiveRunId = runId;
+      emp008ActiveStartedAt = reqStartedAt;
       let timer: NodeJS.Timeout | undefined;
+      const runPromise = runAll38Emp008Tests(req.user.id, req.user.role_id);
+      runPromise
+        .then((summary) => {
+          emp008LastRunOutcome = {
+            runId,
+            status: 'COMPLETED',
+            startedAt: new Date(reqStartedAt).toISOString(),
+            finishedAt: new Date().toISOString(),
+            durationMs: Date.now() - reqStartedAt,
+            passedCount: typeof (summary as { passedCount?: number }).passedCount === 'number'
+              ? (summary as { passedCount?: number }).passedCount
+              : undefined,
+            totalCount: typeof (summary as { totalCount?: number }).totalCount === 'number'
+              ? (summary as { totalCount?: number }).totalCount
+              : undefined,
+          };
+        })
+        .catch((err) => {
+          const msg = redactUrlAndSecrets(err instanceof Error ? err.message : String(err || '38-test runner error')).slice(0, 400);
+          emp008LastRunOutcome = {
+            runId,
+            status: 'FAILED',
+            startedAt: new Date(reqStartedAt).toISOString(),
+            finishedAt: new Date().toISOString(),
+            durationMs: Date.now() - reqStartedAt,
+            error: msg,
+          };
+        })
+        .finally(() => {
+          if (emp008ActiveRunId === runId) {
+            emp008TestSuiteInFlight = false;
+            emp008ActiveRunId = null;
+            emp008ActiveStartedAt = null;
+          }
+        });
       try {
         const timeoutPromise = new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
@@ -446,15 +554,14 @@ export function registerEmp008Routes(app: Express): void {
         });
 
         const summary = await Promise.race([
-          runAll38Emp008Tests(req.user.id, req.user.role_id),
+          runPromise,
           timeoutPromise,
         ]);
 
         if (res.headersSent) return;
-        res.status(200).json(summary);
+        res.status(200).json({ ...summary, runId });
       } finally {
         if (timer) clearTimeout(timer);
-        emp008TestSuiteInFlight = false;
       }
     } catch (err) {
       const code = (err as { code?: string } | null)?.code;
@@ -466,10 +573,16 @@ export function registerEmp008Routes(app: Express): void {
         safeMessage
       );
       if (res.headersSent) return;
+      if (isTimeout) {
+        res.setHeader('Retry-After', '5');
+      }
       res.status(isTimeout ? 504 : 500).json({
         error_code: isTimeout ? 'ERR_TEST_SUITE_TIMEOUT' : 'ERR_TEST_SUITE',
         error: safeMessage,
         durationMs: Date.now() - reqStartedAt,
+        inFlightStillActive: isTimeout ? emp008TestSuiteInFlight : false,
+        activeRunId: isTimeout ? emp008ActiveRunId : null,
+        statusEndpoint: '/api/emp008/tests/status',
       });
     }
   });

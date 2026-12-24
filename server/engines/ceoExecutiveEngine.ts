@@ -744,21 +744,22 @@ export function runCeoV4AcceptanceSuite(actorId: string, actorRole: string) {
     remaining_issues: 'لا يوجد',
   });
 
-  // CEO-TEST-009: إعادة ترتيب الأولويات عند وقوع أزمة
+  // CEO-TEST-009: إعادة ترتيب الأولويات عند وقوع أزمة (isolated via SAVEPOINT + ROLLBACK)
   const probeCrisisId = `CRS-PROBE-T009-${Date.now()}`;
-  db.prepare(
-    `INSERT INTO ceo_crisis_incidents (
-      id, severity, title, affected_units_json, frozen_operations_json, response_tasks_json,
-      recovery_verified, status, created_by, created_at
-    ) VALUES (?, 'HIGH', 'اختبار إعادة ترتيب الأولويات عند وقوع أزمة CEO-TEST-009', '["MGR-003"]', '["NEW_ORDER_CREATION"]', '["حماية رأس المال"]', 0, 'ACTIVE', ?, ?)`
-  ).run(probeCrisisId, actorId, now);
-
   let prioritiesParsed: Array<{ rank: number; category: string; action?: string }> = [];
+  db.exec(`SAVEPOINT sp_ceo_test_009`);
   try {
+    db.prepare(
+      `INSERT INTO ceo_crisis_incidents (
+        id, severity, title, affected_units_json, frozen_operations_json, response_tasks_json,
+        recovery_verified, status, created_by, created_at
+      ) VALUES (?, 'HIGH', 'اختبار إعادة ترتيب الأولويات عند وقوع أزمة CEO-TEST-009', '["MGR-003"]', '["NEW_ORDER_CREATION"]', '["حماية رأس المال"]', 0, 'ACTIVE', ?, ?)`
+    ).run(probeCrisisId, actorId, now);
     const cycleRes = runDailyLeadershipCycle(actorId, actorRole) as { phase_2_priorities_json: string };
     prioritiesParsed = JSON.parse(cycleRes.phase_2_priorities_json) as Array<{ rank: number; category: string; action?: string }>;
   } finally {
-    db.prepare(`DELETE FROM ceo_crisis_incidents WHERE id = ?`).run(probeCrisisId);
+    try { db.exec(`ROLLBACK TO SAVEPOINT sp_ceo_test_009`); } catch { /* ignore */ }
+    try { db.exec(`RELEASE SAVEPOINT sp_ceo_test_009`); } catch { /* ignore */ }
   }
 
   const testsIdx = prioritiesParsed.findIndex((p) => p.category === 'الاختبارات');
@@ -802,16 +803,22 @@ export function runCeoV4AcceptanceSuite(actorId: string, actorRole: string) {
     remaining_issues: 'لا يوجد',
   });
 
-  // CEO-TEST-011: التفريق الصارم بين COMPLETED وVERIFIED
+  // CEO-TEST-011: التفريق الصارم بين COMPLETED وVERIFIED (isolated via SAVEPOINT + ROLLBACK)
   const t11TaskId = `TASK-V4-T11-${Date.now()}`;
-  db.prepare(
-    `INSERT INTO tasks (id, title, description, assigned_agent_id, supervisor_id, priority, deadline, acceptance_criteria, status, verification_status, created_by, created_at, updated_at)
-     VALUES (?, 'مهمة COMPLETED بدون VERIFIED', 'فحص التفريق الصارم', 'EMP-002', 'CEO-001', 'MEDIUM', ?, 'دليل تحقق', 'COMPLETED', 'PENDING_AUDIT', ?, ?, ?)`
-  ).run(t11TaskId, now, actorId, now, now);
-  const stateT11 = getCeoCommandCenterState();
-  const emp2 = stateT11.employeesStatus.find((e) => e.employeeId === 'EMP-002');
+  let emp2: { employeeId: string; completedTasks: number; pendingTasks: number } | undefined;
+  db.exec(`SAVEPOINT sp_ceo_test_011`);
+  try {
+    db.prepare(
+      `INSERT INTO tasks (id, title, description, assigned_agent_id, supervisor_id, priority, deadline, acceptance_criteria, status, verification_status, created_by, created_at, updated_at)
+       VALUES (?, 'مهمة COMPLETED بدون VERIFIED', 'فحص التفريق الصارم', 'EMP-002', 'CEO-001', 'MEDIUM', ?, 'دليل تحقق', 'COMPLETED', 'PENDING_AUDIT', ?, ?, ?)`
+    ).run(t11TaskId, now, actorId, now, now);
+    const stateT11 = getCeoCommandCenterState();
+    emp2 = stateT11.employeesStatus.find((e) => e.employeeId === 'EMP-002');
+  } finally {
+    try { db.exec(`ROLLBACK TO SAVEPOINT sp_ceo_test_011`); } catch { /* ignore */ }
+    try { db.exec(`RELEASE SAVEPOINT sp_ceo_test_011`); } catch { /* ignore */ }
+  }
   const t11 = (emp2?.completedTasks ?? 0) === 0 && (emp2?.pendingTasks ?? 0) >= 1;
-  db.prepare(`DELETE FROM tasks WHERE id = ?`).run(t11TaskId);
   results.push({
     test_id: 'CEO-TEST-011',
     title: 'التفريق الصارم بين COMPLETED وVERIFIED',
@@ -862,22 +869,26 @@ export function runCeoV4AcceptanceSuite(actorId: string, actorRole: string) {
     remaining_issues: 'لا يوجد',
   });
 
-  // CEO-TEST-015: منع قرار التداول عند نقص بيانات أساسية
+  // CEO-TEST-015: منع قرار التداول عند نقص بيانات أساسية (isolated via SAVEPOINT + ROLLBACK)
   const missingDataTf = analyzeTimeframeStructure('W1_NONE');
-  const profile = getRiskProfile();
-  const savedContract = profile.broker_contract_size;
-  db.prepare(`UPDATE risk_profiles SET broker_contract_size = NULL WHERE id = 'DEFAULT-RISK'`).run();
-  const missingSize = calculatePositionSize({
-    accountCurrency: 'USC',
-    equity: 10000,
-    riskPercentage: 0.5,
-    entryPrice: 2650,
-    stopLoss: 2645,
-    spreadPips: 2,
-    commissionPerLot: 0,
-    slippagePips: 0.5,
-  });
-  db.prepare(`UPDATE risk_profiles SET broker_contract_size = ? WHERE id = 'DEFAULT-RISK'`).run(savedContract);
+  let missingSize: { valid: boolean } = { valid: true };
+  db.exec(`SAVEPOINT sp_ceo_test_015`);
+  try {
+    db.prepare(`UPDATE risk_profiles SET broker_contract_size = NULL WHERE id = 'DEFAULT-RISK'`).run();
+    missingSize = calculatePositionSize({
+      accountCurrency: 'USC',
+      equity: 10000,
+      riskPercentage: 0.5,
+      entryPrice: 2650,
+      stopLoss: 2645,
+      spreadPips: 2,
+      commissionPerLot: 0,
+      slippagePips: 0.5,
+    });
+  } finally {
+    try { db.exec(`ROLLBACK TO SAVEPOINT sp_ceo_test_015`); } catch { /* ignore */ }
+    try { db.exec(`RELEASE SAVEPOINT sp_ceo_test_015`); } catch { /* ignore */ }
+  }
   const t15 = !missingDataTf.available && !missingSize.valid;
   results.push({
     test_id: 'CEO-TEST-015',

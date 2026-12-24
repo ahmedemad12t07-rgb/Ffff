@@ -21,7 +21,7 @@ export interface AuditClaimRecord {
   sourceType: string;
   assertedBy: string;
   reliabilityClass: EvidenceReliabilityClass;
-  status: 'VERIFIED' | 'DISPUTED' | 'UNSUPPORTED' | 'FALSE';
+  status: 'PENDING_REVIEW' | 'VERIFIED' | 'DISPUTED' | 'UNSUPPORTED' | 'FALSE';
   ownerUid: string;
   createdAt: string;
   updatedAt: string;

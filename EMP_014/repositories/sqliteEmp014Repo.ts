@@ -407,9 +407,29 @@ export function listAuditFindings(): AuditFindingRecord[] {
   }));
 }
 
-export function deleteAuditFinding(findingId: string): void {
+export function deleteAuditFinding(_findingId: string): never {
+  throw new Error(
+    'ERR_IMMUTABLE_AUDIT_FINDING: Physical deletion of EMP-014 audit findings is prohibited. Use revokeAuditFinding() to record a documented superseding status.'
+  );
+}
+
+export function revokeAuditFinding(findingId: string, reason: string): boolean {
   ensureEmp014Database();
-  db.prepare(`DELETE FROM emp014_audit_findings WHERE finding_id = ?`).run(findingId);
+  const cleanReason = String(reason || '').trim();
+  if (cleanReason.length < 5) {
+    throw new Error('ERR_VALIDATION: Documented revocation reason (>= 5 chars) is required.');
+  }
+  const now = new Date().toISOString();
+  const info = db
+    .prepare(
+      `UPDATE emp014_audit_findings
+       SET status = 'SUPERSEDED',
+           corrective_action = COALESCE(corrective_action, '') || ' | REVOKED: ' || ?,
+           updated_at = ?
+       WHERE finding_id = ?`
+    )
+    .run(cleanReason, now, findingId);
+  return info.changes > 0;
 }
 
 export function saveAuditReport(report: AuditReportRecord): void {

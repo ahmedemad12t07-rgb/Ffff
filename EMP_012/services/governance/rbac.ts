@@ -63,23 +63,27 @@ const ROLE_PERMISSION_MATRIX: Record<Emp012Role, Emp012Permission[]> = {
   VIEWER: ['READ_QUANT_ANALYTICS'],
 };
 
+const EMP012_CEO_ROLES = new Set([
+  'CEO', 'CEO-001', 'CEO_001', 'OWNER', 'ADMIN', 'SUPER ADMIN', 'SUPER_ADMIN', 'SYS_ADMIN', 'SYSTEM_ADMIN', 'INSTITUTION_ADMIN', 'FOUNDER',
+]);
+const EMP012_RISK_ROLES = new Set([
+  'MGR-003', 'MGR_003', 'RISK OFFICER', 'RISK_OFFICER', 'RISK MANAGER', 'RISK_MANAGER', 'RISK_DIRECTOR', 'DIRECTOR_RISK',
+]);
+const EMP012_AUDIT_ROLES = new Set([
+  'MGR-004', 'MGR_004', 'AUDIT DIRECTOR', 'AUDIT_DIRECTOR', 'AUDITOR', 'AUDITOR_READ_ONLY', 'INDEPENDENT_AUDITOR', 'AUDITOR_EMP014', 'QUALITY_AUDITOR', 'EMP-014', 'EMP_014',
+]);
+
 export function mapInstitutionalRoleToEmp012Role(rawRole: string | undefined): Emp012Role {
-  const upper = String(rawRole || '').toUpperCase();
-  if (
-    upper.includes('CEO') ||
-    upper === 'OWNER' ||
-    upper === 'ADMIN' ||
-    upper === 'SUPER ADMIN' ||
-    upper === 'INSTITUTION_ADMIN'
-  ) {
+  const upper = String(rawRole || '').trim().toUpperCase().replace(/\s+/g, ' ');
+  if (EMP012_CEO_ROLES.has(upper)) {
     return 'CEO-001';
   }
-  if (upper === 'MGR-003' || upper === 'RISK OFFICER' || upper.includes('RISK_DIRECTOR')) return 'MGR-003';
-  if (upper === 'MGR-004' || upper === 'AUDITOR' || upper.includes('AUDIT')) return 'MGR-004';
-  if (upper === 'EMP-012' || upper === 'ANALYST') return 'EMP-012';
-  if (upper === 'EMP-005') return 'EMP-005';
-  if (upper === 'EMP-011') return 'EMP-011';
-  if (upper === 'EMP-015') return 'EMP-015';
+  if (EMP012_RISK_ROLES.has(upper)) return 'MGR-003';
+  if (EMP012_AUDIT_ROLES.has(upper)) return 'MGR-004';
+  if (upper === 'EMP-012' || upper === 'EMP_012' || upper === 'ANALYST') return 'EMP-012';
+  if (upper === 'EMP-005' || upper === 'EMP_005') return 'EMP-005';
+  if (upper === 'EMP-011' || upper === 'EMP_011') return 'EMP-011';
+  if (upper === 'EMP-015' || upper === 'EMP_015') return 'EMP-015';
   return 'VIEWER';
 }
 

@@ -71,13 +71,16 @@ export function computeBootstrapCI(
 
 export function computeWilcoxonSignedRank(diffs: number[]): {
   stat: number;
+  wPos: number;
+  wNeg: number;
   pValue: number;
   nonZeroN: number;
+  tieCorrection: number;
 } {
-  const nonZero = diffs.filter((d) => Math.abs(d) > 1e-9);
+  const nonZero = diffs.filter((d) => Number.isFinite(d) && Math.abs(d) > 1e-9);
   const n = nonZero.length;
   if (n === 0) {
-    return { stat: 0, pValue: 1.0, nonZeroN: 0 };
+    return { stat: 0, wPos: 0, wNeg: 0, pValue: 1.0, nonZeroN: 0, tieCorrection: 0 };
   }
 
   const ranked = nonZero
@@ -86,11 +89,16 @@ export function computeWilcoxonSignedRank(diffs: number[]): {
 
   let wPos = 0;
   let wNeg = 0;
+  let tieSumCubed = 0;
   let i = 0;
   while (i < n) {
     let j = i;
     while (j + 1 < n && Math.abs(ranked[j + 1].abs - ranked[i].abs) < 1e-9) {
       j += 1;
+    }
+    const groupSize = j - i + 1;
+    if (groupSize > 1) {
+      tieSumCubed += groupSize ** 3 - groupSize;
     }
     const avgRank = (i + 1 + (j + 1)) / 2;
     for (let k = i; k <= j; k++) {
@@ -102,16 +110,29 @@ export function computeWilcoxonSignedRank(diffs: number[]): {
 
   const stat = Math.min(wPos, wNeg);
   const meanW = (n * (n + 1)) / 4;
-  const sdW = Math.sqrt((n * (n + 1) * (2 * n + 1)) / 24);
-  if (sdW <= 1e-9) {
-    return { stat: Number(stat.toFixed(4)), pValue: 1.0, nonZeroN: n };
+  const tieCorrection = tieSumCubed / 48;
+  const varW = (n * (n + 1) * (2 * n + 1)) / 24 - tieCorrection;
+  if (varW <= 1e-9) {
+    return {
+      stat: Number(stat.toFixed(4)),
+      wPos: Number(wPos.toFixed(4)),
+      wNeg: Number(wNeg.toFixed(4)),
+      pValue: 1.0,
+      nonZeroN: n,
+      tieCorrection: Number(tieCorrection.toFixed(6)),
+    };
   }
-  const z = (Math.max(wPos, wNeg) - meanW - 0.5) / sdW;
-  const pTwoSided = Math.min(1, Math.max(0.0001, 2 * (1 - normalCdf(Math.abs(z)))));
+  const sdW = Math.sqrt(varW);
+  const diffFromMean = Math.abs(wPos - meanW);
+  const z = Math.max(0, diffFromMean - 0.5) / sdW;
+  const pTwoSided = Math.min(1, Math.max(0.0001, 2 * (1 - normalCdf(z))));
   return {
-    stat: Number(wPos.toFixed(4)),
+    stat: Number(stat.toFixed(4)),
+    wPos: Number(wPos.toFixed(4)),
+    wNeg: Number(wNeg.toFixed(4)),
     pValue: Number(pTwoSided.toFixed(6)),
     nonZeroN: n,
+    tieCorrection: Number(tieCorrection.toFixed(6)),
   };
 }
 
@@ -191,6 +212,7 @@ export function computePurgedDsrAndPbo(
   nonZeroCount: number;
   effectiveSampleSize: number;
   rho1: number;
+  pboMethod: 'PURGED_EMBARGO_FOLD_LOSS_PROXY' | 'INSUFFICIENT_SAMPLE';
 } {
   const nonZeroCount = returnsSeries.filter((v) => Number.isFinite(v) && Math.abs(v) > 1e-9).length;
   if (returnsSeries.length < 10) {
@@ -203,6 +225,7 @@ export function computePurgedDsrAndPbo(
       nonZeroCount,
       effectiveSampleSize: returnsSeries.length,
       rho1: 0,
+      pboMethod: 'INSUFFICIENT_SAMPLE',
     };
   }
 
@@ -222,6 +245,7 @@ export function computePurgedDsrAndPbo(
       nonZeroCount,
       effectiveSampleSize: n,
       rho1: 0,
+      pboMethod: 'INSUFFICIENT_SAMPLE',
     };
   }
 
@@ -300,6 +324,7 @@ export function computePurgedDsrAndPbo(
     nonZeroCount,
     effectiveSampleSize,
     rho1: Number(rho1.toFixed(4)),
+    pboMethod: 'PURGED_EMBARGO_FOLD_LOSS_PROXY',
   };
 }
 

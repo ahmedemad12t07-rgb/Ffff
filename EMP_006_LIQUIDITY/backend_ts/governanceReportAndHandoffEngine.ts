@@ -761,23 +761,54 @@ export async function generateOptionalGeminiExplanation(reportId: string): Promi
 
 export function getEmp006PythonWorkerStatus(): {
   configured: boolean;
+  tokenConfigured: boolean;
+  reachable: false;
   offlineBlocked: boolean;
   targetUrl: string | null;
-  status: 'OFFLINE_BUILD_MODE_ACTIVE' | 'NOT_DEPLOYED_FALLBACK_ACTIVE' | 'CONFIGURED_READY';
+  status:
+    | 'OFFLINE_BUILD_MODE_ACTIVE'
+    | 'NOT_DEPLOYED_FALLBACK_ACTIVE'
+    | 'CONFIGURED_MISSING_TOKEN'
+    | 'CONFIGURED_UNVERIFIED';
 } {
   const url = process.env.EMP006_PYTHON_WORKER_URL?.trim() || null;
+  const tokenConfigured = Boolean(process.env.EMP006_PYTHON_WORKER_TOKEN?.trim());
   if (isOfflineBuildMode()) {
     return {
       configured: Boolean(url),
+      tokenConfigured,
+      reachable: false,
       offlineBlocked: true,
       targetUrl: url,
       status: 'OFFLINE_BUILD_MODE_ACTIVE',
     };
   }
+  if (!url) {
+    return {
+      configured: false,
+      tokenConfigured,
+      reachable: false,
+      offlineBlocked: false,
+      targetUrl: null,
+      status: 'NOT_DEPLOYED_FALLBACK_ACTIVE',
+    };
+  }
+  if (!tokenConfigured) {
+    return {
+      configured: true,
+      tokenConfigured: false,
+      reachable: false,
+      offlineBlocked: false,
+      targetUrl: url,
+      status: 'CONFIGURED_MISSING_TOKEN',
+    };
+  }
   return {
-    configured: Boolean(url),
+    configured: true,
+    tokenConfigured: true,
+    reachable: false,
     offlineBlocked: false,
     targetUrl: url,
-    status: url ? 'CONFIGURED_READY' : 'NOT_DEPLOYED_FALLBACK_ACTIVE',
+    status: 'CONFIGURED_UNVERIFIED',
   };
 }

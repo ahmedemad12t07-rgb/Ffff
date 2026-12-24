@@ -288,8 +288,9 @@ export function computeUnifiedMetrics(params: {
       : 0;
   const downsideDev = Math.sqrt(Math.max(0, downsideSq));
 
-  const sharpeRatio = stdDev > 0 ? round4((meanPnl / stdDev) * Math.sqrt(n)) : null;
-  const sortinoRatio = downsideDev > 0 ? round4((meanPnl / downsideDev) * Math.sqrt(n)) : null;
+  // Per-trade Sharpe & Sortino ratios (NOT inflated into t-statistics by multiplying by sqrt(n))
+  const sharpeRatio = stdDev > 0 ? round4(meanPnl / stdDev) : null;
+  const sortinoRatio = downsideDev > 0 ? round4(meanPnl / downsideDev) : null;
   const calmarRatio =
     maxDdUsc.gt(0) ? round4(netProfitDec.div(maxDdUsc).toNumber()) : null;
 

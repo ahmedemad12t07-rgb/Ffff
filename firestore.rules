@@ -383,10 +383,24 @@ service cloud.firestore {
       allow create: if isEmp004Writer() && isValidId(docId);
       allow update, delete: if false;
     }
+    function isValidCoreAuditLog(data) {
+      return data.keys().hasAll(['auditId', 'actorUid', 'action', 'recordHash', 'createdAt'])
+        && data.keys().hasOnly(['auditId', 'actorUid', 'action', 'recordHash', 'createdAt'])
+        && isValidId(data.auditId)
+        && isValidId(data.actorUid)
+        && data.actorUid == request.auth.uid
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 120
+        && data.recordHash is string && data.recordHash.size() == 64
+        && data.createdAt is timestamp;
+    }
+
     match /audit_logs/{docId} {
       allow get: if isInstitutionalReader() && isValidId(docId);
       allow list: if isAuditor() || isAdmin();
-      allow create: if isVerifiedUser() && isValidId(docId);
+      allow create: if (isAuditor() || isAdmin()) && isValidId(docId)
+        && isValidCoreAuditLog(incoming())
+        && incoming().auditId == docId
+        && incoming().createdAt == request.time;
       allow update, delete: if false;
     }
     match /capability_ledger/{docId} {
@@ -398,7 +412,8 @@ service cloud.firestore {
     match /system_settings/{docId} {
       allow get: if isInstitutionalReader() && isValidId(docId);
       allow list: if isAdmin() || isAuditor();
-      allow write: if (isAdmin() || isAuditor()) && isValidId(docId);
+      allow create, update: if isAdmin() && isValidId(docId);
+      allow delete: if false;
     }
 
     // 16. EMP-006 Hardened RBAC Helpers & Validators
@@ -2226,35 +2241,129 @@ service cloud.firestore {
       return isVerifiedUser() && (isEmp014Founder() || emp014Role() in ['CEO', 'MGR_004', 'AUDITOR_EMP014']);
     }
 
+    function isValidEmp014RoleAssignment(data) {
+      return data.keys().hasAll(['uid', 'role', 'assignedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'role', 'assignedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.role in ['FOUNDER', 'CEO', 'MGR_004', 'AUDITOR_EMP014', 'MGR_001', 'MGR_002', 'MGR_003', 'EMPLOYEE', 'READ_ONLY_AUDITOR']
+        && data.assignedBy is string && data.assignedBy.size() >= 1 && data.assignedBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp014Task(data) {
+      return data.keys().hasAll(['taskId', 'targetUnit', 'auditScope', 'objective', 'status', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['taskId', 'targetUnit', 'auditScope', 'objective', 'status', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.taskId)
+        && data.targetUnit is string && data.targetUnit.size() >= 2 && data.targetUnit.size() <= 64
+        && data.auditScope is string && data.auditScope.size() >= 3 && data.auditScope.size() <= 120
+        && data.objective is string && data.objective.size() >= 5 && data.objective.size() <= 500
+        && data.status in ['PENDING', 'IN_PROGRESS', 'COMPLETED', 'BLOCKED']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp014Finding(data) {
+      return data.keys().hasAll(['findingId', 'taskId', 'unitId', 'title', 'severity', 'status', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['findingId', 'taskId', 'unitId', 'title', 'severity', 'status', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.findingId)
+        && isValidId(data.taskId)
+        && data.unitId is string && data.unitId.size() >= 2 && data.unitId.size() <= 64
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 120
+        && data.severity in ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']
+        && data.status in ['OPEN', 'UNDER_INVESTIGATION', 'CORRECTION_REQUIRED', 'RETEST_PENDING', 'VERIFIED_FIXED', 'CLOSED', 'REJECTED_WITH_REASON']
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmp014Report(data) {
+      return data.keys().hasAll(['reportId', 'reportType', 'reportHash', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['reportId', 'reportType', 'reportHash', 'ownerUid', 'createdAt'])
+        && isValidId(data.reportId)
+        && data.reportType is string && data.reportType.size() >= 3 && data.reportType.size() <= 64
+        && data.reportHash is string && data.reportHash.size() == 64
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEmp014AuditLog(data) {
+      return data.keys().hasAll(['auditId', 'actorUid', 'action', 'eventHash', 'createdAt'])
+        && data.keys().hasOnly(['auditId', 'actorUid', 'action', 'eventHash', 'createdAt'])
+        && isValidId(data.auditId)
+        && isValidId(data.actorUid)
+        && data.actorUid == request.auth.uid
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 120
+        && data.eventHash is string && data.eventHash.size() == 64
+        && data.createdAt is timestamp;
+    }
+
     match /emp014_roles/{userId} {
-      allow get: if isVerifiedUser() && isValidId(userId);
+      allow get: if isVerifiedUser() && isValidId(userId) && (request.auth.uid == userId || isEmp014Founder() || isEmp014Auditor());
       allow list: if isEmp014Auditor();
-      allow create, update: if isEmp014Founder() && isValidId(userId);
+      allow create: if isEmp014Founder() && isValidId(userId)
+        && isValidEmp014RoleAssignment(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isEmp014Founder() && isValidId(userId)
+        && isValidEmp014RoleAssignment(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'assignedBy', 'updatedAt']);
       allow delete: if false;
     }
     match /emp014_tasks/{taskId} {
-      allow get: if isVerifiedUser() && isValidId(taskId);
-      allow list: if isVerifiedUser();
-      allow create: if isEmp014Auditor() && isValidId(taskId);
+      allow get: if isEmp014Auditor() && isValidId(taskId);
+      allow list: if isEmp014Auditor();
+      allow create: if isEmp014Auditor() && isValidId(taskId)
+        && isValidEmp014Task(incoming())
+        && incoming().taskId == taskId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
       allow update, delete: if false;
     }
     match /emp014_findings/{findingId} {
-      allow get: if isVerifiedUser() && isValidId(findingId);
-      allow list: if isVerifiedUser();
-      allow create: if isEmp014Auditor() && isValidId(findingId);
-      allow update: if isEmp014Auditor() && isValidId(findingId);
-      allow delete: if isEmp014Founder();
+      allow get: if isEmp014Auditor() && isValidId(findingId);
+      allow list: if isEmp014Auditor();
+      allow create: if isEmp014Auditor() && isValidId(findingId)
+        && isValidEmp014Finding(incoming())
+        && incoming().findingId == findingId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isEmp014Auditor() && isValidId(findingId)
+        && isValidEmp014Finding(incoming())
+        && incoming().findingId == existing().findingId
+        && incoming().taskId == existing().taskId
+        && incoming().unitId == existing().unitId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'severity', 'status', 'updatedAt']);
+      allow delete: if false;
     }
     match /emp014_reports/{reportId} {
-      allow get: if isVerifiedUser() && isValidId(reportId);
-      allow list: if isVerifiedUser();
-      allow create: if isEmp014Auditor() && isValidId(reportId);
+      allow get: if isEmp014Auditor() && isValidId(reportId);
+      allow list: if isEmp014Auditor();
+      allow create: if isEmp014Auditor() && isValidId(reportId)
+        && isValidEmp014Report(incoming())
+        && incoming().reportId == reportId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
       allow update, delete: if false;
     }
     match /emp014_audit_logs/{auditId} {
-      allow get: if isVerifiedUser() && isValidId(auditId);
-      allow list: if isVerifiedUser();
-      allow create: if isVerifiedUser() && isValidId(auditId);
+      allow get: if isEmp014Auditor() && isValidId(auditId);
+      allow list: if isEmp014Auditor();
+      allow create: if isEmp014Auditor() && isValidId(auditId)
+        && isValidEmp014AuditLog(incoming())
+        && incoming().auditId == auditId
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
       allow update, delete: if false;
     }
 

@@ -82,6 +82,7 @@ const ANALYST_WRITERS: Emp006Role[] = ['INSTITUTION_ADMIN', 'EMPLOYEE_006'];
 const AUDIT_REVIEWERS: Emp006Role[] = ['INSTITUTION_ADMIN', 'AUDITOR'];
 
 export function registerEmp006Routes(app: Express): void {
+  ensureEmp006Database();
   // Status & Overview
   app.get('/api/emp006/overview', requireAuth, requireEmp006Roles(ALL_READERS), (req: Request, res: Response) => {
     ensureEmp006Database();
@@ -488,10 +489,17 @@ export function registerEmp006Routes(app: Express): void {
       res.status(404).json({ error_code: 'EMP006_NOT_FOUND', error: 'Report not found.' });
       return;
     }
-    const report = JSON.parse(row.payload_json) as Emp006ReportRecord;
+    let report: Emp006ReportRecord;
+    try {
+      report = JSON.parse(row.payload_json) as Emp006ReportRecord;
+    } catch {
+      res.status(500).json({ error_code: 'EMP006_CORRUPT_REPORT', error: 'Stored report payload is invalid JSON.' });
+      return;
+    }
     const csv = exportReportAsCsv(report);
+    const safeReportId = String(report.reportId || req.params.reportId || 'report').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80) || 'report';
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="${report.reportId}.csv"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${safeReportId}.csv"`);
     res.send(csv);
   });
 
@@ -502,10 +510,17 @@ export function registerEmp006Routes(app: Express): void {
       res.status(404).json({ error_code: 'EMP006_NOT_FOUND', error: 'Report not found.' });
       return;
     }
-    const report = JSON.parse(row.payload_json) as Emp006ReportRecord;
+    let report: Emp006ReportRecord;
+    try {
+      report = JSON.parse(row.payload_json) as Emp006ReportRecord;
+    } catch {
+      res.status(500).json({ error_code: 'EMP006_CORRUPT_REPORT', error: 'Stored report payload is invalid JSON.' });
+      return;
+    }
     const pdfBuffer = exportReportAsPdfBinary(report);
+    const safeReportId = String(report.reportId || req.params.reportId || 'report').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80) || 'report';
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="${report.reportId}.pdf"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${safeReportId}.pdf"`);
     res.send(pdfBuffer);
   });
 

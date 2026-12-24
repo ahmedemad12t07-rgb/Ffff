@@ -72,17 +72,26 @@ export async function probeEmp005PythonWorker(overrideUrl?: string): Promise<Pyt
     };
   }
 
+  const token = process.env.EMP005_PYTHON_WORKER_TOKEN?.trim() || '';
+  if (!token) {
+    return {
+      configured: true,
+      reachable: false,
+      status: 'DEGRADED_UNCONFIGURED',
+      workerUrlRedacted: check.parsed.origin,
+      detail: 'DEGRADED – MISSING TOKEN: EMP005_PYTHON_WORKER_TOKEN is required before contacting the Python worker.',
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3000);
     const target = `${check.parsed.origin}/health`;
-    const token = process.env.EMP005_PYTHON_WORKER_TOKEN?.trim() || '';
     const res = await fetch(target, {
       method: 'GET',
-      headers: token ? { 'X-EMP005-INTERNAL-TOKEN': token } : {},
+      headers: { 'X-EMP005-INTERNAL-TOKEN': token },
       signal: controller.signal,
     });
-    clearTimeout(timer);
 
     if (!res.ok) {
       return {
@@ -109,6 +118,8 @@ export async function probeEmp005PythonWorker(overrideUrl?: string): Promise<Pyt
       workerUrlRedacted: check.parsed.origin,
       detail: `DEGRADED – PYTHON SERVICE UNREACHABLE (${err instanceof Error ? err.message : 'network error'})`,
     };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -125,11 +136,22 @@ export async function callPythonQuantWorker<T = unknown>(
   const timer = setTimeout(() => controller.abort(), 6000);
   try {
     const token = process.env.EMP005_PYTHON_WORKER_TOKEN?.trim() || '';
+    if (!token) {
+      return {
+        ok: false,
+        status: {
+          ...probe,
+          reachable: false,
+          status: 'DEGRADED_UNCONFIGURED',
+          detail: 'EMP005_PYTHON_WORKER_TOKEN is required before calling Python worker endpoints.',
+        },
+      };
+    }
     const res = await fetch(`${probe.workerUrlRedacted}${endpointPath}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(token ? { 'X-EMP005-INTERNAL-TOKEN': token } : {}),
+        'X-EMP005-INTERNAL-TOKEN': token,
       },
       body: JSON.stringify(payload),
       signal: controller.signal,

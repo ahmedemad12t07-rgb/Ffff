@@ -24,10 +24,12 @@ export function getDatabaseFilePath(): string {
   return dbPath;
 }
 
+const preferredJournalMode = process.env.SQLITE_JOURNAL_MODE?.trim().toUpperCase() === 'DELETE' ? 'DELETE' : 'WAL';
+
 function openSafeDatabase(targetPath: string): Database.Database {
   const instance = new Database(targetPath);
   try {
-    instance.pragma('journal_mode = DELETE');
+    instance.pragma(`journal_mode = ${preferredJournalMode}`);
     instance.pragma('busy_timeout = 5000');
     instance.pragma('synchronous = FULL');
     instance.pragma('foreign_keys = ON');
@@ -44,7 +46,7 @@ function openSafeDatabase(targetPath: string): Database.Database {
       if (fs.existsSync(`${targetPath}${suffix}`)) fs.unlinkSync(`${targetPath}${suffix}`);
     }
     const fresh = new Database(targetPath);
-    fresh.pragma('journal_mode = DELETE');
+    fresh.pragma(`journal_mode = ${preferredJournalMode}`);
     fresh.pragma('busy_timeout = 5000');
     fresh.pragma('synchronous = FULL');
     fresh.pragma('foreign_keys = ON');
@@ -557,6 +559,18 @@ export function initDatabase(): void {
       record_hash TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
+
+    CREATE TRIGGER IF NOT EXISTS trg_audit_logs_no_update
+    BEFORE UPDATE ON audit_logs
+    BEGIN
+      SELECT RAISE(ABORT, 'ERR_IMMUTABLE_AUDIT: audit_logs cannot be updated');
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_audit_logs_no_delete
+    BEFORE DELETE ON audit_logs
+    BEGIN
+      SELECT RAISE(ABORT, 'ERR_IMMUTABLE_AUDIT: audit_logs cannot be deleted');
+    END;
 
     CREATE TABLE IF NOT EXISTS audit_findings (
       id TEXT PRIMARY KEY,

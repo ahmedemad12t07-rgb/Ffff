@@ -191,43 +191,9 @@ export function computeProvisionalSlTp(params: {
 }
 
 function ensurePrimaryDemoSlotIfUnlinked(): void {
-  const row = db.prepare(`SELECT id, account_type, balance, connection_status FROM accounts WHERE id = 'ACC-PRIMARY'`).get() as
-    | { id: string; account_type: string; balance: number | null; connection_status: string }
-    | undefined;
-
-  if (!row || (row.account_type === 'UNLINKED' && row.connection_status === 'NOT_CONNECTED' && row.balance === null)) {
-    const now = new Date().toISOString();
-    db.prepare(
-      `INSERT INTO accounts (
-         id, label, account_type, broker_name, currency, balance, equity,
-         used_margin, available_margin, margin_level, daily_pnl, current_drawdown, max_drawdown,
-         connection_status, is_demo, updated_at
-       ) VALUES (
-         'ACC-PRIMARY',
-         'حساب تداول تجريبي واقعي (XAUUSD · Live Feed)',
-         'DEMO_LIVE_FEED',
-         'SUPREME GOLD DEMO DESK (Deriv / Yahoo+Biquote)',
-         'USD',
-         10000, 10000, 0, 10000, NULL, 0, 0, 0,
-         'DEMO_ACTIVE', 1, ?
-       )
-       ON CONFLICT(id) DO UPDATE SET
-         label = excluded.label,
-         account_type = excluded.account_type,
-         broker_name = excluded.broker_name,
-         currency = excluded.currency,
-         balance = excluded.balance,
-         equity = excluded.equity,
-         used_margin = 0,
-         available_margin = excluded.available_margin,
-         margin_level = NULL,
-         daily_pnl = 0,
-         current_drawdown = 0,
-         connection_status = 'DEMO_ACTIVE',
-         is_demo = 1,
-         updated_at = excluded.updated_at`
-    ).run(now);
-  }
+  // Never silently convert an UNLINKED / NOT_CONNECTED primary account into a fake DEMO_ACTIVE account
+  // with an invented $10,000 balance. Explicit demo activation must be performed intentionally.
+  return;
 }
 
 export function evaluateEmp008ActiveNewsRisk(nowMs = Date.now()): Emp008ActiveNewsRisk {
@@ -784,7 +750,14 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
 
   if (input.direction === 'BUY' || input.direction === 'SELL') {
     const entryPrice = input.direction === 'BUY' ? input.quote.ask : input.quote.bid;
-    const equity = Number(acctSnap.equity ?? acctSnap.balance ?? 10000);
+    const rawEquity = acctSnap.equity ?? acctSnap.balance;
+    if (rawEquity === null || rawEquity === undefined || !Number.isFinite(Number(rawEquity)) || Number(rawEquity) <= 0) {
+      mgr3Allowed = false;
+      const msg = 'رصيد/سيولة الحساب غير متوفرة أو غير متصلة — لا يمكن اختلاق رصيد 10,000 لحساب حجم العقد.';
+      mgr3Reasons.push(msg);
+      blockReasons.push({ code: 'MGR003_ACCOUNT_BALANCE_MISSING', source: 'MGR-003', detail: msg });
+    } else {
+    const equity = Number(rawEquity);
     const provisional = computeProvisionalSlTp({
       direction: input.direction,
       entryPrice,
@@ -870,6 +843,7 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
           blockReasons.push({ code: 'MGR003_CORRELATED_EXPOSURE_BLOCKED', source: 'MGR-003', detail: msg });
         }
       }
+    }
     }
   }
 

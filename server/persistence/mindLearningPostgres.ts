@@ -1362,11 +1362,14 @@ export async function ensureWeightVersionInPg(
   let insertStatus = String(localRow.status);
   if (insertStatus === 'ACTIVE') {
     const activePg = await pool.query(
-      `SELECT id FROM pg_mind_weight_versions WHERE mind_id = $1 AND status = 'ACTIVE' LIMIT 1`,
-      [mindId]
+      `SELECT id FROM pg_mind_weight_versions WHERE mind_id = $1 AND status = 'ACTIVE' AND id != $2 LIMIT 1`,
+      [mindId, String(localRow.id)]
     );
     if (activePg.rows.length > 0) {
-      insertStatus = 'ARCHIVED';
+      console.warn(
+        `[MindLearningPG] Conflicting ACTIVE weight version ${String(localRow.id)} for ${mindId} quarantined as SHADOW (existing ACTIVE=${String(activePg.rows[0].id)} preserved).`
+      );
+      insertStatus = 'SHADOW';
     }
   }
 
@@ -1413,12 +1416,23 @@ export async function ensureWeightVersionInPg(
   return confirmByMindVer.rows.length > 0 ? String(confirmByMindVer.rows[0].id) : null;
 }
 
-function parseJsonSafe<T>(raw: unknown, fallback: T): T {
+export function parseJsonSafe<T>(raw: unknown, fallback: T): T {
   if (raw === null || raw === undefined) return fallback;
-  if (typeof raw === 'object') return raw as T;
+  const matchFallbackShape = (val: unknown): val is T => {
+    if (val === null || val === undefined) return false;
+    if (Array.isArray(fallback)) return Array.isArray(val);
+    if (typeof fallback === 'object' && fallback !== null) {
+      return typeof val === 'object' && !Array.isArray(val);
+    }
+    return typeof val === typeof fallback;
+  };
+  if (typeof raw === 'object') return matchFallbackShape(raw) ? raw : fallback;
   if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
   try {
-    return JSON.parse(raw) as T;
+    const parsed = JSON.parse(trimmed) as unknown;
+    return matchFallbackShape(parsed) ? parsed : fallback;
   } catch {
     return fallback;
   }
@@ -1950,7 +1964,10 @@ async function processMindSyncOutboxInternal(
             [payload.mindId, payload.id]
           );
           if (activePg.rows.length > 0) {
-            insertStatus = 'ARCHIVED';
+            console.warn(
+              `[MindLearningPG] Outbox ACTIVE version ${String(payload.id)} for ${String(payload.mindId)} quarantined as SHADOW (existing ACTIVE=${String(activePg.rows[0].id)} preserved).`
+            );
+            insertStatus = 'SHADOW';
           }
         }
         await pool.query(
@@ -4692,45 +4709,50 @@ export async function pushMindLearningToPostgres(
       counts.weightVersions += 1;
     }
 
-    const evalRows = targetDb
-      .prepare(`SELECT * FROM pg_mind_reward_evaluations ORDER BY created_at DESC LIMIT 1000`)
-      .all() as Array<Record<string, unknown>>;
-    for (const e of evalRows) {
-      await pool.query(
-        `INSERT INTO pg_mind_reward_evaluations (
-          id, mind_id, source_type, source_ref_id, weight_version_id, evaluation_mode,
-          reward_points, penalty_points, net_score, outcome_pnl, regime_label,
-          metrics_json, component_scores_json, outcome_classification, causal_attribution_weight,
-          reason, created_at
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14,$15,$16,$17::timestamptz)
-        ON CONFLICT (id) DO NOTHING`,
-        [
-          e.id,
-          e.mind_id,
-          e.source_type,
-          e.source_ref_id,
-          e.weight_version_id ?? null,
-          e.evaluation_mode ?? 'SHADOW',
-          Number(e.reward_points),
-          Number(e.penalty_points),
-          Number(e.net_score),
-          e.outcome_pnl !== null && e.outcome_pnl !== undefined ? Number(e.outcome_pnl) : null,
-          e.regime_label ?? null,
-          toJsonText(e.metrics_json, '{}'),
-          toJsonText(e.component_scores_json, '{}'),
-          e.outcome_classification ?? null,
-          e.causal_attribution_weight !== null && e.causal_attribution_weight !== undefined
-            ? Number(e.causal_attribution_weight)
-            : null,
-          String(e.reason),
-          toIsoTimestamp(e.created_at),
-        ]
-      );
-      counts.rewardEvaluations += 1;
+    const evalBatchSize = 500;
+    for (let offset = 0; ; offset += evalBatchSize) {
+      const evalRows = targetDb
+        .prepare(`SELECT * FROM pg_mind_reward_evaluations ORDER BY created_at ASC, id ASC LIMIT ? OFFSET ?`)
+        .all(evalBatchSize, offset) as Array<Record<string, unknown>>;
+      if (evalRows.length === 0) break;
+      for (const e of evalRows) {
+        await pool.query(
+          `INSERT INTO pg_mind_reward_evaluations (
+            id, mind_id, source_type, source_ref_id, weight_version_id, evaluation_mode,
+            reward_points, penalty_points, net_score, outcome_pnl, regime_label,
+            metrics_json, component_scores_json, outcome_classification, causal_attribution_weight,
+            reason, created_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14,$15,$16,$17::timestamptz)
+          ON CONFLICT (id) DO NOTHING`,
+          [
+            e.id,
+            e.mind_id,
+            e.source_type,
+            e.source_ref_id,
+            e.weight_version_id ?? null,
+            e.evaluation_mode ?? 'SHADOW',
+            Number(e.reward_points),
+            Number(e.penalty_points),
+            Number(e.net_score),
+            e.outcome_pnl !== null && e.outcome_pnl !== undefined ? Number(e.outcome_pnl) : null,
+            e.regime_label ?? null,
+            toJsonText(e.metrics_json, '{}'),
+            toJsonText(e.component_scores_json, '{}'),
+            e.outcome_classification ?? null,
+            e.causal_attribution_weight !== null && e.causal_attribution_weight !== undefined
+              ? Number(e.causal_attribution_weight)
+              : null,
+            String(e.reason),
+            toIsoTimestamp(e.created_at),
+          ]
+        );
+        counts.rewardEvaluations += 1;
+      }
+      if (evalRows.length < evalBatchSize) break;
     }
 
     const cmpRows = targetDb
-      .prepare(`SELECT * FROM pg_mind_shadow_comparisons ORDER BY created_at DESC LIMIT 1000`)
+      .prepare(`SELECT * FROM pg_mind_shadow_comparisons ORDER BY created_at ASC, id ASC`)
       .all() as Array<Record<string, unknown>>;
     for (const c of cmpRows) {
       const rawActiveId = String(c.active_version_id);
@@ -4841,99 +4863,127 @@ export async function pushMindLearningToPostgres(
       counts.learningMemory += 1;
     }
 
-    const valRows = targetDb.prepare(`SELECT * FROM pg_mind_validation_runs ORDER BY created_at DESC LIMIT 500`).all() as Array<Record<string, unknown>>;
-    for (const vr of valRows) {
-      await pool.query(
-        `INSERT INTO pg_mind_validation_runs (
-          id, mind_id, candidate_version_id, baseline_version_id, passed, sample_size, paired_count,
-          p_value, fdr_q_value, ci_low, ci_high, wilcoxon_stat, dsr, pbo, brier_score, ece,
-          cost_stress_passed, reproducibility_hash, details_json, created_at
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::jsonb,$20::timestamptz)
-        ON CONFLICT (id) DO NOTHING`,
-        [
-          vr.id, vr.mind_id, vr.candidate_version_id, vr.baseline_version_id ?? null,
-          Number(vr.passed) === 1 || vr.passed === true,
-          Number(vr.sample_size || 0), Number(vr.paired_count || 0),
-          vr.p_value ?? null, vr.fdr_q_value ?? null, vr.ci_low ?? null, vr.ci_high ?? null,
-          vr.wilcoxon_stat ?? null, vr.dsr ?? null, vr.pbo ?? null, vr.brier_score ?? null, vr.ece ?? null,
-          Number(vr.cost_stress_passed) === 1 || vr.cost_stress_passed === true,
-          String(vr.reproducibility_hash || ''), toJsonText(vr.details_json, '{}'), toIsoTimestamp(vr.created_at),
-        ]
-      );
+    const histBatchSize = 500;
+    for (let offset = 0; ; offset += histBatchSize) {
+      const valRows = targetDb
+        .prepare(`SELECT * FROM pg_mind_validation_runs ORDER BY created_at ASC, id ASC LIMIT ? OFFSET ?`)
+        .all(histBatchSize, offset) as Array<Record<string, unknown>>;
+      if (valRows.length === 0) break;
+      for (const vr of valRows) {
+        await pool.query(
+          `INSERT INTO pg_mind_validation_runs (
+            id, mind_id, candidate_version_id, baseline_version_id, passed, sample_size, paired_count,
+            p_value, fdr_q_value, ci_low, ci_high, wilcoxon_stat, dsr, pbo, brier_score, ece,
+            cost_stress_passed, reproducibility_hash, details_json, created_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::jsonb,$20::timestamptz)
+          ON CONFLICT (id) DO NOTHING`,
+          [
+            vr.id, vr.mind_id, vr.candidate_version_id, vr.baseline_version_id ?? null,
+            Number(vr.passed) === 1 || vr.passed === true,
+            Number(vr.sample_size || 0), Number(vr.paired_count || 0),
+            vr.p_value ?? null, vr.fdr_q_value ?? null, vr.ci_low ?? null, vr.ci_high ?? null,
+            vr.wilcoxon_stat ?? null, vr.dsr ?? null, vr.pbo ?? null, vr.brier_score ?? null, vr.ece ?? null,
+            Number(vr.cost_stress_passed) === 1 || vr.cost_stress_passed === true,
+            String(vr.reproducibility_hash || ''), toJsonText(vr.details_json, '{}'), toIsoTimestamp(vr.created_at),
+          ]
+        );
+      }
+      if (valRows.length < histBatchSize) break;
     }
 
-    const chRows = targetDb.prepare(`SELECT * FROM pg_mind_challenger_reviews ORDER BY created_at DESC LIMIT 500`).all() as Array<Record<string, unknown>>;
-    for (const cr of chRows) {
-      await pool.query(
-        `INSERT INTO pg_mind_challenger_reviews (
-          id, mind_id, candidate_version_id, verdict, risk_flags_json,
-          concentration_score, single_weight_sensitivity, cost_collapse_flag,
-          temporal_instability_score, leakage_flags_json, details_json, created_at
-        ) VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12::timestamptz)
-        ON CONFLICT (id) DO NOTHING`,
-        [
-          cr.id, cr.mind_id, cr.candidate_version_id, cr.verdict, toJsonText(cr.risk_flags_json, '[]'),
-          Number(cr.concentration_score || 0), Number(cr.single_weight_sensitivity || 0),
-          Number(cr.cost_collapse_flag) === 1 || cr.cost_collapse_flag === true,
-          Number(cr.temporal_instability_score || 0), toJsonText(cr.leakage_flags_json, '[]'),
-          toJsonText(cr.details_json, '{}'), toIsoTimestamp(cr.created_at),
-        ]
-      );
+    for (let offset = 0; ; offset += histBatchSize) {
+      const chRows = targetDb
+        .prepare(`SELECT * FROM pg_mind_challenger_reviews ORDER BY created_at ASC, id ASC LIMIT ? OFFSET ?`)
+        .all(histBatchSize, offset) as Array<Record<string, unknown>>;
+      if (chRows.length === 0) break;
+      for (const cr of chRows) {
+        await pool.query(
+          `INSERT INTO pg_mind_challenger_reviews (
+            id, mind_id, candidate_version_id, verdict, risk_flags_json,
+            concentration_score, single_weight_sensitivity, cost_collapse_flag,
+            temporal_instability_score, leakage_flags_json, details_json, created_at
+          ) VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12::timestamptz)
+          ON CONFLICT (id) DO NOTHING`,
+          [
+            cr.id, cr.mind_id, cr.candidate_version_id, cr.verdict, toJsonText(cr.risk_flags_json, '[]'),
+            Number(cr.concentration_score || 0), Number(cr.single_weight_sensitivity || 0),
+            Number(cr.cost_collapse_flag) === 1 || cr.cost_collapse_flag === true,
+            Number(cr.temporal_instability_score || 0), toJsonText(cr.leakage_flags_json, '[]'),
+            toJsonText(cr.details_json, '{}'), toIsoTimestamp(cr.created_at),
+          ]
+        );
+      }
+      if (chRows.length < histBatchSize) break;
     }
 
-    const drRows = targetDb.prepare(`SELECT * FROM pg_mind_drift_events ORDER BY created_at DESC LIMIT 500`).all() as Array<Record<string, unknown>>;
-    for (const dr of drRows) {
-      await pool.query(
-        `INSERT INTO pg_mind_drift_events (
-          id, mind_id, drift_state, psi_score, ks_stat, reward_drift_z,
-          calibration_decay, data_quality_score, action_taken, details_json, created_at
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::timestamptz)
-        ON CONFLICT (id) DO NOTHING`,
-        [
-          dr.id, dr.mind_id, dr.drift_state, dr.psi_score ?? null, dr.ks_stat ?? null, dr.reward_drift_z ?? null,
-          dr.calibration_decay ?? null, dr.data_quality_score ?? null, String(dr.action_taken || ''),
-          toJsonText(dr.details_json, '{}'), toIsoTimestamp(dr.created_at),
-        ]
-      );
+    for (let offset = 0; ; offset += histBatchSize) {
+      const drRows = targetDb
+        .prepare(`SELECT * FROM pg_mind_drift_events ORDER BY created_at ASC, id ASC LIMIT ? OFFSET ?`)
+        .all(histBatchSize, offset) as Array<Record<string, unknown>>;
+      if (drRows.length === 0) break;
+      for (const dr of drRows) {
+        await pool.query(
+          `INSERT INTO pg_mind_drift_events (
+            id, mind_id, drift_state, psi_score, ks_stat, reward_drift_z,
+            calibration_decay, data_quality_score, action_taken, details_json, created_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::timestamptz)
+          ON CONFLICT (id) DO NOTHING`,
+          [
+            dr.id, dr.mind_id, dr.drift_state, dr.psi_score ?? null, dr.ks_stat ?? null, dr.reward_drift_z ?? null,
+            dr.calibration_decay ?? null, dr.data_quality_score ?? null, String(dr.action_taken || ''),
+            toJsonText(dr.details_json, '{}'), toIsoTimestamp(dr.created_at),
+          ]
+        );
+      }
+      if (drRows.length < histBatchSize) break;
     }
 
-    const pendingRows = targetDb.prepare(`SELECT * FROM pg_mind_pending_deltas ORDER BY created_at ASC LIMIT 1000`).all() as Array<Record<string, unknown>>;
-    for (const pd of pendingRows) {
-      await pool.query(
-        `INSERT INTO pg_mind_pending_deltas (
-          id, mind_id, frozen_candidate_id, source_type, source_ref_id, idempotency_key,
-          proposed_deltas_json, algorithm_used, avg_net_score, change_reason,
-          status, applied_to_version_id, resolution_note, created_at, applied_at
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$13,$14::timestamptz,$15::timestamptz)
-        ON CONFLICT (idempotency_key) DO UPDATE SET
-          status = CASE
-            WHEN pg_mind_pending_deltas.status = 'PENDING' AND EXCLUDED.status IN ('APPLIED','DISCARDED')
-              THEN EXCLUDED.status
-            ELSE pg_mind_pending_deltas.status
-          END,
-          applied_to_version_id = COALESCE(EXCLUDED.applied_to_version_id, pg_mind_pending_deltas.applied_to_version_id),
-          resolution_note = COALESCE(EXCLUDED.resolution_note, pg_mind_pending_deltas.resolution_note),
-          applied_at = COALESCE(EXCLUDED.applied_at, pg_mind_pending_deltas.applied_at)`,
-        [
-          pd.id,
-          pd.mind_id,
-          pd.frozen_candidate_id ?? null,
-          pd.source_type ?? 'SYSTEM_ADJUSTMENT',
-          pd.source_ref_id ?? null,
-          String(pd.idempotency_key),
-          toJsonText(pd.proposed_deltas_json, '{}'),
-          String(pd.algorithm_used || 'SYSTEM_LEARNED'),
-          Number(pd.avg_net_score ?? 0),
-          String(pd.change_reason || ''),
-          String(pd.status || 'PENDING'),
-          pd.applied_to_version_id ?? null,
-          pd.resolution_note ?? null,
-          toIsoTimestamp(pd.created_at),
-          toOptionalIsoTimestamp(pd.applied_at),
-        ]
-      );
+    let pushedPendingCount = 0;
+    const pendingBatchSize = 500;
+    for (let offset = 0; ; offset += pendingBatchSize) {
+      const pendingRows = targetDb
+        .prepare(`SELECT * FROM pg_mind_pending_deltas ORDER BY created_at ASC, id ASC LIMIT ? OFFSET ?`)
+        .all(pendingBatchSize, offset) as Array<Record<string, unknown>>;
+      if (pendingRows.length === 0) break;
+      for (const pd of pendingRows) {
+        await pool.query(
+          `INSERT INTO pg_mind_pending_deltas (
+            id, mind_id, frozen_candidate_id, source_type, source_ref_id, idempotency_key,
+            proposed_deltas_json, algorithm_used, avg_net_score, change_reason,
+            status, applied_to_version_id, resolution_note, created_at, applied_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$13,$14::timestamptz,$15::timestamptz)
+          ON CONFLICT (idempotency_key) DO UPDATE SET
+            status = CASE
+              WHEN pg_mind_pending_deltas.status = 'PENDING' AND EXCLUDED.status IN ('APPLIED','DISCARDED')
+                THEN EXCLUDED.status
+              ELSE pg_mind_pending_deltas.status
+            END,
+            applied_to_version_id = COALESCE(EXCLUDED.applied_to_version_id, pg_mind_pending_deltas.applied_to_version_id),
+            resolution_note = COALESCE(EXCLUDED.resolution_note, pg_mind_pending_deltas.resolution_note),
+            applied_at = COALESCE(EXCLUDED.applied_at, pg_mind_pending_deltas.applied_at)`,
+          [
+            pd.id,
+            pd.mind_id,
+            pd.frozen_candidate_id ?? null,
+            pd.source_type ?? 'SYSTEM_ADJUSTMENT',
+            pd.source_ref_id ?? null,
+            String(pd.idempotency_key),
+            toJsonText(pd.proposed_deltas_json, '{}'),
+            String(pd.algorithm_used || 'SYSTEM_LEARNED'),
+            Number(pd.avg_net_score ?? 0),
+            String(pd.change_reason || ''),
+            String(pd.status || 'PENDING'),
+            pd.applied_to_version_id ?? null,
+            pd.resolution_note ?? null,
+            toIsoTimestamp(pd.created_at),
+            toOptionalIsoTimestamp(pd.applied_at),
+          ]
+        );
+        pushedPendingCount += 1;
+      }
+      if (pendingRows.length < pendingBatchSize) break;
     }
-    counts.pushedPendingDeltas = pendingRows.length;
+    counts.pushedPendingDeltas = pushedPendingCount;
 
     // Flush pending Outbox events ready for retry during push (drain up to 10 batches)
     for (let pass = 0; pass < 10; pass += 1) {

@@ -218,13 +218,20 @@ export function updateMgr4FindingClosure(
 
   // Rule 10 & Rule 3: Cannot close without verified retest evidence; cannot self-approve!
   if (params.closureStatus === 'VERIFIED_FIXED') {
-    if (!params.retestResult || params.retestResult.trim().length < 8 || params.retestResult.includes('NOT_RETESTED')) {
-      throw new Error('مرفوض (Rule 10): يُمنع إغلاق أي مخالفة أو تثبيت إصلاحها دون نتيجة إعادة اختبار حقيقية وموثقة.');
+    const cleanRetest = (params.retestResult || '').trim();
+    const upperRetest = cleanRetest.toUpperCase();
+    if (
+      cleanRetest.length < 8 ||
+      upperRetest.includes('NOT_RETESTED') ||
+      upperRetest.includes('PENDING') ||
+      /\bFAIL(?:ED)?\b/.test(upperRetest)
+    ) {
+      throw new Error('مرفوض (Rule 10): يُمنع إغلاق أي مخالفة أو تثبيت إصلاحها دون نتيجة إعادة اختبار ناجحة وموثقة.');
     }
     if (existing.owner === actorId || existing.responsible_unit === actorId) {
       throw new Error('مرفوض (Independence Rule): لا يجوز للجهة المسؤولة عن الخطأ اعتماد إغلاقه لنفسها دون مدقق مستقل.');
     }
-    if (!['AUDITOR', 'SUPER ADMIN'].includes(actorRole)) {
+    if (!['AUDITOR', 'SUPER ADMIN', 'MGR-004'].includes(actorRole.toUpperCase())) {
       throw new Error('مرفوض (RBAC): إغلاق المخالفات كـ VERIFIED_FIXED محصور بصلاحية المدقق المستقل (AUDITOR) أو مدير النظام الأعلى.');
     }
   }
@@ -424,46 +431,156 @@ export function recalculateStatisticalAudit(input: {
   };
 }
 
+export function verifyCoreAuditLogChain(): {
+  valid: boolean;
+  checked: number;
+  brokenAtId: number | null;
+  reason: string | null;
+} {
+  const rows = db
+    .prepare(
+      `SELECT id, actor_id, actor_role, action, target_type, target_id, details_json, prev_hash, record_hash, created_at
+       FROM audit_logs ORDER BY id ASC`
+    )
+    .all() as Array<{
+    id: number;
+    actor_id: string;
+    actor_role: string;
+    action: string;
+    target_type: string;
+    target_id: string | null;
+    details_json: string;
+    prev_hash: string;
+    record_hash: string;
+    created_at: string;
+  }>;
+
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const expectedPrev = i === 0 ? 'GENESIS_SUPREME_GOLD_AI_V1' : rows[i - 1].record_hash;
+    if (row.prev_hash !== expectedPrev) {
+      return {
+        valid: false,
+        checked: rows.length,
+        brokenAtId: row.id,
+        reason: `PREV_HASH_MISMATCH at id=${row.id} (possible deletion, reorder, or link tampering)`,
+      };
+    }
+    const recomputed = crypto
+      .createHash('sha256')
+      .update(
+        `${row.prev_hash}|${row.actor_id}|${row.actor_role}|${row.action}|${row.target_type}|${row.target_id ?? ''}|${row.details_json}|${row.created_at}`
+      )
+      .digest('hex');
+    if (row.record_hash !== recomputed) {
+      return {
+        valid: false,
+        checked: rows.length,
+        brokenAtId: row.id,
+        reason: `RECORD_HASH_MISMATCH at id=${row.id} (content tampering detected)`,
+      };
+    }
+  }
+
+  return { valid: true, checked: rows.length, brokenAtId: null, reason: null };
+}
+
 /**
  * 4. Market Data Integrity & Future Leak Check (MGR004-ENGINE-003 / 007)
+ * Scans full history (recent + historical) in deterministic batches instead of only oldest 500 candles.
  */
 export function auditMarketDataIntegrity(
-  barsInput?: Array<{ ts: number; open: number; high: number; low: number; close: number; data_source?: string }>
+  barsInput?: Array<{
+    symbol?: string;
+    timeframe?: string;
+    ts: number;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    data_source?: string;
+  }>
 ) {
-  const bars =
-    barsInput ??
-    (db.prepare(`SELECT ts, open, high, low, close, data_source FROM market_data ORDER BY ts ASC LIMIT 500`).all() as Array<{
+  const nowMs = Date.now();
+  const problems: string[] = [];
+  let candlesChecked = 0;
+  let futureLeaks = 0;
+  let corruptedOhlc = 0;
+  let duplicateTimestamps = 0;
+  let missingSources = 0;
+  const seenKeys = new Set<string>();
+
+  const inspectBatch = (
+    batch: Array<{
+      symbol?: string;
+      timeframe?: string;
       ts: number;
       open: number;
       high: number;
       low: number;
       close: number;
       data_source?: string;
-    }>);
+    }>,
+    useCompositeKey: boolean
+  ) => {
+    for (let i = 0; i < batch.length; i++) {
+      const b = batch[i];
+      candlesChecked++;
+      if (b.ts > nowMs + 60_000) futureLeaks++;
+      if (
+        !Number.isFinite(b.open) ||
+        !Number.isFinite(b.high) ||
+        !Number.isFinite(b.low) ||
+        !Number.isFinite(b.close) ||
+        b.high < b.low ||
+        b.open <= 0 ||
+        b.close <= 0 ||
+        b.high < b.open ||
+        b.high < b.close ||
+        b.low > b.open ||
+        b.low > b.close
+      ) {
+        corruptedOhlc++;
+      }
+      const key = useCompositeKey
+        ? `${b.symbol ?? ''}|${b.timeframe ?? ''}|${b.ts}|${b.data_source ?? ''}`
+        : String(b.ts);
+      if (seenKeys.has(key)) duplicateTimestamps++;
+      seenKeys.add(key);
+      if (!b.data_source || b.data_source.trim() === '') missingSources++;
+    }
+  };
 
-  const nowMs = Date.now();
-  const problems: string[] = [];
-  if (bars.length === 0) {
+  if (barsInput) {
+    inspectBatch(barsInput, false);
+  } else {
+    const BATCH = 500;
+    let offset = 0;
+    const stmt = db.prepare(
+      `SELECT symbol, timeframe, ts, open, high, low, close, data_source
+       FROM market_data ORDER BY ts ASC, id ASC LIMIT ? OFFSET ?`
+    );
+    for (;;) {
+      const batch = stmt.all(BATCH, offset) as Array<{
+        symbol: string;
+        timeframe: string;
+        ts: number;
+        open: number;
+        high: number;
+        low: number;
+        close: number;
+        data_source?: string;
+      }>;
+      if (batch.length === 0) break;
+      inspectBatch(batch, true);
+      if (batch.length < BATCH) break;
+      offset += batch.length;
+    }
+  }
+
+  if (candlesChecked === 0) {
     problems.push('لا توجد شموع تاريخية مخزنة في market_data');
   }
-
-  let futureLeaks = 0;
-  let corruptedOhlc = 0;
-  let duplicateTimestamps = 0;
-  let missingSources = 0;
-  const seenTs = new Set<number>();
-
-  for (let i = 0; i < bars.length; i++) {
-    const b = bars[i];
-    if (b.ts > nowMs + 60_000) futureLeaks++;
-    if (b.high < b.low || b.open <= 0 || b.close <= 0 || b.high < b.open || b.high < b.close || b.low > b.open || b.low > b.close) {
-      corruptedOhlc++;
-    }
-    if (seenTs.has(b.ts)) duplicateTimestamps++;
-    seenTs.add(b.ts);
-    if (!b.data_source || b.data_source.trim() === '') missingSources++;
-  }
-
   if (futureLeaks > 0) problems.push(`تسرب بيانات مستقبلية (${futureLeaks} شمعة بتوقيت مستقبلي)`);
   if (corruptedOhlc > 0) problems.push(`قيم OHLC فاسدة رياضياً (${corruptedOhlc} شمعة)`);
   if (duplicateTimestamps > 0) problems.push(`توقيتات مكررة في السلسلة السعرية (${duplicateTimestamps})`);
@@ -471,10 +588,11 @@ export function auditMarketDataIntegrity(
 
   return {
     reliable: problems.length === 0,
-    candlesChecked: bars.length,
+    candlesChecked,
     futureLeaks,
     corruptedOhlc,
     duplicateTimestamps,
+    missingSources,
     problems,
   };
 }
@@ -684,25 +802,16 @@ export function detectInstitutionalIntegrityAnomalies() {
     .prepare(`SELECT COUNT(*) as c FROM mgr4_findings WHERE closure_status IN ('OPEN', 'IN_CORRECTION', 'RETEST_REQUIRED')`)
     .get() as { c: number };
 
-  // Check 4: Audit Log SHA-256 Hash Chain verification
-  const auditLogs = db.prepare(`SELECT id, prev_hash, record_hash FROM audit_logs ORDER BY id ASC`).all() as Array<{
-    id: number;
-    prev_hash: string;
-    record_hash: string;
-  }>;
-  let chainValid = true;
-  for (let i = 0; i < auditLogs.length; i++) {
-    const expectedPrev = i === 0 ? 'GENESIS_SUPREME_GOLD_AI_V1' : auditLogs[i - 1].record_hash;
-    if (auditLogs[i].prev_hash !== expectedPrev) {
-      chainValid = false;
-      anomalies.push({
-        code: 'MEMORY INTEGRITY FAILURE',
-        unit: 'audit_logs',
-        severity: 'CRITICAL',
-        detail: `انقطاع سلسلة تجزئة SHA-256 عند السجل رقم ${auditLogs[i].id}.`,
-      });
-      break;
-    }
+  // Check 4: Audit Log full SHA-256 content + chain verification
+  const auditChainCheck = verifyCoreAuditLogChain();
+  const chainValid = auditChainCheck.valid;
+  if (!chainValid) {
+    anomalies.push({
+      code: 'MEMORY INTEGRITY FAILURE',
+      unit: 'audit_logs',
+      severity: 'CRITICAL',
+      detail: `فشل التحقق الكامل من سلسلة SHA-256: ${auditChainCheck.reason || `السجل ${auditChainCheck.brokenAtId}`}.`,
+    });
   }
 
   // Check 5: CEO Permission boundary (cannot hold override_risk)
@@ -725,7 +834,7 @@ export function detectInstitutionalIntegrityAnomalies() {
     disconnectedServices,
     openFindingsCount: openFindings.c,
     auditChainValid: chainValid,
-    auditLogsCount: auditLogs.length,
+    auditLogsCount: auditChainCheck.checked,
   };
 }
 
@@ -2017,23 +2126,9 @@ export function runMgr4AcceptanceSuite(actorId = 'MGR-004', actorRole = 'AUDITOR
  * 17. V2.0 Supreme Engines (016 .. 030) Implementations
  */
 export function runDeepForensicAudit(subjectRef: string, actorId: string) {
-  const auditLogs = db.prepare(`SELECT id, prev_hash, record_hash, action, created_at FROM audit_logs ORDER BY id ASC`).all() as Array<{
-    id: number;
-    prev_hash: string;
-    record_hash: string;
-    action: string;
-    created_at: string;
-  }>;
-  let chainIntact = true;
-  let brokenAtId: number | null = null;
-  for (let i = 0; i < auditLogs.length; i++) {
-    const expectedPrev = i === 0 ? 'GENESIS_SUPREME_GOLD_AI_V1' : auditLogs[i - 1].record_hash;
-    if (auditLogs[i].prev_hash !== expectedPrev) {
-      chainIntact = false;
-      brokenAtId = auditLogs[i].id;
-      break;
-    }
-  }
+  const auditChainCheck = verifyCoreAuditLogChain();
+  const chainIntact = auditChainCheck.valid;
+  const brokenAtId = auditChainCheck.brokenAtId;
   const lineageRows = db.prepare(`SELECT * FROM mgr4_data_lineage ORDER BY created_at DESC LIMIT 25`).all();
   const auditCyclesCount = (db.prepare(`SELECT COUNT(*) as c FROM mgr4_audit_cycles`).get() as { c: number }).c;
 
@@ -2043,7 +2138,7 @@ export function runDeepForensicAudit(subjectRef: string, actorId: string) {
     source: 'MGR004-SUPREME-ENGINE-016',
     relatedTask: subjectRef,
     relatedUnit: actorId,
-    evidence: `AuditLogs=${auditLogs.length}, ChainIntact=${chainIntact}, Cycles=${auditCyclesCount}`,
+    evidence: `AuditLogs=${auditChainCheck.checked}, ChainIntact=${chainIntact}, Reason=${auditChainCheck.reason ?? 'OK'}, Cycles=${auditCyclesCount}`,
     result: chainIntact ? 'FORENSIC_VERIFIED' : 'CHAIN_BROKEN',
     status: chainIntact ? 'VERIFIED' : 'CRITICAL',
   });
@@ -2052,12 +2147,13 @@ export function runDeepForensicAudit(subjectRef: string, actorId: string) {
     subjectRef,
     chainIntact,
     brokenAtId,
-    auditLogsChecked: auditLogs.length,
+    brokenReason: auditChainCheck.reason,
+    auditLogsChecked: auditChainCheck.checked,
     auditCyclesCount,
     lineageSamples: lineageRows.length,
     chainOfCustodySummary: chainIntact
-      ? 'سلسلة الحفظ SHA-256 متصلة بالكامل دون كسر محلي.'
-      : `تم اكتشاف انقطاع في السلسلة عند السجل ${brokenAtId}.`,
+      ? 'سلسلة الحفظ ومحتوى السجلات SHA-256 متطابقان بالكامل دون أي تعديل.'
+      : `تم اكتشاف فساد أو انقطاع في السلسلة: ${auditChainCheck.reason}`,
   };
 }
 

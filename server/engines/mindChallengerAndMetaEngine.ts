@@ -572,9 +572,13 @@ export function computeMetaLearningMetrics() {
     const valPassedCount = valRuns.filter((r) => r.passed).length;
     const challengerRejectedCount = chReviews.filter((r) => r.verdict === 'REJECTED').length;
 
-    const falsePromotionRate = promotedCount > 0 ? Number((rolledBackCount / promotedCount).toFixed(3)) : 0;
-    const rejectionRate = versions.length > 1 ? Number((rejectedCount / (versions.length - 1)).toFixed(3)) : 0;
-    const validationPassRate = valRuns.length > 0 ? Number((valPassedCount / valRuns.length).toFixed(3)) : 0;
+    const evaluatedCandidates = Math.max(
+      versions.filter((v) => v.versionNumber > 1).length,
+      rejectedCount + promotedCount
+    );
+    const falsePromotionRate = promotedCount > 0 ? Number(Math.min(1, Math.max(0, rolledBackCount / promotedCount)).toFixed(3)) : 0;
+    const rejectionRate = evaluatedCandidates > 0 ? Number(Math.min(1, Math.max(0, rejectedCount / evaluatedCandidates)).toFixed(3)) : 0;
+    const validationPassRate = valRuns.length > 0 ? Number(Math.min(1, Math.max(0, valPassedCount / valRuns.length)).toFixed(3)) : 0;
     const latestDrift = driftEvents[0] ?? null;
 
     return {

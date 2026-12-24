@@ -610,16 +610,61 @@ export function runEmp002TestSuite(actorId = 'EMP-002', actorRole = 'AUDITOR'): 
     for (const r of results) {
       updTest.run(r.actual_result, r.status, r.evidence, now, r.test_id);
     }
+    const CAPABILITY_TEST_MAP: Record<string, string[]> = {
+      'REQ-01': ['TEST-038'],
+      'REQ-02': ['TEST-001', 'TEST-008', 'TEST-009', 'TEST-010', 'TEST-039'],
+      'REQ-03': ['TEST-002', 'TEST-003', 'TEST-004', 'TEST-005', 'TEST-006', 'TEST-007'],
+      'REQ-04': ['TEST-006', 'TEST-007'],
+      'REQ-05': ['TEST-022', 'TEST-023', 'TEST-024', 'TEST-025'],
+      'REQ-06': ['TEST-040'],
+      'REQ-07': ['TEST-011', 'TEST-012', 'TEST-013', 'TEST-014', 'TEST-015', 'TEST-016', 'TEST-017', 'TEST-018'],
+      'REQ-08': ['TEST-019', 'TEST-020', 'TEST-021', 'TEST-031'],
+      'REQ-09': ['TEST-024', 'TEST-025'],
+      'REQ-10': ['TEST-026', 'TEST-027'],
+      'REQ-11': ['TEST-022', 'TEST-028'],
+      'REQ-12': ['TEST-028', 'TEST-029', 'TEST-030'],
+      'REQ-13': ['TEST-026', 'TEST-055'],
+      'REQ-14': ['TEST-032'],
+      'REQ-15': ['TEST-033'],
+      'REQ-16': ['TEST-033'],
+      'REQ-17': ['TEST-034', 'TEST-035'],
+      'REQ-18': ['TEST-036'],
+      'REQ-19': ['TEST-037'],
+      'REQ-20': ['TEST-052'],
+      'REQ-21': ['TEST-041'],
+      'REQ-22': ['TEST-045'],
+      'REQ-23': ['TEST-047', 'TEST-048', 'TEST-051'],
+      'REQ-24': ['TEST-044', 'TEST-046'],
+      'REQ-25': ['TEST-042', 'TEST-053'],
+    };
+    const resultById = new Map(results.map((r) => [r.test_id, r]));
     const allPassed = results.length === 55 && results.every((r) => r.status === 'PASSED');
     if (allPassed) {
       db.prepare(`UPDATE agents SET test_status = 'TESTED', last_updated = ? WHERE id = 'EMP-002'`).run(now);
-      db.prepare(
-        `UPDATE emp002_capabilities
-         SET test_status = 'PASSED',
-             test_evidence = '55/55 Automated Tests Passed (TEST-001..TEST-055)',
-             operational_status = CASE WHEN remaining_blocker = 'None' THEN 'VERIFIED_LOCALLY' ELSE 'LIMITED_BY_EXTERNAL_OR_DATA' END,
-             updated_at = ?`
-      ).run(now);
+    } else {
+      db.prepare(`UPDATE agents SET test_status = 'FAILED', last_updated = ? WHERE id = 'EMP-002'`).run(now);
+    }
+    const updCap = db.prepare(
+      `UPDATE emp002_capabilities
+       SET test_status = ?,
+           test_evidence = ?,
+           operational_status = CASE
+             WHEN ? = 'PASSED' AND remaining_blocker = 'None' THEN 'VERIFIED_LOCALLY'
+             WHEN ? = 'PASSED' THEN 'LIMITED_BY_EXTERNAL_OR_DATA'
+             ELSE 'FAILED_VERIFICATION'
+           END,
+           updated_at = ?
+       WHERE requirement_id = ?`
+    );
+    const capRows = db.prepare(`SELECT requirement_id FROM emp002_capabilities`).all() as Array<{ requirement_id: string }>;
+    for (const cap of capRows) {
+      const mapped = CAPABILITY_TEST_MAP[cap.requirement_id] ?? [];
+      if (mapped.length === 0) continue;
+      const mappedResults = mapped.map((id) => resultById.get(id)).filter((r): r is NonNullable<typeof r> => Boolean(r));
+      const passedMapped = mappedResults.filter((r) => r.status === 'PASSED').length;
+      const capStatus = mappedResults.length === mapped.length && passedMapped === mapped.length ? 'PASSED' : 'FAILED';
+      const evidence = `${passedMapped}/${mapped.length} mapped tests passed (${mapped.join(', ')})`;
+      updCap.run(capStatus, evidence, capStatus, capStatus, now, cap.requirement_id);
     }
   });
   txPersist();

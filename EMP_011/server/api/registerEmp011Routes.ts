@@ -9,6 +9,7 @@ import { requireAuth } from '../../../server/auth.ts';
 import { generateInstitutionalGeminiContent } from '../../../server/engines/geminiEngine.ts';
 import { isOfflineBuildMode } from '../../../server/offlineMode.ts';
 import { mt5BridgeEngine } from '../../../server/engines/mt5BridgeEngine.ts';
+import { createBoundedRateLimiter } from '../../../server/security/boundedRateLimiter.ts';
 import {
   EMP011_IDENTITY,
   OFFICIAL_25_ENGINES,
@@ -87,14 +88,9 @@ import { executeEmp011TestSuite } from '../../tests/suiteRunner.ts';
 import { getEmp011IntegrationContracts } from '../integrations/contracts.ts';
 import { EMP011_OPENAPI_SPEC } from '../openapi.ts';
 
-const rateBuckets = new Map<string, number[]>();
+const emp011RateLimiter = createBoundedRateLimiter({ windowMs: 60_000, maxEntries: 2000 });
 function allowRate(actorId: string, maxPerMin = 60): boolean {
-  const now = Date.now();
-  const prev = (rateBuckets.get(actorId) || []).filter((t) => now - t < 60_000);
-  if (prev.length >= maxPerMin) return false;
-  prev.push(now);
-  rateBuckets.set(actorId, prev);
-  return true;
+  return emp011RateLimiter.allow(actorId, maxPerMin);
 }
 
 function getActor(req: Request): { actorId: string; roleId: string } {
@@ -378,6 +374,11 @@ export function registerEmp011Routes(app: Express): void {
 
   // 6. Market Quote & Currency Rate inputs
   app.post('/api/v1/emp011/market-snapshot', requireAuth, (req: Request, res: Response) => {
+    const { roleId } = getActor(req);
+    if (!hasEmp011Permission(roleId, 'record_account_snapshot') && !hasEmp011Permission(roleId, 'validate_broker_spec')) {
+      res.status(403).json({ errorCode: 'FORBIDDEN', error: 'Insufficient role to submit market snapshots.' });
+      return;
+    }
     const parsed = MarketPriceSnapshotInputSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ errorCode: 'VALIDATION_ERROR', issues: parsed.error.issues });
@@ -388,6 +389,11 @@ export function registerEmp011Routes(app: Express): void {
   });
 
   app.post('/api/v1/emp011/currency-rate', requireAuth, (req: Request, res: Response) => {
+    const { roleId } = getActor(req);
+    if (!hasEmp011Permission(roleId, 'record_account_snapshot') && !hasEmp011Permission(roleId, 'validate_broker_spec')) {
+      res.status(403).json({ errorCode: 'FORBIDDEN', error: 'Insufficient role to submit currency rates.' });
+      return;
+    }
     const parsed = CurrencyRateInputSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ errorCode: 'VALIDATION_ERROR', issues: parsed.error.issues });
@@ -399,7 +405,11 @@ export function registerEmp011Routes(app: Express): void {
 
   // 7. Position Sizing Calculator
   app.post('/api/v1/position-sizing/calculate', requireAuth, (req: Request, res: Response) => {
-    const { actorId } = getActor(req);
+    const { actorId, roleId } = getActor(req);
+    if (!hasEmp011Permission(roleId, 'calculate_position_size') && !hasEmp011Permission(roleId, 'submit_trade_validation')) {
+      res.status(403).json({ errorCode: 'FORBIDDEN', error: 'Insufficient role to calculate position sizing.' });
+      return;
+    }
     if (!allowRate(actorId)) {
       res.status(429).json({ errorCode: 'RATE_LIMIT_EXCEEDED', error: 'Too many requests.' });
       return;
@@ -458,6 +468,10 @@ export function registerEmp011Routes(app: Express): void {
   // 8. Final 19-Step Pre-Trade Risk Gate
   app.post('/api/v1/risk/pre-trade/validate', requireAuth, (req: Request, res: Response) => {
     const { actorId, roleId } = getActor(req);
+    if (!hasEmp011Permission(roleId, 'run_pre_trade_validation') && !hasEmp011Permission(roleId, 'submit_trade_validation')) {
+      res.status(403).json({ errorCode: 'FORBIDDEN', error: 'Insufficient role to run pre-trade risk validation.' });
+      return;
+    }
     if (!allowRate(actorId)) {
       res.status(429).json({ errorCode: 'RATE_LIMIT_EXCEEDED', error: 'Too many requests.' });
       return;
@@ -503,7 +517,11 @@ export function registerEmp011Routes(app: Express): void {
 
       persistRiskDecisionWithAudit(output.decisionRecord, actorId, roleId);
 
-      if (output.decisionRecord.decision === 'HALT' && !haltState.halted) {
+      if (
+        output.decisionRecord.decision === 'HALT' &&
+        !haltState.halted &&
+        (hasEmp011Permission(roleId, 'trigger_emergency_halt') || hasEmp011Permission(roleId, 'trigger_halt'))
+      ) {
         triggerEmergencyHalt({
           protectionLevel: output.decisionRecord.protectionLevel,
           triggers: output.decisionRecord.reasonCodes,
@@ -590,7 +608,11 @@ export function registerEmp011Routes(app: Express): void {
 
   // 10. Stress & Monte Carlo Simulations
   app.post('/api/v1/simulation/stress', requireAuth, (req: Request, res: Response) => {
-    const { actorId } = getActor(req);
+    const { actorId, roleId } = getActor(req);
+    if (!hasEmp011Permission(roleId, 'run_simulations')) {
+      res.status(403).json({ errorCode: 'FORBIDDEN', error: 'Insufficient role to run stress simulations.' });
+      return;
+    }
     const parsed = StressTestRequestSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ errorCode: 'VALIDATION_ERROR', issues: parsed.error.issues });
@@ -626,7 +648,11 @@ export function registerEmp011Routes(app: Express): void {
   });
 
   app.post('/api/v1/simulation/monte-carlo', requireAuth, (req: Request, res: Response) => {
-    const { actorId } = getActor(req);
+    const { actorId, roleId } = getActor(req);
+    if (!hasEmp011Permission(roleId, 'run_simulations')) {
+      res.status(403).json({ errorCode: 'FORBIDDEN', error: 'Insufficient role to run Monte Carlo simulations.' });
+      return;
+    }
     const parsed = MonteCarloRequestSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ errorCode: 'VALIDATION_ERROR', issues: parsed.error.issues });
@@ -897,6 +923,14 @@ export function registerEmp011Routes(app: Express): void {
   // 16. Automated 75+ Test Suite Runner
   app.post('/api/v1/emp011/tests/run', requireAuth, async (req: Request, res: Response) => {
     const { actorId, roleId } = getActor(req);
+    if (
+      !hasEmp011Permission(roleId, 'run_backtest_validation') &&
+      !hasEmp011Permission(roleId, 'trigger_halt') &&
+      !hasEmp011Permission(roleId, 'override_halt_approval')
+    ) {
+      res.status(403).json({ errorCode: 'FORBIDDEN', error: 'Insufficient role to execute EMP-011 test suite.' });
+      return;
+    }
     const out = await executeEmp011TestSuite();
     const batchId = `BATCH011-${Date.now()}`;
     saveTestExecutions(batchId, out.results);

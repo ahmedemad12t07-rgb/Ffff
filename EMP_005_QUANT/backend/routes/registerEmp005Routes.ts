@@ -49,9 +49,6 @@ const EMP005_WRITE_ROLES = [
   'MGR_002',
   'DIRECTOR',
   'CEO',
-  'AUDITOR',
-  'MGR_004',
-  'EMP_014',
   'SUPER ADMIN',
 ];
 
@@ -442,7 +439,15 @@ export function registerEmp005Routes(app: Express): void {
   });
 
   app.post('/api/emp005/python-worker/probe', requireAuth, async (req: Request, res: Response) => {
-    res.json(await probeEmp005PythonWorker(req.body?.overrideUrl));
+    const rawOverride = typeof req.body?.overrideUrl === 'string' ? req.body.overrideUrl.trim() : undefined;
+    if (rawOverride && !EMP005_WRITE_ROLES.includes(req.user!.role_id.toUpperCase())) {
+      res.status(403).json({
+        error_code: 'ERR_RBAC_FORBIDDEN',
+        error: 'Only authorized operators/admins may supply a custom worker overrideUrl.',
+      });
+      return;
+    }
+    res.json(await probeEmp005PythonWorker(rawOverride));
   });
 
   app.post('/api/emp005/tests/run', requireAuth, requireRole(EMP005_WRITE_ROLES), async (req: Request, res: Response) => {

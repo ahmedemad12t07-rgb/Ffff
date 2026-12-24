@@ -210,11 +210,12 @@ export function getActiveRiskConfig(): ActiveRiskConfig {
  * RISK-ENGINE-001 + 003 + 004 + 005 + 007: Live/DB Account Protection & Conflict Detector
  * Never pretends monitoring an unlinked/disconnected account.
  */
-export function inspectAccountProtection(override?: Partial<AccountSnapshot>): AccountSnapshot {
+export function inspectAccountProtection(override?: Partial<AccountSnapshot>, accountId = 'ACC-PRIMARY'): AccountSnapshot {
   const now = new Date().toISOString();
   const config = getActiveRiskConfig();
   const profile = getRiskProfile();
-  const account = db.prepare(`SELECT * FROM accounts WHERE id = 'ACC-PRIMARY'`).get() as {
+  const safeAccountId = typeof accountId === 'string' && accountId.trim().length > 0 ? accountId.trim() : 'ACC-PRIMARY';
+  const account = db.prepare(`SELECT * FROM accounts WHERE id = ?`).get(safeAccountId) as {
     id: string;
     label: string;
     account_type: string;
@@ -230,14 +231,17 @@ export function inspectAccountProtection(override?: Partial<AccountSnapshot>): A
     max_drawdown: number | null;
     connection_status: string;
     is_demo: number;
-  };
+  } | undefined;
+  if (!account) {
+    throw new Error(`Account ${safeAccountId} not found`);
+  }
 
   const openPos = db
-    .prepare(`SELECT lots, unrealized_pnl, direction FROM positions WHERE account_id = 'ACC-PRIMARY' AND status = 'OPEN'`)
-    .all() as Array<{ lots: number; unrealized_pnl: number | null; direction: string }>;
+    .prepare(`SELECT lots, unrealized_pnl, direction FROM positions WHERE account_id = ? AND status = 'OPEN'`)
+    .all(safeAccountId) as Array<{ lots: number; unrealized_pnl: number | null; direction: string }>;
   const pendingOrders = db
-    .prepare(`SELECT lots FROM orders WHERE account_id = 'ACC-PRIMARY' AND status IN ('PENDING_RISK', 'APPROVED')`)
-    .all() as Array<{ lots: number }>;
+    .prepare(`SELECT lots FROM orders WHERE account_id = ? AND status IN ('PENDING_RISK', 'APPROVED')`)
+    .all(safeAccountId) as Array<{ lots: number }>;
 
   const openExposureLots = override?.openExposureLots ?? Number(openPos.reduce((s, p) => s + Number(p.lots || 0), 0).toFixed(2));
   const pendingExposureLots = override?.pendingExposureLots ?? Number(pendingOrders.reduce((s, o) => s + Number(o.lots || 0), 0).toFixed(2));
@@ -262,10 +266,21 @@ export function inspectAccountProtection(override?: Partial<AccountSnapshot>): A
           ? Number(dbFloating.toFixed(2))
           : null;
 
+  const DISCONNECTED_STATES = new Set([
+    'NOT_CONNECTED',
+    'DISCONNECTED',
+    'OFFLINE',
+    'UNKNOWN',
+    'ERROR',
+    'FAILED',
+    'EXPIRED',
+    'STANDBY',
+    'AUTH_ERROR',
+  ]);
   const connected =
     override?.connected !== undefined
       ? override.connected
-      : !['NOT_CONNECTED', 'DISCONNECTED', 'OFFLINE', 'UNKNOWN'].includes(connectionStatus.toUpperCase()) &&
+      : !DISCONNECTED_STATES.has(connectionStatus.toUpperCase()) &&
         balance !== null &&
         equity !== null;
 
@@ -597,11 +612,19 @@ export function evaluatePositionSizingWithVerification(input: SizingEngineInput)
   const commissionCost = Number((commissionPerLot * suggestedPositionSize).toFixed(2));
   const estimatedTotalLoss = Number((suggestedPositionSize * lossPerLot).toFixed(2));
 
-  // Cent Account margin adjustment: 1 USC lot represents 1/100 USD notional if standard tick value is 0.01 USD (1 USC)
-  const notionalCurrencyFactor = isCentAccount && tickValue! <= 0.05 ? 0.01 : 1;
+  // Explicit USD <-> USC conversion: 100 USC = 1 USD.
+  // Keep riskAmount, lossPerLot, spreadCost, commissionCost, slippageEstimate, and marginRequirement
+  // strictly in the account currency so Cent (USC) and Standard (USD) accounts never mix units.
+  const tickValueCurrency = isCentAccount ? 'USC' : 'USD';
+  const usdToAccountFactor = isCentAccount ? 100 : 1;
+  // Standard XAUUSD 100-oz lot margin in USD is (lots * contractSize * entryPrice) / leverage.
+  // On a USC cent account, express margin in USC (1 USD = 100 USC); if broker contractSize is already cent-scaled (<= 1 oz/lot), skip multiplying by 100.
+  const centNotionalScale = isCentAccount ? (contractSize! <= 1 ? 100 : 1) : 1;
   const marginRequirement = Number(
-    ((suggestedPositionSize * contractSize! * input.entryPrice * notionalCurrencyFactor) / leverage!).toFixed(2)
+    ((suggestedPositionSize * contractSize! * input.entryPrice * centNotionalScale) / leverage!).toFixed(2)
   );
+  void tickValueCurrency;
+  void usdToAccountFactor;
 
   // Independent Verification (Step 5 mandate): re-derive Risk Amount vs Estimated Total Loss & Lot Step alignment
   const recomputedLoss = Number(((stopDistancePrice / tickSize! + spreadPips + slippagePips) * tickValue! * suggestedPositionSize + commissionCost).toFixed(2));
@@ -1702,7 +1725,16 @@ export function gradeDataConfidenceV2(options?: {
   const bars =
     options?.barsOverride ??
     (db
-      .prepare(`SELECT ts, open, high, low, close, volume, data_source, is_demo FROM market_data WHERE timeframe = ? ORDER BY ts DESC LIMIT 40`)
+      .prepare(
+        `SELECT ts, open, high, low, close, volume, data_source, is_demo
+         FROM market_data
+         WHERE timeframe = ?
+           AND is_demo = 0
+           AND UPPER(COALESCE(data_source, '')) NOT LIKE '%DEMO%'
+           AND UPPER(COALESCE(data_source, '')) NOT LIKE '%SYNTHETIC%'
+           AND UPPER(COALESCE(data_source, '')) NOT LIKE '%TEST%'
+         ORDER BY ts DESC LIMIT 40`
+      )
       .all(tf)
       .reverse() as Array<{ ts: number; open: number; high: number; low: number; close: number; volume?: number; data_source?: string; is_demo?: number }>);
 
@@ -1948,6 +1980,20 @@ export function runExtremeScenarioStressSuite(
     return { no, code, nameAr, estimatedLoss: loss, lossPctOfEquity: lossPct, status, assumptionNote };
   };
 
+  const latestNonDemoBar = db
+    .prepare(
+      `SELECT close FROM market_data
+       WHERE symbol = 'XAUUSD' AND is_demo = 0
+         AND UPPER(COALESCE(data_source, '')) NOT LIKE '%DEMO%'
+         AND UPPER(COALESCE(data_source, '')) NOT LIKE '%TEST%'
+       ORDER BY ts DESC LIMIT 1`
+    )
+    .get() as { close?: number } | undefined;
+  const liveSpotPrice =
+    typeof latestNonDemoBar?.close === 'number' && Number.isFinite(latestNonDemoBar.close) && latestNonDemoBar.close > 0
+      ? latestNonDemoBar.close
+      : null;
+
   const scenarios = [
     makeScenario(1, 'SPREAD_WIDENING', '1. اتساع السبريد بصورة مفاجئة (+15 نقاط)', baseSlLoss + 15 * tickValue * lots, 'تكلفة دخول/خروج مضافة فوق مسافة الوقف'),
     makeScenario(2, 'SEVERE_SLIPPAGE', '2. الانزلاق السعري الشديد (+10 نقاط)', baseSlLoss + 10 * tickValue * lots, 'تنفيذ أمر الوقف بسعر أسوأ بـ 10 نقاط'),
@@ -1956,7 +2002,9 @@ export function runExtremeScenarioStressSuite(
     makeScenario(5, 'CONSECUTIVE_LOSSES', '5. تتابع 5 صفقات خاسرة متتالية', baseSlLoss * 5, 'اختبار تحمل الرصيد لخمس خسائر متلاحقة قبل توقف الحماية'),
     makeScenario(6, 'BROKER_DISCONNECT', '6. تعطل الاتصال بالوسيط أثناء تعرض قائم', slDist * 1.8 * dollarPerPricePointPerLot * lots + comm, 'عدم القدرة على تعديل أو إغلاق الصفقة يدوياً لفترة الانقطاع'),
     makeScenario(7, 'SL_EXECUTION_DELAY', '7. تأخر تنفيذ أوامر وقف الخسارة (+12 نقطة)', baseSlLoss + 12 * tickValue * lots, 'انزلاق زمني في طابور تنفيذ الوسيط'),
-    makeScenario(8, 'FREE_MARGIN_DROP', '8. انخفاض الهامش المتاح (انكماش الرافعة 50%)', ((lots * contractSize * 2650) / Math.max(10, leverage * 0.5)) * 0.25 + baseSlLoss, 'انضغاط الهامش المتاح واقتراب مستوى الإغلاق القسري'),
+    liveSpotPrice !== null
+      ? makeScenario(8, 'FREE_MARGIN_DROP', '8. انخفاض الهامش المتاح (انكماش الرافعة 50%)', ((lots * contractSize * liveSpotPrice) / Math.max(10, leverage * 0.5)) * 0.25 + baseSlLoss, `مبني على آخر سعر سوق حقيقي غير تجريبي: ${liveSpotPrice}`)
+      : { no: 8, code: 'FREE_MARGIN_DROP', nameAr: '8. انخفاض الهامش المتاح (انكماش الرافعة 50%)', estimatedLoss: baseSlLoss, lossPctOfEquity: Number(((baseSlLoss / equity) * 100).toFixed(2)), status: 'PRICE_UNAVAILABLE', assumptionNote: 'سعر XAUUSD الحقيقي غير متوفر في market_data؛ لم يتم استخدام سعر افتراضي ثابت.' },
     makeScenario(9, 'CONTRACT_SPEC_CHANGE', '9. تغير مفاجئ في مواصفات العقد / قيمة النقطة (1.5×)', baseSlLoss * 1.5, 'اختلال التسعير أو عمولات التبييت المفاجئة'),
     makeScenario(10, 'COMBINED_CONCURRENT_SHOCK', '10. تزامن عدة مخاطر (فجوة + سبريد + انزلاق + خسائر متتابعة)', slDist * 2.5 * dollarPerPricePointPerLot * lots + 25 * tickValue * lots + baseSlLoss * 2, 'أسوأ سيناريو مركب يستوجب المنع الفوري'),
   ];

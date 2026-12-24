@@ -74,16 +74,48 @@ const ROLE_MATRIX: Record<Emp014Role, Emp014Permission[]> = {
 };
 
 export function mapRawRoleToEmp014Role(rawRole: string | undefined): Emp014Role {
-  const upper = String(rawRole || '').toUpperCase().trim();
-  if (upper === 'FOUNDER' || upper === 'SUPER ADMIN') return 'FOUNDER';
-  if (upper === 'CEO' || upper === 'CEO-001' || upper === 'OWNER') return 'CEO';
-  if (upper === 'MGR_004' || upper === 'AUDIT DIRECTOR') return 'MGR_004';
-  if (upper === 'AUDITOR_EMP014' || upper === 'EMP-014' || upper === 'AUDITOR') return 'AUDITOR_EMP014';
-  if (upper === 'MGR_001') return 'MGR_001';
-  if (upper === 'MGR_002') return 'MGR_002';
-  if (upper === 'MGR_003' || upper === 'RISK MANAGER') return 'MGR_003';
-  if (upper === 'READ_ONLY_AUDITOR') return 'READ_ONLY_AUDITOR';
-  return 'EMPLOYEE';
+  const upper = String(rawRole || '').toUpperCase().trim().replace(/\s+/g, ' ');
+  if (
+    upper === 'FOUNDER' ||
+    upper === 'SUPER ADMIN' ||
+    upper === 'SUPER_ADMIN' ||
+    upper === 'SYS_ADMIN' ||
+    upper === 'SYSTEM_ADMIN' ||
+    upper === 'INSTITUTION_ADMIN' ||
+    upper === 'ADMIN'
+  ) {
+    return 'FOUNDER';
+  }
+  if (upper === 'CEO' || upper === 'CEO-001' || upper === 'CEO_001' || upper === 'OWNER') return 'CEO';
+  if (upper === 'MGR_004' || upper === 'MGR-004' || upper === 'AUDIT DIRECTOR' || upper === 'AUDIT_DIRECTOR') {
+    return 'MGR_004';
+  }
+  if (
+    upper === 'AUDITOR_EMP014' ||
+    upper === 'EMP-014' ||
+    upper === 'EMP_014' ||
+    upper === 'AUDITOR' ||
+    upper === 'AUDITOR_READ_ONLY' ||
+    upper === 'INDEPENDENT_AUDITOR' ||
+    upper === 'QUALITY_AUDITOR'
+  ) {
+    return 'AUDITOR_EMP014';
+  }
+  if (upper === 'MGR_001' || upper === 'MGR-001' || upper === 'DIRECTOR') return 'MGR_001';
+  if (upper === 'MGR_002' || upper === 'MGR-002') return 'MGR_002';
+  if (
+    upper === 'MGR_003' ||
+    upper === 'MGR-003' ||
+    upper === 'RISK MANAGER' ||
+    upper === 'RISK_MANAGER' ||
+    upper === 'RISK OFFICER' ||
+    upper === 'RISK_OFFICER' ||
+    upper === 'RISK_DIRECTOR'
+  ) {
+    return 'MGR_003';
+  }
+  if (upper === 'EMPLOYEE' || upper === 'ANALYST' || upper === 'OPERATOR') return 'EMPLOYEE';
+  return 'READ_ONLY_AUDITOR';
 }
 
 export function hasEmp014Permission(rawRole: string | undefined, perm: Emp014Permission): boolean {

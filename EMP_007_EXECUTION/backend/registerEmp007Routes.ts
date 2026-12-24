@@ -56,7 +56,14 @@ export function registerEmp007Routes(app: Express): void {
   app.get('/api/emp007/overview', requireEmp007Auth, (_req: Request, res: Response) => {
     try {
       ensureEmp007Database();
-      const seeded = ensureSeededDemoDatasets();
+      const existingDemoRows = db
+        .prepare(`SELECT dataset_id, timeframe FROM emp007_datasets WHERE is_synthetic_demo = 1 ORDER BY created_at ASC`)
+        .all() as Array<{ dataset_id: string; timeframe: Emp007Timeframe }>;
+      const seeded = {
+        m15Id: existingDemoRows.find((e) => e.timeframe === 'M15')?.dataset_id ?? null,
+        h1Id: existingDemoRows.find((e) => e.timeframe === 'H1')?.dataset_id ?? null,
+        h4Id: existingDemoRows.find((e) => e.timeframe === 'H4')?.dataset_id ?? null,
+      };
       const datasets = listEmp007Datasets();
       const specs = listInstrumentSpecifications();
       const engines = listEngineCatalog();
@@ -76,7 +83,7 @@ export function registerEmp007Routes(app: Express): void {
       const sensitivity = db.prepare(`SELECT * FROM emp007_parameter_sensitivity ORDER BY created_at DESC LIMIT 10`).all();
       const reports = db.prepare(`SELECT report_id, report_category, title, dataset_id, model_version, report_hash, ai_explanation, created_by, created_at FROM emp007_reports ORDER BY created_at DESC LIMIT 20`).all();
       const auditLogs = db.prepare(`SELECT * FROM emp007_audit_logs ORDER BY seq_id DESC LIMIT 60`).all();
-      const contracts = buildAll12PeerContracts(seeded.m15Id);
+      const contracts = seeded.m15Id ? buildAll12PeerContracts(seeded.m15Id) : [];
       const settings = db.prepare(`SELECT * FROM emp007_settings ORDER BY key ASC`).all();
 
       res.json({
@@ -375,8 +382,9 @@ export function registerEmp007Routes(app: Express): void {
   app.get('/api/emp007/reports/:reportId/csv', requireEmp007Auth, (req: Request, res: Response) => {
     try {
       const out = exportEmp007ReportCsv(req.params.reportId);
+      const safeFilename = out.filename.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100) || 'report.csv';
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="${out.filename}"`);
+      res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
       res.send(out.csv);
     } catch (err) {
       res.status(404).json({ error_code: 'ERR_REPORT_CSV', error: err instanceof Error ? err.message : 'Not found' });
@@ -386,8 +394,9 @@ export function registerEmp007Routes(app: Express): void {
   app.get('/api/emp007/reports/:reportId/pdf', requireEmp007Auth, (req: Request, res: Response) => {
     try {
       const out = exportEmp007ReportPdf(req.params.reportId);
+      const safeFilename = out.filename.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100) || 'report.pdf';
       res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename="${out.filename}"`);
+      res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
       res.send(out.pdfBuffer);
     } catch (err) {
       res.status(404).json({ error_code: 'ERR_REPORT_PDF', error: err instanceof Error ? err.message : 'Not found' });
@@ -396,6 +405,10 @@ export function registerEmp007Routes(app: Express): void {
 
   // 9. Automated 40-Test Verification Suite
   app.post('/api/emp007/tests/run', requireEmp007Auth, async (req: Request, res: Response) => {
+    if (!hasWriteAccess(req.user!.role_id)) {
+      res.status(403).json({ error_code: 'ERR_RBAC_FORBIDDEN', error: 'Insufficient role to run EMP-007 test suite.' });
+      return;
+    }
     try {
       const summary = await runAll40Emp007Tests(req.user!.id, req.user!.role_id);
       appendAuditLog(req.user!.id, req.user!.role_id, 'RUN_EMP007_TEST_SUITE', 'emp007_validation_evidence', 'T01..T40', {

@@ -100,15 +100,50 @@ const ROLE_MATRIX: Record<Emp013Role, Emp013Permission[]> = {
 };
 
 export function mapRawRoleToEmp013Role(rawRole: string | undefined): Emp013Role {
-  const upper = String(rawRole || '').toUpperCase().trim();
-  if (upper === 'CEO' || upper === 'CEO-001' || upper === 'OWNER' || upper === 'SUPER ADMIN') return 'CEO';
-  if (upper === 'SYSTEM_ADMIN' || upper === 'ADMIN') return 'SYSTEM_ADMIN';
-  if (upper === 'RISK_MANAGER' || upper === 'RISK OFFICER' || upper === 'MGR-003') return 'RISK_MANAGER';
-  if (upper === 'INDEPENDENT_AUDITOR' || upper === 'AUDITOR' || upper === 'MGR-004' || upper === 'EMP-014') {
+  const upper = String(rawRole || '').toUpperCase().trim().replace(/\s+/g, ' ');
+  if (
+    upper === 'CEO' ||
+    upper === 'CEO-001' ||
+    upper === 'CEO_001' ||
+    upper === 'OWNER' ||
+    upper === 'SUPER ADMIN' ||
+    upper === 'SUPER_ADMIN' ||
+    upper === 'INSTITUTION_ADMIN' ||
+    upper === 'FOUNDER'
+  ) {
+    return 'CEO';
+  }
+  if (upper === 'SYSTEM_ADMIN' || upper === 'SYS_ADMIN' || upper === 'ADMIN') return 'SYSTEM_ADMIN';
+  if (
+    upper === 'RISK_MANAGER' ||
+    upper === 'RISK MANAGER' ||
+    upper === 'RISK OFFICER' ||
+    upper === 'RISK_OFFICER' ||
+    upper === 'RISK_DIRECTOR' ||
+    upper === 'MGR-003' ||
+    upper === 'MGR_003'
+  ) {
+    return 'RISK_MANAGER';
+  }
+  if (
+    upper === 'INDEPENDENT_AUDITOR' ||
+    upper === 'AUDITOR' ||
+    upper === 'AUDITOR_READ_ONLY' ||
+    upper === 'AUDITOR_EMP014' ||
+    upper === 'QUALITY_AUDITOR' ||
+    upper === 'MGR-004' ||
+    upper === 'MGR_004' ||
+    upper === 'AUDIT DIRECTOR' ||
+    upper === 'AUDIT_DIRECTOR' ||
+    upper === 'EMP-014' ||
+    upper === 'EMP_014'
+  ) {
     return 'INDEPENDENT_AUDITOR';
   }
-  if (upper === 'TEST_ENGINEER' || upper === 'EMP-015') return 'TEST_ENGINEER';
-  if (upper === 'EXECUTION_MONITOR' || upper === 'EMP-013' || upper === 'ANALYST') return 'EXECUTION_MONITOR';
+  if (upper === 'TEST_ENGINEER' || upper === 'EMP-015' || upper === 'EMP_015') return 'TEST_ENGINEER';
+  if (upper === 'EXECUTION_MONITOR' || upper === 'EMP-013' || upper === 'EMP_013' || upper === 'ANALYST') {
+    return 'EXECUTION_MONITOR';
+  }
   return 'READ_ONLY_VIEWER';
 }
 

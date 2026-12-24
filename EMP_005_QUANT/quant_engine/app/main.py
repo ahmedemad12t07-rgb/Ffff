@@ -1,3 +1,4 @@
+import hmac
 import os
 from typing import List, Optional
 from fastapi import FastAPI, Header, HTTPException
@@ -16,7 +17,9 @@ app = FastAPI(title="EMP-005 TITAN QUANT SUPREME — Python Research Engine", ve
 
 def verify_internal_token(x_token: Optional[str]) -> None:
     expected = os.getenv("EMP005_PYTHON_WORKER_TOKEN", "").strip()
-    if expected and x_token != expected:
+    if not expected:
+        raise HTTPException(status_code=503, detail="Worker token is not configured (fail-closed)")
+    if not x_token or not hmac.compare_digest(x_token, expected):
         raise HTTPException(status_code=401, detail="Unauthorized internal worker token")
 
 

@@ -52,11 +52,73 @@ export interface DerivStatusResponse {
   lastTick: DerivTick | null;
 }
 
+export const DERIV_TICK_MAX_LIVE_AGE_SEC = 120;
+
+export type DerivTickDisplayState = 'LIVE' | 'STALE' | 'OFFLINE' | 'DISCONNECTED' | 'UNAVAILABLE';
+
+export function deriveDerivTickDisplayState(
+  status: Pick<DerivStatusResponse, 'connected' | 'offlineBuildMode' | 'account' | 'lastTick'> | null,
+  nowMs: number = Date.now()
+): {
+  state: DerivTickDisplayState;
+  isDemo: boolean;
+  ageSeconds: number | null;
+  label: string;
+} {
+  const isDemo = status?.account ? status.account.is_virtual === 1 : true;
+  if (!status || !status.lastTick || !Number.isFinite(status.lastTick.quote)) {
+    return {
+      state: 'UNAVAILABLE',
+      isDemo,
+      ageSeconds: null,
+      label: 'الحالة: UNAVAILABLE (لا توجد تكة حية)',
+    };
+  }
+  const tickMs = Number.isFinite(status.lastTick.epoch) && status.lastTick.epoch > 0
+    ? status.lastTick.epoch * 1000
+    : Date.parse(status.lastTick.timestamp);
+  const ageSeconds = Number.isFinite(tickMs) ? Math.max(0, Math.floor((nowMs - tickMs) / 1000)) : null;
+  const spreadLabel = Number.isFinite(status.lastTick.spread) ? `سبريد Deriv: ${status.lastTick.spread} $` : 'سبريد غير متوفر';
+  const modeSuffix = isDemo ? ' · DEMO' : '';
+
+  if (status.offlineBuildMode) {
+    return {
+      state: 'OFFLINE',
+      isDemo,
+      ageSeconds,
+      label: `${spreadLabel} · OFFLINE${modeSuffix}`,
+    };
+  }
+  if (!status.connected) {
+    return {
+      state: 'DISCONNECTED',
+      isDemo,
+      ageSeconds,
+      label: `${spreadLabel} · STALE / DISCONNECTED${modeSuffix}`,
+    };
+  }
+  if (ageSeconds === null || ageSeconds > DERIV_TICK_MAX_LIVE_AGE_SEC) {
+    return {
+      state: 'STALE',
+      isDemo,
+      ageSeconds,
+      label: `${spreadLabel} · STALE${ageSeconds !== null ? ` (${ageSeconds}s)` : ''}${modeSuffix}`,
+    };
+  }
+  return {
+    state: 'LIVE',
+    isDemo,
+    ageSeconds,
+    label: `${spreadLabel} · LIVE${modeSuffix}`,
+  };
+}
+
 export const DerivBrokerPanel: React.FC = () => {
   const [token, setToken] = useState('');
   const [showToken, setShowToken] = useState(false);
   const [wsUrl, setWsUrl] = useState('wss://api.derivws.com/trading/v1/options/ws/public');
   const [status, setStatus] = useState<DerivStatusResponse | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -71,9 +133,10 @@ export const DerivBrokerPanel: React.FC = () => {
     try {
       const res = await apiRequest<DerivStatusResponse>('/api/deriv/status');
       setStatus(res);
+      setStatusError(null);
       if (res.wsUrl) setWsUrl(res.wsUrl);
     } catch (err) {
-      // silently handle
+      setStatusError(err instanceof Error ? err.message : 'تعذر جلب حالة اتصال Deriv');
     } finally {
       setLoading(false);
     }
@@ -249,11 +312,16 @@ export const DerivBrokerPanel: React.FC = () => {
           <div className="rounded-xl border border-[#292E38] bg-[#08090D] p-4">
             <div className="text-[11px] text-[#9298A5]">سعر الذهب المباشر (frxXAUUSD)</div>
             <div className="mt-1 font-mono-num text-lg font-bold text-[#38BDF8]">
-              ${status.lastTick ? status.lastTick.quote.toFixed(2) : '2,654.40'}
+              {status.lastTick ? `$${status.lastTick.quote.toFixed(2)}` : 'غير متوفر'}
             </div>
             <div className="mt-0.5 text-[10px] text-[#9298A5]">
-              سبريد Deriv: {status.lastTick ? status.lastTick.spread : '0.25'} $
+              {deriveDerivTickDisplayState(status).label}
             </div>
+            {statusError && (
+              <div className="mt-1 text-[10px] text-[#E34D59]">
+                تعذر تحديث الحالة: {statusError}
+              </div>
+            )}
           </div>
 
           <div className="rounded-xl border border-[#292E38] bg-[#08090D] p-4">
