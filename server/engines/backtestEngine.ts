@@ -138,8 +138,8 @@ export function simulateStrategyOnBars(
     return sum / period;
   };
 
-  const calcAtr = (idx: number, period = 14) => {
-    if (idx < period) return 3.0;
+  const calcAtr = (idx: number, period = 14): number | null => {
+    if (idx < period) return null;
     let sum = 0;
     for (let j = idx - period + 1; j <= idx; j++) {
       const cur = activeBars[j];
@@ -267,6 +267,7 @@ export function simulateStrategyOnBars(
 
     if (fastNow && fastPrev && slowNow && slowPrev) {
       const atr = calcAtr(i);
+      if (atr === null) continue;
       const slDist = atr * atrMult;
       const riskUsd = balance * (riskPct / 100);
       const lots = Number(Math.min(Math.max(riskUsd / (slDist * 100), 0.01), 2.0).toFixed(2));
@@ -470,6 +471,283 @@ export function runRollingWalkForwardOnBars(
   };
 }
 
+function mulberry32(seed: number): () => number {
+  let t = seed >>> 0;
+  return () => {
+    t += 0x6d2b79f5;
+    let r = Math.imul(t ^ (t >>> 15), 1 | t);
+    r ^= r + Math.imul(r ^ (r >>> 7), 61 | r);
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function quantileSorted(sorted: number[], q: number): number {
+  if (sorted.length === 0) return 0;
+  const pos = (sorted.length - 1) * q;
+  const base = Math.floor(pos);
+  const rest = pos - base;
+  if (sorted[base + 1] !== undefined) {
+    return sorted[base] + rest * (sorted[base + 1] - sorted[base]);
+  }
+  return sorted[base];
+}
+
+function round2(val: number): number {
+  return Math.round(val * 100) / 100;
+}
+
+export interface MonteCarloAnalysis {
+  kind: 'MONTE_CARLO';
+  available: boolean;
+  reason?: string;
+  seed: number;
+  iterations: number;
+  tradeSampleSize: number;
+  netProfitP5: number;
+  netProfitP50: number;
+  netProfitP95: number;
+  maxDrawdownP50Pct: number;
+  maxDrawdownP95Pct: number;
+  probabilityOfLossPct: number;
+}
+
+export interface ParameterSensitivityRow {
+  label: string;
+  fastMa: number;
+  slowMa: number;
+  atrMultSl: number;
+  rrRatio: number;
+  netProfit: number;
+  profitFactor: number;
+  maxDrawdown: number;
+  totalTrades: number;
+}
+
+export interface ParameterSensitivityAnalysis {
+  kind: 'PARAMETER_SENSITIVITY';
+  available: boolean;
+  profitableRatioPct: number;
+  netProfitMin: number;
+  netProfitMax: number;
+  rows: ParameterSensitivityRow[];
+}
+
+export interface MarketRegimeBucket {
+  regime: 'HIGH_VOLATILITY' | 'LOW_VOLATILITY';
+  trades: number;
+  winRate: number;
+  netProfit: number;
+  avgPnl: number;
+  profitFactor: number;
+}
+
+export interface MarketRegimeAnalysis {
+  kind: 'MARKET_REGIME';
+  available: boolean;
+  reason?: string;
+  atrPeriod: number;
+  atrMedian: number;
+  buckets: MarketRegimeBucket[];
+}
+
+export type ExperimentalAnalysis =
+  | MonteCarloAnalysis
+  | ParameterSensitivityAnalysis
+  | MarketRegimeAnalysis;
+
+function computeMonteCarloAnalysis(
+  trades: TradeSimRecord[],
+  initialBalance: number,
+  seed = 42,
+  iterations = 500
+): MonteCarloAnalysis {
+  if (trades.length < 2) {
+    return {
+      kind: 'MONTE_CARLO',
+      available: false,
+      reason: 'INSUFFICIENT_TRADES',
+      seed,
+      iterations: 0,
+      tradeSampleSize: trades.length,
+      netProfitP5: 0,
+      netProfitP50: 0,
+      netProfitP95: 0,
+      maxDrawdownP50Pct: 0,
+      maxDrawdownP95Pct: 0,
+      probabilityOfLossPct: 0,
+    };
+  }
+
+  const rng = mulberry32(seed);
+  const pnls = trades.map((t) => t.net_pnl);
+  const n = pnls.length;
+  const finalNetProfits: number[] = [];
+  const maxDrawdownsPct: number[] = [];
+  let lossRuns = 0;
+
+  for (let iter = 0; iter < iterations; iter++) {
+    let eq = initialBalance;
+    let peak = initialBalance;
+    let maxDd = 0;
+    for (let k = 0; k < n; k++) {
+      const idx = Math.floor(rng() * n);
+      eq += pnls[idx];
+      if (eq > peak) peak = eq;
+      if (peak > 0) {
+        const dd = ((peak - eq) / peak) * 100;
+        if (dd > maxDd) maxDd = dd;
+      }
+    }
+    const net = eq - initialBalance;
+    if (net < 0) lossRuns++;
+    finalNetProfits.push(net);
+    maxDrawdownsPct.push(maxDd);
+  }
+
+  finalNetProfits.sort((a, b) => a - b);
+  maxDrawdownsPct.sort((a, b) => a - b);
+
+  return {
+    kind: 'MONTE_CARLO',
+    available: true,
+    seed,
+    iterations,
+    tradeSampleSize: n,
+    netProfitP5: round2(quantileSorted(finalNetProfits, 0.05)),
+    netProfitP50: round2(quantileSorted(finalNetProfits, 0.5)),
+    netProfitP95: round2(quantileSorted(finalNetProfits, 0.95)),
+    maxDrawdownP50Pct: round2(quantileSorted(maxDrawdownsPct, 0.5)),
+    maxDrawdownP95Pct: round2(quantileSorted(maxDrawdownsPct, 0.95)),
+    probabilityOfLossPct: round2((lossRuns / iterations) * 100),
+  };
+}
+
+function computeParameterSensitivityAnalysis(
+  activeBars: CandleBar[],
+  baseParams: StrategyParams,
+  simOpts: Parameters<typeof simulateStrategyOnBars>[2]
+): ParameterSensitivityAnalysis {
+  const baseFast = Math.max(5, Math.round(baseParams.fastMa ?? 20));
+  const baseSlow = Math.max(baseFast + 5, Math.round(baseParams.slowMa ?? 50));
+  const baseAtr = Math.max(0.5, baseParams.atrMultSl ?? 1.5);
+  const baseRr = Math.max(0.5, baseParams.rrRatio ?? 2.2);
+
+  const variants: Array<{ label: string; fastMa: number; slowMa: number; atrMultSl: number; rrRatio: number }> = [
+    { label: 'BASELINE', fastMa: baseFast, slowMa: baseSlow, atrMultSl: baseAtr, rrRatio: baseRr },
+    { label: 'fastMa -20%', fastMa: Math.max(5, Math.round(baseFast * 0.8)), slowMa: baseSlow, atrMultSl: baseAtr, rrRatio: baseRr },
+    { label: 'fastMa +20%', fastMa: Math.min(baseSlow - 5, Math.max(5, Math.round(baseFast * 1.2))), slowMa: baseSlow, atrMultSl: baseAtr, rrRatio: baseRr },
+    { label: 'slowMa -20%', fastMa: baseFast, slowMa: Math.max(baseFast + 5, Math.round(baseSlow * 0.8)), atrMultSl: baseAtr, rrRatio: baseRr },
+    { label: 'slowMa +20%', fastMa: baseFast, slowMa: Math.round(baseSlow * 1.2), atrMultSl: baseAtr, rrRatio: baseRr },
+    { label: 'atrMultSl -20%', fastMa: baseFast, slowMa: baseSlow, atrMultSl: round2(Math.max(0.5, baseAtr * 0.8)), rrRatio: baseRr },
+    { label: 'atrMultSl +20%', fastMa: baseFast, slowMa: baseSlow, atrMultSl: round2(baseAtr * 1.2), rrRatio: baseRr },
+    { label: 'rrRatio -20%', fastMa: baseFast, slowMa: baseSlow, atrMultSl: baseAtr, rrRatio: round2(Math.max(0.5, baseRr * 0.8)) },
+    { label: 'rrRatio +20%', fastMa: baseFast, slowMa: baseSlow, atrMultSl: baseAtr, rrRatio: round2(baseRr * 1.2) },
+  ];
+
+  const rows: ParameterSensitivityRow[] = variants.map((v) => {
+    const out = simulateStrategyOnBars(
+      activeBars,
+      {
+        ...baseParams,
+        fastMa: v.fastMa,
+        slowMa: v.slowMa,
+        atrMultSl: v.atrMultSl,
+        rrRatio: v.rrRatio,
+      },
+      simOpts
+    );
+    return {
+      label: v.label,
+      fastMa: v.fastMa,
+      slowMa: v.slowMa,
+      atrMultSl: v.atrMultSl,
+      rrRatio: v.rrRatio,
+      netProfit: round2(out.netProfit),
+      profitFactor: round2(out.profitFactor),
+      maxDrawdown: round2(out.maxDrawdown),
+      totalTrades: out.totalTrades,
+    };
+  });
+
+  const profitableCount = rows.filter((r) => r.netProfit > 0).length;
+  const profits = rows.map((r) => r.netProfit);
+  return {
+    kind: 'PARAMETER_SENSITIVITY',
+    available: rows.length > 0,
+    profitableRatioPct: round2((profitableCount / Math.max(1, rows.length)) * 100),
+    netProfitMin: round2(Math.min(...profits)),
+    netProfitMax: round2(Math.max(...profits)),
+    rows,
+  };
+}
+
+function computeMarketRegimeAnalysis(
+  activeBars: CandleBar[],
+  trades: TradeSimRecord[],
+  atrPeriod = 14
+): MarketRegimeAnalysis {
+  if (activeBars.length <= atrPeriod + 1) {
+    return {
+      kind: 'MARKET_REGIME',
+      available: false,
+      reason: 'INSUFFICIENT_BARS_FOR_ATR',
+      atrPeriod,
+      atrMedian: 0,
+      buckets: [],
+    };
+  }
+
+  const atrByTs = new Map<number, number>();
+  const atrValues: number[] = [];
+  for (let i = atrPeriod; i < activeBars.length; i++) {
+    let sum = 0;
+    for (let j = i - atrPeriod + 1; j <= i; j++) {
+      const cur = activeBars[j];
+      const prev = activeBars[j - 1].close;
+      sum += Math.max(cur.high - cur.low, Math.abs(cur.high - prev), Math.abs(cur.low - prev));
+    }
+    const atr = sum / atrPeriod;
+    atrByTs.set(activeBars[i].ts, atr);
+    atrValues.push(atr);
+  }
+  atrValues.sort((a, b) => a - b);
+  const atrMedian = quantileSorted(atrValues, 0.5);
+
+  const highVolTrades: TradeSimRecord[] = [];
+  const lowVolTrades: TradeSimRecord[] = [];
+  for (const tr of trades) {
+    const atr = atrByTs.get(tr.entry_ts);
+    if (atr === undefined) continue;
+    if (atr >= atrMedian) highVolTrades.push(tr);
+    else lowVolTrades.push(tr);
+  }
+
+  const summarize = (regime: 'HIGH_VOLATILITY' | 'LOW_VOLATILITY', list: TradeSimRecord[]): MarketRegimeBucket => {
+    const wins = list.filter((t) => t.net_pnl > 0);
+    const losses = list.filter((t) => t.net_pnl <= 0);
+    const netProfit = list.reduce((s, t) => s + t.net_pnl, 0);
+    const grossWin = wins.reduce((s, t) => s + t.net_pnl, 0);
+    const grossLoss = Math.abs(losses.reduce((s, t) => s + t.net_pnl, 0));
+    return {
+      regime,
+      trades: list.length,
+      winRate: list.length > 0 ? round2((wins.length / list.length) * 100) : 0,
+      netProfit: round2(netProfit),
+      avgPnl: list.length > 0 ? round2(netProfit / list.length) : 0,
+      profitFactor: grossLoss > 0 ? round2(grossWin / grossLoss) : grossWin > 0 ? 99.99 : 0,
+    };
+  };
+
+  return {
+    kind: 'MARKET_REGIME',
+    available: highVolTrades.length > 0 || lowVolTrades.length > 0,
+    reason: highVolTrades.length === 0 && lowVolTrades.length === 0 ? 'NO_TRADES_IN_REGIMES' : undefined,
+    atrPeriod,
+    atrMedian: round2(atrMedian),
+    buckets: [summarize('HIGH_VOLATILITY', highVolTrades), summarize('LOW_VOLATILITY', lowVolTrades)],
+  };
+}
+
 export function runQuantitativeBacktest(req: BacktestRequest, actorId: string, actorRole: string) {
   const strategy = db.prepare(`SELECT * FROM strategies WHERE id = ?`).get(req.strategyId) as
     | {
@@ -590,24 +868,19 @@ export function runQuantitativeBacktest(req: BacktestRequest, actorId: string, a
   }
 
   const params = JSON.parse(strategy.params_json) as StrategyParams;
+  const simOpts = {
+    initialBalance: req.initialBalance,
+    spreadPips: effectiveSpread,
+    commissionPerLot: req.commissionPerLot,
+    slippagePips: effectiveSlippage,
+    swapPerNight: req.swapPerNight ?? 0,
+    riskPerTradePct: req.riskPerTradePct ?? 0.5,
+  };
+
   const sim =
     req.testType === 'Walk-Forward'
-      ? runRollingWalkForwardOnBars(bars, params, {
-          initialBalance: req.initialBalance,
-          spreadPips: effectiveSpread,
-          commissionPerLot: req.commissionPerLot,
-          slippagePips: effectiveSlippage,
-          swapPerNight: req.swapPerNight ?? 0,
-          riskPerTradePct: req.riskPerTradePct ?? 0.5,
-        })
-      : simulateStrategyOnBars(activeBars, params, {
-          initialBalance: req.initialBalance,
-          spreadPips: effectiveSpread,
-          commissionPerLot: req.commissionPerLot,
-          slippagePips: effectiveSlippage,
-          swapPerNight: req.swapPerNight ?? 0,
-          riskPerTradePct: req.riskPerTradePct ?? 0.5,
-        });
+      ? runRollingWalkForwardOnBars(bars, params, simOpts)
+      : simulateStrategyOnBars(activeBars, params, simOpts);
 
   const {
     grossProfit,
@@ -626,6 +899,24 @@ export function runQuantitativeBacktest(req: BacktestRequest, actorId: string, a
     monthlyReturns,
   } = sim;
 
+  let experimentalAnalysis: ExperimentalAnalysis | null = null;
+  if (req.testType === 'Monte Carlo') {
+    experimentalAnalysis = computeMonteCarloAnalysis(trades, req.initialBalance, 42, 500);
+  } else if (req.testType === 'Parameter Sensitivity') {
+    experimentalAnalysis = computeParameterSensitivityAnalysis(activeBars, params, simOpts);
+  } else if (req.testType === 'Market Regime Testing') {
+    experimentalAnalysis = computeMarketRegimeAnalysis(activeBars, trades, 14);
+  }
+
+  const simulationProvenance =
+    req.testType === 'Paper Trading' || req.testType === 'Demo Trading'
+      ? 'HISTORICAL_SIMULATION_PROXY'
+      : req.testType === 'Walk-Forward'
+        ? 'WALK_FORWARD_ROLLING'
+        : experimentalAnalysis
+          ? 'EXPERIMENTAL_ANALYSIS'
+          : 'HISTORICAL_BACKTEST';
+
   const isDemo = activeBars.some((b) => isDemoOrTestSource(b)) ? 1 : 0;
   const dataSource = activeBars[activeBars.length - 1].data_source;
   const backtestId = `BT-${Date.now()}`;
@@ -640,6 +931,9 @@ export function runQuantitativeBacktest(req: BacktestRequest, actorId: string, a
     winLossDistribution: { wins: trades.filter((t) => t.net_pnl > 0).length, losses: trades.filter((t) => t.net_pnl <= 0).length },
     tradeDistribution: trades.map((t) => ({ no: t.trade_no, pnl: t.net_pnl, grossPnl: t.gross_pnl, direction: t.direction })),
     splitMetadata,
+    simulationProvenance,
+    walkForwardFolds: sim.walkForwardFolds ?? null,
+    experimentalAnalysis,
   };
 
   db.prepare(
@@ -708,12 +1002,13 @@ export function runQuantitativeBacktest(req: BacktestRequest, actorId: string, a
   });
   tx();
 
-  // Update strategy test status honestly
+  // Update strategy test status honestly (never label historical bar replay as live forward paper trading)
   const statusTag = isDemo ? 'COMPLETED_DEMO' : 'COMPLETED_VERIFIED';
   if (req.testType === 'Out-of-Sample') {
     db.prepare(`UPDATE strategies SET oos_status = ?, updated_at = ? WHERE id = ?`).run(statusTag, now, strategy.id);
   } else if (req.testType === 'Demo Trading' || req.testType === 'Paper Trading') {
-    db.prepare(`UPDATE strategies SET demo_status = ?, updated_at = ? WHERE id = ?`).run(statusTag, now, strategy.id);
+    const proxyTag = isDemo ? 'COMPLETED_DEMO_HISTORICAL' : 'HISTORICAL_SIM_PROXY';
+    db.prepare(`UPDATE strategies SET demo_status = ?, updated_at = ? WHERE id = ?`).run(proxyTag, now, strategy.id);
   } else {
     db.prepare(`UPDATE strategies SET backtest_status = ?, updated_at = ? WHERE id = ?`).run(statusTag, now, strategy.id);
   }

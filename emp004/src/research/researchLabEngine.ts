@@ -102,7 +102,13 @@ export function runEmp004ResearchExperiment(
       const t = trend[i];
       if (!m.warmupSatisfied || t.adx14 === null) continue;
       const rsi = m.indicatorValues.rsi14 ?? 50;
-      const predUp = rsi >= rsiThreshHigh || m.direction === 'POSITIVE' ? 1 : rsi <= rsiThreshLow ? 0 : 1;
+      let predUp: 0 | 1 | null = null;
+      if (rsi >= rsiThreshHigh || m.direction === 'POSITIVE') {
+        predUp = 1;
+      } else if (rsi <= rsiThreshLow || m.direction === 'NEGATIVE') {
+        predUp = 0;
+      }
+      if (predUp === null) continue;
       const actualUp = candles[i + horizon].close > candles[i].close ? 1 : 0;
       if (predUp === actualUp) correct++;
       if (actualUp === 1) baseSuccess++;
@@ -117,7 +123,7 @@ export function runEmp004ResearchExperiment(
       total,
       correct,
       acc: total > 0 ? correct / total : 0.5,
-      baseAcc: total > 0 ? baseSuccess / total : 0.5,
+      baseAcc: total > 0 ? Math.max(baseSuccess, total - baseSuccess) / total : 0.5,
       meanNetBps: total > 0 ? netRetSumBps / total : 0,
       rets,
     };
@@ -145,10 +151,16 @@ export function runEmp004ResearchExperiment(
   const valMetrics = scoreSample(valStart, valEnd, bestCand.low, bestCand.high);
   const oosMetrics = scoreSample(testStart, n, bestCand.low, bestCand.high);
 
-  // Rolling Walk-Forward folds across [35..n]
+  // Rolling Walk-Forward folds across [35..n] with actual scored accuracy per fold
   const foldSize = Math.max(20, Math.floor((n - 35) / 4));
   let wfFolds = 0;
+  const walkForwardFoldAccuracies: number[] = [];
   for (let fStart = 35; fStart + foldSize + purgeBars < n; fStart += foldSize) {
+    const fEnd = Math.min(n, fStart + foldSize);
+    const fScore = scoreSample(fStart, fEnd, bestCand.low, bestCand.high);
+    if (fScore.total > 0) {
+      walkForwardFoldAccuracies.push(ROUND6(fScore.acc));
+    }
     wfFolds++;
   }
 
@@ -169,19 +181,24 @@ export function runEmp004ResearchExperiment(
   });
   const parameterSensitivitySpread = ROUND6(Math.max(...sensScores) - Math.min(...sensScores));
 
-  // Regime Robustness
+  // Regime Robustness (skip neutral bars consistently & never mask empty buckets)
   const oosHighVolHits: number[] = [];
   const oosLowVolHits: number[] = [];
   for (let i = testStart; i < n; i++) {
-    const pUp = (mom[i].indicatorValues.rsi14 ?? 50) >= bestCand.high ? 1 : 0;
+    const rsiVal = mom[i].indicatorValues.rsi14;
+    if (rsiVal === null) continue;
+    let pUp: 0 | 1 | null = null;
+    if (rsiVal >= bestCand.high || mom[i].direction === 'POSITIVE') pUp = 1;
+    else if (rsiVal <= bestCand.low || mom[i].direction === 'NEGATIVE') pUp = 0;
+    if (pUp === null) continue;
     const aUp = candles[i + horizon].close > candles[i].close ? 1 : 0;
     const hit = pUp === aUp ? 1 : 0;
     if (['HIGH', 'EXTREME', 'ELEVATED'].includes(vol[i].regime)) oosHighVolHits.push(hit);
     else oosLowVolHits.push(hit);
   }
-  const accHigh = oosHighVolHits.length > 0 ? oosHighVolHits.reduce((a, b) => a + b, 0) / oosHighVolHits.length : oosMetrics.acc;
-  const accLow = oosLowVolHits.length > 0 ? oosLowVolHits.reduce((a, b) => a + b, 0) / oosLowVolHits.length : oosMetrics.acc;
-  const regimeRobustnessScore = ROUND6(1 - Math.abs(accHigh - accLow));
+  const accHigh = oosHighVolHits.length > 0 ? oosHighVolHits.reduce((a, b) => a + b, 0) / oosHighVolHits.length : null;
+  const accLow = oosLowVolHits.length > 0 ? oosLowVolHits.reduce((a, b) => a + b, 0) / oosLowVolHits.length : null;
+  const regimeRobustnessScore = accHigh !== null && accLow !== null ? ROUND6(1 - Math.abs(accHigh - accLow)) : null;
 
   // Temporal Dependence (Lag-1 autocorrelation of OOS forward returns)
   const lag1Auto =
@@ -225,6 +242,11 @@ export function runEmp004ResearchExperiment(
       : 'مقتصر على الفترة التاريخية المرفوعة دون اختبار مستقبلي حي.',
     `المقاييس لا تشمل الانزلاق غير الخطي أثناء الأخبار الاقتصادية الحادة.`,
   ];
+  if (accHigh === null || accLow === null) {
+    limitations.push(
+      `لا تتوفر ملاحظات كافية في إحدى فئات التقلب (HIGH_VOL=${oosHighVolHits.length}, LOW_VOL=${oosLowVolHits.length})؛ تم إرجاع null بدلاً من استبدالها بالدقة الإجمالية.`
+    );
+  }
 
   const deterministicCore = {
     hypothesis: params.hypothesis,
@@ -272,6 +294,7 @@ export function runEmp004ResearchExperiment(
       validationAccuracy: ROUND6(valMetrics.acc),
       outOfSampleAccuracy: ROUND6(oosMetrics.acc),
       walkForwardFolds: wfFolds,
+      walkForwardFoldAccuracies,
       nestedWalkForwardPass: valStart > trainEnd && testStart > valEnd && bestValAcc >= 0,
       purgedBars: purgeBars,
       embargoBars,
@@ -280,6 +303,9 @@ export function runEmp004ResearchExperiment(
       leakageCheckPassed: valStart >= trainEnd + purgeBars && testStart >= valEnd + purgeBars,
       parameterSensitivitySpread,
       regimeRobustnessScore,
+      highVolAccuracy: accHigh !== null ? ROUND6(accHigh) : null,
+      lowVolAccuracy: accLow !== null ? ROUND6(accLow) : null,
+      regimeBucketsObserved: { highVolCount: oosHighVolHits.length, lowVolCount: oosLowVolHits.length },
       temporalAutocorrelationLag1: ROUND6(lag1Auto),
     },
     confidence_intervals: {

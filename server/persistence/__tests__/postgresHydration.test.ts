@@ -1,4 +1,7 @@
 import crypto from 'crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import Database from 'better-sqlite3';
 import type { Pool } from 'pg';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -582,7 +585,6 @@ describe('PostgreSQL Hydration & Sync Layer', () => {
     db.prepare(`DELETE FROM autonomous_cycles`).run();
     db.prepare(`DELETE FROM decisions`).run();
     db.prepare(`DELETE FROM market_data`).run();
-    db.prepare(`DELETE FROM audit_logs`).run();
     db.prepare(`DELETE FROM system_events`).run();
     db.prepare(`DELETE FROM institution_settings`).run();
     db.prepare(`DELETE FROM pg_mind_shadow_comparisons`).run();
@@ -812,6 +814,11 @@ describe('PostgreSQL Hydration & Sync Layer', () => {
       created_at: olderIso,
     });
 
+    const localAuditTail = db
+      .prepare(`SELECT record_hash FROM audit_logs ORDER BY id DESC LIMIT 1`)
+      .get() as { record_hash: string } | undefined;
+    const anchorPrevHash = localAuditTail?.record_hash ?? 'GENESIS_SUPREME_GOLD_AI_V1';
+
     const hash1 = crypto.createHash('sha256').update('A1').digest('hex');
     const hash2 = crypto.createHash('sha256').update('A2').digest('hex');
     pgState.pg_audit_logs.push(
@@ -824,7 +831,7 @@ describe('PostgreSQL Hydration & Sync Layer', () => {
         target_type: 'system',
         target_id: '1',
         details_json: { step: 1 },
-        prev_hash: 'GENESIS_SUPREME_GOLD_AI_V1',
+        prev_hash: anchorPrevHash,
         created_at: '2026-01-10T10:00:00.000Z',
       },
       {
@@ -881,12 +888,14 @@ describe('PostgreSQL Hydration & Sync Layer', () => {
     expect(strat.status).toBe('APPROVED');
     expect(strat.backtest_status).toBe('PASSED');
 
-    const audits = db.prepare(`SELECT prev_hash, record_hash FROM audit_logs ORDER BY id ASC`).all() as Array<{
+    const audits = db
+      .prepare(`SELECT prev_hash, record_hash FROM audit_logs WHERE record_hash IN (?, ?) ORDER BY id ASC`)
+      .all(hash1, hash2) as Array<{
       prev_hash: string;
       record_hash: string;
     }>;
     expect(audits).toHaveLength(2);
-    expect(audits[0].prev_hash).toBe('GENESIS_SUPREME_GOLD_AI_V1');
+    expect(audits[0].prev_hash).toBe(anchorPrevHash);
     expect(audits[1].prev_hash).toBe(audits[0].record_hash);
   });
 
@@ -1268,7 +1277,9 @@ describe('PostgreSQL Hydration & Sync Layer', () => {
   });
 
   it('deduplicates and merges duplicate market_data conflict keys before UNNEST batch upsert to prevent ON CONFLICT second-affect errors', async () => {
-    const legacyDb = new Database(db.serialize());
+    const tmpLegacyPath = path.join(os.tmpdir(), `supreme-legacy-${crypto.randomUUID()}.db`);
+    fs.writeFileSync(tmpLegacyPath, db.serialize());
+    const legacyDb = new Database(tmpLegacyPath);
     try {
       // Simulate a legacy SQLite market_data table without the 4-column UNIQUE constraint
       legacyDb.exec(`
@@ -1321,6 +1332,9 @@ describe('PostgreSQL Hydration & Sync Layer', () => {
       expect(derivRow).toBeDefined();
     } finally {
       legacyDb.close();
+      for (const suffix of ['', '-wal', '-shm']) {
+        fs.rmSync(`${tmpLegacyPath}${suffix}`, { force: true });
+      }
     }
   });
 
@@ -1379,7 +1393,7 @@ describe('PostgreSQL Hydration & Sync Layer', () => {
       sparseDb.prepare(`INSERT INTO emp006_events VALUES ('EVT-SEED', 'seed only')`).run();
       const guardedRes = await pushExtendedSqliteSnapshotToPostgres(sparseDb, mockPool);
       expect(guardedRes.pushed).toBe(false);
-      expect(guardedRes.skippedReason).toBe('REMOTE_RICHER_GUARD');
+      expect(guardedRes.skippedReason).toBe('COLD_BOOT_WIPE_GUARD');
 
       // 3. Restore into fresh empty DB (including table with immutable triggers)
       const hydrateRes = await hydrateExtendedSqliteSnapshotFromPostgres(dstDb, mockPool);

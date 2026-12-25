@@ -314,6 +314,7 @@ export interface Emp004ResearchExperimentResult {
     validationAccuracy: number;
     outOfSampleAccuracy: number;
     walkForwardFolds: number;
+    walkForwardFoldAccuracies?: number[];
     nestedWalkForwardPass: boolean;
     purgedBars: number;
     embargoBars: number;
@@ -321,7 +322,10 @@ export interface Emp004ResearchExperimentResult {
     fdrRejectedNull: boolean;
     leakageCheckPassed: boolean;
     parameterSensitivitySpread: number;
-    regimeRobustnessScore: number;
+    regimeRobustnessScore: number | null;
+    highVolAccuracy?: number | null;
+    lowVolAccuracy?: number | null;
+    regimeBucketsObserved?: { highVolCount: number; lowVolCount: number };
     temporalAutocorrelationLag1: number;
   };
   confidence_intervals: {

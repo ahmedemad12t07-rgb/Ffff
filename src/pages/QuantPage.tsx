@@ -57,7 +57,7 @@ export const QuantPage: React.FC = () => {
     commissionPerLot: 7.0,
     slippagePips: 0.5,
     riskPerTradePct: 0.5,
-    allowDemoData: true,
+    allowDemoData: false,
   });
 
   const loadLab = useCallback(async () => {
@@ -103,15 +103,69 @@ export const QuantPage: React.FC = () => {
     }
   };
 
-  const parsedCharts = selected
-    ? (JSON.parse(selected.charts_json) as {
-        equityCurve: Array<{ ts: number; equity: number }>;
-        drawdownCurve: Array<{ ts: number; drawdownPct: number }>;
-        monthlyReturns: Array<{ month: string; pnl: number }>;
-        winLossDistribution: { wins: number; losses: number };
-        tradeDistribution: Array<{ no: number; pnl: number }>;
-      })
-    : null;
+  let parsedCharts: {
+    equityCurve: Array<{ ts: number; equity: number }>;
+    drawdownCurve: Array<{ ts: number; drawdownPct: number }>;
+    monthlyReturns: Array<{ month: string; pnl: number }>;
+    winLossDistribution: { wins: number; losses: number };
+    tradeDistribution: Array<{ no: number; pnl: number }>;
+    simulationProvenance?: string;
+    walkForwardFolds?: Array<{
+      foldIndex: number;
+      trainBars: number;
+      testBars: number;
+      embargoBars: number;
+      netProfit: number;
+      maxDrawdown: number;
+      totalTrades: number;
+      profitFactor: number;
+    }> | null;
+    experimentalAnalysis?: {
+      kind: 'MONTE_CARLO' | 'PARAMETER_SENSITIVITY' | 'MARKET_REGIME';
+      available: boolean;
+      reason?: string;
+      seed?: number;
+      iterations?: number;
+      tradeSampleSize?: number;
+      netProfitP5?: number;
+      netProfitP50?: number;
+      netProfitP95?: number;
+      maxDrawdownP50Pct?: number;
+      maxDrawdownP95Pct?: number;
+      probabilityOfLossPct?: number;
+      profitableRatioPct?: number;
+      netProfitMin?: number;
+      netProfitMax?: number;
+      rows?: Array<{
+        label: string;
+        fastMa: number;
+        slowMa: number;
+        atrMultSl: number;
+        rrRatio: number;
+        netProfit: number;
+        profitFactor: number;
+        maxDrawdown: number;
+        totalTrades: number;
+      }>;
+      atrPeriod?: number;
+      atrMedian?: number;
+      buckets?: Array<{
+        regime: string;
+        trades: number;
+        winRate: number;
+        netProfit: number;
+        avgPnl: number;
+        profitFactor: number;
+      }>;
+    } | null;
+  } | null = null;
+  if (selected?.charts_json) {
+    try {
+      parsedCharts = JSON.parse(selected.charts_json);
+    } catch {
+      parsedCharts = null;
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -253,7 +307,140 @@ export const QuantPage: React.FC = () => {
 
           {selected.is_demo === 1 && (
             <div className="rounded-xl border border-[#F2A93B]/40 bg-[#F2A93B]/10 px-4 py-2 text-xs text-[#F2A93B]">
-              تنبيه: هذا الاختبار تم على مجموعة بيانات DEMO SYNTHETIC وليس على تغذية سوق حية.
+              تنبيه عزل بيانات: هذا الاختبار تم على مجموعة بيانات DEMO/EXPERIMENTAL معزولة وليس على تغذية سوق حية.
+            </div>
+          )}
+
+          {parsedCharts?.simulationProvenance === 'HISTORICAL_SIMULATION_PROXY' && (
+            <div className="rounded-xl border border-sky-500/40 bg-sky-500/10 px-4 py-2 text-xs text-sky-300">
+              إفصاح منهجي: تم تشغيل {selected.test_type} كمحاكاة تاريخية على شموع مخزنة (HISTORICAL_SIMULATION_PROXY) وليس كجلسة تداول ورقي مستقبلية حية.
+            </div>
+          )}
+
+          {parsedCharts?.experimentalAnalysis && (
+            <div className="luxury-surface rounded-2xl p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-en text-xs font-bold text-[#F4D675]">
+                  EXPERIMENTAL ANALYSIS · {parsedCharts.experimentalAnalysis.kind}
+                </div>
+                {!parsedCharts.experimentalAnalysis.available && (
+                  <span className="font-en text-[11px] text-[#F2A93B]">
+                    UNAVAILABLE ({parsedCharts.experimentalAnalysis.reason ?? 'INSUFFICIENT_DATA'})
+                  </span>
+                )}
+              </div>
+
+              {parsedCharts.experimentalAnalysis.kind === 'MONTE_CARLO' && parsedCharts.experimentalAnalysis.available && (
+                <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3 lg:grid-cols-6">
+                  <div className="rounded-lg bg-[#08090D] p-3">
+                    <div className="font-en text-[10px] text-[#9298A5]">P5 Net PnL</div>
+                    <div className="font-mono-num mt-1 font-bold text-[#E34D59]" dir="ltr">${parsedCharts.experimentalAnalysis.netProfitP5}</div>
+                  </div>
+                  <div className="rounded-lg bg-[#08090D] p-3">
+                    <div className="font-en text-[10px] text-[#9298A5]">P50 Median PnL</div>
+                    <div className="font-mono-num mt-1 font-bold text-[#F4D675]" dir="ltr">${parsedCharts.experimentalAnalysis.netProfitP50}</div>
+                  </div>
+                  <div className="rounded-lg bg-[#08090D] p-3">
+                    <div className="font-en text-[10px] text-[#9298A5]">P95 Net PnL</div>
+                    <div className="font-mono-num mt-1 font-bold text-[#20B486]" dir="ltr">${parsedCharts.experimentalAnalysis.netProfitP95}</div>
+                  </div>
+                  <div className="rounded-lg bg-[#08090D] p-3">
+                    <div className="font-en text-[10px] text-[#9298A5]">P50 / P95 Max DD</div>
+                    <div className="font-mono-num mt-1 font-bold text-[#E34D59]" dir="ltr">
+                      {parsedCharts.experimentalAnalysis.maxDrawdownP50Pct}% / {parsedCharts.experimentalAnalysis.maxDrawdownP95Pct}%
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-[#08090D] p-3">
+                    <div className="font-en text-[10px] text-[#9298A5]">Loss Prob.</div>
+                    <div className="font-mono-num mt-1 font-bold text-[#F2A93B]">{parsedCharts.experimentalAnalysis.probabilityOfLossPct}%</div>
+                  </div>
+                  <div className="rounded-lg bg-[#08090D] p-3">
+                    <div className="font-en text-[10px] text-[#9298A5]">Runs / Seed</div>
+                    <div className="font-mono-num mt-1 font-bold text-[#F5F5F5]">
+                      {parsedCharts.experimentalAnalysis.iterations}x / {parsedCharts.experimentalAnalysis.seed}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {parsedCharts.experimentalAnalysis.kind === 'PARAMETER_SENSITIVITY' && parsedCharts.experimentalAnalysis.rows && (
+                <div className="space-y-2">
+                  <div className="font-en text-[11px] text-[#9298A5]">
+                    Profitable Variants: <span className="text-[#F4D675]">{parsedCharts.experimentalAnalysis.profitableRatioPct}%</span>
+                    {' · '}Range: <span className="font-mono-num text-[#F5F5F5]" dir="ltr">${parsedCharts.experimentalAnalysis.netProfitMin} to ${parsedCharts.experimentalAnalysis.netProfitMax}</span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-right text-[11px]">
+                      <thead className="border-b border-[#292E38] text-[#9298A5]">
+                        <tr>
+                          <th className="py-1.5">Variant</th>
+                          <th className="py-1.5">MA (Fast/Slow)</th>
+                          <th className="py-1.5">ATR / RR</th>
+                          <th className="py-1.5">Net PnL</th>
+                          <th className="py-1.5">PF</th>
+                          <th className="py-1.5">Max DD</th>
+                          <th className="py-1.5">Trades</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#292E38]">
+                        {parsedCharts.experimentalAnalysis.rows.map((row) => (
+                          <tr key={row.label}>
+                            <td className="font-en py-1.5 text-[#F4D675]">{row.label}</td>
+                            <td className="font-mono-num py-1.5">{row.fastMa}/{row.slowMa}</td>
+                            <td className="font-mono-num py-1.5">{row.atrMultSl}/{row.rrRatio}</td>
+                            <td className={`font-mono-num py-1.5 font-bold ${row.netProfit >= 0 ? 'text-[#20B486]' : 'text-[#E34D59]'}`} dir="ltr">${row.netProfit}</td>
+                            <td className="font-mono-num py-1.5">{row.profitFactor}</td>
+                            <td className="font-mono-num py-1.5">{row.maxDrawdown}%</td>
+                            <td className="font-mono-num py-1.5">{row.totalTrades}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {parsedCharts.experimentalAnalysis.kind === 'MARKET_REGIME' && parsedCharts.experimentalAnalysis.buckets && (
+                <div className="space-y-2">
+                  <div className="font-en text-[11px] text-[#9298A5]">
+                    ATR({parsedCharts.experimentalAnalysis.atrPeriod}) Median Threshold: <span className="font-mono-num text-[#F4D675]">{parsedCharts.experimentalAnalysis.atrMedian}</span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {parsedCharts.experimentalAnalysis.buckets.map((b) => (
+                      <div key={b.regime} className="rounded-lg border border-[#292E38] bg-[#08090D] p-3 text-xs">
+                        <div className="font-en font-bold text-[#F4D675]">{b.regime}</div>
+                        <div className="font-mono-num mt-1 text-[11px] text-[#9298A5]">
+                          Trades: {b.trades} · Win Rate: {b.winRate}% · PF: {b.profitFactor}
+                        </div>
+                        <div className={`font-mono-num mt-1 font-bold ${b.netProfit >= 0 ? 'text-[#20B486]' : 'text-[#E34D59]'}`} dir="ltr">
+                          Net: ${b.netProfit} (Avg: ${b.avgPnl})
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {parsedCharts?.walkForwardFolds && parsedCharts.walkForwardFolds.length > 0 && (
+            <div className="luxury-surface rounded-2xl p-5 space-y-2">
+              <div className="font-en text-xs font-bold text-[#F4D675]">
+                WALK-FORWARD FOLDS ({parsedCharts.walkForwardFolds.length})
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+                {parsedCharts.walkForwardFolds.map((f) => (
+                  <div key={f.foldIndex} className="rounded-lg border border-[#292E38] bg-[#08090D] p-3">
+                    <div className="font-en text-[11px] text-[#9298A5]">Fold #{f.foldIndex} (Embargo {f.embargoBars})</div>
+                    <div className={`font-mono-num mt-1 font-bold ${f.netProfit >= 0 ? 'text-[#20B486]' : 'text-[#E34D59]'}`} dir="ltr">
+                      ${f.netProfit}
+                    </div>
+                    <div className="font-mono-num text-[10px] text-[#9298A5]">
+                      PF: {f.profitFactor} · DD: {f.maxDrawdown}% · Trades: {f.totalTrades}
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 

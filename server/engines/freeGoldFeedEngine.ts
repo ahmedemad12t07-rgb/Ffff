@@ -79,6 +79,7 @@ export interface LiveGoldQuote {
   isFuturesProxy?: boolean;
   instrumentLabelEn?: string;
   instrumentLabelAr?: string;
+  spreadReported?: boolean;
 }
 
 const YAHOO_TF_MAP: Record<SupportedGoldTimeframe, { interval: string; range: string; seconds: number }> = {
@@ -90,8 +91,6 @@ const YAHOO_TF_MAP: Record<SupportedGoldTimeframe, { interval: string; range: st
   D1: { interval: '1d', range: '1y', seconds: 86400 },
 };
 
-const DEFAULT_HALF_SPREAD_BID = 0.17;
-const DEFAULT_HALF_SPREAD_ASK = 0.18;
 const QUOTE_CACHE_TTL_MS = 8000;
 export const MAX_LIVE_QUOTE_AGE_SECONDS = 180;
 export const DEFAULT_MAX_AUTONOMOUS_SPREAD_USD = 0.6;
@@ -134,6 +133,7 @@ export type AutonomousQuoteGuardReason =
   | 'STALE_QUOTE'
   | 'NO_LIVE_QUOTE'
   | 'HIGH_SPREAD_BLOCKED'
+  | 'SPREAD_UNAVAILABLE'
   | QuoteSanityReasonCode;
 
 export interface GoldMarketHoursCheck {
@@ -330,6 +330,17 @@ export function evaluateLiveQuoteForAutonomousTrade(
       detail: `السعر الحالي موسوم كغير حي (${quote.staleReason || 'NON_LIVE'}) من المصدر ${quote.dataSource}.`,
       ageSeconds,
       spreadUsd,
+      maxSpreadUsd,
+    };
+  }
+
+  if (quote.spreadReported === false) {
+    return {
+      allowed: false,
+      reasonCode: 'SPREAD_UNAVAILABLE',
+      detail: 'السبريد الفعلي غير متوفر من مصدر السعر الحالي (bid/ask غير مُبلّغ)؛ تم حظر التنفيذ التلقائي.',
+      ageSeconds,
+      spreadUsd: null,
       maxSpreadUsd,
     };
   }
@@ -736,13 +747,15 @@ export function getStoredLatestGoldQuote(nowMs?: number): LiveGoldQuote | null {
       const parsed = JSON.parse(row.value_json) as LiveGoldQuote;
       const bid = Number(parsed.bid);
       const ask = Number(parsed.ask);
+      const hasRealSpread = Number.isFinite(Number(parsed.spread)) || (Number.isFinite(ask) && Number.isFinite(bid) && ask >= bid);
       const normalizedSpread = Number.isFinite(Number(parsed.spread))
         ? round2(Math.max(0, Number(parsed.spread)))
-        : Number.isFinite(ask) && Number.isFinite(bid)
+        : Number.isFinite(ask) && Number.isFinite(bid) && ask >= bid
           ? round2(Math.max(0, ask - bid))
-          : round2(DEFAULT_HALF_SPREAD_BID + DEFAULT_HALF_SPREAD_ASK);
+          : 0;
+      const spreadReported = parsed.spreadReported === false ? false : hasRealSpread;
       return annotateQuoteLiveStatus(
-        { ...parsed, spread: normalizedSpread, cached: true },
+        { ...parsed, spread: normalizedSpread, spreadReported, cached: true },
         { isStoredFallback: true, nowMs }
       );
     }
@@ -753,23 +766,28 @@ export function getStoredLatestGoldQuote(nowMs?: number): LiveGoldQuote | null {
   try {
     const bar = db
       .prepare(
-        `SELECT close, open, high, low, ts, data_source
+        `SELECT close, open, high, low, spread, ts, data_source
          FROM market_data
          WHERE symbol = 'XAUUSD' AND is_demo = 0
            AND UPPER(data_source) NOT LIKE '%DEMO%'
            AND UPPER(data_source) NOT LIKE '%CSV%'
          ORDER BY ts DESC LIMIT 1`
       )
-      .get() as { close: number; open: number; high: number; low: number; ts: number; data_source: string } | undefined;
+      .get() as { close: number; open: number; high: number; low: number; spread?: number | null; ts: number; data_source: string } | undefined;
     if (bar && Number.isFinite(bar.close)) {
       const mid = round2(bar.close);
+      const rawSpread =
+        bar.spread !== null && bar.spread !== undefined ? Number(bar.spread) : NaN;
+      const spreadReported = Number.isFinite(rawSpread) && rawSpread >= 0;
+      const spread = spreadReported ? round2(rawSpread) : 0;
       return annotateQuoteLiveStatus(
         {
           symbol: 'XAUUSD',
-          bid: round2(mid - DEFAULT_HALF_SPREAD_BID),
-          ask: round2(mid + DEFAULT_HALF_SPREAD_ASK),
+          bid: round2(mid - spread / 2),
+          ask: round2(mid + spread / 2),
           mid,
-          spread: round2(DEFAULT_HALF_SPREAD_BID + DEFAULT_HALF_SPREAD_ASK),
+          spread,
+          spreadReported,
           last: mid,
           open: round2(bar.open),
           high: round2(bar.high),
@@ -829,13 +847,16 @@ async function fetchBiquoteSpotQuote(): Promise<LiveGoldQuote> {
   const rawMid = Number(payload.mid || 0);
   const rawBid = Number(payload.bid || 0);
   const rawAsk = Number(payload.ask || 0);
-  const mid = Number.isFinite(rawMid) && rawMid > 0 ? round2(rawMid) : Number.isFinite(rawBid) && rawBid > 0 ? round2(rawBid + DEFAULT_HALF_SPREAD_BID) : 0;
+  const mid = Number.isFinite(rawMid) && rawMid > 0 ? round2(rawMid) : Number.isFinite(rawBid) && rawBid > 0 ? round2(rawBid) : 0;
   if (!Number.isFinite(mid) || mid <= 0) {
     throw new Error('سعر biquote.io غير صالح.');
   }
-  const bid = Number.isFinite(rawBid) && rawBid > 0 ? round2(rawBid) : round2(mid - DEFAULT_HALF_SPREAD_BID);
-  const ask = Number.isFinite(rawAsk) && rawAsk > 0 ? round2(rawAsk) : round2(mid + DEFAULT_HALF_SPREAD_ASK);
-  const spread = round2(Math.max(0.05, ask - bid));
+  const hasBid = Number.isFinite(rawBid) && rawBid > 0;
+  const hasAsk = Number.isFinite(rawAsk) && rawAsk > 0;
+  const spreadReported = hasBid && hasAsk && rawAsk >= rawBid;
+  const bid = hasBid ? round2(rawBid) : mid;
+  const ask = hasAsk ? round2(rawAsk) : mid;
+  const spread = spreadReported ? round2(Math.max(0, ask - bid)) : 0;
   const changePct = Number.isFinite(Number(payload.dayDiffPercent)) ? round2(Number(payload.dayDiffPercent)) : null;
 
   return {
@@ -844,6 +865,7 @@ async function fetchBiquoteSpotQuote(): Promise<LiveGoldQuote> {
     ask,
     mid,
     spread,
+    spreadReported,
     last: mid,
     open: null,
     high: Number.isFinite(Number(payload.high)) && Number(payload.high) > 0 ? round2(Number(payload.high)) : null,
@@ -1080,14 +1102,15 @@ export async function fetchFreeLiveGoldQuote(force = false): Promise<LiveGoldQuo
       const yfData = yf!;
       const lastBar = yfData.candles[yfData.candles.length - 1];
       const mid = yfData.latestPrice;
-      const bid = round2(mid - DEFAULT_HALF_SPREAD_BID);
-      const ask = round2(mid + DEFAULT_HALF_SPREAD_ASK);
+      const bid = mid;
+      const ask = mid;
       quote = {
         symbol: 'XAUUSD',
         bid,
         ask,
         mid,
-        spread: round2(ask - bid),
+        spread: 0,
+        spreadReported: false,
         last: mid,
         open: lastBar.open,
         high: lastBar.high,

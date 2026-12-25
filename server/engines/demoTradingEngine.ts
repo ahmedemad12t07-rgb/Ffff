@@ -219,7 +219,13 @@ export function computeDefaultDemoSlTp(params: {
       effectiveAtr = null;
     }
   }
-  const atrAnchor = effectiveAtr ?? 3.3333;
+  if (effectiveAtr === null) {
+    throw Object.assign(
+      new Error('ATR_UNAVAILABLE: تعذر حساب وقف الخسارة/جني الأرباح التلقائي لعدم توفر قيمة ATR14 حقيقية على إطار M15. أدخل SL/TP يدوياً أو زامن بيانات السوق.'),
+      { status: 400, code: 'ATR_UNAVAILABLE' }
+    );
+  }
+  const atrAnchor = effectiveAtr;
   const nominalSlDistance = round2(Math.max(2.5, Math.min(18.0, atrAnchor * slAtrMultiplier)));
   const dollarPerPoint = Math.max(0.01, params.lots * params.contractSize);
   const maxRiskUsd = Math.max(25, params.equity * (Math.max(0.1, params.maxRiskPerTradePct) / 100));
@@ -1147,18 +1153,21 @@ export async function openDemoTrade(params: {
       ? round2(Number(params.takeProfit))
       : null;
 
-  const defaults = computeDefaultDemoSlTp({
-    direction: params.direction,
-    entryPrice,
-    lots: roundedLots,
-    contractSize,
-    equity: Number(account.equity || account.balance || 10000),
-    maxRiskPerTradePct,
-    spread: quote.spread,
-  });
+  const needsAutoSlTp = userSl === null || userTp === null;
+  const defaults = needsAutoSlTp
+    ? computeDefaultDemoSlTp({
+        direction: params.direction,
+        entryPrice,
+        lots: roundedLots,
+        contractSize,
+        equity: Number(account.equity || account.balance || 10000),
+        maxRiskPerTradePct,
+        spread: quote.spread,
+      })
+    : null;
 
-  const sl = userSl ?? defaults.defaultStopLoss;
-  const tp = userTp ?? defaults.defaultTakeProfit;
+  const sl = userSl ?? defaults!.defaultStopLoss;
+  const tp = userTp ?? defaults!.defaultTakeProfit;
   const slAutoApplied = userSl === null;
   const tpAutoApplied = userTp === null;
 

@@ -17,7 +17,7 @@ import {
   Upload,
   Wifi,
 } from 'lucide-react';
-import { apiRequest } from '../../lib/api';
+import { apiRequest, getSessionToken } from '../../lib/api';
 import { Emp004IndicatorChart } from './Emp004IndicatorChart';
 import {
   emp004StatusColor,
@@ -588,7 +588,24 @@ export const Emp004ScreensExtended: React.FC<Props> = ({
                         method: 'POST',
                         body: JSON.stringify({ datasetId: selectedDatasetId, reportType }),
                       });
-                      window.open(`/api/emp004/reports/${encodeURIComponent(res.report_id)}/export.csv`, '_blank');
+                      const exportUrl = `/api/emp004/reports/${encodeURIComponent(res.report_id)}/export.csv`;
+                      const token = getSessionToken();
+                      const csvRes = await fetch(exportUrl, {
+                        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+                        credentials: 'same-origin',
+                      });
+                      if (!csvRes.ok) {
+                        throw new Error(`فشل تنزيل ملف CSV (${csvRes.status})`);
+                      }
+                      const blob = await csvRes.blob();
+                      const blobUrl = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = blobUrl;
+                      a.download = `${res.report_id}.csv`;
+                      document.body.appendChild(a);
+                      a.click();
+                      a.remove();
+                      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
                     })
                   }
                   className="rounded-xl bg-[#D4AF37] px-5 py-3 text-xs font-bold text-[#08090D] hover:bg-[#F4D675] disabled:opacity-50"

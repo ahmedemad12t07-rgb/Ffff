@@ -1,0 +1,36 @@
+{
+  "reportId": "RPT5-1798199011387-29cf",
+  "reportType": "EVENT-DRIVEN BACKTEST REPORT",
+  "employeeId": "EMP-005",
+  "officialName": "TITAN QUANT SUPREME",
+  "managerAuthority": "MGR-002",
+  "ceoAuthority": "CEO-001",
+  "instrument": "XAUUSD",
+  "timeframe": "M15 (H1/H4 supporting)",
+  "strategyId": "EMP5-STRAT-001",
+  "dataset": {
+    "dataset_id": "E5DS-M15-1798199011326-e8a7",
+    "origin_tag": "SYNTHETIC_TEST_DATA",
+    "quality_status": "EXCELLENT",
+    "data_hash": "51e144089011a900701e451b62ed6581243288eb4ece4bbb2829122e37800a41",
+    "candle_count": 220
+  },
+  "backtestSummary": {
+    "backtestId": "BT5-1798199011374-5703",
+    "totalTrades": 0,
+    "grossPnl": 0,
+    "totalCosts": 0,
+    "netPnl": 0,
+    "profitFactor": 0,
+    "sharpeRatio": 0,
+    "maxDrawdownPct": 0,
+    "outputHash": "b3073a05dc9f0a4e9fdeb3f847a29da18df524e116daeed72872b47db5f6e053"
+  },
+  "mandateBoundary": "ZERO LIVE TRADING AUTHORITY — HISTORICAL & PAPER RESEARCH ONLY",
+  "dataOrigin": "SYNTHETIC_TEST_DATA",
+  "limitations": [
+    "Historical backtesting and Monte Carlo simulation cannot guarantee future XAUUSD live liquidity.",
+    "External Python worker & PostgreSQL Cloud SQL are reported honestly according to live configuration state."
+  ],
+  "generatedAt": "2026-12-25T11:43:31.387Z"
+}

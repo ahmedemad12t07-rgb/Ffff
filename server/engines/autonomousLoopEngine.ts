@@ -679,14 +679,24 @@ export async function runMasterAutonomousCycle(
         const lastBar = db
           .prepare(`SELECT close, spread, ts FROM market_data WHERE symbol = 'XAUUSD' AND is_demo = 0 ORDER BY ts DESC LIMIT 1`)
           .get() as { close?: number; spread?: number | null; ts?: number } | undefined;
-        const mid = Number(lastBar?.close ?? 2650.0);
-        const spread = Number(lastBar?.spread ?? 0.4);
+        const barClose = Number(lastBar?.close);
+        if (!lastBar || !Number.isFinite(barClose) || barClose <= 0) {
+          throw new Error(
+            'OFFLINE_MARKET_DATA_UNAVAILABLE: لا توجد تسعيرة محفوظة أو شمعة محلية حقيقية (is_demo=0) لـ XAUUSD في وضع OFFLINE_BUILD_MODE.'
+          );
+        }
+        const mid = barClose;
+        const rawSpread =
+          lastBar.spread !== null && lastBar.spread !== undefined ? Number(lastBar.spread) : NaN;
+        const spreadReported = Number.isFinite(rawSpread) && rawSpread >= 0;
+        const spread = spreadReported ? rawSpread : 0;
         liveQuote = {
           symbol: 'XAUUSD',
           bid: round2(mid - spread / 2),
           ask: round2(mid + spread / 2),
           mid: round2(mid),
           spread: round2(spread),
+          spreadReported,
           last: round2(mid),
           open: round2(mid),
           high: round2(mid),

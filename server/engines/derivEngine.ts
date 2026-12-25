@@ -29,6 +29,7 @@ export interface DerivTick {
   isLive?: boolean;
   isStoredFallback?: boolean;
   fallbackActive?: boolean;
+  spreadReported?: boolean;
 }
 
 export interface DerivConnectionTelemetry {
@@ -782,9 +783,12 @@ class DerivEngineManager {
 
     const rawBid = Number(tickObj?.bid);
     const rawAsk = Number(tickObj?.ask);
-    const bid = Number.isFinite(rawBid) && rawBid > 0 ? Number(rawBid.toFixed(2)) : Number((spot - 0.17).toFixed(2));
-    const ask = Number.isFinite(rawAsk) && rawAsk > 0 ? Number(rawAsk.toFixed(2)) : Number((spot + 0.18).toFixed(2));
-    const spread = Number(Math.max(0.05, ask - bid).toFixed(2));
+    const hasBid = Number.isFinite(rawBid) && rawBid > 0;
+    const hasAsk = Number.isFinite(rawAsk) && rawAsk > 0;
+    const spreadReported = hasBid && hasAsk && rawAsk >= rawBid;
+    const bid = hasBid ? Number(rawBid.toFixed(2)) : Number(spot.toFixed(2));
+    const ask = hasAsk ? Number(rawAsk.toFixed(2)) : Number(spot.toFixed(2));
+    const spread = spreadReported ? Number(Math.max(0, ask - bid).toFixed(2)) : 0;
     const epoch = Number.isFinite(Number(tickObj?.epoch)) ? Number(tickObj?.epoch) : Math.floor(Date.now() / 1000);
 
     const tick: DerivTick = {
@@ -794,6 +798,7 @@ class DerivEngineManager {
       bid,
       ask,
       spread,
+      spreadReported,
       timestamp: new Date(epoch * 1000).toISOString(),
       epoch,
       latencyMs,
@@ -888,7 +893,7 @@ class DerivEngineManager {
           high: Number(high.toFixed(2)),
           low: Number(low.toFixed(2)),
           close: Number(close.toFixed(2)),
-          volume: 100,
+          volume: 0,
         };
       })
       .filter((c): c is NonNullable<typeof c> => c !== null)
@@ -939,19 +944,22 @@ class DerivEngineManager {
       } catch {
         const existing = db
           .prepare(
-            `SELECT close, ts, data_source FROM market_data
+            `SELECT close, spread, ts, data_source FROM market_data
              WHERE symbol = 'XAUUSD' AND is_demo = 0
                AND UPPER(data_source) NOT LIKE '%DEMO%'
              ORDER BY ts DESC LIMIT 1`
           )
-          .get() as { close: number; ts: number; data_source: string } | undefined;
+          .get() as { close: number; spread?: number | null; ts: number; data_source: string } | undefined;
         if (!existing?.close) {
           throw new Error('تعذر جلب سعر XAUUSD من Deriv أو المصادر المجانية.');
         }
         const spot = existing.close;
-        const spread = 0.35;
-        const bid = spot - 0.17;
-        const ask = spot + 0.18;
+        const rawSpread =
+          existing.spread !== null && existing.spread !== undefined ? Number(existing.spread) : NaN;
+        const spreadReported = Number.isFinite(rawSpread) && rawSpread >= 0;
+        const spread = spreadReported ? Number(rawSpread.toFixed(2)) : 0;
+        const bid = spot - spread / 2;
+        const ask = spot + spread / 2;
         const tsIso = Number.isFinite(existing.ts) ? new Date(existing.ts).toISOString() : new Date().toISOString();
         const epoch = Number.isFinite(existing.ts) ? Math.floor(existing.ts / 1000) : Math.floor(Date.now() / 1000);
 
@@ -961,7 +969,8 @@ class DerivEngineManager {
           quote: Number(spot.toFixed(2)),
           bid: Number(bid.toFixed(2)),
           ask: Number(ask.toFixed(2)),
-          spread: Number(spread.toFixed(2)),
+          spread,
+          spreadReported,
           timestamp: tsIso,
           epoch,
           latencyMs: 0,

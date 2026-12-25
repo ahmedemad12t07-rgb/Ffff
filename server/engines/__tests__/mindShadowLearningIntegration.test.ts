@@ -236,6 +236,7 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
 
   it('triggers non-blocking shadow evaluation & bounded update when closing a demo trade', async () => {
     ensureMindLearningBaselines();
+    seedNeutralCandles(MARKET_OPEN_MS);
     const quote = buildTestQuote(MARKET_OPEN_MS);
     vi.spyOn(freeGoldFeed, 'fetchFreeLiveGoldQuote').mockResolvedValue(quote);
 
@@ -338,9 +339,15 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
     );
     expect(immediateWaitEvals).toHaveLength(0);
 
-    // Advance 5 minutes and run cycle 2 -> cycle 1 WAIT is now evaluated over real 5m horizon
-    vi.setSystemTime(new Date(MARKET_OPEN_MS + 5 * 60_000));
-    const quote2 = buildTestQuote(MARKET_OPEN_MS + 5 * 60_000);
+    // Advance 15 minutes (matching M15 horizonMs) and seed the matured M15 candle -> cycle 1 WAIT is evaluated honestly
+    const cycle2TsMs = MARKET_OPEN_MS + 15 * 60_000;
+    vi.setSystemTime(new Date(cycle2TsMs));
+    const quote2 = buildTestQuote(cycle2TsMs);
+    db.prepare(
+      `INSERT INTO market_data (
+         symbol, timeframe, ts, open, high, low, close, volume, spread, data_source, is_demo
+       ) VALUES ('XAUUSD', 'M15', ?, ?, ?, ?, ?, 100, 0.35, 'Deriv WebSocket (frxXAUUSD)', 0)`
+    ).run(cycle2TsMs, 3705.0, quote2.mid + 2.0, quote2.mid - 2.0, quote2.mid);
     vi.spyOn(freeGoldFeed, 'fetchFreeLiveGoldQuote').mockResolvedValue(quote2);
     const cycle2 = await runMasterAutonomousCycle('MANUAL_TRIGGER');
     expect(cycle2.status).toBe('COMPLETED');
@@ -353,7 +360,7 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
     expect(waitEvals).toHaveLength(6);
   });
 
-  it('creates bounded SHADOW v2+ automatically after 3 real 5m WAIT evaluations and isolates EMP-005/EMP-006 weightsOverride', async () => {
+  it('creates bounded SHADOW v2+ automatically after 3 real M15 WAIT evaluations and isolates EMP-005/EMP-006 weightsOverride', async () => {
     ensureMindLearningBaselines();
     seedNeutralCandles(MARKET_OPEN_MS);
 
@@ -361,11 +368,18 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
       db.prepare(`SELECT * FROM connectivity_checks ORDER BY service_key ASC`).all() as any
     );
 
-    // Run 5 autonomous WAIT cycles separated by 15 minutes (matching M15 horizon) -> >= 3 SHADOW evals mature
+    // Run 5 autonomous WAIT cycles separated by 15 minutes (matching M15 horizon) with corresponding M15 candles
     for (let i = 0; i < 5; i++) {
       const tsMs = MARKET_OPEN_MS + i * 15 * 60_000;
       vi.setSystemTime(new Date(tsMs));
       const q = buildTestQuote(tsMs, 3705.18 + i * 1.1);
+      if (i > 0) {
+        db.prepare(
+          `INSERT INTO market_data (
+             symbol, timeframe, ts, open, high, low, close, volume, spread, data_source, is_demo
+           ) VALUES ('XAUUSD', 'M15', ?, ?, ?, ?, ?, 100, 0.35, 'Deriv WebSocket (frxXAUUSD)', 0)`
+        ).run(tsMs, Number((q.mid - 0.5).toFixed(2)), q.mid + 2.0, q.mid - 2.0, q.mid);
+      }
       vi.spyOn(freeGoldFeed, 'fetchFreeLiveGoldQuote').mockResolvedValue(q);
       vi.spyOn(freeGoldFeed, 'syncFreeGoldCandlesToDb').mockResolvedValue({
         connected: true,

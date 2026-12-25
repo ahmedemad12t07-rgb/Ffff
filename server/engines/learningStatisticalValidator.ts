@@ -202,7 +202,8 @@ export type StatisticalComputationStatus =
 
 export function computePurgedDsrAndPbo(
   returnsSeries: number[],
-  numTrials = 6
+  numTrials = 6,
+  crossTrialSrStd?: number
 ): {
   dsr: number | null;
   pbo: number | null;
@@ -213,6 +214,7 @@ export function computePurgedDsrAndPbo(
   effectiveSampleSize: number;
   rho1: number;
   pboMethod: 'PURGED_EMBARGO_FOLD_LOSS_PROXY' | 'INSUFFICIENT_SAMPLE';
+  dsrSrStdSource: 'OBSERVED_CROSS_TRIAL_STD' | 'HEURISTIC_SINGLE_SERIES_FALLBACK' | 'INSUFFICIENT_SAMPLE';
 } {
   const nonZeroCount = returnsSeries.filter((v) => Number.isFinite(v) && Math.abs(v) > 1e-9).length;
   if (returnsSeries.length < 10) {
@@ -226,6 +228,7 @@ export function computePurgedDsrAndPbo(
       effectiveSampleSize: returnsSeries.length,
       rho1: 0,
       pboMethod: 'INSUFFICIENT_SAMPLE',
+      dsrSrStdSource: 'INSUFFICIENT_SAMPLE',
     };
   }
 
@@ -246,6 +249,7 @@ export function computePurgedDsrAndPbo(
       effectiveSampleSize: n,
       rho1: 0,
       pboMethod: 'INSUFFICIENT_SAMPLE',
+      dsrSrStdSource: 'INSUFFICIENT_SAMPLE',
     };
   }
 
@@ -280,14 +284,21 @@ export function computePurgedDsrAndPbo(
 
   const EULER_GAMMA = 0.5772156649;
   const trials = Math.max(2, numTrials);
-  const srStdCross = Math.max(0.15, Math.abs(sr) * 0.35 + 0.25);
+  const hasObservedCrossTrialStd =
+    typeof crossTrialSrStd === 'number' && Number.isFinite(crossTrialSrStd) && crossTrialSrStd > 0;
+  const srStdCross = hasObservedCrossTrialStd
+    ? crossTrialSrStd!
+    : Math.max(0.15, Math.abs(sr) * 0.35 + 0.25);
+  const dsrSrStdSource: 'OBSERVED_CROSS_TRIAL_STD' | 'HEURISTIC_SINGLE_SERIES_FALLBACK' =
+    hasObservedCrossTrialStd ? 'OBSERVED_CROSS_TRIAL_STD' : 'HEURISTIC_SINGLE_SERIES_FALLBACK';
   const z1 = Math.sqrt(Math.max(0, 2 * Math.log(trials)));
   const z2 = Math.sqrt(Math.max(0, 2 * Math.log(trials / Math.E)));
   const expectedMaxSr = srStdCross * ((1 - EULER_GAMMA) * z1 + EULER_GAMMA * z2) * 0.35;
   const varianceTerm = Math.max(1e-4, 1 - m3 * sr + ((m4 - 1) / 4) * sr * sr);
   const srStdErr = Math.sqrt(varianceTerm / Math.max(2, effectiveSampleSize - 1));
   const dsrZ = srStdErr > 1e-9 ? (sr - expectedMaxSr) / srStdErr : sr;
-  const dsr = Number(Math.max(-1, Math.min(1, normalCdf(dsrZ) * 2 - 1)).toFixed(4));
+  // Bailey & López de Prado (2014) Deflated Sharpe Ratio probability on [0, 1]
+  const dsr = Number(Math.max(0, Math.min(1, normalCdf(dsrZ))).toFixed(4));
 
   let foldCount = 0;
   let underperformingOosFolds = 0;
@@ -325,6 +336,7 @@ export function computePurgedDsrAndPbo(
     effectiveSampleSize,
     rho1: Number(rho1.toFixed(4)),
     pboMethod: 'PURGED_EMBARGO_FOLD_LOSS_PROXY',
+    dsrSrStdSource,
   };
 }
 
@@ -420,7 +432,7 @@ export function runCandidateStatisticalValidation(
       baselineUnique.reduce((s, r) => s + r.netScore, 0) / baselineUnique.length;
     pairedAdvantages = candidateEvals.map((e) => Number((e.netScore - baselineMean).toFixed(4)));
     pairingSource = 'BASELINE_MEAN_CONTRAST';
-    pairingUnit = 'REWARD_POINTS';
+    pairingUnit = 'UNPAIRED_MEAN_CONTRAST_REWARD_POINTS';
   } else {
     // Only retain whatever genuine paired observations exist; NEVER substitute raw evalScores
     if (matchedPairs.length > 0) {
@@ -466,6 +478,8 @@ export function runCandidateStatisticalValidation(
     nonZeroCount,
     effectiveSampleSize,
     rho1,
+    pboMethod,
+    dsrSrStdSource,
   } = computePurgedDsrAndPbo(pairedAdvantages, ALLOWED_LEARNING_MINDS.length);
 
   // Calibration metrics (Brier & ECE): strictly directional CLOSED_TRADE calibration-eligible entries
@@ -566,8 +580,8 @@ export function runCandidateStatisticalValidation(
   if (pbo === null || pbo > 0.5) {
     failureReasons.push(`PBO_TOO_HIGH: احتمالية الإفراط في الملاءمة PBO=${pbo ?? 'N/A'} > 0.50.`);
   }
-  if (dsr === null || dsr < -0.25) {
-    failureReasons.push(`DSR_LOW: نسبة شارب المنقحة DSR=${dsr ?? 'N/A'} ضعيفة أو غير متاحة.`);
+  if (dsr === null || dsr < 0.375) {
+    failureReasons.push(`DSR_LOW: احتمالية شارب المنقحة DSR=${dsr ?? 'N/A'} (< 0.375 أو غير متاحة).`);
   }
   if (!costStressPassed) {
     failureReasons.push(`COST_STRESS_FAILED: انهار الأداء تحت ضغط التكلفة 1.5x/2x (mean=${round2(meanScore)}, 2x=${round2(score2x)}).`);
@@ -628,6 +642,7 @@ export function runCandidateStatisticalValidation(
       pairingSource,
       pairingUnit,
       pairedAdvantageCount: pairedAdvantages.length,
+      isTrulyPaired: pairingSource === 'COUNTERFACTUAL_PNL_DELTA' || pairingSource === 'PAIRED_SOURCE_REF_ACTIVE_BASELINE',
       resolvedPairedCount: Math.max(replayedDeltas.length, matchedPairs.length),
       rawShadowComparisonsCount: pairedComparisonsCount,
       unresolvedShadowComparisonsCount: Math.max(0, pairedComparisonsCount - replayedDeltas.length),
@@ -643,6 +658,13 @@ export function runCandidateStatisticalValidation(
       rho1,
       bootstrapMean: exposedBootstrapMean,
       sharpe,
+      dsrScale: 'PROBABILITY_0_TO_1',
+      dsrSrStdSource,
+      pboMethod,
+      pboNote:
+        pboMethod === 'PURGED_EMBARGO_FOLD_LOSS_PROXY'
+          ? 'Purged/embargoed OOS fold-loss fraction proxy; full CSCV requires a multi-trial strategy returns matrix.'
+          : 'Insufficient sample size for PBO estimation.',
       purgedFoldsCount: foldCount,
       calibrationCount: calibration.count,
       calibrationStatus,

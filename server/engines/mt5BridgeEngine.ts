@@ -313,10 +313,10 @@ export class Mt5BridgeEngine {
 
     const activeQuoteSource = cachedQuote?.source || 'Deriv WS (frxXAUUSD) -> Yahoo (GC=F) + biquote.io';
     return {
-      configured: true,
+      configured: Boolean(url),
       source: url ? source : 'FREE_FEED',
-      bridgeUrlMasked: url ? this.maskUrl(url) : 'Deriv WS (frxXAUUSD) -> Yahoo (GC=F) + biquote.io',
-      connected: (this.lastError === null && this.lastCheckIso !== null) || Boolean(cachedQuote),
+      bridgeUrlMasked: url ? this.maskUrl(url) : null,
+      connected: Boolean(url) && this.lastError === null && this.lastCheckIso !== null,
       lastSuccessfulCheck: this.lastCheckIso || cachedQuote?.timestamp || null,
       lastError: this.lastError,
       latencyMs: this.lastLatencyMs ?? cachedQuote?.latencyMs ?? null,

@@ -221,8 +221,15 @@ describe('Institutional Learning Audit Fixes', () => {
   });
 
   it('persists COUNTERFACTUAL institutional lessons when backfilling resolved WAIT cycles and skips UNRESOLVED waits', () => {
-    const resolvedWaitAt = new Date(Date.now() - 10 * 60_000).toISOString();
-    const closedMarketWaitAt = new Date(Date.now() - 12 * 60_000).toISOString();
+    const resolvedWaitTs = Date.now() - 35 * 60_000;
+    const resolvedWaitAt = new Date(resolvedWaitTs).toISOString();
+    const closedMarketWaitAt = new Date(Date.now() - 37 * 60_000).toISOString();
+
+    db.prepare(
+      `INSERT INTO market_data (
+         symbol, timeframe, ts, open, high, low, close, volume, spread, data_source, is_demo
+       ) VALUES ('XAUUSD', 'M15', ?, 3600, 3602, 3596, 3598, 100, 0.35, 'Deriv WebSocket (frxXAUUSD)', 0)`
+    ).run(resolvedWaitTs + 15 * 60_000);
 
     db.prepare(
       `INSERT INTO autonomous_cycles (

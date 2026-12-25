@@ -1,7 +1,7 @@
 import type { Express, Request, Response } from 'express';
 import { requireAuth, requireRole } from '../../../server/auth.ts';
 import { db } from '../../../server/db.ts';
-import { ensureEmp005Database } from '../../database/repositories/sqliteEmp005Repo.ts';
+import { appendEmp005AuditLog, ensureEmp005Database } from '../../database/repositories/sqliteEmp005Repo.ts';
 import type {
   Emp005ConflictPolicy,
   Emp005CostModelType,
@@ -129,6 +129,10 @@ export function registerEmp005Routes(app: Express): void {
       const count = Math.min(1200, Math.max(60, Number(req.body?.count ?? 260)));
       const seed = Number(req.body?.seed ?? 42);
       const tf = (((req.body?.timeframe as string) || 'M15').toUpperCase() as Emp005Timeframe);
+      if (!['M15', 'H1', 'H4'].includes(tf)) {
+        res.status(400).json({ error: 'Timeframe must be M15, H1, or H4.' });
+        return;
+      }
       const candles = buildSyntheticResearchXauusdCandles(count, tf, seed, 'MIXED_TREND_RANGE');
       const out = persistEmp005Dataset({
         datasetVersion: `SYNTH-${tf}-${count}-S${seed}`,
@@ -147,7 +151,15 @@ export function registerEmp005Routes(app: Express): void {
 
   app.post('/api/emp005/datasets/:id/lock-split', requireAuth, requireRole(EMP005_WRITE_ROLES), (req: Request, res: Response) => {
     ensureEmp005Database();
-    db.prepare(`UPDATE emp005_datasets SET split_locked = 1 WHERE dataset_id = ?`).run(req.params.id);
+    const result = db.prepare(`UPDATE emp005_datasets SET split_locked = 1 WHERE dataset_id = ?`).run(req.params.id);
+    if (result.changes === 0) {
+      res.status(404).json({ error: `Dataset not found: ${req.params.id}` });
+      return;
+    }
+    appendEmp005AuditLog(req.user!.id, req.user!.role_id, 'LOCK_DATASET_SPLIT', 'emp005_datasets', req.params.id, {
+      datasetId: req.params.id,
+      splitLocked: true,
+    });
     res.json({ datasetId: req.params.id, splitLocked: true });
   });
 
@@ -392,8 +404,9 @@ export function registerEmp005Routes(app: Express): void {
   app.get('/api/emp005/reports/:id/export.csv', requireAuth, (req: Request, res: Response) => {
     try {
       const csv = exportEmp005ReportCsv(req.params.id);
+      const safeFileId = String(req.params.id).replace(/[^A-Za-z0-9._-]/g, '_') || 'emp005_report';
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="${req.params.id}.csv"`);
+      res.setHeader('Content-Disposition', `attachment; filename="${safeFileId}.csv"`);
       res.send(csv);
     } catch (err) {
       res.status(404).json({ error: err instanceof Error ? err.message : 'Report export failed.' });

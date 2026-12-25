@@ -307,6 +307,32 @@ export function evaluateUltimateQualityGates(testResults?: Array<{ test_id: stri
     | { connection_status: string }
     | undefined;
 
+  const usersRows = db.prepare(`SELECT password_hash FROM users WHERE status = 'ACTIVE'`).all() as Array<{
+    password_hash?: string | null;
+  }>;
+  const allHashesScrypt =
+    usersRows.length > 0 && usersRows.every((u) => typeof u.password_hash === 'string' && u.password_hash.includes(':'));
+  const ceoOverrideRiskCount = (
+    db
+      .prepare(`SELECT COUNT(*) as cnt FROM permissions WHERE role_id = 'CEO' AND permission_key = 'override_risk' AND allowed = 1`)
+      .get() as { cnt: number }
+  ).cnt;
+  const signingKeyRow = db
+    .prepare(`SELECT value_json FROM institution_settings WHERE key = 'internal_session_signing_key'`)
+    .get() as { value_json?: string } | undefined;
+  const hasSigningKey = Boolean(signingKeyRow?.value_json && signingKeyRow.value_json.length > 16);
+  const auditTriggers = db
+    .prepare(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'audit_logs'`)
+    .all() as Array<{ name: string }>;
+  const hasAuditTriggers =
+    auditTriggers.some((t) => t.name.includes('no_delete')) &&
+    auditTriggers.some((t) => t.name.includes('no_update'));
+  const securityChecksOk =
+    allHashesScrypt && ceoOverrideRiskCount === 0 && hasSigningKey && hasAuditTriggers;
+  const gate11Status =
+    !securityChecksOk ? 'FAIL' : testMap.get('TEST-003') === 'PASS' ? 'PASS' : 'PENDING';
+  const gate13Status = testMap.get('TEST-013') === 'PASS' && hasBacktests ? 'PASS' : 'PENDING';
+
   const gates = [
     ['GATE 1', 'GOVERNANCE', 'CEO-001 / MGR-004', 'الدستور ومصفوفة الصلاحيات', 'TEST-003, TEST-010', 'عدم تجاوز المخاطر والتدقيق', testMap.get('TEST-003') === 'PASS' ? 'PASS' : 'PENDING'],
     ['GATE 2', 'FUNCTIONALITY', 'MGR-004', 'بناء الوحدات الـ 18 والواجهات', 'TEST-001..TEST-015', 'عمل جميع المعالجات بدون أخطاء', tests.length >= 15 ? 'PASS' : 'PENDING'],
@@ -318,10 +344,10 @@ export function evaluateUltimateQualityGates(testResults?: Array<{ test_id: stri
     ['GATE 8', 'MEMORY RELIABILITY', 'EMP-012', 'قاعدة SQLite الدائمة', 'TEST-012', 'حفظ واسترجاع ونسخ احتياطي', testMap.get('TEST-012') === 'PASS' ? 'PASS' : 'PENDING'],
     ['GATE 9', 'STRATEGY VALIDATION', 'MGR-002', 'المختبر الكمي', 'TEST-011, TEST-013', 'تشغيل اختبارات Out-of-Sample فعلية', hasBacktests ? 'PASS' : 'PENDING'],
     ['GATE 10', 'EXECUTION INTEGRITY', 'EMP-013', 'بوابة التنفيذ المستقبلية', 'TEST-008', 'توثيق Execution State Machine وربط الوسيط', brokerConn?.connection_status === 'CONNECTED' ? 'PASS' : 'PENDING'],
-    ['GATE 11', 'SECURITY', 'SUPER ADMIN', 'تشفير scrypt وصلاحيات الخادم', 'TEST-003', 'عزل الأسرار وفحص SSRF', 'PASS'],
+    ['GATE 11', 'SECURITY', 'SUPER ADMIN', 'تشفير scrypt وصلاحيات الخادم', 'TEST-003', 'عزل الأسرار وفحص SSRF', gate11Status],
     ['GATE 12', 'OPERATIONAL RESILIENCE', 'MGR-004', 'إدارة الأخطاء والتعافي', 'TEST-007, TEST-012, TEST-015', 'تشغيل التوقف الآمن والتعافي', testMap.get('TEST-015') === 'PASS' ? 'PASS' : 'PENDING'],
-    ['GATE 13', 'PERFORMANCE', 'EMP-015', 'الاستجابة والتكاليف', 'TEST-013', 'قياس زمن الاستجابة وتكاليف الاختبارات', 'PASS'],
-    ['GATE 14', 'FINAL INDEPENDENT APPROVAL', 'MGR-004 / EMP-014', 'نجاح البوابات الحرجة وعدم وجود مخالفات', 'ALL GATES', 'اعتماد نهائي مستقل', openCritical === 0 && hasMarket && hasBacktests && brokerConn?.connection_status === 'CONNECTED' ? 'PASS' : 'PENDING'],
+    ['GATE 13', 'PERFORMANCE', 'EMP-015', 'الاستجابة والتكاليف', 'TEST-013', 'قياس زمن الاستجابة وتكاليف الاختبارات', gate13Status],
+    ['GATE 14', 'FINAL INDEPENDENT APPROVAL', 'MGR-004 / EMP-014', 'نجاح البوابات الحرجة وعدم وجود مخالفات', 'ALL GATES', 'اعتماد نهائي مستقل', openCritical === 0 && hasMarket && hasBacktests && securityChecksOk && gate13Status === 'PASS' && brokerConn?.connection_status === 'CONNECTED' ? 'PASS' : 'PENDING'],
   ];
 
   const upsertGate = db.prepare(
