@@ -5048,44 +5048,111 @@ export function registerApiRoutes(app: Express): void {
 
   app.post('/api/emp001/sync-live', requireAuth, requirePermission('run_analysis'), async (req: Request, res: Response) => {
     try {
-      const b = (req.body || {}) as { timeframe?: Emp001Timeframe; count?: number };
-      const tf = ((b.timeframe || 'M15').toUpperCase() as Emp001Timeframe);
-      if (!['M15', 'H1', 'H4'].includes(tf)) {
+      const b = (req.body || {}) as {
+        timeframe?: Emp001Timeframe;
+        timeframes?: Emp001Timeframe[];
+        syncAllCore?: boolean;
+        count?: number;
+      };
+      const count = Math.min(300, Math.max(30, Number(b.count ?? 180)));
+      const tfMsMap: Record<'M15' | 'H1' | 'H4', number> = {
+        M15: 15 * 60_000,
+        H1: 60 * 60_000,
+        H4: 4 * 60 * 60_000,
+      };
+
+      const requestedTfs: Array<'M15' | 'H1' | 'H4'> = b.syncAllCore
+        ? ['M15', 'H1', 'H4']
+        : Array.isArray(b.timeframes) && b.timeframes.length > 0
+          ? Array.from(
+              new Set(
+                b.timeframes
+                  .map((t) => String(t).toUpperCase())
+                  .filter((t): t is 'M15' | 'H1' | 'H4' => t === 'M15' || t === 'H1' || t === 'H4')
+              )
+            )
+          : [String(b.timeframe || 'M15').toUpperCase() as 'M15' | 'H1' | 'H4'];
+
+      if (requestedTfs.length === 0 || requestedTfs.some((t) => !['M15', 'H1', 'H4'].includes(t))) {
         res.status(400).json({ error: 'الإطار الزمني المدعوم هو M15 أو H1 أو H4.' });
         return;
       }
-      const count = Math.min(300, Math.max(30, Number(b.count ?? 180)));
-      await syncUnifiedXauusdTimeframes({ timeframes: [tf], count });
-      const loaded = getUnifiedXauusdCandles(tf, { limit: count, mode: 'LIVE' });
-      if (loaded.bars.length < 20) {
-        res.status(503).json({ error: `لا توجد شموع ${tf} حية كافية في المركز الموحد (${loaded.bars.length}).` });
+
+      await syncUnifiedXauusdTimeframes({ timeframes: requestedTfs, count });
+      const nowMs = Date.now();
+      const persistedByTf: Record<string, ReturnType<typeof persistCanonicalDataset> & { unifiedSource: string; excludedIncompleteBars: number }> = {};
+
+      for (const tf of requestedTfs) {
+        const tfMs = tfMsMap[tf];
+        const loaded = getUnifiedXauusdCandles(tf, { limit: count, mode: 'LIVE', nowMs });
+        const completedBars = loaded.bars.filter((bar) => bar.ts + tfMs <= nowMs);
+        const excludedIncompleteBars = loaded.bars.length - completedBars.length;
+        if (completedBars.length < 20) {
+          if (requestedTfs.length === 1) {
+            res.status(503).json({ error: `لا توجد شموع ${tf} مكتملة حية كافية في المركز الموحد (${completedBars.length}).` });
+            return;
+          }
+          continue;
+        }
+        const out = persistCanonicalDataset(
+          {
+            timeframe: tf,
+            provider: loaded.dataSource || 'UNIFIED_XAUUSD_HUB',
+            timezone: 'UTC',
+            precisionDigits: 2,
+            tickSize: 0.01,
+            rawCandles: completedBars.map((bar) => ({
+              timestamp: bar.ts,
+              open: bar.open,
+              high: bar.high,
+              low: bar.low,
+              close: bar.close,
+              tick_volume: bar.volume,
+              real_volume: null,
+              completeness_status: bar.ts + tfMs <= nowMs ? 'COMPLETE' : 'INCOMPLETE',
+              instrument: 'XAUUSD',
+              provider: loaded.dataSource || 'UNIFIED_XAUUSD_HUB',
+            })),
+            isDemoOrFixture: false,
+          },
+          req.user!.id,
+          req.user!.role_id
+        );
+        persistedByTf[tf] = {
+          ...out,
+          unifiedSource: loaded.dataSource,
+          excludedIncompleteBars,
+        };
+      }
+
+      if (requestedTfs.length === 1 && !b.syncAllCore && !Array.isArray(b.timeframes)) {
+        const single = persistedByTf[requestedTfs[0]];
+        res.status(single.summary.blocked ? 422 : 201).json(single);
         return;
       }
-      const out = persistCanonicalDataset(
+
+      const m15Ds = persistedByTf.M15;
+      const h1Ds = persistedByTf.H1;
+      const h4Ds = persistedByTf.H4;
+      const mtfSync = runMultiTimeframeCausalSync(
         {
-          timeframe: tf,
-          provider: loaded.dataSource || 'UNIFIED_XAUUSD_HUB',
-          timezone: 'UTC',
-          precisionDigits: 2,
-          tickSize: 0.01,
-          rawCandles: loaded.bars.map((bar) => ({
-            timestamp: bar.ts,
-            open: bar.open,
-            high: bar.high,
-            low: bar.low,
-            close: bar.close,
-            tick_volume: bar.volume,
-            real_volume: null,
-            completeness_status: 'COMPLETE',
-            instrument: 'XAUUSD',
-            provider: loaded.dataSource || 'UNIFIED_XAUUSD_HUB',
-          })),
-          isDemoOrFixture: false,
+          m15DatasetId: m15Ds?.datasetId,
+          h1DatasetId: h1Ds?.datasetId,
+          h4DatasetId: h4Ds?.datasetId,
         },
-        req.user!.id,
-        req.user!.role_id
+        new Date(nowMs).toISOString()
       );
-      res.status(out.summary.blocked ? 422 : 201).json({ ...out, unifiedSource: loaded.dataSource });
+      const anyBlocked = Object.values(persistedByTf).some((d) => d.summary.blocked);
+      res.status(anyBlocked ? 422 : Object.keys(persistedByTf).length === 0 ? 503 : 201).json({
+        datasetId: m15Ds?.datasetId ?? h1Ds?.datasetId ?? h4Ds?.datasetId ?? null,
+        storedCandles: m15Ds?.storedCandles ?? 0,
+        unifiedSource: m15Ds?.unifiedSource ?? h1Ds?.unifiedSource ?? h4Ds?.unifiedSource ?? 'UNAVAILABLE',
+        m15DatasetId: m15Ds?.datasetId ?? null,
+        h1DatasetId: h1Ds?.datasetId ?? null,
+        h4DatasetId: h4Ds?.datasetId ?? null,
+        datasets: persistedByTf,
+        mtfSync,
+      });
     } catch (err) {
       res.status(503).json({ error: err instanceof Error ? err.message : 'فشل مزامنة XAUUSD الحية لـ EMP-001.' });
     }

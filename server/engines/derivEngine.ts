@@ -844,6 +844,8 @@ class DerivEngineManager {
     }>;
     latencyMs: number;
     source: string;
+    excludedIncompleteCount: number;
+    excludedInvalidCount: number;
   }> {
     if (!allowAutoOnline && isOfflineBuildMode()) {
       throw new Error('OFFLINE_BUILD_MODE مفعّل حالياً.');
@@ -858,6 +860,7 @@ class DerivEngineManager {
       D1: 86400,
     };
     const granularity = granularityMap[tfUpper] ?? 900;
+    const tfMs = granularity * 1000;
     const safeCount = Math.min(500, Math.max(20, Math.floor(count)));
 
     const { data: res, latencyMs } = await this.requestDerivWsWithRetry(
@@ -877,36 +880,94 @@ class DerivEngineManager {
       ? (res.candles as Array<{ epoch?: number; open?: number; high?: number; low?: number; close?: number }>)
       : [];
 
-    const candles = rawCandles
-      .map((c) => {
-        const epoch = Number(c.epoch);
-        const open = Number(c.open);
-        const high = Number(c.high);
-        const low = Number(c.low);
-        const close = Number(c.close);
-        if (!Number.isFinite(epoch) || ![open, high, low, close].every(Number.isFinite)) return null;
-        const ts = epoch * 1000;
-        return {
-          ts,
-          timestamp_utc: new Date(ts).toISOString(),
-          open: Number(open.toFixed(2)),
-          high: Number(high.toFixed(2)),
-          low: Number(low.toFixed(2)),
-          close: Number(close.toFixed(2)),
-          volume: 0,
-        };
-      })
-      .filter((c): c is NonNullable<typeof c> => c !== null)
-      .sort((a, b) => a.ts - b.ts);
+    const nowMs = Date.now();
+    const dedup = new Map<
+      number,
+      {
+        ts: number;
+        timestamp_utc: string;
+        open: number;
+        high: number;
+        low: number;
+        close: number;
+        volume: number;
+      }
+    >();
+    let excludedIncompleteCount = 0;
+    let excludedInvalidCount = 0;
+
+    for (const c of rawCandles) {
+      const epoch = Number(c.epoch);
+      const open = Number(c.open);
+      const high = Number(c.high);
+      const low = Number(c.low);
+      const close = Number(c.close);
+      if (
+        !Number.isFinite(epoch) ||
+        epoch <= 0 ||
+        ![open, high, low, close].every(Number.isFinite) ||
+        open <= 0 ||
+        high <= 0 ||
+        low <= 0 ||
+        close <= 0 ||
+        high < low ||
+        high < open ||
+        high < close ||
+        low > open ||
+        low > close
+      ) {
+        excludedInvalidCount += 1;
+        continue;
+      }
+      const ts = Math.trunc(epoch * 1000);
+      if (ts > nowMs + 60_000) {
+        excludedInvalidCount += 1;
+        continue;
+      }
+      if (ts + tfMs > nowMs) {
+        excludedIncompleteCount += 1;
+        continue;
+      }
+      dedup.set(ts, {
+        ts,
+        timestamp_utc: new Date(ts).toISOString(),
+        open: Number(open.toFixed(2)),
+        high: Number(high.toFixed(2)),
+        low: Number(low.toFixed(2)),
+        close: Number(close.toFixed(2)),
+        volume: 0,
+      });
+    }
+
+    const candles = Array.from(dedup.values()).sort((a, b) => a.ts - b.ts);
 
     if (candles.length === 0) {
-      throw new Error(`لم تُرجع Deriv شموعاً صالحة لإطار ${tfUpper}.`);
+      throw new Error(`لم تُرجع Deriv شموعاً مكتملة صالحة لإطار ${tfUpper}.`);
+    }
+
+    try {
+      const nowIso = new Date(nowMs).toISOString();
+      db.prepare(
+        `UPDATE connectivity_checks SET
+          connection_status = 'CONNECTED',
+          last_successful_check = ?,
+          last_error = NULL,
+          latency_ms = ?,
+          data_freshness = ?,
+          health_status = 'HEALTHY',
+          updated_at = ?
+        WHERE service_key = 'deriv_api'`
+      ).run(nowIso, latencyMs, `DERIV_WS_READ_ONLY_${tfUpper}`, nowIso);
+    } catch {
+      // Non-fatal in minimal test DB setups
     }
 
     return {
       candles,
       latencyMs,
       source: 'Deriv WebSocket (frxXAUUSD)',
+      excludedIncompleteCount,
+      excludedInvalidCount,
     };
   }
 

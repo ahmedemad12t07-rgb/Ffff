@@ -1162,9 +1162,19 @@ export async function fetchFreeGoldCandlesOnly(
   const safeCount = Math.min(500, Math.max(20, Math.floor(count)));
 
   try {
+    const tfMsMap: Record<SupportedGoldTimeframe, number> = {
+      M5: 5 * 60_000,
+      M15: 15 * 60_000,
+      M30: 30 * 60_000,
+      H1: 60 * 60_000,
+      H4: 4 * 60 * 60_000,
+      D1: 24 * 60 * 60_000,
+    };
+    const tfMs = tfMsMap[tf] ?? 15 * 60_000;
+    const nowMs = Date.now();
     const derivRes = await derivEngine.fetchLiveCandles(tf, safeCount, true);
     return {
-      candles: derivRes.candles.map((c) => ({ ...c, isClosed: true })),
+      candles: derivRes.candles.map((c) => ({ ...c, isClosed: c.ts + tfMs <= nowMs })),
       dataSource: 'Deriv WebSocket (frxXAUUSD)',
       keySource: derivEngine.getEffectiveToken() ? 'DERIV_API_TOKEN' : 'DERIV_PUBLIC_WS',
       latencyMs: derivRes.latencyMs,

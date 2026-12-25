@@ -298,24 +298,36 @@ export const Emp001Page: React.FC = () => {
               disabled={busy !== null}
               onClick={() =>
                 void runAction('sync-live', async () => {
-                  const res = await apiRequest<{ datasetId: string; storedCandles: number; unifiedSource?: string }>(
-                    '/api/emp001/sync-live',
-                    {
-                      method: 'POST',
-                      body: JSON.stringify({ timeframe: 'M15', count: 180 }),
-                    }
-                  );
-                  setSelectedDatasetId(res.datasetId);
+                  const res = await apiRequest<{
+                    datasetId: string | null;
+                    storedCandles: number;
+                    unifiedSource?: string;
+                    m15DatasetId?: string | null;
+                    h1DatasetId?: string | null;
+                    h4DatasetId?: string | null;
+                    datasets?: Record<string, { storedCandles: number }>;
+                    mtfSync?: Record<string, unknown>;
+                  }>('/api/emp001/sync-live', {
+                    method: 'POST',
+                    body: JSON.stringify({ syncAllCore: true, count: 180 }),
+                  });
+                  if (res.m15DatasetId || res.datasetId) setSelectedDatasetId(res.m15DatasetId || res.datasetId || '');
+                  if (res.h1DatasetId) setH1DatasetId(res.h1DatasetId);
+                  if (res.h4DatasetId) setH4DatasetId(res.h4DatasetId);
+                  if (res.mtfSync) setMtfResult(res.mtfSync);
+                  const m15Cnt = res.datasets?.M15?.storedCandles ?? res.storedCandles ?? 0;
+                  const h1Cnt = res.datasets?.H1?.storedCandles ?? 0;
+                  const h4Cnt = res.datasets?.H4?.storedCandles ?? 0;
                   setFeedback({
                     type: 'ok',
-                    text: `تمت مزامنة XAUUSD الحية (${res.datasetId} · ${res.storedCandles} شمعة M15 من ${res.unifiedSource || 'UNIFIED HUB'}).`,
+                    text: `تمت مزامنة XAUUSD الحية (M15=${m15Cnt} · H1=${h1Cnt} · H4=${h4Cnt} من ${res.unifiedSource || 'UNIFIED HUB'}) وتشغيل التزامن السببي.`,
                   });
                 })
               }
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-3 py-2 text-xs font-bold text-[#38BDF8]"
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              <span>{busy === 'sync-live' ? 'جارٍ المزامنة...' : 'مزامنة XAUUSD حي M15'}</span>
+              <span>{busy === 'sync-live' ? 'جارٍ المزامنة...' : 'مزامنة XAUUSD حي (M15/H1/H4)'}</span>
             </button>
 
             <button
@@ -570,7 +582,12 @@ export const Emp001Page: React.FC = () => {
                   <div>
                     <span className="font-mono-num font-bold text-[#F4D675]">{d.dataset_id}</span> · <span className="font-en text-[#F5F5F5]">{d.timeframe}</span>
                     <div className="text-[11px] text-[#9298A5]">
-                      {d.provider} ({d.timezone}) · صالحة {d.valid_count}/{d.candle_count} · {d.is_demo_or_fixture ? 'DEMO FIXTURE' : 'CSV'}
+                      {d.provider} ({d.timezone}) · صالحة {d.valid_count}/{d.candle_count} ·{' '}
+                      {d.is_demo_or_fixture
+                        ? 'DEMO FIXTURE'
+                        : d.provider.includes('Deriv') || d.provider.includes('Yahoo') || d.provider.includes('UNIFIED')
+                          ? 'LIVE'
+                          : 'CSV'}
                     </div>
                   </div>
                   <div className="flex items-center gap-2">

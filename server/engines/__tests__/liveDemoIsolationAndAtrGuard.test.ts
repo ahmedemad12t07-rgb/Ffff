@@ -320,6 +320,8 @@ describe('LIVE vs DEMO/CSV Isolation, H4 Sync Homogeneity & Guarded ATR14', () =
       candles: mockDerivCandles,
       latencyMs: 12,
       source: 'Deriv WebSocket (frxXAUUSD)',
+      excludedIncompleteCount: 0,
+      excludedInvalidCount: 0,
     });
 
     const syncRes = await freeGoldFeed.syncFreeGoldCandlesToDb('H4', 241);
