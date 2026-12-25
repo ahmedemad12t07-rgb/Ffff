@@ -188,6 +188,6 @@ describe('EMP-009 Source Adapters: Per-Provider Auth, Redaction, Schema Validati
     vi.spyOn(offlineMode, 'isOfflineBuildMode').mockReturnValue(true);
     const blockedSync = await ingestPublicLiveObservations('VITEST-RUNNER', 'SYSTEM_ADMIN');
     expect(blockedSync.syncedSources.length).toBe(0);
-    expect(blockedSync.degradedOrOfflineSources.length).toBe(6);
+    expect(blockedSync.degradedOrOfflineSources.length).toBe(8);
   });
 });

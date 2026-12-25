@@ -17,9 +17,9 @@ describe('EMP-009 Integration Suite: Adapters Offline Guard, Contracts, PDF Repo
     vi.restoreAllMocks();
   });
 
-  it('keeps all 10 adapters honestly NOT_CONNECTED under OFFLINE_BUILD_MODE and blocks SSRF hosts', async () => {
+  it('keeps all 12 adapters honestly NOT_CONNECTED under OFFLINE_BUILD_MODE and blocks SSRF hosts', async () => {
     const adapters = listEmp009Adapters();
-    expect(adapters.length).toBe(10);
+    expect(adapters.length).toBe(12);
     expect(adapters.some((a) => a.connectionStatus === 'CONNECTED')).toBe(false);
 
     const probe = await probeEmp009Adapter('SRC-FRED', 'VITEST-RUNNER', 'SYSTEM_ADMIN');

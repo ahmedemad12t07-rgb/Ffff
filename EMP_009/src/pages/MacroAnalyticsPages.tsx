@@ -147,7 +147,7 @@ export const MacroAnalyticsPages: React.FC<Props> = ({
       <div className="space-y-4">
         <div className="border border-[#292E38] bg-[#11141B] rounded-lg p-4 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-sm font-bold text-[#F5F5F5]">10 Modular Institutional Source Adapters</h2>
+            <h2 className="text-sm font-bold text-[#F5F5F5]">{data.adapters.length} Modular Institutional Source Adapters</h2>
             <p className="text-xs text-[#9298A5]">
               OFFLINE_BUILD_MODE = <span className="font-mono text-amber-300">{String(data.offlineBuildMode)}</span> —{' '}
               {data.offlineBuildMode
@@ -173,7 +173,7 @@ export const MacroAnalyticsPages: React.FC<Props> = ({
               className="inline-flex items-center gap-1.5 rounded bg-[#D4AF37] px-3 py-1.5 text-xs font-bold text-[#08090D] hover:bg-[#F4D675] disabled:opacity-50"
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              <span>Sync 5 Public Sources</span>
+              <span>Sync 8 Public Sources</span>
             </button>
             <button
               type="button"
@@ -200,7 +200,12 @@ export const MacroAnalyticsPages: React.FC<Props> = ({
             <tbody className="divide-y divide-[#292E38]">
               {data.adapters.map((a) => (
                 <tr key={a.sourceId} className="hover:bg-[#151922]">
-                  <td className="px-3 py-2.5 font-mono text-[#D4AF37]">{a.sourceId}</td>
+                  <td className="px-3 py-2.5 font-mono text-[#D4AF37]">
+                    {a.sourceId}
+                    {a.isOptional ? (
+                      <span className="ml-1.5 text-[9px] font-sans uppercase tracking-wide text-[#9298A5]">(OPTIONAL)</span>
+                    ) : null}
+                  </td>
                   <td className="px-3 py-2.5">
                     <div className="font-semibold text-[#F5F5F5]">{a.providerName}</div>
                     <div className="text-[10px] font-mono text-[#9298A5] truncate max-w-xs">{a.endpointTemplate}</div>

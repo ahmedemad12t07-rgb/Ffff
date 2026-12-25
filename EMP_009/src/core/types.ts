@@ -183,6 +183,8 @@ export interface AdapterConfigSummary {
   authMode: 'ENV_API_KEY' | 'PUBLIC_REST' | 'OFFICIAL_FEED' | 'ADMIN_CONFIGURED';
   envKeyName: string | null;
   credentialsConfigured: boolean;
+  requiresCredentials?: boolean;
+  isOptional?: boolean;
   offlineBuildMode: boolean;
   connectionStatus: ConnectionStatus;
   lastRetrievalAt: string | null;

@@ -121,6 +121,8 @@ export interface Emp009OverviewData {
     authMode: string;
     envKeyName: string | null;
     credentialsConfigured: boolean;
+    requiresCredentials?: boolean;
+    isOptional?: boolean;
     offlineBuildMode: boolean;
     connectionStatus: string;
     lastRetrievalAt: string | null;

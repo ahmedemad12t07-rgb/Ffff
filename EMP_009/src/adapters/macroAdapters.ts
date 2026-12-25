@@ -12,7 +12,7 @@ import { fetchWithResilience } from '../../../server/utils/connectionResilience.
 import { appendEmp009Audit, db, ensureEmp009Database } from '../database/db.ts';
 import type { AdapterConfigSummary, ConnectionStatus } from '../core/types.ts';
 import { adminSourceConfigSchema } from '../validation/schemas.ts';
-import { ingestMacroObservation } from '../vintages/vintageStore.ts';
+import { ingestMacroObservation, appendObservationRevision } from '../vintages/vintageStore.ts';
 
 const ALLOWED_EXTERNAL_HOSTS = new Set([
   'api.stlouisfed.org',
@@ -23,9 +23,28 @@ const ALLOWED_EXTERNAL_HOSTS = new Set([
   'publicreporting.cftc.gov',
   'www.gold.org',
   'www.spdrgoldshares.com',
+  'api.spdrgoldshares.com',
   'data-api.ecb.europa.eu',
+  'api.imf.org',
   'api.twelvedata.com',
 ]);
+
+/** Exact troy ounces per metric tonne (1 fine troy oz = 31.1034768 g). */
+export const FTO_PER_METRIC_TONNE = 32150.746568628;
+
+export const IMF_GOLD_RESERVE_COUNTRIES = [
+  'USA',
+  'DEU',
+  'ITA',
+  'FRA',
+  'CHN',
+  'IND',
+  'POL',
+  'TUR',
+  'JPN',
+  'CHE',
+  'SGP',
+] as const;
 
 // Server-side in-memory sealed override store (never sent to UI; complements process.env)
 const sealedRuntimeCredentials = new Map<string, string>();
@@ -112,6 +131,8 @@ export function listEmp009Adapters(): AdapterConfigSummary[] {
       authMode: row.auth_mode as AdapterConfigSummary['authMode'],
       envKeyName: getEffectiveEnvKeyLabel(sourceId, rawEnvKeyName),
       credentialsConfigured: credsOk,
+      requiresCredentials: Boolean(row.requires_credentials),
+      isOptional: Boolean(row.is_optional),
       offlineBuildMode: offline,
       connectionStatus: effectiveStatus,
       lastRetrievalAt: row.last_retrieval_at ? String(row.last_retrieval_at) : null,
@@ -211,9 +232,14 @@ function buildProviderRequest(sourceId: string, baseEndpoint: string, secret: st
   }
 
   if (sourceId === 'SRC-BEA') {
+    if (url.pathname === '/api/data') {
+      url.pathname = '/api/data/';
+    }
     if (secret) url.searchParams.set('UserID', secret);
     if (!url.searchParams.has('method')) url.searchParams.set('method', 'GetData');
-    if (!url.searchParams.has('DataSetName')) url.searchParams.set('DataSetName', 'NIPA');
+    if (!url.searchParams.has('datasetname') && !url.searchParams.has('DataSetName')) {
+      url.searchParams.set('datasetname', 'NIPA');
+    }
     if (!url.searchParams.has('TableName')) url.searchParams.set('TableName', 'T10101');
     if (!url.searchParams.has('Frequency')) url.searchParams.set('Frequency', 'Q');
     if (!url.searchParams.has('Year')) url.searchParams.set('Year', 'LAST5');
@@ -314,6 +340,29 @@ function buildProviderRequest(sourceId: string, baseEndpoint: string, secret: st
     };
   }
 
+  if (sourceId === 'SRC-IMF-IFS') {
+    if (!url.searchParams.has('lastNObservations')) url.searchParams.set('lastNObservations', '3');
+    const full = url.toString();
+    return {
+      url: full,
+      redactedUrl: full,
+      method: 'GET',
+      headers: { ...baseHeaders, Accept: 'application/vnd.sdmx.structurespecificdata+xml, application/xml, text/xml' },
+    };
+  }
+
+  if (sourceId === 'SRC-UST-GOLD') {
+    if (!url.searchParams.has('sort')) url.searchParams.set('sort', '-record_date');
+    if (!url.searchParams.has('page[size]')) url.searchParams.set('page[size]', '50');
+    const full = url.toString();
+    return {
+      url: full,
+      redactedUrl: full,
+      method: 'GET',
+      headers: { ...baseHeaders, Accept: 'application/json' },
+    };
+  }
+
   if (sourceId === 'SRC-WGC') {
     const full = url.toString();
     return {
@@ -337,7 +386,7 @@ function buildProviderRequest(sourceId: string, baseEndpoint: string, secret: st
   };
 }
 
-interface ParsedObservationCandidate {
+export interface ParsedObservationCandidate {
   indicatorId: string;
   value: number;
   releaseTimestamp: string;
@@ -350,28 +399,679 @@ interface ParsedObservationCandidate {
   timezone: string;
   dataFrequency: string;
   unit: string;
+  auditDetails?: Record<string, unknown>;
+}
+
+function roundTo4(value: number): number {
+  return Math.round(value * 10_000) / 10_000;
+}
+
+function getMonthEndIso(year: number, month: number): string {
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+}
+
+function getPrevYearMonth(yearMonth: string): string {
+  const [yStr, mStr] = yearMonth.split('-');
+  const y = Number.parseInt(yStr, 10);
+  const m = Number.parseInt(mStr, 10);
+  if (m === 1) return `${y - 1}-12`;
+  return `${y}-${String(m - 1).padStart(2, '0')}`;
+}
+
+function normalizeIsoTimestamp(raw: string | null | undefined, fallbackIso: string): string {
+  if (!raw) return fallbackIso;
+  const parsed = Date.parse(raw);
+  if (Number.isNaN(parsed)) return fallbackIso;
+  return new Date(parsed).toISOString();
+}
+
+function readXmlAttribute(tagAttrs: string, attrName: string): string | null {
+  const match = new RegExp(`\\b${attrName}\\s*=\\s*"([^"]*)"`, 'i').exec(tagAttrs);
+  return match ? match[1].trim() : null;
+}
+
+/**
+ * Parses IMF International Liquidity (IMF.STA,IL v13.0.1) SDMX 2.1 StructureSpecific XML
+ * for officially reported monetary gold holdings (RGV_REVS, UNIT=FTO, FREQUENCY=M).
+ * Preserves exact FTO->metric-tonne conversion, publication/update timestamps, and emits
+ * IMF_GOLD_NET_CHANGE_PANEL_TONNES strictly for countries reporting consecutive months t and t-1.
+ * Never labels holdings or MoM delta as equivalent to WGC/Metals Focus estimated demand.
+ */
+export function parseImfGoldReservesXml(
+  xmlText: string,
+  retrievedAtIso: string = new Date().toISOString()
+): {
+  candidates: ParsedObservationCandidate[];
+  publicationDate: string | null;
+  updateDate: string | null;
+  countriesParsed: string[];
+  skippedNonFtoSeries: number;
+  deltaPanelCountries: string[];
+  deltaPeriod: string | null;
+} {
+  if (!xmlText || (!xmlText.includes('<Series') && !xmlText.includes(':Series'))) {
+    throw new Error('IMF SDMX XML missing <Series> elements.');
+  }
+
+  const pubDateRaw =
+    /\bPUBLICATION_DATE="([^"]+)"/i.exec(xmlText)?.[1] ??
+    /<(?:[a-zA-Z0-9_]+:)?Prepared>([^<]+)<\/(?:[a-zA-Z0-9_]+:)?Prepared>/i.exec(xmlText)?.[1] ??
+    null;
+  const updateDateRaw = /\bUPDATE_DATE="([^"]+)"/i.exec(xmlText)?.[1] ?? null;
+
+  const retrievedMs = Date.parse(retrievedAtIso) || Date.now();
+  const safeRetrievedIso = new Date(retrievedMs).toISOString();
+  const pubIso = normalizeIsoTimestamp(pubDateRaw, safeRetrievedIso);
+  const availIso = new Date(Math.max(Date.parse(pubIso), retrievedMs)).toISOString();
+  const pubDateOnly = pubIso.slice(0, 10);
+
+  const seriesRegex = /<(?:[a-zA-Z0-9_]+:)?Series\b([^>]*)>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?Series>/gi;
+  const obsRegex = /<(?:[a-zA-Z0-9_]+:)?Obs\b([^>]*)\/?>/gi;
+
+  const byCountryMonth = new Map<string, Map<string, { fto: number; tonnes: number; monthEnd: string }>>();
+  const allMonths = new Set<string>();
+  const countriesParsed = new Set<string>();
+  let skippedNonFtoSeries = 0;
+
+  let seriesMatch: RegExpExecArray | null;
+  while ((seriesMatch = seriesRegex.exec(xmlText)) !== null) {
+    const attrs = seriesMatch[1] || '';
+    const body = seriesMatch[2] || '';
+    const country = readXmlAttribute(attrs, 'COUNTRY') ?? readXmlAttribute(attrs, 'REF_AREA');
+    const indicator = readXmlAttribute(attrs, 'INDICATOR');
+    const unit = readXmlAttribute(attrs, 'UNIT') ?? readXmlAttribute(attrs, 'UNIT_MEASURE');
+    const freq = readXmlAttribute(attrs, 'FREQUENCY') ?? readXmlAttribute(attrs, 'FREQ');
+
+    if (!country || !/^[A-Z]{3}$/.test(country)) continue;
+    if (indicator && indicator !== 'RGV_REVS') continue;
+    if (freq && freq !== 'M') continue;
+    if (unit !== 'FTO') {
+      skippedNonFtoSeries += 1;
+      continue;
+    }
+
+    const monthMap = byCountryMonth.get(country) ?? new Map<string, { fto: number; tonnes: number; monthEnd: string }>();
+    obsRegex.lastIndex = 0;
+    let obsMatch: RegExpExecArray | null;
+    while ((obsMatch = obsRegex.exec(body)) !== null) {
+      const obsAttrs = obsMatch[1] || '';
+      const timePeriod = readXmlAttribute(obsAttrs, 'TIME_PERIOD');
+      const obsValueRaw = readXmlAttribute(obsAttrs, 'OBS_VALUE');
+      if (!timePeriod || obsValueRaw === null || obsValueRaw === '') continue;
+
+      const ymMatch = /^(\d{4})-M(\d{2})$/.exec(timePeriod) ?? /^(\d{4})-(\d{2})$/.exec(timePeriod);
+      if (!ymMatch) continue;
+      const year = Number.parseInt(ymMatch[1], 10);
+      const month = Number.parseInt(ymMatch[2], 10);
+      if (month < 1 || month > 12) continue;
+
+      const fto = Number.parseFloat(obsValueRaw);
+      if (!Number.isFinite(fto) || fto < 0) continue;
+
+      const yearMonth = `${ymMatch[1]}-${ymMatch[2]}`;
+      const monthEnd = getMonthEndIso(year, month);
+      monthMap.set(yearMonth, { fto, tonnes: roundTo4(fto / FTO_PER_METRIC_TONNE), monthEnd });
+      allMonths.add(yearMonth);
+    }
+
+    if (monthMap.size > 0) {
+      byCountryMonth.set(country, monthMap);
+      countriesParsed.add(country);
+    }
+  }
+
+  const candidates: ParsedObservationCandidate[] = [];
+
+  for (const [country, monthMap] of byCountryMonth.entries()) {
+    const sortedMonths = Array.from(monthMap.keys()).sort();
+    const latestMonth = sortedMonths[sortedMonths.length - 1];
+    const latest = monthMap.get(latestMonth);
+    if (!latest) continue;
+    const obsReleaseIso = `${latest.monthEnd}T00:00:00.000Z`;
+    const effectivePubIso = Date.parse(pubIso) >= Date.parse(obsReleaseIso) ? pubIso : obsReleaseIso;
+    const effectiveAvailIso = new Date(Math.max(Date.parse(effectivePubIso), retrievedMs)).toISOString();
+
+    candidates.push({
+      indicatorId: `IMF_GOLD_HOLDINGS_${country}`,
+      value: latest.tonnes,
+      releaseTimestamp: obsReleaseIso,
+      publicationTimestamp: effectivePubIso,
+      availabilityTimestamp: effectiveAvailIso,
+      observationPeriod: latestMonth,
+      dataVintage: pubDateOnly >= latest.monthEnd ? pubDateOnly : latest.monthEnd,
+      sourceId: 'SRC-IMF-IFS',
+      sourceVersion: 'imf-il-13.0.1|RGV_REVS.FTO',
+      timezone: 'UTC',
+      dataFrequency: 'MONTHLY',
+      unit: 'TONNES',
+      auditDetails: {
+        classification: 'OFFICIAL_GOLD_HOLDINGS',
+        country,
+        rawFineTroyOunces: latest.fto,
+        tonnesConversionFactor: FTO_PER_METRIC_TONNE,
+        sourcePublicationDate: pubDateRaw,
+        sourceUpdateDate: updateDateRaw,
+        equivalentToWgcEstimatedDemand: false,
+      },
+    });
+  }
+
+  // Compute reported MoM holdings delta ONLY across countries reporting consecutive months t and t-1
+  const sortedAllMonths = Array.from(allMonths).sort().reverse();
+  let deltaPeriod: string | null = null;
+  let deltaPanelCountries: string[] = [];
+
+  for (const monthT of sortedAllMonths) {
+    const prevMonth = getPrevYearMonth(monthT);
+    const contributors: Array<{ country: string; prevTonnes: number; currTonnes: number; deltaTonnes: number }> = [];
+    for (const [country, monthMap] of byCountryMonth.entries()) {
+      const curr = monthMap.get(monthT);
+      const prev = monthMap.get(prevMonth);
+      if (curr && prev) {
+        contributors.push({
+          country,
+          prevTonnes: prev.tonnes,
+          currTonnes: curr.tonnes,
+          deltaTonnes: roundTo4(curr.tonnes - prev.tonnes),
+        });
+      }
+    }
+    if (contributors.length > 0) {
+      deltaPeriod = monthT;
+      deltaPanelCountries = contributors.map((c) => c.country).sort();
+      const totalDeltaTonnes = roundTo4(contributors.reduce((sum, c) => sum + c.deltaTonnes, 0));
+      const [yStr, mStr] = monthT.split('-');
+      const monthEnd = getMonthEndIso(Number.parseInt(yStr, 10), Number.parseInt(mStr, 10));
+      const obsReleaseIso = `${monthEnd}T00:00:00.000Z`;
+      const effectivePubIso = Date.parse(pubIso) >= Date.parse(obsReleaseIso) ? pubIso : obsReleaseIso;
+      const effectiveAvailIso = new Date(Math.max(Date.parse(effectivePubIso), retrievedMs)).toISOString();
+
+      candidates.push({
+        indicatorId: 'IMF_GOLD_NET_CHANGE_PANEL_TONNES',
+        value: totalDeltaTonnes,
+        releaseTimestamp: obsReleaseIso,
+        publicationTimestamp: effectivePubIso,
+        availabilityTimestamp: effectiveAvailIso,
+        observationPeriod: monthT,
+        dataVintage: pubDateOnly >= monthEnd ? pubDateOnly : monthEnd,
+        sourceId: 'SRC-IMF-IFS',
+        sourceVersion: 'imf-il-13.0.1|MoM_DELTA',
+        timezone: 'UTC',
+        dataFrequency: 'MONTHLY',
+        unit: 'TONNES',
+        auditDetails: {
+          classification: 'REPORTED_HOLDINGS_DELTA',
+          prevMonth,
+          currentMonth: monthT,
+          countryCount: contributors.length,
+          countries: deltaPanelCountries,
+          contributors,
+          sourcePublicationDate: pubDateRaw,
+          sourceUpdateDate: updateDateRaw,
+          equivalentToWgcEstimatedDemand: false,
+          note: 'Sum of MoM changes in officially reported IMF IL holdings only; excludes non-reporting/OTC/unreported flows.',
+        },
+      });
+      break;
+    }
+  }
+
+  return {
+    candidates,
+    publicationDate: pubDateRaw,
+    updateDate: updateDateRaw,
+    countriesParsed: Array.from(countriesParsed).sort(),
+    skippedNonFtoSeries,
+    deltaPanelCountries,
+    deltaPeriod,
+  };
+}
+
+/**
+ * Parses U.S. Treasury Fiscal Data Status Report of U.S. Government Gold Reserve JSON
+ * (v2/accounting/od/gold_reserve). Sums all reporting Mint/Fed facilities on the latest record_date
+ * and converts exact fine troy ounces to metric tonnes.
+ */
+export function parseUsTreasuryGoldReserveJson(
+  jsonText: string,
+  retrievedAtIso: string = new Date().toISOString()
+): {
+  candidates: ParsedObservationCandidate[];
+  recordDate: string;
+  facilityCount: number;
+  totalFineTroyOunces: number;
+} {
+  const parsed = JSON.parse(jsonText) as {
+    data?: Array<Record<string, string | number | null | undefined>>;
+  };
+  if (!Array.isArray(parsed?.data) || parsed.data.length === 0) {
+    throw new Error('U.S. Treasury gold_reserve payload missing non-empty data[] array.');
+  }
+
+  const validDates = parsed.data
+    .map((r) => String(r.record_date || '').slice(0, 10))
+    .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+    .sort()
+    .reverse();
+
+  if (validDates.length === 0) {
+    throw new Error('U.S. Treasury gold_reserve payload contains no valid record_date values.');
+  }
+  const latestDate = validDates[0];
+
+  const rowsForDate = parsed.data.filter((r) => String(r.record_date || '').slice(0, 10) === latestDate);
+  let totalFto = 0;
+  let facilityCount = 0;
+  const facilities: Array<{ facility: string; fto: number }> = [];
+
+  for (const row of rowsForDate) {
+    const rawFto = String(row.fine_troy_ounce_qty ?? '').replace(/,/g, '').trim();
+    const fto = Number.parseFloat(rawFto);
+    if (!Number.isFinite(fto) || fto < 0) continue;
+    totalFto += fto;
+    facilityCount += 1;
+    const label = [row.facility_desc, row.location_desc].filter(Boolean).join(' — ') || String(row.form_desc || `facility-${facilityCount}`);
+    facilities.push({
+      facility: label,
+      fto,
+    });
+  }
+
+  if (facilityCount === 0 || totalFto <= 0) {
+    throw new Error(`U.S. Treasury gold_reserve contained no valid fine_troy_ounce_qty rows for ${latestDate}.`);
+  }
+
+  const totalTonnes = roundTo4(totalFto / FTO_PER_METRIC_TONNE);
+  const obsReleaseIso = `${latestDate}T21:00:00.000Z`;
+  const retrievedMs = Date.parse(retrievedAtIso) || Date.now();
+  const availIso = new Date(Math.max(Date.parse(obsReleaseIso), retrievedMs)).toISOString();
+
+  return {
+    candidates: [
+      {
+        indicatorId: 'UST_GOLD_HOLDINGS_TONNES',
+        value: totalTonnes,
+        releaseTimestamp: obsReleaseIso,
+        publicationTimestamp: obsReleaseIso,
+        availabilityTimestamp: availIso,
+        observationPeriod: latestDate.slice(0, 7),
+        dataVintage: latestDate,
+        sourceId: 'SRC-UST-GOLD',
+        sourceVersion: 'ust-gold-reserve-v2',
+        timezone: 'America/New_York',
+        dataFrequency: 'MONTHLY',
+        unit: 'TONNES',
+        auditDetails: {
+          classification: 'OFFICIAL_GOLD_HOLDINGS',
+          recordDate: latestDate,
+          facilityCount,
+          rawFineTroyOunces: roundTo4(totalFto),
+          tonnesConversionFactor: FTO_PER_METRIC_TONNE,
+          facilities,
+          equivalentToWgcEstimatedDemand: false,
+        },
+      },
+    ],
+    recordDate: latestDate,
+    facilityCount,
+    totalFineTroyOunces: roundTo4(totalFto),
+  };
+}
+
+const MONTH_NAME_TO_NUMBER: Record<string, string> = {
+  january: '01',
+  jan: '01',
+  february: '02',
+  feb: '02',
+  march: '03',
+  mar: '03',
+  april: '04',
+  apr: '04',
+  may: '05',
+  june: '06',
+  jun: '06',
+  july: '07',
+  jul: '07',
+  august: '08',
+  aug: '08',
+  september: '09',
+  sep: '09',
+  sept: '09',
+  october: '10',
+  oct: '10',
+  november: '11',
+  nov: '11',
+  december: '12',
+  dec: '12',
+};
+
+function parseSpdrDateToIso(raw: string | undefined | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) return trimmed.slice(0, 10);
+  const mdy = /^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})$/.exec(trimmed);
+  if (mdy) {
+    const month = MONTH_NAME_TO_NUMBER[mdy[1].toLowerCase()];
+    if (!month) return null;
+    const day = mdy[2].padStart(2, '0');
+    return `${mdy[3]}-${month}-${day}`;
+  }
+  return null;
+}
+
+function parseFormattedNumber(raw: string | number | undefined | null): number {
+  if (raw === undefined || raw === null) return NaN;
+  const cleaned = String(raw).replace(/US\$|\$|,|%/gi, '').trim();
+  return Number.parseFloat(cleaned);
+}
+
+/**
+ * Parses official SPDR Gold Shares (GLD) JSON API payload from
+ * https://api.spdrgoldshares.com/api/v1/data?product=gld&exchange=NYSE&lang=en
+ * owned by World Gold Trust Services LLC.
+ */
+export function parseSpdrGoldSharesJson(
+  jsonText: string,
+  retrievedAtIso: string = new Date().toISOString()
+): {
+  candidates: ParsedObservationCandidate[];
+  asOfDate: string;
+  totalTonnes: number;
+  totalOunces: number | null;
+  dataOwner: string;
+} {
+  const parsed = JSON.parse(jsonText) as {
+    data?: {
+      total_tonnes?: { value?: string | number; date?: string };
+      total_ounces?: { value?: string | number; date?: string };
+      total_nav_usd?: { value?: string | number; date?: string };
+      shares_outstanding?: { value?: string | number; date?: string };
+      nav_share_usd?: { value?: string | number; date?: string };
+    };
+    metadata?: {
+      dataOwner?: string;
+      generatedDate?: string;
+      attribution?: string;
+      dataFormat?: string;
+    };
+  };
+
+  const tonnesField = parsed?.data?.total_tonnes;
+  const tonnes = parseFormattedNumber(tonnesField?.value);
+  const asOfDate = parseSpdrDateToIso(tonnesField?.date);
+  if (!Number.isFinite(tonnes) || tonnes <= 0 || !asOfDate) {
+    throw new Error('SPDR Gold Shares JSON missing valid data.total_tonnes.{value,date}.');
+  }
+
+  const totalOuncesRaw = parseFormattedNumber(parsed?.data?.total_ounces?.value);
+  const totalOunces = Number.isFinite(totalOuncesRaw) && totalOuncesRaw > 0 ? totalOuncesRaw : null;
+  const ouncesImpliedTonnes = totalOunces !== null ? roundTo4(totalOunces / FTO_PER_METRIC_TONNE) : null;
+  const crossCheckDiffTonnes = ouncesImpliedTonnes !== null ? roundTo4(tonnes - ouncesImpliedTonnes) : null;
+
+  const totalNavUsd = parseFormattedNumber(parsed?.data?.total_nav_usd?.value);
+  const sharesOutstanding = parseFormattedNumber(parsed?.data?.shares_outstanding?.value);
+  const dataOwner = parsed?.metadata?.dataOwner?.trim() || 'World Gold Trust Services LLC';
+
+  const obsReleaseIso = `${asOfDate}T21:30:00.000Z`;
+  const generatedRaw = parsed?.metadata?.generatedDate?.trim();
+  const generatedIso = generatedRaw ? normalizeIsoTimestamp(generatedRaw.includes('T') ? generatedRaw : `${generatedRaw.replace(' ', 'T')}Z`, obsReleaseIso) : obsReleaseIso;
+  const effectivePubIso = Date.parse(generatedIso) >= Date.parse(obsReleaseIso) ? generatedIso : obsReleaseIso;
+  const retrievedMs = Date.parse(retrievedAtIso) || Date.now();
+  const availIso = new Date(Math.max(Date.parse(effectivePubIso), retrievedMs)).toISOString();
+
+  return {
+    candidates: [
+      {
+        indicatorId: 'ETF_GOLD_HOLDINGS',
+        value: roundTo4(tonnes),
+        releaseTimestamp: obsReleaseIso,
+        publicationTimestamp: effectivePubIso,
+        availabilityTimestamp: availIso,
+        observationPeriod: asOfDate,
+        dataVintage: asOfDate,
+        sourceId: 'SRC-ETF',
+        sourceVersion: 'spdr-gld-api-v1',
+        timezone: 'America/New_York',
+        dataFrequency: 'DAILY',
+        unit: 'TONNES',
+        auditDetails: {
+          classification: 'OFFICIAL_ETF_HOLDINGS',
+          product: 'GLD',
+          exchange: 'NYSE',
+          dataOwner,
+          attribution: parsed?.metadata?.attribution ?? null,
+          sourceGeneratedDate: generatedRaw ?? null,
+          totalOunces,
+          ouncesImpliedTonnes,
+          crossCheckDiffTonnes,
+          sharesOutstanding: Number.isFinite(sharesOutstanding) ? sharesOutstanding : null,
+          totalNavUsd: Number.isFinite(totalNavUsd) ? totalNavUsd : null,
+          reportedDateString: tonnesField?.date ?? null,
+        },
+      },
+    ],
+    asOfDate,
+    totalTonnes: roundTo4(tonnes),
+    totalOunces,
+    dataOwner,
+  };
+}
+
+interface BeaErrorEnvelope {
+  APIErrorCode?: string;
+  APIErrorDescription?: string;
+  ErrorDetail?: { Description?: string };
+}
+
+/**
+ * Parses official BEA NIPA GetData JSON payload (TableName=T10101, Frequency=Q).
+ * Handles both BEAAPI.Results.Error and legacy BEAAPI.Error envelopes, redacts any key leaks,
+ * and sorts valid quarterly rows descending so the latest observation (never the oldest) is selected.
+ */
+export function parseBeaNipaJson(
+  jsonText: string,
+  secret: string | null = null,
+  retrievedAtIso: string = new Date().toISOString()
+): {
+  ok: true;
+  candidates: ParsedObservationCandidate[];
+  timePeriod: string;
+  value: number;
+} | {
+  ok: false;
+  errorCode: string | null;
+  errorMessage: string;
+  isRetryableNipaRetrievalError: boolean;
+} {
+  const parsed = JSON.parse(jsonText) as {
+    BEAAPI?: {
+      Error?: BeaErrorEnvelope;
+      Results?: {
+        Error?: BeaErrorEnvelope;
+        Data?: Array<Record<string, string>>;
+      };
+    };
+  };
+
+  const apiErr = parsed?.BEAAPI?.Results?.Error ?? parsed?.BEAAPI?.Error;
+  if (apiErr) {
+    const rawDesc = apiErr.APIErrorDescription || 'Unknown BEA API error';
+    const rawDetail = apiErr.ErrorDetail?.Description;
+    const code = apiErr.APIErrorCode ? String(apiErr.APIErrorCode) : null;
+    const combined = [
+      code ? `[Code ${code}]` : null,
+      rawDesc,
+      rawDetail ? `Detail: ${rawDetail}` : null,
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const cleanMsg = redactErrorSecret(combined, secret);
+    const isAuthError = code === '1' || code === '4' || /userid|api key|not active/i.test(rawDesc);
+    const isRetryableNipaRetrievalError = !isAuthError && /error retrieving nipa data/i.test(rawDesc);
+    return {
+      ok: false,
+      errorCode: code,
+      errorMessage: `BEA error: ${cleanMsg}`,
+      isRetryableNipaRetrievalError,
+    };
+  }
+
+  const rowsData = parsed?.BEAAPI?.Results?.Data;
+  if (!Array.isArray(rowsData) || rowsData.length === 0) {
+    return {
+      ok: false,
+      errorCode: null,
+      errorMessage: 'BEA payload missing BEAAPI.Results.Data[].',
+      isRetryableNipaRetrievalError: false,
+    };
+  }
+
+  const validGdpRows = rowsData
+    .filter((r) => {
+      if (String(r.LineNumber) !== '1') return false;
+      const tp = String(r.TimePeriod || '').trim();
+      if (!/^\d{4}Q[1-4]$/.test(tp)) return false;
+      const rawVal = String(r.DataValue || '').replace(/,/g, '').trim();
+      if (!rawVal || rawVal === '...' || rawVal === '---') return false;
+      return Number.isFinite(Number.parseFloat(rawVal));
+    })
+    .sort((a, b) => String(b.TimePeriod).localeCompare(String(a.TimePeriod)));
+
+  const gdpRow = validGdpRows[0];
+  if (!gdpRow) {
+    return {
+      ok: false,
+      errorCode: null,
+      errorMessage: 'BEA NIPA Data[] contained no valid quarterly LineNumber=1 GDP observations.',
+      isRetryableNipaRetrievalError: false,
+    };
+  }
+
+  const val = Number.parseFloat(String(gdpRow.DataValue).replace(/,/g, ''));
+  const tp = String(gdpRow.TimePeriod).trim();
+  const year = tp.slice(0, 4);
+  const q = tp.slice(4);
+  const qEnd = q === 'Q1' ? '03-31' : q === 'Q2' ? '06-30' : q === 'Q3' ? '09-30' : '12-31';
+  const dt = `${year}-${qEnd}`;
+  const obsReleaseIso = `${dt}T12:30:00.000Z`;
+  const retrievedMs = Date.parse(retrievedAtIso) || Date.now();
+  const availIso = new Date(Math.max(Date.parse(obsReleaseIso), retrievedMs)).toISOString();
+
+  return {
+    ok: true,
+    timePeriod: `${year}-${q}`,
+    value: val,
+    candidates: [
+      {
+        indicatorId: 'GDP_QOQ_SAAR',
+        value: val,
+        releaseTimestamp: obsReleaseIso,
+        publicationTimestamp: obsReleaseIso,
+        availabilityTimestamp: availIso,
+        observationPeriod: `${year}-${q}`,
+        dataVintage: dt,
+        sourceId: 'SRC-BEA',
+        sourceVersion: 'bea-nipa-t10101-q',
+        timezone: 'America/New_York',
+        dataFrequency: 'QUARTERLY',
+        unit: '%',
+        auditDetails: {
+          classification: 'OFFICIAL_NATIONAL_ACCOUNTS',
+          datasetName: 'NIPA',
+          tableName: String(gdpRow.TableName || 'T10101'),
+          seriesCode: gdpRow.SeriesCode ?? null,
+          lineNumber: String(gdpRow.LineNumber),
+          lineDescription: gdpRow.LineDescription ?? null,
+          timePeriod: tp,
+          clUnit: gdpRow.CL_UNIT ?? null,
+          unitMult: gdpRow.UNIT_MULT ?? null,
+          rowsInspected: validGdpRows.length,
+        },
+      },
+    ],
+  };
 }
 
 function persistLiveObservationIfNew(
   candidate: ParsedObservationCandidate,
   actorId: string,
   actorRole: string
-): { inserted: boolean; dataId: string } {
+): { inserted: boolean; revised: boolean; dataId: string } {
   const existing = db
     .prepare(
-      `SELECT data_id FROM emp009_macro_observations
-       WHERE indicator_id = ? AND data_vintage = ? AND source_id = ? AND is_demo = 0
+      `SELECT data_id, original_release_value, release_timestamp, revision_history_json
+       FROM emp009_macro_observations
+       WHERE indicator_id = ? AND observation_period = ? AND source_id = ? AND is_demo = 0
+       ORDER BY release_timestamp ASC
        LIMIT 1`
     )
-    .get(candidate.indicatorId, candidate.dataVintage, candidate.sourceId) as { data_id: string } | undefined;
+    .get(candidate.indicatorId, candidate.observationPeriod, candidate.sourceId) as
+    | {
+        data_id: string;
+        original_release_value: number;
+        release_timestamp: string;
+        revision_history_json: string;
+      }
+    | undefined;
 
   if (existing) {
-    return { inserted: false, dataId: existing.data_id };
+    let history: Array<{ revisedValue?: number; revisionTimestamp?: string }> = [];
+    try {
+      const parsed = JSON.parse(existing.revision_history_json || '[]');
+      if (Array.isArray(parsed)) history = parsed;
+    } catch {
+      history = [];
+    }
+    const latestValue =
+      history.length > 0 && Number.isFinite(Number(history[history.length - 1]?.revisedValue))
+        ? Number(history[history.length - 1].revisedValue)
+        : Number(existing.original_release_value);
+
+    if (Math.abs(latestValue - candidate.value) <= 1e-4) {
+      return { inserted: false, revised: false, dataId: existing.data_id };
+    }
+
+    const candPubMs = Date.parse(candidate.publicationTimestamp);
+    const origRelMs = Date.parse(existing.release_timestamp);
+    const lastRevMs = history.reduce((max, h) => {
+      const ms = h.revisionTimestamp ? Date.parse(h.revisionTimestamp) : 0;
+      return Number.isFinite(ms) && ms > max ? ms : max;
+    }, origRelMs);
+
+    if (Number.isFinite(candPubMs) && candPubMs > origRelMs && candPubMs > lastRevMs) {
+      appendObservationRevision(
+        {
+          dataId: existing.data_id,
+          revisedValue: candidate.value,
+          revisionTimestamp: candidate.publicationTimestamp,
+          vintageDate: candidate.dataVintage,
+          reason: `Official source revision detected from ${candidate.sourceId} (${latestValue} -> ${candidate.value})`,
+          sourceVersion: candidate.sourceVersion,
+        },
+        actorId,
+        actorRole
+      );
+      if (candidate.auditDetails) {
+        appendEmp009Audit(actorId, actorRole, 'OFFICIAL_SOURCE_REVISION_RECORDED', 'emp009_macro_observations', existing.data_id, {
+          indicatorId: candidate.indicatorId,
+          sourceId: candidate.sourceId,
+          observationPeriod: candidate.observationPeriod,
+          previousValue: latestValue,
+          revisedValue: candidate.value,
+          ...candidate.auditDetails,
+        });
+      }
+      return { inserted: false, revised: true, dataId: existing.data_id };
+    }
+
+    return { inserted: false, revised: false, dataId: existing.data_id };
   }
 
+  const { auditDetails, ...observationFields } = candidate;
   const ing = ingestMacroObservation(
     {
-      ...candidate,
+      ...observationFields,
       dataStatus: 'VERIFIED',
       isDemo: false,
       isEstimate: false,
@@ -379,7 +1079,17 @@ function persistLiveObservationIfNew(
     actorId,
     actorRole
   );
-  return { inserted: true, dataId: ing.dataId };
+  if (auditDetails) {
+    appendEmp009Audit(actorId, actorRole, 'OFFICIAL_SOURCE_PROVENANCE_RECORDED', 'emp009_macro_observations', ing.dataId, {
+      indicatorId: candidate.indicatorId,
+      sourceId: candidate.sourceId,
+      observationPeriod: candidate.observationPeriod,
+      value: candidate.value,
+      unit: candidate.unit,
+      ...auditDetails,
+    });
+  }
+  return { inserted: true, revised: false, dataId: ing.dataId };
 }
 
 function parseFedH15Csv(csvText: string): ParsedObservationCandidate[] {
@@ -443,10 +1153,11 @@ export async function probeEmp009Adapter(
 ): Promise<{
   sourceId: string;
   httpStatus: number;
-  outcome: 'OFFLINE_BLOCKED' | 'CREDENTIALS_MISSING' | 'SUCCESS' | 'HTTP_ERROR' | 'SCHEMA_INVALID';
+  outcome: 'OFFLINE_BLOCKED' | 'CREDENTIALS_MISSING' | 'OPTIONAL_UNCONFIGURED' | 'SUCCESS' | 'HTTP_ERROR' | 'SCHEMA_INVALID';
   connectionStatus: ConnectionStatus;
   offlineBuildMode: boolean;
   recordsIngested: number;
+  recordsRevised?: number;
   message: string;
 }> {
   ensureEmp009Database();
@@ -494,7 +1205,40 @@ export async function probeEmp009Adapter(
     };
   }
 
-  // 2. Enforce credentials check when required (SRC-MARKET falls back cleanly to Unified XAUUSD Hub when optional key is absent)
+  // 2a. Optional WGC source without token is honestly OPTIONAL_UNCONFIGURED (never a blocking failure or fabricated success)
+  if (sourceId === 'SRC-WGC' && !secret) {
+    const optionalMsg =
+      'SRC-WGC is OPTIONAL (WGC_DATA_TOKEN not configured). Quarterly WGC/Metals Focus demand estimates remain explicitly MISSING; free official holdings are provided by SRC-IMF-IFS and SRC-UST-GOLD.';
+    db.prepare(
+      `INSERT INTO emp009_source_retrieval_logs
+       (log_id, source_id, request_url_redacted, http_status, outcome, records_ingested, error_message, latency_ms, created_by, created_at)
+       VALUES (?, ?, ?, 0, 'OPTIONAL_UNCONFIGURED', 0, ?, 0, ?, ?)`
+    ).run(logId, sourceId, redactSensitiveUrl(endpoint), optionalMsg, actorId, now);
+
+    db.prepare(
+      `UPDATE emp009_sources
+       SET connection_status = 'NOT_CONNECTED', last_retrieval_at = ?, last_http_status = 0, last_outcome = 'OPTIONAL_UNCONFIGURED', updated_at = ?
+       WHERE source_id = ?`
+    ).run(now, now, sourceId);
+
+    appendEmp009Audit(actorId, actorRole, 'OPTIONAL_SOURCE_UNCONFIGURED', 'emp009_sources', sourceId, {
+      isOptional: true,
+      tokenConfigured: false,
+    });
+
+    return {
+      sourceId,
+      httpStatus: 0,
+      outcome: 'OPTIONAL_UNCONFIGURED',
+      connectionStatus: 'NOT_CONNECTED',
+      offlineBuildMode: false,
+      recordsIngested: 0,
+      recordsRevised: 0,
+      message: optionalMsg,
+    };
+  }
+
+  // 2b. Enforce credentials check when required (SRC-MARKET falls back cleanly to Unified XAUUSD Hub when optional key is absent)
   if (Boolean(row.requires_credentials) && !secret) {
     if (sourceId === 'SRC-MARKET') {
       try {
@@ -624,11 +1368,21 @@ export async function probeEmp009Adapter(
         if (ct.includes('application/pdf') || text.startsWith('%PDF')) {
           outcome = 'SCHEMA_INVALID';
           nextStatus = 'DEGRADED';
-          message = 'SPDR Gold Shares returned PDF binary rather than parseable CSV archive (bot/disclaimer gate).';
+          message = 'SPDR Gold Shares returned PDF binary rather than parseable JSON/CSV data.';
         } else if (ct.includes('text/html') || text.trim().startsWith('<')) {
           outcome = 'SCHEMA_INVALID';
           nextStatus = 'DEGRADED';
-          message = 'SPDR Gold Shares returned HTML page instead of CSV data.';
+          message = 'SPDR Gold Shares returned HTML page instead of JSON/CSV data.';
+        } else if (ct.includes('application/json') || text.trim().startsWith('{')) {
+          try {
+            const parsed = parseSpdrGoldSharesJson(text, now);
+            candidates.push(...parsed.candidates);
+            message = `SPDR Gold Shares (GLD) official JSON API parsed (${parsed.asOfDate}, ${parsed.totalTonnes} tonnes, owner=${parsed.dataOwner}).`;
+          } catch (err) {
+            outcome = 'SCHEMA_INVALID';
+            nextStatus = 'DEGRADED';
+            message = err instanceof Error ? err.message : 'SPDR Gold Shares JSON parsing failed.';
+          }
         } else {
           const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
           const hasCsvHeader = lines.some((l) => /date/i.test(l) && /tonnes|ounces|gld/i.test(l));
@@ -792,39 +1546,37 @@ export async function probeEmp009Adapter(
         }
       } else if (sourceId === 'SRC-BEA') {
         try {
-          const parsed = JSON.parse(text) as { BEAAPI?: { Error?: { APIErrorDescription?: string }; Results?: { Data?: Array<Record<string, string>> } } };
-          const apiErr = parsed?.BEAAPI?.Error;
-          const rowsData = parsed?.BEAAPI?.Results?.Data;
-          if (apiErr || !Array.isArray(rowsData) || rowsData.length === 0) {
+          let beaParsed = parseBeaNipaJson(text, secret, now);
+          // Official BEA NIPA safeguard: if Year=LAST5 triggers "Error retrieving NIPA data", retry once with explicit completed years
+          if (!beaParsed.ok && beaParsed.isRetryableNipaRetrievalError) {
+            const retryUrl = new URL(built.url);
+            const curYear = new Date().getUTCFullYear();
+            const explicitYears = Array.from({ length: 5 }, (_, idx) => curYear - 5 + idx).join(',');
+            retryUrl.searchParams.set('Year', explicitYears);
+            assertSafeAdapterUrl(retryUrl.toString());
+            const retryRes = await fetchWithResilience(
+              `EMP009_${sourceId}_RETRY`,
+              retryUrl.toString(),
+              { method: 'GET', headers: built.headers },
+              {
+                timeoutMs: 9000,
+                maxRetries: 1,
+                extraSecretToRedact: secret,
+                circuitBreaker: { failureThreshold: 3, cooldownMs: 30_000 },
+              }
+            );
+            if (retryRes.response?.ok && retryRes.text) {
+              beaParsed = parseBeaNipaJson(retryRes.text, secret, now);
+            }
+          }
+
+          if (!beaParsed.ok) {
             outcome = 'SCHEMA_INVALID';
             nextStatus = 'DEGRADED';
-            message = apiErr?.APIErrorDescription ? `BEA error: ${apiErr.APIErrorDescription}` : 'BEA payload missing BEAAPI.Results.Data[].';
+            message = beaParsed.errorMessage;
           } else {
-            const gdpRow = rowsData.find((r) => String(r.LineNumber) === '1' && r.DataValue && r.TimePeriod);
-            if (gdpRow) {
-              const val = Number.parseFloat(String(gdpRow.DataValue).replace(/,/g, ''));
-              const tp = String(gdpRow.TimePeriod);
-              const year = tp.slice(0, 4);
-              const q = tp.slice(4);
-              const qEnd = q === 'Q1' ? '03-31' : q === 'Q2' ? '06-30' : q === 'Q3' ? '09-30' : '12-31';
-              const dt = `${year}-${qEnd}`;
-              if (Number.isFinite(val)) {
-                candidates.push({
-                  indicatorId: 'GDP_QOQ_SAAR',
-                  value: val,
-                  releaseTimestamp: `${dt}T12:30:00Z`,
-                  publicationTimestamp: `${dt}T12:30:00Z`,
-                  availabilityTimestamp: `${dt}T12:31:00Z`,
-                  observationPeriod: `${year}-${q}`,
-                  dataVintage: dt,
-                  sourceId: 'SRC-BEA',
-                  sourceVersion: 'bea-nipa-v1',
-                  timezone: 'America/New_York',
-                  dataFrequency: 'QUARTERLY',
-                  unit: '%',
-                });
-              }
-            }
+            candidates.push(...beaParsed.candidates);
+            message = `BEA NIPA T10101 parsed latest quarterly GDP (${beaParsed.timePeriod}: ${beaParsed.value}%).`;
           }
         } catch {
           outcome = 'SCHEMA_INVALID';
@@ -942,6 +1694,32 @@ export async function probeEmp009Adapter(
           nextStatus = 'DEGRADED';
           message = 'ECB SDMX payload is not valid JSON.';
         }
+      } else if (sourceId === 'SRC-IMF-IFS') {
+        try {
+          const parsed = parseImfGoldReservesXml(text, now);
+          if (parsed.candidates.length === 0) {
+            outcome = 'SCHEMA_INVALID';
+            nextStatus = 'DEGRADED';
+            message = 'IMF International Liquidity XML returned zero valid FTO gold reserve series.';
+          } else {
+            candidates.push(...parsed.candidates);
+            message = `IMF IL (RGV_REVS.FTO) parsed ${parsed.countriesParsed.length} countries${parsed.deltaPeriod ? ` + MoM delta (${parsed.deltaPeriod}, ${parsed.deltaPanelCountries.length} reporting)` : ''}.`;
+          }
+        } catch (err) {
+          outcome = 'SCHEMA_INVALID';
+          nextStatus = 'DEGRADED';
+          message = err instanceof Error ? err.message : 'IMF SDMX XML parsing failed.';
+        }
+      } else if (sourceId === 'SRC-UST-GOLD') {
+        try {
+          const parsed = parseUsTreasuryGoldReserveJson(text, now);
+          candidates.push(...parsed.candidates);
+          message = `U.S. Treasury gold reserve parsed (${parsed.recordDate}, ${parsed.facilityCount} facilities, ${parsed.totalFineTroyOunces} FTO).`;
+        } catch (err) {
+          outcome = 'SCHEMA_INVALID';
+          nextStatus = 'DEGRADED';
+          message = err instanceof Error ? err.message : 'U.S. Treasury gold_reserve parsing failed.';
+        }
       } else if (sourceId === 'SRC-WGC') {
         if (ct.includes('text/html') || text.trim().startsWith('<')) {
           outcome = 'SCHEMA_INVALID';
@@ -965,13 +1743,15 @@ export async function probeEmp009Adapter(
     }
 
     let recordsIngested = 0;
+    let recordsRevised = 0;
     if (outcome === 'SUCCESS' && candidates.length > 0) {
       for (const c of candidates) {
         const saved = persistLiveObservationIfNew(c, actorId, actorRole);
         if (saved.inserted) recordsIngested += 1;
+        if (saved.revised) recordsRevised += 1;
       }
-      if (recordsIngested > 0) {
-        message = `${message} Ingested ${recordsIngested} new verified live observation(s).`;
+      if (recordsIngested > 0 || recordsRevised > 0) {
+        message = `${message} Ingested ${recordsIngested} new verified observation(s)${recordsRevised > 0 ? `, recorded ${recordsRevised} official revision(s)` : ''}.`;
       } else {
         message = `${message} Live payload verified (${candidates.length} series checked, already up to date).`;
       }
@@ -996,6 +1776,7 @@ export async function probeEmp009Adapter(
       connectionStatus: nextStatus,
       offlineBuildMode: false,
       recordsIngested,
+      recordsRevised,
       message,
     };
   } catch (err) {
@@ -1036,7 +1817,16 @@ export async function ingestPublicLiveObservations(
   errors: Array<{ sourceId: string; error: string }>;
 }> {
   ensureEmp009Database();
-  const publicSourceIds = ['SRC-FED', 'SRC-TREASURY', 'SRC-CFTC', 'SRC-MARKET', 'SRC-ETF', 'SRC-GLOBAL-CB'];
+  const publicSourceIds = [
+    'SRC-FED',
+    'SRC-TREASURY',
+    'SRC-CFTC',
+    'SRC-MARKET',
+    'SRC-ETF',
+    'SRC-GLOBAL-CB',
+    'SRC-IMF-IFS',
+    'SRC-UST-GOLD',
+  ];
   const syncedSources: string[] = [];
   const degradedOrOfflineSources: string[] = [];
   const errors: Array<{ sourceId: string; error: string }> = [];

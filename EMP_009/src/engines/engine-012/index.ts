@@ -34,7 +34,9 @@ export function runEngine012(ctx: EngineContext): EngineExecutionResult {
       frequencyPreserved,
       nativeFrequency: totalSupply?.dataFrequency ?? 'QUARTERLY',
     },
-    limitations: ['Full mine/recycling/jewelry/bar-and-coin breakdown requires WGC institutional feed credentials.'],
-    summary: `WGC Total Supply=${totalSupply?.effectiveValueAtAsOf ?? 'N/A'}t (${totalSupply?.dataFrequency ?? 'QUARTERLY'}); frequency integrity preserved.`,
+    limitations: [
+      'SRC-WGC is OPTIONAL (no mandatory WGC_DATA_TOKEN). Full mine/recycling/jewelry/bar-and-coin breakdown remains explicitly UNAVAILABLE/MISSING when SRC-WGC is not configured.',
+    ],
+    summary: `WGC Total Supply=${totalSupply?.effectiveValueAtAsOf ?? 'MISSING'}t (${totalSupply?.dataFrequency ?? 'QUARTERLY'}); SRC-WGC optional; frequency integrity preserved.`,
   });
 }

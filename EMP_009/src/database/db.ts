@@ -116,6 +116,7 @@ export function ensureEmp009Database(): void {
       env_key_name TEXT,
       connection_status TEXT NOT NULL DEFAULT 'NOT_CONNECTED',
       requires_credentials INTEGER NOT NULL DEFAULT 1,
+      is_optional INTEGER NOT NULL DEFAULT 0,
       enabled INTEGER NOT NULL DEFAULT 1,
       config_json TEXT NOT NULL DEFAULT '{}',
       notes TEXT NOT NULL DEFAULT '',
@@ -493,6 +494,12 @@ export function ensureEmp009Database(): void {
       BEGIN SELECT RAISE(ABORT, 'IMMUTABLE_TEST_EXECUTION_DELETE_FORBIDDEN'); END;
   `);
 
+  // Non-destructive additive migration for existing DBs
+  const sourceCols = db.prepare(`PRAGMA table_info(emp009_sources)`).all() as Array<{ name: string }>;
+  if (!sourceCols.some((c) => c.name === 'is_optional')) {
+    db.exec(`ALTER TABLE emp009_sources ADD COLUMN is_optional INTEGER NOT NULL DEFAULT 0;`);
+  }
+
   seedEmp009BaselineData();
   emp009Initialized = true;
 }
@@ -521,28 +528,52 @@ function seedEmp009BaselineData(): void {
     // Ignore if institutional agents table isn't seeded in standalone unit test DB
   }
 
-  // 1. Seed 10 Modular Source Adapters (Honest NOT_CONNECTED until configured & retrieved live)
-  const sources: Array<[string, string, string, string, string, string | null, number, string]> = [
-    ['SRC-FRED', 'FRED / ALFRED (Federal Reserve Bank of St. Louis)', 'MACRO_VINTAGE_SERIES', 'https://api.stlouisfed.org/fred/series/observations', 'ENV_API_KEY', 'FRED_API_KEY', 1, 'ALFRED vintage real-time dates supported via realtime_start/realtime_end'],
-    ['SRC-FED', 'Federal Reserve Official Releases (FOMC / H.15)', 'CENTRAL_BANK_POLICY', 'https://www.federalreserve.gov/feeds/h15.xml', 'OFFICIAL_FEED', null, 0, 'FOMC statements, dot plots, minutes, H.15 selected interest rates'],
-    ['SRC-BEA', 'U.S. Bureau of Economic Analysis (BEA)', 'NATIONAL_ACCOUNTS_PCE', 'https://apps.bea.gov/api/data', 'ENV_API_KEY', 'BEA_API_KEY', 1, 'GDP, PCE, Core PCE, Personal Income & Outlays official tables'],
-    ['SRC-BLS', 'U.S. Bureau of Labor Statistics (BLS)', 'INFLATION_LABOR', 'https://api.bls.gov/publicAPI/v2/timeseries/data/', 'ENV_API_KEY', 'BLS_API_KEY', 1, 'CPI, Core CPI, PPI, NFP, Unemployment Rate, Average Hourly Earnings'],
-    ['SRC-TREASURY', 'U.S. Treasury Fiscal Data', 'RATES_FISCAL', 'https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v2/accounting/od/avg_interest_rates', 'PUBLIC_REST', null, 0, 'Public REST Treasury yields, real yield curve rates, fiscal issuance'],
-    ['SRC-CFTC', 'CFTC Commitments of Traders (COT)', 'POSITIONING', 'https://publicreporting.cftc.gov/resource/6dca-aqww.json', 'PUBLIC_REST', null, 0, 'Legacy & Disaggregated Gold Futures Managed Money / Commercials (published Friday 15:30 ET)'],
-    ['SRC-WGC', 'World Gold Council Published Data', 'GOLD_STRUCTURAL_DEMAND', 'https://www.gold.org/goldhub/data', 'ADMIN_CONFIGURED', 'WGC_DATA_TOKEN', 1, 'Central bank net purchases, mine production, recycling, jewelry, technology demand'],
-    ['SRC-ETF', 'Official Gold ETF Providers (GLD / IAU)', 'INVESTMENT_FLOWS', 'https://www.spdrgoldshares.com/assets/dynamic/GLD/GLD_US_archive_EN.csv', 'OFFICIAL_FEED', null, 0, 'Official tonnage holdings & net daily creation/redemption flows'],
-    ['SRC-GLOBAL-CB', 'Official Global Central Banks (ECB / BoE / BoJ / PBoC)', 'GLOBAL_MONETARY_POLICY', 'https://data-api.ecb.europa.eu/service/data/FM', 'PUBLIC_REST', null, 0, 'Policy rate differentials, balance sheet liquidity, sovereign gold reserves'],
-    ['SRC-MARKET', 'Licensed Cross-Asset Market Data Providers', 'CROSS_ASSET_QUOTES', 'https://api.twelvedata.com/time_series', 'ENV_API_KEY', 'INSTITUTIONAL_API_KEY', 1, 'XAUUSD, DXY, US10Y, S&P 500, WTI Oil, XAGUSD, VIX (licensed feed gated by OFFLINE_BUILD_MODE)'],
+  // 1. Seed 12 Modular Source Adapters (10 baseline + 2 free official gold-reserve sources; SRC-WGC is OPTIONAL)
+  const sources: Array<[string, string, string, string, string, string | null, number, number, string]> = [
+    ['SRC-FRED', 'FRED / ALFRED (Federal Reserve Bank of St. Louis)', 'MACRO_VINTAGE_SERIES', 'https://api.stlouisfed.org/fred/series/observations', 'ENV_API_KEY', 'FRED_API_KEY', 1, 0, 'ALFRED vintage real-time dates supported via realtime_start/realtime_end'],
+    ['SRC-FED', 'Federal Reserve Official Releases (FOMC / H.15)', 'CENTRAL_BANK_POLICY', 'https://www.federalreserve.gov/feeds/h15.xml', 'OFFICIAL_FEED', null, 0, 0, 'FOMC statements, dot plots, minutes, H.15 selected interest rates'],
+    ['SRC-BEA', 'U.S. Bureau of Economic Analysis (BEA)', 'NATIONAL_ACCOUNTS_PCE', 'https://apps.bea.gov/api/data', 'ENV_API_KEY', 'BEA_API_KEY', 1, 0, 'GDP, PCE, Core PCE, Personal Income & Outlays official tables'],
+    ['SRC-BLS', 'U.S. Bureau of Labor Statistics (BLS)', 'INFLATION_LABOR', 'https://api.bls.gov/publicAPI/v2/timeseries/data/', 'ENV_API_KEY', 'BLS_API_KEY', 1, 0, 'CPI, Core CPI, PPI, NFP, Unemployment Rate, Average Hourly Earnings'],
+    ['SRC-TREASURY', 'U.S. Treasury Fiscal Data', 'RATES_FISCAL', 'https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v2/accounting/od/avg_interest_rates', 'PUBLIC_REST', null, 0, 0, 'Public REST Treasury yields, real yield curve rates, fiscal issuance'],
+    ['SRC-CFTC', 'CFTC Commitments of Traders (COT)', 'POSITIONING', 'https://publicreporting.cftc.gov/resource/6dca-aqww.json', 'PUBLIC_REST', null, 0, 0, 'Legacy & Disaggregated Gold Futures Managed Money / Commercials (published Friday 15:30 ET)'],
+    ['SRC-WGC', 'World Gold Council Published Data (OPTIONAL)', 'GOLD_STRUCTURAL_DEMAND', 'https://www.gold.org/goldhub/data', 'ADMIN_CONFIGURED', 'WGC_DATA_TOKEN', 0, 1, 'OPTIONAL source: quarterly WGC/Metals Focus estimates & supply/demand breakdowns. WGC_DATA_TOKEN is NOT mandatory; missing values remain explicitly MISSING.'],
+    ['SRC-IMF-IFS', 'IMF International Financial Statistics / International Liquidity (Gold Reserves)', 'OFFICIAL_GOLD_HOLDINGS', 'https://api.imf.org/external/sdmx/2.1/data/IMF.STA,IL/USA+DEU+ITA+FRA+CHN+IND+POL+TUR+JPN+CHE+SGP.RGV_REVS.FTO.M?lastNObservations=3', 'PUBLIC_REST', null, 0, 0, 'Free official IMF IFS/IL SDMX 2.1 monthly gold holdings (RGV_REVS, unit FTO converted to metric tonnes). Not equivalent to WGC quarterly estimated demand.'],
+    ['SRC-UST-GOLD', 'U.S. Treasury Status Report of Government Gold Reserve', 'OFFICIAL_GOLD_HOLDINGS', 'https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v2/accounting/od/gold_reserve?sort=-record_date&page%5Bsize%5D=50', 'PUBLIC_REST', null, 0, 0, 'Free official U.S. Treasury monthly gold reserve holdings by Mint/Fed facility (fine troy ounces converted to metric tonnes).'],
+    ['SRC-ETF', 'Official Gold ETF Providers (SPDR Gold Shares — GLD)', 'INVESTMENT_FLOWS', 'https://api.spdrgoldshares.com/api/v1/data?product=gld&exchange=NYSE&lang=en', 'OFFICIAL_FEED', null, 0, 0, 'Official World Gold Trust Services LLC JSON API for SPDR Gold Shares (GLD) daily total tonnes, ounces, NAV & shares outstanding.'],
+    ['SRC-GLOBAL-CB', 'Official Global Central Banks (ECB / BoE / BoJ / PBoC)', 'GLOBAL_MONETARY_POLICY', 'https://data-api.ecb.europa.eu/service/data/FM', 'PUBLIC_REST', null, 0, 0, 'Policy rate differentials, balance sheet liquidity, sovereign gold reserves'],
+    ['SRC-MARKET', 'Licensed Cross-Asset Market Data Providers', 'CROSS_ASSET_QUOTES', 'https://api.twelvedata.com/time_series', 'ENV_API_KEY', 'INSTITUTIONAL_API_KEY', 1, 0, 'XAUUSD, DXY, US10Y, S&P 500, WTI Oil, XAGUSD, VIX (licensed feed gated by OFFLINE_BUILD_MODE)'],
   ];
 
   const insSource = db.prepare(
     `INSERT OR IGNORE INTO emp009_sources
-     (source_id, provider_name, adapter_category, endpoint_template, auth_mode, env_key_name, connection_status, requires_credentials, enabled, notes, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'NOT_CONNECTED', ?, 1, ?, ?, ?)`
+     (source_id, provider_name, adapter_category, endpoint_template, auth_mode, env_key_name, connection_status, requires_credentials, is_optional, enabled, notes, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'NOT_CONNECTED', ?, ?, 1, ?, ?, ?)`
   );
   for (const s of sources) {
-    insSource.run(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], now, now);
+    insSource.run(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], now, now);
   }
+
+  // Non-destructively ensure existing SRC-WGC row is marked OPTIONAL (no mandatory WGC_DATA_TOKEN)
+  db.prepare(
+    `UPDATE emp009_sources
+     SET provider_name = 'World Gold Council Published Data (OPTIONAL)',
+         requires_credentials = 0,
+         is_optional = 1,
+         notes = 'OPTIONAL source: quarterly WGC/Metals Focus estimates & supply/demand breakdowns. WGC_DATA_TOKEN is NOT mandatory; missing values remain explicitly MISSING.',
+         updated_at = ?
+     WHERE source_id = 'SRC-WGC' AND (requires_credentials != 0 OR is_optional != 1)`
+  ).run(now);
+
+  // Non-destructively migrate retired SRC-ETF legacy CSV URL (which now 301-redirects to barlist PDF) to official SPDR JSON API
+  db.prepare(
+    `UPDATE emp009_sources
+     SET provider_name = 'Official Gold ETF Providers (SPDR Gold Shares — GLD)',
+         endpoint_template = 'https://api.spdrgoldshares.com/api/v1/data?product=gld&exchange=NYSE&lang=en',
+         notes = 'Official World Gold Trust Services LLC JSON API for SPDR Gold Shares (GLD) daily total tonnes, ounces, NAV & shares outstanding.',
+         updated_at = ?
+     WHERE source_id = 'SRC-ETF'
+       AND endpoint_template = 'https://www.spdrgoldshares.com/assets/dynamic/GLD/GLD_US_archive_EN.csv'`
+  ).run(now);
 
   // 2. Seed Core Macroeconomic Indicators (Mapped across Engines 001..015)
   const indicators: Array<[string, string, string, string, string, string, string, string, string]> = [
@@ -560,10 +591,23 @@ function seedEmp009BaselineData(): void {
     ['GDP_QOQ_SAAR', 'US Real GDP QoQ SAAR', 'ENGINE-007', 'SRC-BEA', 'GROWTH', 'QUARTERLY', '%', 'INVERSE_RISK_ON', 'LAGGING'],
     ['ISM_MFG_PMI', 'ISM Manufacturing PMI', 'ENGINE-007', 'SRC-FRED', 'GROWTH', 'MONTHLY', 'INDEX', 'SUPPORTIVE_BELOW_50', 'LEADING'],
     ['NFCI_STRESS', 'Chicago Fed Financial Conditions Index', 'ENGINE-008', 'SRC-FRED', 'FINANCIAL_CONDITIONS', 'WEEKLY', 'Z_INDEX', 'SUPPORTIVE_ON_STRESS', 'COINCIDENT'],
-    ['CB_GOLD_NET_TONS', 'Central Bank Net Gold Purchases', 'ENGINE-009', 'SRC-WGC', 'CENTRAL_BANK_DEMAND', 'QUARTERLY', 'TONNES', 'STRUCTURAL_SUPPORTIVE', 'LAGGING'],
+    ['CB_GOLD_NET_TONS', 'WGC/Metals Focus Quarterly Central Bank Net Purchases (Optional)', 'ENGINE-009', 'SRC-WGC', 'WGC_QUARTERLY_ESTIMATE', 'QUARTERLY', 'TONNES', 'STRUCTURAL_SUPPORTIVE', 'LAGGING'],
+    ['IMF_GOLD_NET_CHANGE_PANEL_TONNES', 'IMF IFS Reported Gold Holdings MoM Delta (11-CB Panel)', 'ENGINE-009', 'SRC-IMF-IFS', 'REPORTED_HOLDINGS_DELTA', 'MONTHLY', 'TONNES', 'OFFICIAL_REPORTED_FLOW', 'LAGGING'],
+    ['UST_GOLD_HOLDINGS_TONNES', 'U.S. Treasury Official Reported Gold Holdings', 'ENGINE-009', 'SRC-UST-GOLD', 'OFFICIAL_GOLD_HOLDINGS', 'MONTHLY', 'TONNES', 'OFFICIAL_RESERVE_STOCK', 'LAGGING'],
+    ['IMF_GOLD_HOLDINGS_USA', 'IMF IFS Official Gold Holdings — USA', 'ENGINE-009', 'SRC-IMF-IFS', 'OFFICIAL_GOLD_HOLDINGS', 'MONTHLY', 'TONNES', 'OFFICIAL_RESERVE_STOCK', 'LAGGING'],
+    ['IMF_GOLD_HOLDINGS_DEU', 'IMF IFS Official Gold Holdings — Germany', 'ENGINE-009', 'SRC-IMF-IFS', 'OFFICIAL_GOLD_HOLDINGS', 'MONTHLY', 'TONNES', 'OFFICIAL_RESERVE_STOCK', 'LAGGING'],
+    ['IMF_GOLD_HOLDINGS_ITA', 'IMF IFS Official Gold Holdings — Italy', 'ENGINE-009', 'SRC-IMF-IFS', 'OFFICIAL_GOLD_HOLDINGS', 'MONTHLY', 'TONNES', 'OFFICIAL_RESERVE_STOCK', 'LAGGING'],
+    ['IMF_GOLD_HOLDINGS_FRA', 'IMF IFS Official Gold Holdings — France', 'ENGINE-009', 'SRC-IMF-IFS', 'OFFICIAL_GOLD_HOLDINGS', 'MONTHLY', 'TONNES', 'OFFICIAL_RESERVE_STOCK', 'LAGGING'],
+    ['IMF_GOLD_HOLDINGS_CHN', 'IMF IFS Official Gold Holdings — China', 'ENGINE-009', 'SRC-IMF-IFS', 'OFFICIAL_GOLD_HOLDINGS', 'MONTHLY', 'TONNES', 'OFFICIAL_RESERVE_STOCK', 'LAGGING'],
+    ['IMF_GOLD_HOLDINGS_IND', 'IMF IFS Official Gold Holdings — India', 'ENGINE-009', 'SRC-IMF-IFS', 'OFFICIAL_GOLD_HOLDINGS', 'MONTHLY', 'TONNES', 'OFFICIAL_RESERVE_STOCK', 'LAGGING'],
+    ['IMF_GOLD_HOLDINGS_POL', 'IMF IFS Official Gold Holdings — Poland', 'ENGINE-009', 'SRC-IMF-IFS', 'OFFICIAL_GOLD_HOLDINGS', 'MONTHLY', 'TONNES', 'OFFICIAL_RESERVE_STOCK', 'LAGGING'],
+    ['IMF_GOLD_HOLDINGS_TUR', 'IMF IFS Official Gold Holdings — Turkey', 'ENGINE-009', 'SRC-IMF-IFS', 'OFFICIAL_GOLD_HOLDINGS', 'MONTHLY', 'TONNES', 'OFFICIAL_RESERVE_STOCK', 'LAGGING'],
+    ['IMF_GOLD_HOLDINGS_JPN', 'IMF IFS Official Gold Holdings — Japan', 'ENGINE-009', 'SRC-IMF-IFS', 'OFFICIAL_GOLD_HOLDINGS', 'MONTHLY', 'TONNES', 'OFFICIAL_RESERVE_STOCK', 'LAGGING'],
+    ['IMF_GOLD_HOLDINGS_CHE', 'IMF IFS Official Gold Holdings — Switzerland', 'ENGINE-009', 'SRC-IMF-IFS', 'OFFICIAL_GOLD_HOLDINGS', 'MONTHLY', 'TONNES', 'OFFICIAL_RESERVE_STOCK', 'LAGGING'],
+    ['IMF_GOLD_HOLDINGS_SGP', 'IMF IFS Official Gold Holdings — Singapore', 'ENGINE-009', 'SRC-IMF-IFS', 'OFFICIAL_GOLD_HOLDINGS', 'MONTHLY', 'TONNES', 'OFFICIAL_RESERVE_STOCK', 'LAGGING'],
     ['ETF_GOLD_HOLDINGS', 'Global Gold ETF Holdings (GLD/IAU Proxy)', 'ENGINE-010', 'SRC-ETF', 'INVESTMENT_FLOWS', 'DAILY', 'TONNES', 'FLOW_SUPPORTIVE', 'COINCIDENT'],
     ['COT_MM_NET_POS', 'CFTC Managed Money Gold Net Contracts', 'ENGINE-011', 'SRC-CFTC', 'POSITIONING', 'WEEKLY', 'CONTRACTS', 'CROWDING_REGIME_CONTEXT', 'LAGGING'],
-    ['WGC_TOTAL_SUPPLY', 'WGC Total Gold Supply', 'ENGINE-012', 'SRC-WGC', 'SUPPLY_DEMAND', 'QUARTERLY', 'TONNES', 'STRUCTURAL_BALANCE', 'QUARTERLY'],
+    ['WGC_TOTAL_SUPPLY', 'WGC Total Gold Supply (Optional)', 'ENGINE-012', 'SRC-WGC', 'SUPPLY_DEMAND', 'QUARTERLY', 'TONNES', 'STRUCTURAL_BALANCE', 'QUARTERLY'],
     ['ECB_DFR_RATE', 'ECB Deposit Facility Rate', 'ENGINE-013', 'SRC-GLOBAL-CB', 'GLOBAL_CB', 'MONTHLY', '%', 'RATE_DIFFERENTIAL_USD', 'COINCIDENT'],
     ['GPR_GEOPOLITICAL', 'Geopolitical Risk Transmission Index', 'ENGINE-014', 'SRC-FED', 'GEOPOLITICS', 'DAILY', 'INDEX', 'CONDITIONAL_NOT_AUTO_BULLISH', 'LEADING'],
     ['VIX_VOLATILITY', 'CBOE VIX Equity Volatility Index', 'ENGINE-015', 'SRC-MARKET', 'CROSS_ASSET', 'DAILY', 'INDEX', 'REGIME_SAFE_HAVEN_VS_LIQUIDITY', 'COINCIDENT'],

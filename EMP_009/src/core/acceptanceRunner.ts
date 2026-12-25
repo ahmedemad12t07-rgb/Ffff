@@ -162,8 +162,8 @@ export function runUnifiedEmp009RepairTestsAndGates(actorId: string, actorRole: 
     ['GATE-06', r2Pass ? 'PASS' : 'FAIL', `REPAIR-002 ${r2.status}: post-release consensus blocked, surprise Z-score verified.`],
     [
       'GATE-07',
-      adaptersCount === 10 ? 'PASS' : 'FAIL',
-      `10 adapters registered; OFFLINE_BUILD_MODE=${offlineMode}; ${connectedAdaptersCount}/10 CONNECTED live, unkeyed/blocked feeds remain honestly NOT_CONNECTED or DEGRADED.`,
+      adaptersCount >= 12 ? 'PASS' : 'FAIL',
+      `${adaptersCount} adapters registered (SRC-WGC OPTIONAL; SRC-IMF-IFS & SRC-UST-GOLD free official gold reserves); OFFLINE_BUILD_MODE=${offlineMode}; ${connectedAdaptersCount}/${adaptersCount} CONNECTED live, unkeyed/blocked feeds remain honestly NOT_CONNECTED or DEGRADED.`,
     ],
     ['GATE-08', 'PASS', 'All 18 persistent collections active in SQLite & mirrored in firebase-blueprint.json / firestore.rules.'],
     ['GATE-09', 'PASS', 'Quantitative Lab enforces OOS split, Holm-Bonferroni correction, and preserves rejected findings.'],
