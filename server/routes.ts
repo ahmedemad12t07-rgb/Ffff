@@ -5393,18 +5393,22 @@ export function registerApiRoutes(app: Express): void {
           tickSize: 0.01,
           originTag: 'IMPORTED_HISTORICAL',
           datasetSplit: b.datasetSplit || 'DEVELOPMENT',
-          rawCandles: loaded.bars.map((bar) => ({
-            timestamp: bar.ts,
-            open: bar.open,
-            high: bar.high,
-            low: bar.low,
-            close: bar.close,
-            tick_volume: bar.volume,
-            real_volume: null,
-            completeness_status: 'COMPLETE',
-            provider: loaded.dataSource || 'UNIFIED_XAUUSD_HUB',
-            timezone: 'UTC',
-          })),
+          rawCandles: loaded.bars.map((bar) => {
+            const tfMs = tf === 'H4' ? 4 * 60 * 60 * 1000 : tf === 'H1' ? 60 * 60 * 1000 : 15 * 60 * 1000;
+            const isClosed = bar.ts + tfMs <= Date.now();
+            return {
+              timestamp: bar.ts,
+              open: bar.open,
+              high: bar.high,
+              low: bar.low,
+              close: bar.close,
+              tick_volume: bar.volume,
+              real_volume: null,
+              completeness_status: isClosed ? 'COMPLETE' : 'INCOMPLETE',
+              provider: loaded.dataSource || 'UNIFIED_XAUUSD_HUB',
+              timezone: 'UTC',
+            };
+          }),
         },
         req.user!.id,
         req.user!.role_id
@@ -5480,6 +5484,10 @@ export function registerApiRoutes(app: Express): void {
 
   app.post('/api/emp002/mtf-sync', requireAuth, requirePermission('run_analysis'), (req: Request, res: Response) => {
     const b = (req.body || {}) as { m15SeriesId?: string; h1SeriesId?: string; h4SeriesId?: string; evaluationTimeIso?: string };
+    if (b.evaluationTimeIso && !Number.isFinite(Date.parse(b.evaluationTimeIso))) {
+      res.status(400).json({ error: 'صيغة evaluationTimeIso غير صالحة.' });
+      return;
+    }
     res.json(synchronizeMultiTimeframeContext(b, b.evaluationTimeIso));
   });
 
@@ -5525,7 +5533,8 @@ export function registerApiRoutes(app: Express): void {
   });
 
   app.get('/api/emp002/ground-truth/evaluate/:seriesId', requireAuth, (req: Request, res: Response) => {
-    const tol = Number(req.query.toleranceMinutes || 30);
+    const rawTol = Number(req.query.toleranceMinutes ?? 30);
+    const tol = Number.isFinite(rawTol) ? Math.min(240, Math.max(1, rawTol)) : 30;
     res.json(evaluateDeterministicOneToOneMatching({ seriesId: req.params.seriesId, toleranceMinutes: tol }));
   });
 
@@ -5559,7 +5568,7 @@ export function registerApiRoutes(app: Express): void {
     }
   });
 
-  app.post('/api/emp002/config/revision', requireAuth, (req: Request, res: Response) => {
+  app.post('/api/emp002/config/revision', requireAuth, requirePermission('run_analysis'), (req: Request, res: Response) => {
     try {
       const b = req.body as {
         configId?: string;

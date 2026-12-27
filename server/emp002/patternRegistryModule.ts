@@ -865,12 +865,9 @@ export function proposeOrApproveConfigRevision(
 ): { config: PatternConfiguration; revision: ConfigurationRevision } {
   const current = getActivePatternConfiguration(params.configId);
 
-  // Absolute rule: never tune locked final-test configuration after evaluation!
-  if (current.locked_for_final_test && params.action !== 'APPROVE_AND_ACTIVATE') {
-    throw new Error('LOCKED_FINAL_TEST_VIOLATION: يُحظر تعديل معاملات تكوين مقفل للاختبار النهائي.');
-  }
-  if (current.locked_for_final_test && Object.keys(params.parameterOverrides || {}).length > 0) {
-    throw new Error('LOCKED_FINAL_TEST_VIOLATION: التكوين مقفل ولا يقبل تعديل المعاملات.');
+  // Absolute rule: never tune or unlock a locked final-test configuration!
+  if (current.locked_for_final_test) {
+    throw new Error('LOCKED_FINAL_TEST_VIOLATION: التكوين مقفل للاختبار النهائي ولا يقبل تعديل المعاملات أو تغيير حالة القفل.');
   }
 
   // RBAC: Only SUPER ADMIN, AUDITOR (MGR-004), or CEO may approve or lock configurations

@@ -183,9 +183,9 @@ export function evaluateSequenceStateHistory(
         persistenceRules.push('يحفظ الاتجاه الاندفاعي حتى تراجع السعر.');
         invalidationRules.push('إغلاق يعكس أكثر من 65% من موجة الاندفاع.');
         supporting.push(`موجة اندفاع (${bullCount} صاعد / ${bearCount} هابط، صافي=${netMove.toFixed(2)}).`);
-      } else if ((prevState === 'IMPULSE' || prevState === 'EXPANSION') && flips >= 1 && Math.abs(netMove) < (m.atr_14 ?? 4) * 0.6) {
+      } else if ((prevState === 'IMPULSE' || prevState === 'EXPANSION' || prevState === 'ACCELERATION') && flips >= 1 && Math.abs(netMove) < (m.atr_14 ?? 4) * 0.6) {
         nextState = 'CORRECTION';
-        entryRules.push('تراجع محدود في الزخم والنطاق بعد موجة IMPULSE/EXPANSION سابقة.');
+        entryRules.push('تراجع محدود في الزخم والنطاق بعد موجة IMPULSE/EXPANSION/ACCELERATION سابقة.');
         exitRules.push('استئناف اندفاع جديد أو تحول إلى ALTERNATING.');
         persistenceRules.push('تصحيح طبيعي ما دام داخل نطاق الموجة السابقة.');
         invalidationRules.push('توسع عكسي يتجاوز بداية الموجة الاندفاعية.');

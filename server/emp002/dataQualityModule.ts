@@ -113,6 +113,7 @@ export function validateEmp002CandleSeries(params: {
     }
     seenTs.add(tsMs);
 
+    const prevTsBeforeUpdate = prevTs;
     if (prevTs !== null && tsMs <= prevTs) {
       blockedRows++;
       setBlocker('OUT_OF_ORDER');
@@ -144,6 +145,19 @@ export function validateEmp002CandleSeries(params: {
     const flags: string[] = [];
     let qState: Emp002DataQualityState = 'VALID';
 
+    if (prevTsBeforeUpdate !== null && tsMs - prevTsBeforeUpdate > tfMs) {
+      const gapBars = Math.floor((tsMs - prevTsBeforeUpdate) / tfMs) - 1;
+      if (gapBars >= 1) {
+        flags.push('TIMEFRAME_GAP');
+        issues.push({
+          rowIndex: idx,
+          code: 'VALID_WITH_WARNINGS',
+          severity: 'WARNING',
+          message: `الصف ${idx}: فجوة زمنية بمقدار ${gapBars} شمعة بين الطابع السابق والحالي.`,
+        });
+      }
+    }
+
     if (h - l === 0) {
       zeroRangeCount++;
       flags.push('ZERO_RANGE');
@@ -151,7 +165,8 @@ export function validateEmp002CandleSeries(params: {
       issues.push({ rowIndex: idx, code: 'ZERO_RANGE', severity: 'WARNING', message: `الصف ${idx}: نطاق صفري (High === Low) — لن يتم تقسيم أي نسبة على صفر.` });
     }
 
-    const compStatus: 'COMPLETE' | 'INCOMPLETE' = raw.completeness_status === 'INCOMPLETE' ? 'INCOMPLETE' : 'COMPLETE';
+    const rawComp = String(raw.completeness_status ?? '').trim().toUpperCase();
+    const compStatus: 'COMPLETE' | 'INCOMPLETE' = rawComp === 'INCOMPLETE' ? 'INCOMPLETE' : 'COMPLETE';
     if (compStatus === 'INCOMPLETE') {
       incompleteCount++;
       flags.push('INCOMPLETE_CANDLE');
@@ -162,7 +177,7 @@ export function validateEmp002CandleSeries(params: {
     const rowProvider = (raw.provider || params.provider).trim();
     if (rowProvider !== params.provider) {
       blockedRows++;
-      setBlocker('INVALID_OHLC');
+      setBlocker('BLOCKED');
       issues.push({ rowIndex: idx, code: 'BLOCKED', severity: 'HARD_BLOCKER', message: `الصف ${idx}: تداخل مزود بيانات (${rowProvider} != ${params.provider}).` });
       return;
     }
@@ -170,11 +185,37 @@ export function validateEmp002CandleSeries(params: {
     const openIso = new Date(tsMs).toISOString();
     const closeMs = tsMs + tfMs;
     const closeIso = new Date(closeMs).toISOString();
-    const availIso = raw.availability_time ? String(raw.availability_time) : closeIso;
+    let availIso = closeIso;
+    if (raw.availability_time !== undefined && raw.availability_time !== null && String(raw.availability_time).trim() !== '') {
+      const parsedAvailMs = parseTimestampMs(raw.availability_time);
+      if (parsedAvailMs === null || parsedAvailMs < closeMs) {
+        blockedRows++;
+        setBlocker('INVALID_TIMESTAMP');
+        issues.push({
+          rowIndex: idx,
+          code: 'INVALID_TIMESTAMP',
+          severity: 'HARD_BLOCKER',
+          message: `الصف ${idx}: availability_time غير صالح أو سابق لإغلاق الشمعة (خرق سببية/Lookahead).`,
+        });
+        return;
+      }
+      availIso = new Date(parsedAvailMs).toISOString();
+    }
     const arrivalIso = raw.arrival_time ? String(raw.arrival_time) : nowIso;
 
     const tickVol = raw.tick_volume === null || raw.tick_volume === undefined ? null : Number(raw.tick_volume);
     const realVol = raw.real_volume === null || raw.real_volume === undefined ? null : Number(raw.real_volume);
+    if ((tickVol !== null && (!Number.isFinite(tickVol) || tickVol < 0)) || (realVol !== null && (!Number.isFinite(realVol) || realVol < 0))) {
+      blockedRows++;
+      setBlocker('BLOCKED');
+      issues.push({
+        rowIndex: idx,
+        code: 'BLOCKED',
+        severity: 'HARD_BLOCKER',
+        message: `الصف ${idx}: قيمة حجم تداول سالبة أو غير صالحة.`,
+      });
+      return;
+    }
 
     candles.push({
       candle_id: `E2C-${params.seriesId}-${idx}-${tsMs}`,

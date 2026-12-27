@@ -32,7 +32,8 @@ export function inspectAndSyncMarketSources(): MarketSource[] {
   const unifiedConnected =
     !unified.offlineBuildMode &&
     unified.unifiedFeed.operational &&
-    unifiedQuote !== null;
+    unifiedQuote !== null &&
+    unifiedQuote.fresh === true;
 
   // Update external source connection statuses honestly based on real env config (without claiming CONNECTED_LIVE until MT5 Bridge itself is verified)
   db.prepare(
@@ -51,8 +52,8 @@ export function inspectAndSyncMarketSources(): MarketSource[] {
   ).run(
     'PENDING',
     hasBrokerApi
-      ? 'BROKER_API_URL configured in server env; live OHLC probe not yet verified.'
-      : 'Adapter interface implemented; BROKER_API_URL not configured in environment.',
+      ? 'BROKER_API_URL configured in server env; live OHLC probe not yet verified (broker disabled under governance).'
+      : 'Adapter interface implemented; BROKER_API_URL not configured in environment (read-only governance).',
     now
   );
   db.prepare(
@@ -60,10 +61,12 @@ export function inspectAndSyncMarketSources(): MarketSource[] {
   ).run(
     unifiedConnected ? 'CONNECTED_LIVE' : 'PENDING',
     unifiedConnected
-      ? `المركز الموحد للذهب نشط (${unifiedQuote?.dataSource || 'UNIFIED_XAUUSD'}, mid=$${unifiedQuote?.mid}) | M15=${unified.timeframes.M15.candleCount}, H1=${unified.timeframes.H1.candleCount}, H4=${unified.timeframes.H4.candleCount}`
+      ? `المركز الموحد للذهب نشط وطازج (${unifiedQuote?.dataSource || 'UNIFIED_XAUUSD'}, mid=$${unifiedQuote?.mid}, age=${unifiedQuote?.ageSeconds}s) | M15=${unified.timeframes.M15.candleCount}, H1=${unified.timeframes.H1.candleCount}, H4=${unified.timeframes.H4.candleCount}`
       : unified.offlineBuildMode
         ? 'OFFLINE_BUILD_MODE نشط — تغذية المركز الموحد في وضع القراءة المحلية فقط.'
-        : 'Adapter interface implemented; unified XAUUSD market feed awaiting live sync.',
+        : unifiedQuote && !unifiedQuote.fresh
+          ? `آخر تسعيرة متاحة ليست طازجة (age=${unifiedQuote.ageSeconds}s) — لا يُعلن CONNECTED_LIVE.`
+          : 'Adapter interface implemented; unified XAUUSD market feed awaiting live sync.',
     now
   );
 

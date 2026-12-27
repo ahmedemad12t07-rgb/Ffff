@@ -198,18 +198,41 @@ export function evaluatePriceActionBehaviors(
 export function evaluateBreakoutAndRetest(
   candles: Candle[],
   measurements: CandleMeasurement[],
-  verifiedLevels: ReferenceLevelInput[]
+  verifiedLevels: ReferenceLevelInput[],
+  options?: { timeframe?: string; evaluationTimeMs?: number }
 ): BreakoutRetestRecord[] {
   if (candles.length < 10) return [];
 
-  // Pull verified EMP-001 swings if no explicit levels passed, or fallback to verified prior-half range boundaries
+  const latestAtr = measurements[measurements.length - 1]?.atr_14 ?? 4.0;
+  const dedupTol = Math.max(0.01, latestAtr * 0.1);
+  const startScan = Math.max(5, Math.floor(candles.length * 0.5));
+  const evalIso =
+    options?.evaluationTimeMs !== undefined && Number.isFinite(options.evaluationTimeMs)
+      ? new Date(options.evaluationTimeMs).toISOString()
+      : candles[candles.length - 1].availability_time;
+  const tfFilter = options?.timeframe || candles[0].timeframe;
+
+  // Pull verified EMP-001 swings if no explicit levels passed (strictly filtered by timeframe & causality!)
   let levelsToUse = verifiedLevels.filter((l) => l.verified && Number.isFinite(l.price));
   if (levelsToUse.length === 0) {
     const emp1Swings = db
-      .prepare(`SELECT swing_id, direction, price FROM emp001_swings WHERE state = 'CONFIRMED' ORDER BY availability_time DESC LIMIT 4`)
-      .all() as Array<{ swing_id: string; direction: string; price: number }>;
+      .prepare(
+        `SELECT swing_id, direction, price FROM emp001_swings
+         WHERE state = 'CONFIRMED' AND timeframe = ? AND availability_time <= ?
+         ORDER BY availability_time DESC LIMIT 8`
+      )
+      .all(tfFilter, evalIso) as Array<{ swing_id: string; direction: string; price: number }>;
     if (emp1Swings.length > 0) {
-      levelsToUse = emp1Swings.map((s) => ({
+      const deduped: typeof emp1Swings = [];
+      for (const s of emp1Swings) {
+        const p = Number(s.price);
+        if (!Number.isFinite(p)) continue;
+        if (!deduped.some((existing) => Math.abs(Number(existing.price) - p) <= dedupTol)) {
+          deduped.push(s);
+        }
+        if (deduped.length >= 4) break;
+      }
+      levelsToUse = deduped.map((s) => ({
         level_id: s.swing_id,
         source_module: 'EMP-001',
         level_type: s.direction.toUpperCase().includes('HIGH') ? 'RESISTANCE' : 'SUPPORT',
@@ -217,7 +240,8 @@ export function evaluateBreakoutAndRetest(
         verified: true,
       }));
     } else {
-      const priorWindow = candles.slice(0, Math.max(5, Math.floor(candles.length * 0.6)));
+      // Strictly non-overlapping prior window [0 .. startScan) so breakout scan NEVER inspects its own range bars!
+      const priorWindow = candles.slice(0, startScan);
       const rHigh = Math.max(...priorWindow.map((c) => c.high));
       const rLow = Math.min(...priorWindow.map((c) => c.low));
       levelsToUse = [
@@ -227,10 +251,8 @@ export function evaluateBreakoutAndRetest(
     }
   }
 
-  const latestAtr = measurements[measurements.length - 1]?.atr_14 ?? 4.0;
   const tol = latestAtr * 0.25;
   const records: BreakoutRetestRecord[] = [];
-  const startScan = Math.max(1, Math.floor(candles.length * 0.5));
 
   for (const lvl of levelsToUse) {
     const isUpper = lvl.level_type === 'RESISTANCE' || lvl.level_type === 'RANGE_HIGH';
@@ -361,10 +383,15 @@ export function synchronizeMultiTimeframeContext(
     const latestSeq = seqs[seqs.length - 1];
     const recentNet = loaded.candles[loaded.candles.length - 1].close - loaded.candles[Math.max(0, loaded.candles.length - 5)].open;
     let bias: Emp002Direction = 'NEUTRAL';
-    if (latestSeq.state === 'BULLISH' || (latestSeq.state === 'IMPULSE' && recentNet > 0)) bias = 'BULLISH';
-    else if (latestSeq.state === 'BEARISH' || (latestSeq.state === 'IMPULSE' && recentNet < 0)) bias = 'BEARISH';
-    else if (recentNet > 0) bias = 'BULLISH';
-    else if (recentNet < 0) bias = 'BEARISH';
+    const directionalStates = new Set(['IMPULSE', 'EXPANSION', 'ACCELERATION', 'DECELERATION', 'CORRECTION']);
+    if (latestSeq.state === 'BULLISH') bias = 'BULLISH';
+    else if (latestSeq.state === 'BEARISH') bias = 'BEARISH';
+    else if (directionalStates.has(latestSeq.state)) {
+      if (recentNet > 0) bias = 'BULLISH';
+      else if (recentNet < 0) bias = 'BEARISH';
+    } else if (latestSeq.state === 'UNKNOWN' || latestSeq.state === 'INITIALIZING') {
+      bias = 'UNKNOWN';
+    }
 
     return {
       available: true,
@@ -381,26 +408,30 @@ export function synchronizeMultiTimeframeContext(
   const h1 = evalSingleTf(seriesIds.h1SeriesId, 'H1');
   const m15 = evalSingleTf(seriesIds.m15SeriesId, 'M15');
 
+  const isDir = (b: Emp002Direction) => b === 'BULLISH' || b === 'BEARISH';
   const conflicts: string[] = [];
-  if (h4.available && m15.available && h4.bias !== m15.bias && h4.bias !== 'NEUTRAL' && m15.bias !== 'NEUTRAL') {
+  if (h4.available && m15.available && isDir(h4.bias) && isDir(m15.bias) && h4.bias !== m15.bias) {
     conflicts.push(`تعارض مباشر بين السياق الأعلى H4 (${h4.bias}) والإطار الأساسي M15 (${m15.bias}).`);
   }
-  if (h1.available && m15.available && h1.bias !== m15.bias && h1.bias !== 'NEUTRAL' && m15.bias !== 'NEUTRAL') {
+  if (h1.available && m15.available && isDir(h1.bias) && isDir(m15.bias) && h1.bias !== m15.bias) {
     conflicts.push(`تعارض بين الإطار الوسيط H1 (${h1.bias}) والإطار الأساسي M15 (${m15.bias}).`);
   }
-  if (h4.available && h1.available && h4.bias !== h1.bias && h4.bias !== 'NEUTRAL' && h1.bias !== 'NEUTRAL') {
+  if (h4.available && h1.available && isDir(h4.bias) && isDir(h1.bias) && h4.bias !== h1.bias) {
     conflicts.push(`تعارض بين H4 (${h4.bias}) وH1 (${h1.bias}).`);
   }
 
   let alignmentStatus: MtfSyncReport['alignment_status'] = 'INSUFFICIENT_HIGHER_TF';
+  const hasDirHigher = (h4.available && isDir(h4.bias)) || (h1.available && isDir(h1.bias));
   if (!h4.available && !h1.available) {
     alignmentStatus = 'INSUFFICIENT_HIGHER_TF';
-  } else if (conflicts.length > 0 && h4.available && m15.available && h4.bias !== m15.bias) {
+  } else if (conflicts.length > 0 && h4.available && m15.available && isDir(h4.bias) && isDir(m15.bias) && h4.bias !== m15.bias) {
     alignmentStatus = 'CONFLICT';
   } else if (conflicts.length > 0) {
     alignmentStatus = 'PARTIAL_CONFLICT';
-  } else {
+  } else if (hasDirHigher && m15.available && isDir(m15.bias)) {
     alignmentStatus = 'ALIGNED';
+  } else {
+    alignmentStatus = 'INSUFFICIENT_HIGHER_TF';
   }
 
   return {

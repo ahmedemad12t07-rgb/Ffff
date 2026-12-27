@@ -83,6 +83,15 @@ export function verifyEmp002AuditChain(): { valid: boolean; count: number; broke
     if (String(r.prev_hash) !== expectedPrev) {
       return { valid: false, count: rows.length, brokenAtId: String(r.audit_id) };
     }
+    const recomputed = crypto
+      .createHash('sha256')
+      .update(
+        `${String(r.prev_hash)}|${String(r.actor_id)}|${String(r.actor_role)}|${String(r.action)}|${String(r.entity_type)}|${String(r.entity_id)}|${String(r.details_json)}|${String(r.created_at)}`
+      )
+      .digest('hex');
+    if (String(r.record_hash) !== recomputed) {
+      return { valid: false, count: rows.length, brokenAtId: String(r.audit_id) };
+    }
     expectedPrev = String(r.record_hash);
   }
   return { valid: true, count: rows.length, brokenAtId: null };
@@ -192,6 +201,30 @@ export function evaluateMonitoringAndDrift(params: {
     version: 'MON-2.0.0',
     created_at: now,
   };
+
+  // Deduplicate identical alert type for same details within 15 minutes
+  const cutoffIso = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+  const recentDup = db
+    .prepare(
+      `SELECT * FROM emp002_monitoring_events
+       WHERE event_type = ? AND details = ? AND created_at >= ?
+       ORDER BY created_at DESC LIMIT 1`
+    )
+    .get(evt.event_type, evt.details, cutoffIso) as Record<string, unknown> | undefined;
+  if (recentDup) {
+    return {
+      monitoring_id: String(recentDup.monitoring_id),
+      event_type: String(recentDup.event_type) as MonitoringEvent['event_type'],
+      severity: String(recentDup.severity) as MonitoringEvent['severity'],
+      metric_name: String(recentDup.metric_name),
+      baseline_value: Number(recentDup.baseline_value),
+      observed_value: recentDup.observed_value === null ? null : Number(recentDup.observed_value),
+      drift_detected: Number(recentDup.drift_detected) === 1,
+      details: String(recentDup.details),
+      version: String(recentDup.version),
+      created_at: String(recentDup.created_at),
+    };
+  }
 
   db.prepare(
     `INSERT INTO emp002_monitoring_events (
@@ -426,7 +459,10 @@ export function runEmp002FullAnalysisPipeline(
   persistPatternEventsAndRevisions(events, revisions);
 
   // 5. Breakout & Retest + Price Action Behavior
-  const breakoutRetests = evaluateBreakoutAndRetest(candles, measurements, input.referenceLevels ?? []);
+  const breakoutRetests = evaluateBreakoutAndRetest(candles, measurements, input.referenceLevels ?? [], {
+    timeframe: tf,
+    evaluationTimeMs: evalMs,
+  });
   const priceAction = evaluatePriceActionBehaviors(candles, measurements, seqHistory, breakoutRetests);
 
   // 6. MTF Sync
@@ -537,8 +573,18 @@ export function runEmp002FullAnalysisPipeline(
     seriesId: input.seriesId,
     candleIds,
     algorithmVersions,
+    configParameters: config.parameters,
     seqState: latestSeq?.state ?? 'UNKNOWN',
-    eventsSignature: events.map((e) => `${e.pattern_id}:${e.lifecycle_state}:${e.occurrence_time}`),
+    eventsSignature: events.map((e) => `${e.pattern_id}:${e.lifecycle_state}:${e.occurrence_time}:${e.confirmation_time ?? ''}:${e.invalidation_time ?? ''}`),
+    mtfSignature: {
+      alignment: mtf.alignment_status,
+      h4: mtf.h4_context.bias,
+      h1: mtf.h1_context.bias,
+      m15: mtf.m15_primary.bias,
+    },
+    breakoutSignature: breakoutRetests.map((b) => `${b.level_id}:${b.confirmation_status}`),
+    evidenceIndependentGroups: evidenceDeps.independentGroupCount,
+    contradictionsSignature: contradictions.map((c) => `${c.contradiction_type}:${c.severity}`),
   };
   const reproHash = crypto.createHash('sha256').update(JSON.stringify(reproPayload)).digest('hex');
 

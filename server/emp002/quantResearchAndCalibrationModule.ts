@@ -36,7 +36,15 @@ export function evaluateProbabilityCalibration(params: {
   outcomes: Array<{ predictedProb: number; actualOutcome: 0 | 1 }>;
 }): CalibrationResult {
   const now = new Date().toISOString();
-  const n = params.outcomes.length;
+  const validOutcomes = params.outcomes.filter(
+    (o) =>
+      Number.isFinite(o.predictedProb) &&
+      o.predictedProb >= 0 &&
+      o.predictedProb <= 1 &&
+      (o.actualOutcome === 0 || o.actualOutcome === 1)
+  );
+  const droppedCount = params.outcomes.length - validOutcomes.length;
+  const n = validOutcomes.length;
   const calId = `E2CAL-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
 
   if (n < 30) {
@@ -50,12 +58,12 @@ export function evaluateProbabilityCalibration(params: {
       classification_confidence_note: 'مبني على حالة الإغلاق والاكتمال.',
       context_assessment_note: 'تقييم سياقي نوعي للأطر الزمنية بدون توقع احتمالي رقمي.',
       forward_outcome_probability: null,
-      base_rate: n > 0 ? Number((params.outcomes.reduce((a, b) => a + b.actualOutcome, 0) / n).toFixed(4)) : null,
+      base_rate: n > 0 ? Number((validOutcomes.reduce((a, b) => a + b.actualOutcome, 0) / n).toFixed(4)) : null,
       brier_score: null,
       log_loss: null,
       reliability_bins_json: JSON.stringify([]),
       confidence_interval_json: JSON.stringify(null),
-      reason: `INSUFFICIENT_DATA_NO_CALIBRATED_PROBABILITY: حجم العينة (${n} < 30) غير كافٍ للمعايرة الاحتمالية الإحصائية.`,
+      reason: `INSUFFICIENT_DATA_NO_CALIBRATED_PROBABILITY: حجم العينة الصالحة (${n} < 30${droppedCount > 0 ? `، تم استبعاد ${droppedCount} قيمة غير صالحة` : ''}) غير كافٍ للمعايرة الاحتمالية الإحصائية.`,
       version: 'CAL-2.0.0',
       created_at: now,
     };
@@ -68,25 +76,30 @@ export function evaluateProbabilityCalibration(params: {
     return res;
   }
 
-  const wins = params.outcomes.filter((o) => o.actualOutcome === 1).length;
+  const wins = validOutcomes.filter((o) => o.actualOutcome === 1).length;
   const baseRate = Number((wins / n).toFixed(4));
+  const baseRateBrier = Number((baseRate * (1 - baseRate)).toFixed(4));
   const brier = Number(
-    (params.outcomes.reduce((acc, o) => acc + Math.pow(o.predictedProb - o.actualOutcome, 2), 0) / n).toFixed(4)
+    (validOutcomes.reduce((acc, o) => acc + Math.pow(o.predictedProb - o.actualOutcome, 2), 0) / n).toFixed(4)
   );
   const eps = 1e-6;
   const logLoss = Number(
     (
-      -params.outcomes.reduce((acc, o) => {
+      -validOutcomes.reduce((acc, o) => {
         const p = Math.min(1 - eps, Math.max(eps, o.predictedProb));
         return acc + (o.actualOutcome * Math.log(p) + (1 - o.actualOutcome) * Math.log(1 - p));
       }, 0) / n
     ).toFixed(4)
   );
 
+  const uniqueProbs = new Set(validOutcomes.map((o) => Number(o.predictedProb.toFixed(4))));
+  const isConstantBaseline = uniqueProbs.size <= 1;
+  const beatsBaseRate = baseRateBrier > 0 && brier < baseRateBrier && !isConstantBaseline;
+
   // Build 5 reliability bins
   const bins = [0, 0.2, 0.4, 0.6, 0.8].map((lo) => {
     const hi = lo + 0.2;
-    const items = params.outcomes.filter((o) => o.predictedProb >= lo && (hi === 1 ? o.predictedProb <= 1 : o.predictedProb < hi));
+    const items = validOutcomes.filter((o) => o.predictedProb >= lo && (hi === 1 ? o.predictedProb <= 1 : o.predictedProb < hi));
     return {
       bin: `${lo.toFixed(1)}-${hi.toFixed(1)}`,
       count: items.length,
@@ -101,17 +114,21 @@ export function evaluateProbabilityCalibration(params: {
     series_id: params.seriesId,
     research_id: params.researchId ?? null,
     sample_size: n,
-    status: 'PROVISIONALLY_CALIBRATED',
+    status: beatsBaseRate ? 'PROVISIONALLY_CALIBRATED' : 'INSUFFICIENT_DATA_NO_CALIBRATED_PROBABILITY',
     detection_confidence_note: 'حتمي حسب القاعدة الرياضية فقط — منفصل عن الاحتمالات المستقبلية.',
     classification_confidence_note: 'مبني على حالة الإغلاق والاكتمال.',
     context_assessment_note: 'سياق متعدد الأطر محسوب مستقلاً.',
-    forward_outcome_probability: baseRate,
+    forward_outcome_probability: beatsBaseRate ? baseRate : null,
     base_rate: baseRate,
     brier_score: brier,
     log_loss: logLoss,
     reliability_bins_json: JSON.stringify(bins),
     confidence_interval_json: JSON.stringify(ci),
-    reason: `معايرة أولية على ${n} عينة صالحة مع فصل الثقة الكشفية عن الاحتمال المستقبلي.`,
+    reason: beatsBaseRate
+      ? `معايرة أولية على ${n} عينة صالحة (Brier=${brier} < BaseRateBrier=${baseRateBrier}).`
+      : isConstantBaseline
+        ? `الاحتمال المدخل ثابت (مرجع الأساس فقط وليس نموذجاً معايَراً) — Brier=${brier}, BaseRateBrier=${baseRateBrier}، لذا لم يُنشر احتمال مستقبلي معاير.`
+        : `درجة Brier (${brier}) لا تتفوق على خط الأساس الساذج (${baseRateBrier}) — لا يُعتمد احتمال مستقبلي معاير.`,
     version: 'CAL-2.0.0',
     created_at: now,
   };
@@ -204,11 +221,26 @@ export function runQuantitativePatternResearch(
   let overlapExcluded = 0;
   let lastEvalEndIdx = -1;
 
+  // Strict chronological check & real embargo validation
+  let isChronological = true;
+  for (let i = 1; i < candles.length; i++) {
+    if (candles[i].ts_ms <= candles[i - 1].ts_ms) {
+      isChronological = false;
+      break;
+    }
+  }
+  const actualEmbargo = oosStartIdx - devEndIdx;
+  const candleIdxByCloseIso = new Map<string, number>();
+  candles.forEach((c, idx) => candleIdxByCloseIso.set(c.close_time, idx));
+
   for (const evt of detected.events) {
     if (evt.lifecycle_state !== 'CONFIRMED' && evt.lifecycle_state !== 'INVALIDATED' && evt.lifecycle_state !== 'EXPIRED') continue;
     if (evt.direction !== 'BULLISH' && evt.direction !== 'BEARISH') continue;
     const endCandleId = evt.candle_ids[evt.candle_ids.length - 1];
-    const barIdx = candleIdxById.get(endCandleId);
+    const detIdx = candleIdxById.get(endCandleId);
+    // Enter strictly at confirmation candle close (for confirmed events) so confirmation NEVER leaks backwards!
+    const confIdx = evt.confirmation_time ? candleIdxByCloseIso.get(evt.confirmation_time) : undefined;
+    const barIdx = confIdx !== undefined && detIdx !== undefined ? Math.max(detIdx, confIdx) : detIdx;
     if (barIdx === undefined || barIdx + horizon >= candles.length) continue;
 
     // Overlap guard: do not treat overlapping forward windows as independent events!
@@ -378,7 +410,7 @@ export function runQuantitativePatternResearch(
     metrics_json: JSON.stringify(metricsObj),
     confidence_intervals_json: JSON.stringify(ciObj),
     negative_results: negReasons.join(' | ') || 'لا توجد نتائج سلبية في المعايير الأولية، مع مراعاة حجم العينة.',
-    limitations: `بيانات ${loaded.series.origin_tag}؛ النتائج السلبية محفوظة؛ لا ادعاء بميزة تداولية مثبتة بدون تحقق موسع خارج العينة.`,
+    limitations: `بيانات ${loaded.series.origin_tag}؛ النتائج السلبية محفوظة؛ لا ادعاء بميزة تداولية مثبتة بدون تحقق موسع خارج العينة. ملاحظة منهجية: Walk-Forward متعدد الطيات، وPBO/CSCV، وDeflated Sharpe Ratio (DSR) غير مفعلة بعد في QRES-2.0.0.${actualEmbargo < embargo ? ` تحذير: فجوة الحجز الفعلية (${actualEmbargo}) أصغر من الأفق المطلوب (${embargo}).` : ''}`,
     reproduction_instructions: `Run POST /api/emp002/research with seriesId=${params.seriesId}, randomSeed=${seed}, horizonBars=${horizon}, configVersion=${cfg.version}`,
     reproducibility_hash: reproHash,
     created_by: actorId,
@@ -428,9 +460,9 @@ export function runQuantitativePatternResearch(
     config_version: cfg.version,
     locked_after_eval: true,
     baseline_comparison: `OOS=${oosMeanFwd ?? 'N/A'} bps vs Baseline=${baselineMean ?? 'N/A'} bps`,
-    out_of_sample_metrics_json: JSON.stringify({ oosEvents: oosForwardReturns.length, oosMeanBps: oosMeanFwd, embargoBars: embargo }),
+    out_of_sample_metrics_json: JSON.stringify({ oosEvents: oosForwardReturns.length, oosMeanBps: oosMeanFwd, embargoBars: actualEmbargo, requiredEmbargoBars: embargo }),
     confidence_intervals_json: experiment.confidence_intervals_json,
-    leakage_checks_passed: true,
+    leakage_checks_passed: isChronological && actualEmbargo >= embargo,
     multiple_testing_correction: 'BENJAMINI_HOCHBERG_REQUIRED_FOR_MULTI_PATTERN',
     overlap_handling_rule: `STRICT_NON_OVERLAPPING_HORIZON_EXCLUSION (${overlapExcluded} excluded)`,
     negative_findings: experiment.negative_results,

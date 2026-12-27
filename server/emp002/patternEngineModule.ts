@@ -220,7 +220,12 @@ export function detectAndTrackPatternLifecycle(params: {
             notes: `UpperWick=${m.upper_wick}, UpperWick/Body=${upperWickToBody.toFixed(2)}`,
           });
         }
-      } else if (br >= p.marubozuMinBodyRatio && ur <= p.marubozuMaxWickRatio && lr <= p.marubozuMaxWickRatio) {
+      } else if (
+        br >= p.marubozuMinBodyRatio &&
+        ur <= p.marubozuMaxWickRatio &&
+        lr <= p.marubozuMaxWickRatio &&
+        (m.atr_normalized_range === null || m.atr_normalized_range >= 0.75)
+      ) {
         matches.push({
           pattern_id: 'PAT-SGL-MARUBOZU',
           pattern_name: 'Marubozu',
@@ -520,7 +525,9 @@ export function detectAndTrackPatternLifecycle(params: {
           });
         }
 
-        // Three White Soldiers / Three Black Crows
+        // Three White Soldiers / Three Black Crows (strict registry alignment: opensInsidePriorBody & CLV)
+        const opensInsideC1 = c2.open >= Math.min(c1.open, c1.close) && c2.open <= Math.max(c1.open, c1.close);
+        const opensInsideC2 = c3.open >= Math.min(c2.open, c2.close) && c3.open <= Math.max(c2.open, c2.close);
         if (
           m1.candle_direction === 'BULLISH' &&
           m2.candle_direction === 'BULLISH' &&
@@ -530,6 +537,11 @@ export function detectAndTrackPatternLifecycle(params: {
           m3.body_ratio >= 0.55 &&
           c2.close > c1.close &&
           c3.close > c2.close &&
+          opensInsideC1 &&
+          opensInsideC2 &&
+          (m1.clv ?? 0) >= 0.65 &&
+          (m2.clv ?? 0) >= 0.65 &&
+          (m3.clv ?? 0) >= 0.65 &&
           (m1.upper_wick_ratio ?? 1) <= 0.3 &&
           (m2.upper_wick_ratio ?? 1) <= 0.3 &&
           (m3.upper_wick_ratio ?? 1) <= 0.3
@@ -544,7 +556,7 @@ export function detectAndTrackPatternLifecycle(params: {
             intrabarAmbiguity: false,
             invalidationLevelLow: c1.low,
             expirationBars: 6,
-            notes: `Progressive strong bullish closes`,
+            notes: `Progressive strong bullish closes opening inside prior body (CLV>=0.65)`,
           });
         } else if (
           m1.candle_direction === 'BEARISH' &&
@@ -555,6 +567,11 @@ export function detectAndTrackPatternLifecycle(params: {
           m3.body_ratio >= 0.55 &&
           c2.close < c1.close &&
           c3.close < c2.close &&
+          opensInsideC1 &&
+          opensInsideC2 &&
+          (m1.clv ?? 1) <= 0.35 &&
+          (m2.clv ?? 1) <= 0.35 &&
+          (m3.clv ?? 1) <= 0.35 &&
           (m1.lower_wick_ratio ?? 1) <= 0.3 &&
           (m2.lower_wick_ratio ?? 1) <= 0.3 &&
           (m3.lower_wick_ratio ?? 1) <= 0.3
@@ -569,7 +586,7 @@ export function detectAndTrackPatternLifecycle(params: {
             intrabarAmbiguity: false,
             invalidationLevelHigh: c1.high,
             expirationBars: 6,
-            notes: `Progressive strong bearish closes`,
+            notes: `Progressive strong bearish closes opening inside prior body (CLV<=0.35)`,
           });
         }
 
@@ -664,9 +681,14 @@ export function detectAndTrackPatternLifecycle(params: {
         }
       }
 
-      // Multi-Candle Rejection (2+ consecutive bars with >=0.42 aligned wick)
+      // Multi-Candle Rejection (2+ consecutive bars rejecting same zone within 0.35 ATR with >=0.42 aligned wick)
       const prev1 = measurements[i - 1];
-      if ((prev1.upper_wick_ratio ?? 0) >= 0.42 && ur >= 0.42) {
+      const proxMax = m.atr_14 !== null ? m.atr_14 * 0.35 : Infinity;
+      if (
+        (prev1.upper_wick_ratio ?? 0) >= 0.42 &&
+        ur >= 0.42 &&
+        Math.abs(c.high - candles[i - 1].high) <= proxMax
+      ) {
         matches.push({
           pattern_id: 'PAT-ADV-MULTI-REJECTION',
           pattern_name: 'Multi-Candle Rejection',
@@ -677,9 +699,13 @@ export function detectAndTrackPatternLifecycle(params: {
           intrabarAmbiguity: false,
           invalidationLevelHigh: Math.max(candles[i - 1].high, c.high),
           expirationBars: 5,
-          notes: `Repeated upper rejection wicks (${prev1.upper_wick_ratio}, ${ur})`,
+          notes: `Repeated upper rejection wicks near same zone (${prev1.upper_wick_ratio}, ${ur})`,
         });
-      } else if ((prev1.lower_wick_ratio ?? 0) >= 0.42 && lr >= 0.42) {
+      } else if (
+        (prev1.lower_wick_ratio ?? 0) >= 0.42 &&
+        lr >= 0.42 &&
+        Math.abs(c.low - candles[i - 1].low) <= proxMax
+      ) {
         matches.push({
           pattern_id: 'PAT-ADV-MULTI-REJECTION',
           pattern_name: 'Multi-Candle Rejection',
@@ -690,7 +716,7 @@ export function detectAndTrackPatternLifecycle(params: {
           intrabarAmbiguity: false,
           invalidationLevelLow: Math.min(candles[i - 1].low, c.low),
           expirationBars: 5,
-          notes: `Repeated lower rejection wicks (${prev1.lower_wick_ratio}, ${lr})`,
+          notes: `Repeated lower rejection wicks near same zone (${prev1.lower_wick_ratio}, ${lr})`,
         });
       }
 
@@ -715,6 +741,265 @@ export function detectAndTrackPatternLifecycle(params: {
           expirationBars: 5,
           notes: `Full close negation of strong prior directional bar`,
         });
+      }
+
+      // PAT-ADV-FAILED-REVERSAL: prior strong reversal bar invalidated within 3 bars by opposite close
+      if (i >= 3) {
+        const revBar = candles[i - 1];
+        const revMeas = measurements[i - 1];
+        const priorRunBar = candles[i - 2];
+        const prevBullRev =
+          (revMeas.lower_wick_ratio ?? 0) >= 0.5 &&
+          (revMeas.body_ratio ?? 1) <= 0.4 &&
+          revBar.close < priorRunBar.open;
+        const prevBearRev =
+          (revMeas.upper_wick_ratio ?? 0) >= 0.5 &&
+          (revMeas.body_ratio ?? 1) <= 0.4 &&
+          revBar.close > priorRunBar.open;
+        if (prevBullRev && c.close < revBar.low) {
+          matches.push({
+            pattern_id: 'PAT-ADV-FAILED-REVERSAL',
+            pattern_name: 'Failed Reversal',
+            family: 'ADVANCED_PRICE_ACTION',
+            direction: 'BEARISH',
+            startIndex: i - 2,
+            endIndex: i,
+            intrabarAmbiguity: false,
+            invalidationLevelHigh: revBar.high,
+            expirationBars: 5,
+            notes: `Prior bullish reversal wick bar failed below low (${revBar.low})`,
+          });
+        } else if (prevBearRev && c.close > revBar.high) {
+          matches.push({
+            pattern_id: 'PAT-ADV-FAILED-REVERSAL',
+            pattern_name: 'Failed Reversal',
+            family: 'ADVANCED_PRICE_ACTION',
+            direction: 'BULLISH',
+            startIndex: i - 2,
+            endIndex: i,
+            intrabarAmbiguity: false,
+            invalidationLevelLow: revBar.low,
+            expirationBars: 5,
+            notes: `Prior bearish reversal wick bar failed above high (${revBar.high})`,
+          });
+        }
+      }
+
+      // PAT-ADV-EXHAUSTION-CANDIDATE: extended directional run ending in wide bar with >=0.48 adverse wick
+      if (i >= 4) {
+        const runSlice = measurements.slice(i - 3, i);
+        const bullRun = runSlice.every((x) => x.candle_direction === 'BULLISH');
+        const bearRun = runSlice.every((x) => x.candle_direction === 'BEARISH');
+        const relR = m.relative_range ?? 0;
+        if (relR >= 1.1 && ((bullRun && ur >= 0.48) || (bearRun && lr >= 0.48))) {
+          matches.push({
+            pattern_id: 'PAT-ADV-EXHAUSTION-CANDIDATE',
+            pattern_name: 'Exhaustion Candidate',
+            family: 'ADVANCED_PRICE_ACTION',
+            direction: 'AMBIGUOUS',
+            startIndex: i - 3,
+            endIndex: i,
+            intrabarAmbiguity: false,
+            invalidationLevelHigh: bullRun ? c.high : undefined,
+            invalidationLevelLow: bearRun ? c.low : undefined,
+            expirationBars: 4,
+            initialCandidateOnly: true,
+            notes: `Climactic wide bar (relRange=${relR}) with adverse wick after 3-bar run`,
+          });
+        }
+      }
+
+      // PAT-ADV-FAILED-BREAKOUT: close beyond strictly prior range [i-8..i-2], then close back inside within 3 bars
+      if (i >= 6) {
+        const refStart = Math.max(0, i - 10);
+        const refEnd = i - 1;
+        const refSlice = candles.slice(refStart, refEnd);
+        if (refSlice.length >= 4) {
+          const refHigh = Math.max(...refSlice.map((x) => x.high));
+          const refLow = Math.min(...refSlice.map((x) => x.low));
+          const brkBar = candles[i - 1];
+          if (brkBar.close > refHigh && c.close < refHigh) {
+            matches.push({
+              pattern_id: 'PAT-ADV-FAILED-BREAKOUT',
+              pattern_name: 'Failed Breakout',
+              family: 'ADVANCED_PRICE_ACTION',
+              direction: 'BEARISH',
+              startIndex: i - 1,
+              endIndex: i,
+              intrabarAmbiguity: false,
+              invalidationLevelHigh: brkBar.high,
+              expirationBars: 5,
+              notes: `Close above prior high (${refHigh}) reverted inside on next bar`,
+            });
+          } else if (brkBar.close < refLow && c.close > refLow) {
+            matches.push({
+              pattern_id: 'PAT-ADV-FAILED-BREAKOUT',
+              pattern_name: 'Failed Breakout',
+              family: 'ADVANCED_PRICE_ACTION',
+              direction: 'BULLISH',
+              startIndex: i - 1,
+              endIndex: i,
+              intrabarAmbiguity: false,
+              invalidationLevelLow: brkBar.low,
+              expirationBars: 5,
+              notes: `Close below prior low (${refLow}) reverted inside on next bar`,
+            });
+          }
+        }
+      }
+
+      // PAT-ADV-BREAKOUT-RETEST: prior range [i-10..i-3] -> breakout at i-2 -> retest touch at i-1 -> continuation close at i
+      if (i >= 8) {
+        const refSlice = candles.slice(Math.max(0, i - 10), i - 2);
+        if (refSlice.length >= 4) {
+          const refHigh = Math.max(...refSlice.map((x) => x.high));
+          const refLow = Math.min(...refSlice.map((x) => x.low));
+          const brk = candles[i - 2];
+          const ret = candles[i - 1];
+          const tol = (m.atr_14 ?? 4) * 0.25;
+          const bullBrkRet =
+            brk.close > refHigh &&
+            ret.low <= refHigh + tol &&
+            ret.low >= refHigh - tol &&
+            ret.close >= refHigh &&
+            c.close > brk.close;
+          const bearBrkRet =
+            brk.close < refLow &&
+            ret.high >= refLow - tol &&
+            ret.high <= refLow + tol &&
+            ret.close <= refLow &&
+            c.close < brk.close;
+          if (bullBrkRet) {
+            matches.push({
+              pattern_id: 'PAT-ADV-BREAKOUT-RETEST',
+              pattern_name: 'Breakout-Retest Continuation',
+              family: 'ADVANCED_PRICE_ACTION',
+              direction: 'BULLISH',
+              startIndex: i - 2,
+              endIndex: i,
+              intrabarAmbiguity: false,
+              invalidationLevelLow: refHigh - tol,
+              expirationBars: 8,
+              notes: `Causal breakout > ${refHigh}, retest touch, and continuation close > ${brk.close}`,
+            });
+          } else if (bearBrkRet) {
+            matches.push({
+              pattern_id: 'PAT-ADV-BREAKOUT-RETEST',
+              pattern_name: 'Breakout-Retest Continuation',
+              family: 'ADVANCED_PRICE_ACTION',
+              direction: 'BEARISH',
+              startIndex: i - 2,
+              endIndex: i,
+              intrabarAmbiguity: false,
+              invalidationLevelHigh: refLow + tol,
+              expirationBars: 8,
+              notes: `Causal breakdown < ${refLow}, retest touch, and continuation close < ${brk.close}`,
+            });
+          }
+        }
+      }
+
+      // PAT-ADV-IMPULSE-PULLBACK-CONT: 2-bar impulse -> shallow counter-pullback (<=65%) -> resumption close
+      if (i >= 4) {
+        const imp1 = candles[i - 3];
+        const imp2 = candles[i - 2];
+        const pb = candles[i - 1];
+        const imp1M = measurements[i - 3];
+        const imp2M = measurements[i - 2];
+        const atrRef = m.atr_14 ?? 4;
+        const bullImpulseMove = imp2.close - imp1.open;
+        const bearImpulseMove = imp1.open - imp2.close;
+        if (
+          imp1M.candle_direction === 'BULLISH' &&
+          imp2M.candle_direction === 'BULLISH' &&
+          bullImpulseMove >= atrRef * 1.1 &&
+          pb.close < imp2.close &&
+          imp2.close - pb.low <= bullImpulseMove * 0.65 &&
+          c.close > imp2.close
+        ) {
+          matches.push({
+            pattern_id: 'PAT-ADV-IMPULSE-PULLBACK-CONT',
+            pattern_name: 'Impulse-Pullback-Continuation',
+            family: 'ADVANCED_PRICE_ACTION',
+            direction: 'BULLISH',
+            startIndex: i - 3,
+            endIndex: i,
+            intrabarAmbiguity: false,
+            invalidationLevelLow: imp1.open,
+            expirationBars: 6,
+            notes: `Bullish impulse (${bullImpulseMove.toFixed(2)}) + shallow pullback (<=65%) + resumption close`,
+          });
+        } else if (
+          imp1M.candle_direction === 'BEARISH' &&
+          imp2M.candle_direction === 'BEARISH' &&
+          bearImpulseMove >= atrRef * 1.1 &&
+          pb.close > imp2.close &&
+          pb.high - imp2.close <= bearImpulseMove * 0.65 &&
+          c.close < imp2.close
+        ) {
+          matches.push({
+            pattern_id: 'PAT-ADV-IMPULSE-PULLBACK-CONT',
+            pattern_name: 'Impulse-Pullback-Continuation',
+            family: 'ADVANCED_PRICE_ACTION',
+            direction: 'BEARISH',
+            startIndex: i - 3,
+            endIndex: i,
+            intrabarAmbiguity: false,
+            invalidationLevelHigh: imp1.open,
+            expirationBars: 6,
+            notes: `Bearish impulse (${bearImpulseMove.toFixed(2)}) + shallow pullback (<=65%) + resumption close`,
+          });
+        }
+      }
+
+      // PAT-ADV-CONTEXT-REVERSAL: reversal candle combined with decelerating/exhausted sequence & follow-through close
+      // Strictly causal: only inspect sequence states resolved at or before candle i!
+      if (i >= 4) {
+        const candleTsById = new Map<string, number>();
+        for (let k = 0; k <= i; k++) candleTsById.set(candles[k].candle_id, candles[k].ts_ms);
+        let seqNow: SequenceState | undefined;
+        for (let sIdx = params.sequenceStates.length - 1; sIdx >= 0; sIdx--) {
+          const st = params.sequenceStates[sIdx];
+          if (candleTsById.has(st.end_candle_id)) {
+            seqNow = st;
+            break;
+          }
+        }
+        const ctxDecel =
+          seqNow !== undefined &&
+          (seqNow.state === 'DECELERATION' ||
+            seqNow.state === 'EXHAUSTION_CANDIDATE' ||
+            seqNow.state === 'FAILED_CONTINUATION');
+        const prevRevLow = (prev1.lower_wick_ratio ?? 0) >= 0.5 && (prev1.body_ratio ?? 1) <= 0.4;
+        const prevRevHigh = (prev1.upper_wick_ratio ?? 0) >= 0.5 && (prev1.body_ratio ?? 1) <= 0.4;
+        const minAtrOk = m.atr_normalized_range === null || m.atr_normalized_range >= 0.8;
+        if (ctxDecel && seqNow && minAtrOk && prevRevLow && c.close > candles[i - 1].high) {
+          matches.push({
+            pattern_id: 'PAT-ADV-CONTEXT-REVERSAL',
+            pattern_name: 'Contextual Reversal Structure',
+            family: 'ADVANCED_PRICE_ACTION',
+            direction: 'BULLISH',
+            startIndex: i - 1,
+            endIndex: i,
+            intrabarAmbiguity: false,
+            invalidationLevelLow: candles[i - 1].low,
+            expirationBars: 6,
+            notes: `Reversal pivot confirmed with sequence=${seqNow.state} and bullish follow-through`,
+          });
+        } else if (ctxDecel && seqNow && minAtrOk && prevRevHigh && c.close < candles[i - 1].low) {
+          matches.push({
+            pattern_id: 'PAT-ADV-CONTEXT-REVERSAL',
+            pattern_name: 'Contextual Reversal Structure',
+            family: 'ADVANCED_PRICE_ACTION',
+            direction: 'BEARISH',
+            startIndex: i - 1,
+            endIndex: i,
+            intrabarAmbiguity: false,
+            invalidationLevelHigh: candles[i - 1].high,
+            expirationBars: 6,
+            notes: `Reversal pivot confirmed with sequence=${seqNow.state} and bearish follow-through`,
+          });
+        }
       }
     }
 
@@ -855,6 +1140,14 @@ export function detectAndTrackPatternLifecycle(params: {
         }
       }
 
+      // Strict causality: event availability_time must NEVER precede its latest resolved state transition!
+      const transitionTimestamps = [c.availability_time, confirmationTime, invalidationTime, expirationTime].filter(
+        (t): t is string => Boolean(t)
+      );
+      const effectiveAvailabilityTime = transitionTimestamps.reduce((latest, cur) =>
+        Date.parse(cur) > Date.parse(latest) ? cur : latest
+      );
+
       events.push({
         event_id: eventId,
         run_id: params.runId,
@@ -875,7 +1168,7 @@ export function detectAndTrackPatternLifecycle(params: {
         occurrence_time: occurrenceTime,
         detection_time: detectionTime,
         confirmation_time: confirmationTime,
-        availability_time: c.availability_time,
+        availability_time: effectiveAvailabilityTime,
         invalidation_time: invalidationTime,
         expiration_time: expirationTime,
         invalidation_reason: invalidationReason,

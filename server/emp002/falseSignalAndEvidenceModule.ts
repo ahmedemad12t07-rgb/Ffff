@@ -211,9 +211,20 @@ export function detectFalseSignalsAndContradictions(params: {
       `رصد ${invalidated.length} نمطاً تم إبطاله بعد الاكتمال الأولي.`,
       invalidated.slice(-3).map((x) => `${x.pattern_name}: ${x.invalidation_reason}`).join(' | ')
     );
-    const revInvalid = invalidated.filter((e) =>
-      ['Hammer', 'Shooting Star', 'Bullish Engulfing', 'Bearish Engulfing', 'Morning Star', 'Evening Star'].includes(e.pattern_name)
-    );
+    const REVERSAL_PATTERN_IDS = new Set([
+      'PAT-SGL-HAMMER',
+      'PAT-SGL-HANGING-MAN',
+      'PAT-SGL-INVERTED-HAMMER',
+      'PAT-SGL-SHOOTING-STAR',
+      'PAT-TWO-BULL-ENGULFING',
+      'PAT-TWO-BEAR-ENGULFING',
+      'PAT-TWO-PIERCING-LINE',
+      'PAT-TWO-DARK-CLOUD',
+      'PAT-THR-MORNING-STAR',
+      'PAT-THR-EVENING-STAR',
+      'PAT-THR-ABANDONED-BABY',
+    ]);
+    const revInvalid = invalidated.filter((e) => REVERSAL_PATTERN_IDS.has(e.pattern_id));
     if (revInvalid.length > 0) {
       pushFinding(
         'FAILED_REVERSAL',
@@ -277,7 +288,7 @@ export function detectFalseSignalsAndContradictions(params: {
       contradiction_type: 'MTF_CONTEXT_CONFLICT',
       severity: 'HIGH',
       description: params.mtf.conflicts_preserved.join(' | '),
-      evidence_ref: `M15:${params.mtf.m15_primary.series_id ?? 'NONE'} vs H4:${params.mtf.h4_context.series_id ?? 'NONE'}`,
+      evidence_ref: `M15:${params.mtf.m15_primary.series_id ?? 'NONE'}(${params.mtf.m15_primary.bias}) | H1:${params.mtf.h1_context.series_id ?? 'NONE'}(${params.mtf.h1_context.bias}) | H4:${params.mtf.h4_context.series_id ?? 'NONE'}(${params.mtf.h4_context.bias})`,
       version: 'FS-2.0.0',
       created_at: now,
     });
@@ -359,8 +370,19 @@ export function detectFalseSignalsAndContradictions(params: {
     );
   }
 
-  // Contradiction between opposing active confirmed events in last 5 bars
-  const recentConfirmed = params.events.slice(-6).filter((e) => e.lifecycle_state === 'CONFIRMED');
+  // Contradiction between opposing active confirmed events in last 5 candle bars
+  const lastCandleMs = params.candles.length > 0 ? params.candles[params.candles.length - 1].ts_ms : 0;
+  const barMs =
+    params.candles.length >= 2
+      ? Math.max(60_000, params.candles[params.candles.length - 1].ts_ms - params.candles[params.candles.length - 2].ts_ms)
+      : 15 * 60_000;
+  const windowCutoffMs = lastCandleMs > 0 ? lastCandleMs - 5 * barMs : 0;
+  const recentConfirmed = params.events.filter((e) => {
+    if (e.lifecycle_state !== 'CONFIRMED') return false;
+    if (windowCutoffMs === 0) return true;
+    const detMs = Date.parse(e.detection_time);
+    return Number.isFinite(detMs) && detMs >= windowCutoffMs;
+  });
   const hasBullEvt = recentConfirmed.some((e) => e.direction === 'BULLISH');
   const hasBearEvt = recentConfirmed.some((e) => e.direction === 'BEARISH');
   if (hasBullEvt && hasBearEvt) {
@@ -371,8 +393,8 @@ export function detectFalseSignalsAndContradictions(params: {
       target_ref: 'RECENT_PATTERN_CONFLICT',
       contradiction_type: 'OPPOSING_PATTERN_DIRECTIONS',
       severity: 'MEDIUM',
-      description: 'رُصدت أنماط مؤكدة متعارضة الاتجاه (صاعد وهابط) خلال آخر 6 أحداث.',
-      evidence_ref: recentConfirmed.map((e) => `${e.pattern_name}(${e.direction})`).join(', '),
+      description: 'رُصدت أنماط مؤكدة متعارضة الاتجاه (صاعد وهابط) خلال آخر 5 شموع.',
+      evidence_ref: recentConfirmed.map((e) => `${e.pattern_id}(${e.direction})`).join(', '),
       version: 'FS-2.0.0',
       created_at: now,
     });
