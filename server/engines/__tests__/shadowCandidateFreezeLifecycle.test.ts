@@ -33,6 +33,7 @@ import {
   insertRewardEvaluation,
   listWeightVersions,
   pushMindLearningToPostgres,
+  resetObservedPgMaxVersions,
 } from '../../persistence/mindLearningPostgres.ts';
 
 ensureMindLearningSqliteSchema();
@@ -84,6 +85,7 @@ function seedPositiveCandidateEvidence(
 
 function resetLearningTablesCleanly() {
   ensureMindLearningSqliteSchema();
+  resetObservedPgMaxVersions();
   db.prepare(`UPDATE risk_profiles SET halted = 0, halt_reason = NULL WHERE id = 'DEFAULT-RISK'`).run();
   db.prepare(`DELETE FROM audit_findings`).run();
   db.prepare(`DELETE FROM mgr4_findings`).run();

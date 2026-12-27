@@ -3270,44 +3270,92 @@ export function insertWeightVersion(
 
   mirrorToPostgresNonBlocking(async (pool) => {
     const safeStressSimId = await resolvePgSafeStressSimId(pool, normalizedRecord.lastStressSimId);
-    await pool.query(
-      `INSERT INTO pg_mind_weight_versions (
-        id, mind_id, version_number, parent_version_id, status,
-        lifecycle_state, validation_run_id, challenger_verdict, challenger_run_id, drift_state, provenance,
-        weights_json, bounds_json, reward_score_at_save, last_stress_sim_id,
-        mgr003_cleared, mgr004_cleared, is_frozen, frozen_at, evidence_target_evals, evidence_target_comparisons,
-        sha256_hash, change_reason, promoted_by, created_at, promoted_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14,$15,$16,$17,$18,$19::timestamptz,$20,$21,$22,$23,$24,$25::timestamptz,$26::timestamptz)
-      ON CONFLICT (id) DO NOTHING`,
-      [
-        normalizedRecord.id,
-        normalizedRecord.mindId,
-        normalizedRecord.versionNumber,
-        normalizedRecord.parentVersionId ?? null,
-        normalizedRecord.status,
-        normalizedRecord.lifecycleState,
-        normalizedRecord.validationRunId,
-        normalizedRecord.challengerVerdict,
-        normalizedRecord.challengerRunId,
-        normalizedRecord.driftState,
-        normalizedRecord.provenance,
-        weightsJson,
-        boundsJson,
-        normalizedRecord.rewardScoreAtSave,
-        safeStressSimId,
-        normalizedRecord.mgr003Cleared,
-        normalizedRecord.mgr004Cleared,
-        normalizedRecord.isFrozen,
-        normalizedRecord.frozenAt,
-        normalizedRecord.evidenceTargetEvals,
-        normalizedRecord.evidenceTargetComparisons,
-        normalizedRecord.sha256Hash,
-        normalizedRecord.changeReason,
-        normalizedRecord.promotedBy ?? null,
-        normalizedRecord.createdAt,
-        normalizedRecord.promotedAt ?? null,
-      ]
-    );
+
+    // Pre-check remote uniqueness on (mind_id, version_number) and protect existing ACTIVE row
+    let mirrorStatus = normalizedRecord.status;
+    try {
+      const existingAtVer = await pool.query(
+        `SELECT id FROM pg_mind_weight_versions WHERE mind_id = $1 AND version_number = $2 LIMIT 1`,
+        [normalizedRecord.mindId, normalizedRecord.versionNumber]
+      );
+      if (existingAtVer.rows.length > 0) {
+        const remoteId = String(existingAtVer.rows[0].id);
+        recordObservedPgMaxVersion(normalizedRecord.mindId, normalizedRecord.versionNumber);
+        if (remoteId !== normalizedRecord.id) {
+          console.warn(
+            `[MindLearningPG] Mirror skipped conflicting version_number: ${normalizedRecord.mindId} v${normalizedRecord.versionNumber} already exists in PG as ${remoteId} (local=${normalizedRecord.id}).`
+          );
+        }
+        return;
+      }
+      if (mirrorStatus === 'ACTIVE') {
+        const activePg = await pool.query(
+          `SELECT id FROM pg_mind_weight_versions WHERE mind_id = $1 AND status = 'ACTIVE' AND id != $2 LIMIT 1`,
+          [normalizedRecord.mindId, normalizedRecord.id]
+        );
+        if (activePg.rows.length > 0) {
+          console.warn(
+            `[MindLearningPG] Mirror quarantined conflicting ACTIVE ${normalizedRecord.id} for ${normalizedRecord.mindId} as SHADOW (existing ACTIVE=${String(activePg.rows[0].id)} preserved).`
+          );
+          mirrorStatus = 'SHADOW';
+        }
+      }
+    } catch {
+      // Proceed to ON CONFLICT DO NOTHING insert below if pre-check is unsupported by mock pool
+    }
+
+    try {
+      await pool.query(
+        `INSERT INTO pg_mind_weight_versions (
+          id, mind_id, version_number, parent_version_id, status,
+          lifecycle_state, validation_run_id, challenger_verdict, challenger_run_id, drift_state, provenance,
+          weights_json, bounds_json, reward_score_at_save, last_stress_sim_id,
+          mgr003_cleared, mgr004_cleared, is_frozen, frozen_at, evidence_target_evals, evidence_target_comparisons,
+          sha256_hash, change_reason, promoted_by, created_at, promoted_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14,$15,$16,$17,$18,$19::timestamptz,$20,$21,$22,$23,$24,$25::timestamptz,$26::timestamptz)
+        ON CONFLICT DO NOTHING`,
+        [
+          normalizedRecord.id,
+          normalizedRecord.mindId,
+          normalizedRecord.versionNumber,
+          normalizedRecord.parentVersionId ?? null,
+          mirrorStatus,
+          mirrorStatus === 'SHADOW' && normalizedRecord.status === 'ACTIVE' ? 'SHADOW' : normalizedRecord.lifecycleState,
+          normalizedRecord.validationRunId,
+          normalizedRecord.challengerVerdict,
+          normalizedRecord.challengerRunId,
+          normalizedRecord.driftState,
+          normalizedRecord.provenance,
+          weightsJson,
+          boundsJson,
+          normalizedRecord.rewardScoreAtSave,
+          safeStressSimId,
+          normalizedRecord.mgr003Cleared,
+          normalizedRecord.mgr004Cleared,
+          normalizedRecord.isFrozen,
+          normalizedRecord.frozenAt,
+          normalizedRecord.evidenceTargetEvals,
+          normalizedRecord.evidenceTargetComparisons,
+          normalizedRecord.sha256Hash,
+          normalizedRecord.changeReason,
+          normalizedRecord.promotedBy ?? null,
+          normalizedRecord.createdAt,
+          normalizedRecord.promotedAt ?? null,
+        ]
+      );
+      recordObservedPgMaxVersion(normalizedRecord.mindId, normalizedRecord.versionNumber);
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (code === '23505' || /pg_mind_weight_versions_mind_id_version_number_key|unique constraint/i.test(msg)) {
+        recordObservedPgMaxVersion(normalizedRecord.mindId, normalizedRecord.versionNumber);
+        console.warn(
+          `[MindLearningPG] Idempotent mirror conflict suppressed for ${normalizedRecord.mindId} v${normalizedRecord.versionNumber} (${normalizedRecord.id}).`
+        );
+        return;
+      }
+      throw err;
+    }
   });
 
   return normalizedRecord;
@@ -3758,13 +3806,29 @@ export function getLatestShadowWeightVersion(mindId: LearningMindId): MindWeight
   return row ? mapWeightVersionRow(row) : null;
 }
 
+const observedPgMaxVersionByMind = new Map<LearningMindId, number>();
+
+export function recordObservedPgMaxVersion(mindId: LearningMindId, versionNumber: number): void {
+  if (!Number.isFinite(versionNumber) || versionNumber <= 0) return;
+  const prev = observedPgMaxVersionByMind.get(mindId) ?? 0;
+  if (versionNumber > prev) {
+    observedPgMaxVersionByMind.set(mindId, Math.floor(versionNumber));
+  }
+}
+
+export function resetObservedPgMaxVersions(): void {
+  observedPgMaxVersionByMind.clear();
+}
+
 export function getNextWeightVersionNumber(mindId: LearningMindId): number {
   ensureMindLearningSqliteSchema();
   assertLearningMindId(mindId);
   const row = db
     .prepare(`SELECT COALESCE(MAX(version_number), 0) AS max_ver FROM pg_mind_weight_versions WHERE mind_id = ?`)
     .get(mindId) as { max_ver: number };
-  return Number(row.max_ver || 0) + 1;
+  const sqliteMax = Number(row.max_ver || 0);
+  const pgMax = observedPgMaxVersionByMind.get(mindId) ?? 0;
+  return Math.max(sqliteMax, pgMax) + 1;
 }
 
 export function listWeightVersions(mindId?: LearningMindId, limit = 50): MindWeightVersionRecord[] {
@@ -5052,11 +5116,62 @@ export async function hydrateMindLearningFromPostgres(
     const stressRows = (
       await pool.query(`SELECT * FROM pg_mind_stress_simulations ORDER BY created_at DESC LIMIT $1`, [rowLimit])
     ).rows.reverse();
-    const versionRows = (
-      await pool.query(`SELECT * FROM pg_mind_weight_versions ORDER BY mind_id ASC, version_number DESC LIMIT $1`, [
-        Math.min(500, rowLimit + 200),
-      ])
-    ).rows.reverse();
+    // Hydrate weight versions per mind so no mind is starved of its ACTIVE/SHADOW lineage when one mind has hundreds of versions
+    const versionRowsById = new Map<string, any>();
+    for (const mId of ALLOWED_LEARNING_MINDS) {
+      try {
+        const activeShadowRes = await pool.query(
+          `SELECT * FROM pg_mind_weight_versions WHERE mind_id = $1 AND status IN ('ACTIVE', 'SHADOW', 'STRESS_PASSED') ORDER BY version_number DESC LIMIT 10`,
+          [mId]
+        );
+        for (const r of activeShadowRes.rows) {
+          versionRowsById.set(String(r.id), r);
+          recordObservedPgMaxVersion(mId, Number(r.version_number));
+        }
+        const recentRes = await pool.query(
+          `SELECT * FROM pg_mind_weight_versions WHERE mind_id = $1 ORDER BY version_number DESC LIMIT 25`,
+          [mId]
+        );
+        for (const r of recentRes.rows) {
+          versionRowsById.set(String(r.id), r);
+          recordObservedPgMaxVersion(mId, Number(r.version_number));
+        }
+      } catch {
+        // Fallback below if mock pool only handles the combined query
+      }
+    }
+    let versionRows = Array.from(versionRowsById.values());
+    if (versionRows.length === 0) {
+      const combinedVerRes = await pool.query(
+        `SELECT * FROM pg_mind_weight_versions ORDER BY mind_id ASC, version_number DESC LIMIT $1`,
+        [Math.min(500, rowLimit + 200)]
+      );
+      versionRows = combinedVerRes.rows;
+      for (const r of versionRows) {
+        const m = String(r.mind_id) as LearningMindId;
+        if (ALLOWED_LEARNING_MINDS.includes(m)) {
+          recordObservedPgMaxVersion(m, Number(r.version_number));
+        }
+      }
+    }
+    versionRows.sort((a, b) => {
+      const cmpMind = String(a.mind_id).localeCompare(String(b.mind_id));
+      return cmpMind !== 0 ? cmpMind : Number(a.version_number) - Number(b.version_number);
+    });
+    // Also record true PG high-water mark per mind so next version allocation never collides on UNIQUE(mind_id, version_number)
+    try {
+      const maxVerRes = await pool.query(
+        `SELECT mind_id, COALESCE(MAX(version_number), 0) AS max_ver FROM pg_mind_weight_versions GROUP BY mind_id`
+      );
+      for (const r of maxVerRes.rows) {
+        const m = String(r.mind_id) as LearningMindId;
+        if (ALLOWED_LEARNING_MINDS.includes(m)) {
+          recordObservedPgMaxVersion(m, Number(r.max_ver || 0));
+        }
+      }
+    } catch {
+      // Non-fatal on mock pools
+    }
     const evalRows = (
       await pool.query(`SELECT * FROM pg_mind_reward_evaluations ORDER BY created_at DESC LIMIT $1`, [rowLimit])
     ).rows.reverse();

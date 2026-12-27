@@ -2255,7 +2255,51 @@ export function getMindLearningOverview(mindId?: LearningMindId) {
 
     const latestDrift = driftEvents[0] ?? null;
     const driftState = latestDrift?.driftState ?? active.version.driftState ?? 'NORMAL';
-    const driftCause = String(latestDrift?.details?.driftCause ?? (latestDrift ? 'UNKNOWN' : 'NOMINAL'));
+    const driftMonitoringStatus = latestDrift
+      ? String(
+          latestDrift.details?.monitoringStatus ||
+            (latestDrift.actionTaken?.includes('INSUFFICIENT_') || latestDrift.psiScore === null
+              ? 'INSUFFICIENT_HISTORY'
+              : latestDrift.details?.failClosed
+                ? 'DATA_QUALITY_FAILURE'
+                : driftState === 'NORMAL'
+                  ? 'NORMAL'
+                  : 'DRIFT_DETECTED')
+        )
+      : 'INSUFFICIENT_HISTORY';
+    const driftCause = String(latestDrift?.details?.driftCause ?? (latestDrift ? 'UNKNOWN' : 'INSUFFICIENT_HISTORY'));
+
+    const promotionBlockers: string[] = [];
+    if (!shadow.isShadowCandidate) {
+      promotionBlockers.push('NO_ACTIVE_SHADOW_CANDIDATE');
+    } else {
+      if (shadow.version.lifecycleState === 'PAUSED') promotionBlockers.push('CANDIDATE_PAUSED');
+      if (shadow.version.lifecycleState === 'GOVERNANCE_BLOCKED') promotionBlockers.push('GOVERNANCE_BLOCKED');
+      if (candidateShadowEvaluationsCount < MIN_EVALUATIONS_FOR_PROMOTION) {
+        promotionBlockers.push(`CANDIDATE_EVIDENCE_INSUFFICIENT (${candidateShadowEvaluationsCount}/${MIN_EVALUATIONS_FOR_PROMOTION})`);
+      }
+      if (candidateShadowComparisonsCount < MIN_SHADOW_COMPARISONS_FOR_PROMOTION) {
+        promotionBlockers.push(`PAIRED_COMPARISONS_INSUFFICIENT (${candidateShadowComparisonsCount}/${MIN_SHADOW_COMPARISONS_FOR_PROMOTION})`);
+      }
+      if (shadow.version.status !== 'STRESS_PASSED') {
+        promotionBlockers.push('STRESS_TEST_NOT_PASSED');
+      }
+      if (!latestVal?.passed) {
+        promotionBlockers.push(`STATISTICAL_VALIDATION:${validationStatusReason}`);
+      }
+      const latestCh = challengerReviews[0] ?? null;
+      if (latestCh?.verdict !== 'PASSED') {
+        promotionBlockers.push(`CHALLENGER:${latestCh?.verdict ?? 'PENDING'}`);
+      }
+    }
+    if (driftMonitoringStatus === 'DRIFT_DETECTED' || driftMonitoringStatus === 'DATA_QUALITY_FAILURE') {
+      promotionBlockers.push(`DRIFT:${driftState}`);
+    }
+    const promotionEligibility = {
+      eligible: shadow.isShadowCandidate && promotionBlockers.length === 0,
+      blockers: promotionBlockers,
+      nextRequiredAction: promotionBlockers[0] ?? 'READY_FOR_GOVERNANCE_PROMOTION',
+    };
     const totalRetrievals = memoryRecords.reduce(
       (sum, m) => sum + Number((m.memoryValue as Record<string, unknown>)?.retrievalCount ?? 0),
       0
@@ -2307,7 +2351,9 @@ export function getMindLearningOverview(mindId?: LearningMindId) {
       latestChallengerReview: challengerReviews[0] ?? null,
       latestDriftEvent: latestDrift,
       driftState,
+      driftMonitoringStatus,
       driftCause,
+      promotionEligibility,
       memorySummary: {
         totalRecords: memoryRecords.length,
         confirmedCount: memoryRecords.filter((m) => m.evidenceStatus === 'CONFIRMED_LESSON').length,

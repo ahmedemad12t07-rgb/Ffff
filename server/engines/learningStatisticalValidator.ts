@@ -522,6 +522,8 @@ export function runCandidateStatisticalValidation(
       return null;
     })
     .filter((v): v is number => v !== null);
+  const costRatioSource: 'OBSERVED_SPREAD_TO_RISK' | 'FALLBACK_DEFAULT_0_08' =
+    costRatioVals.length > 0 ? 'OBSERVED_SPREAD_TO_RISK' : 'FALLBACK_DEFAULT_0_08';
   const avgCostRatio =
     costRatioVals.length > 0
       ? costRatioVals.reduce((a, b) => a + b, 0) / costRatioVals.length
@@ -529,7 +531,9 @@ export function runCandidateStatisticalValidation(
   const unitCostStressPenalty = Math.max(0.05, avgCostRatio * 1.2);
   const score1_5x = meanScore - unitCostStressPenalty * 0.5;
   const score2x = meanScore - unitCostStressPenalty * 1.0;
-  const costStressPassed = meanScore > 0 && score1_5x > 0 && score2x > -0.15;
+  const costStressPassed = evalScores.length > 0 && meanScore > 0 && score1_5x > 0 && score2x > -0.15;
+  const costStressStatus: 'PASS' | 'FAIL' | 'INSUFFICIENT_EVIDENCE' =
+    evalScores.length < 3 ? 'INSUFFICIENT_EVIDENCE' : costStressPassed ? 'PASS' : 'FAIL';
 
   // Regime stratification check (if multiple regimes present, ensure no catastrophic regime collapse)
   const regimeMap = new Map<string, number[]>();
@@ -668,6 +672,9 @@ export function runCandidateStatisticalValidation(
       purgedFoldsCount: foldCount,
       calibrationCount: calibration.count,
       calibrationStatus,
+      costRatioSource,
+      costStressStatus,
+      validatorScore2xFloor: -0.15,
       avgCostRatio: Number(avgCostRatio.toFixed(4)),
       scoreAt1x: round2(meanScore),
       scoreAt1_5x: round2(score1_5x),

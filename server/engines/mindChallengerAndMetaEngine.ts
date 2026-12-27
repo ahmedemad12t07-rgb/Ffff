@@ -156,6 +156,8 @@ export function runIndependentChallengerReview(
       return null;
     })
     .filter((v): v is number => v !== null);
+  const costRatioSource: 'OBSERVED_SPREAD_TO_RISK' | 'FALLBACK_DEFAULT_0_08' =
+    costRatios.length > 0 ? 'OBSERVED_SPREAD_TO_RISK' : 'FALLBACK_DEFAULT_0_08';
   const avgCostRatio =
     costRatios.length > 0 ? costRatios.reduce((a, b) => a + b, 0) / costRatios.length : 0.08;
   const unitCostStressPenalty = Math.max(0.05, avgCostRatio * 1.2);
@@ -213,6 +215,10 @@ export function runIndependentChallengerReview(
       maxRegimeConc: round2(maxRegimeConc),
       netAfter1_5x: round2(netAfter1_5x),
       netAfter2x: round2(netAfter2x),
+      costRatioSource,
+      avgCostRatio: Number(avgCostRatio.toFixed(4)),
+      challengerNetAfter2xFloor: -0.25,
+      validatorScore2xFloor: -0.15,
     },
     createdAt: new Date().toISOString(),
   };
@@ -324,7 +330,12 @@ export function evaluateMindDriftState(
       calibrationDecay: null,
       dataQualityScore: options.dataQualityCorrupted ? 0.1 : 0.35,
       actionTaken: nextState,
-      details: { reason, failClosed: true, duplicatesRemovedCount },
+      details: {
+        reason,
+        failClosed: true,
+        duplicatesRemovedCount,
+        monitoringStatus: options.dataQualityCorrupted ? 'DATA_QUALITY_FAILURE' : 'MONITORING_UNAVAILABLE',
+      },
       createdAt: new Date().toISOString(),
     };
     insertDriftEvent(ev);
@@ -346,7 +357,7 @@ export function evaluateMindDriftState(
       calibrationDecay: null,
       dataQualityScore: 0.2,
       actionTaken: 'PAUSE_LEARNING_INVALID_NUMERICS',
-      details: { malformedCount, duplicatesRemovedCount },
+      details: { malformedCount, duplicatesRemovedCount, monitoringStatus: 'DATA_QUALITY_FAILURE' },
       createdAt: new Date().toISOString(),
     };
     insertDriftEvent(ev);
@@ -360,18 +371,19 @@ export function evaluateMindDriftState(
       id: generateLearningRecordId(`MDR-${safeMind}`),
       mindId: safeMind,
       driftState: 'NORMAL',
-      psiScore: 0,
-      ksStat: 0,
-      rewardDriftZ: 0,
-      calibrationDecay: 0,
-      dataQualityScore: 1,
+      psiScore: null,
+      ksStat: null,
+      rewardDriftZ: null,
+      calibrationDecay: null,
+      dataQualityScore: sharedWaitContamination ? 0.45 : null,
       actionTaken: evals.length < 6 ? 'INSUFFICIENT_HISTORY_MONITORING' : 'INSUFFICIENT_UNIQUE_SAMPLE_MONITORING',
       details: {
+        monitoringStatus: 'INSUFFICIENT_HISTORY',
         evalsCount: evals.length,
         uniqueEvaluationsCount: evals.length,
         duplicatesRemovedCount,
         minRequiredForDrift: MIN_DRIFT_UNIQUE_EVALS,
-        driftCause: 'INSUFFICIENT_SAMPLE',
+        driftCause: 'INSUFFICIENT_HISTORY',
         sharedWaitContamination,
         legacySharedWaitCount,
         specializedOrTradeCount: specializedOrTradeEvals.length,
@@ -471,6 +483,12 @@ export function evaluateMindDriftState(
       consecutiveActiveNeg,
       isPositiveShift,
       driftCause,
+      monitoringStatus:
+        driftState === 'NORMAL'
+          ? 'NORMAL'
+          : sharedWaitContamination
+            ? 'DATA_QUALITY_FAILURE'
+            : 'DRIFT_DETECTED',
       sharedWaitContamination,
       legacySharedWaitCount,
       specializedOrTradeCount: specializedOrTradeEvals.length,
@@ -580,12 +598,23 @@ export function computeMetaLearningMetrics() {
     const rejectionRate = evaluatedCandidates > 0 ? Number(Math.min(1, Math.max(0, rejectedCount / evaluatedCandidates)).toFixed(3)) : 0;
     const validationPassRate = valRuns.length > 0 ? Number(Math.min(1, Math.max(0, valPassedCount / valRuns.length)).toFixed(3)) : 0;
     const latestDrift = driftEvents[0] ?? null;
+    const driftMonitoringStatus = latestDrift
+      ? String(
+          latestDrift.details?.monitoringStatus ||
+            (latestDrift.actionTaken?.includes('INSUFFICIENT_') || latestDrift.psiScore === null
+              ? 'INSUFFICIENT_HISTORY'
+              : latestDrift.driftState === 'NORMAL'
+                ? 'NORMAL'
+                : 'DRIFT_DETECTED')
+        )
+      : 'INSUFFICIENT_HISTORY';
 
     return {
       mindId,
       activeVersionNumber: active?.versionNumber ?? 1,
       driftState: latestDrift?.driftState ?? active?.driftState ?? 'NORMAL',
-      latestDriftCause: String(latestDrift?.details?.driftCause ?? (latestDrift ? 'UNKNOWN' : 'NOMINAL')),
+      driftMonitoringStatus,
+      latestDriftCause: String(latestDrift?.details?.driftCause ?? (latestDrift ? 'UNKNOWN' : 'INSUFFICIENT_HISTORY')),
       totalVersions: versions.length,
       promotedCount,
       historicalUnverifiedPromotionsCount,

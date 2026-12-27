@@ -1039,7 +1039,10 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
          AND COALESCE(completed_at, started_at) <= ?
          AND NOT EXISTS (
            SELECT 1 FROM pg_mind_reward_evaluations
-           WHERE source_type = 'COUNTERFACTUAL_WAIT' AND source_ref_id = autonomous_cycles.id AND evaluation_mode = ?
+           WHERE source_type = 'COUNTERFACTUAL_WAIT'
+             AND source_ref_id = autonomous_cycles.id
+             AND evaluation_mode = ?
+             AND outcome_classification NOT IN ('UNRESOLVED', 'INSUFFICIENT_EVIDENCE')
          )
        ORDER BY started_at ASC
        LIMIT ?`
@@ -1054,6 +1057,15 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
     completed_at: string;
     started_at: string;
   }>;
+
+  const hasExistingUnresolvedWaitStmt = db.prepare(
+    `SELECT 1 FROM pg_mind_reward_evaluations
+     WHERE source_type = 'COUNTERFACTUAL_WAIT'
+       AND source_ref_id = ?
+       AND evaluation_mode = ?
+       AND outcome_classification IN ('UNRESOLVED', 'INSUFFICIENT_EVIDENCE')
+     LIMIT 1`
+  );
 
   const waitEvaluationRecords: MindRewardEvaluationRecord[] = [];
   let evaluatedWaitsCount = 0;
@@ -1079,11 +1091,22 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
 
     // Strict temporal integrity: NEVER substitute currentMarketPrice for a missing historical horizon bar.
     const priceAfterHorizon = isMarketClosed ? null : (horizonBar?.close ?? null);
+    const alreadyRecordedUnresolved = Boolean(hasExistingUnresolvedWaitStmt.get(prevWait.id, mode));
+    // Avoid duplicating UNRESOLVED rows / outbox events if the real horizon bar still has not arrived
+    if (alreadyRecordedUnresolved && priceAfterHorizon === null) {
+      continue;
+    }
+
     let prevRawSignal: 'BUY' | 'SELL' | 'WAIT' = 'WAIT';
     let prevAtr14: number | null = params.atr14;
 
     const prevCmpRow = db
-      .prepare(`SELECT details_json FROM pg_mind_shadow_comparisons WHERE cycle_or_trade_id = ? LIMIT 1`)
+      .prepare(
+        `SELECT details_json FROM pg_mind_shadow_comparisons
+         WHERE cycle_or_trade_id = ? AND details_json IS NOT NULL
+         ORDER BY CASE WHEN mind_id = 'CEO-001' THEN 0 ELSE 1 END, created_at DESC
+         LIMIT 1`
+      )
       .get(prevWait.id) as { details_json?: string | null } | undefined;
     if (prevCmpRow?.details_json) {
       try {

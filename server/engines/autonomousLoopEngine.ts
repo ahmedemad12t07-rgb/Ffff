@@ -1763,7 +1763,10 @@ export async function runMasterAutonomousCycle(
           recordLearningHookFailure('autonomousLoopEngine.evaluateAndPromotePreUpdate', err);
         }
 
-        if (backfill.waitEvaluationRecords.length > 0) {
+        const resolvedWaitEvaluations = backfill.waitEvaluationRecords.filter(
+          (e) => e.outcomeClassification !== 'UNRESOLVED' && e.outcomeClassification !== 'INSUFFICIENT_EVIDENCE'
+        );
+        if (resolvedWaitEvaluations.length > 0) {
           for (const mindId of ALLOWED_LEARNING_MINDS) {
             try {
               const drift = evaluateMindDriftState(mindId, {
