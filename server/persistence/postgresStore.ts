@@ -77,10 +77,11 @@ function buildPostgresConfig(): PoolConfig | null {
       10_000,
       Math.min(120_000, Number(process.env.PG_STATEMENT_TIMEOUT_MS || 30_000))
     );
+    const poolMax = Math.max(1, Math.min(12, Number(process.env.PG_POOL_MAX || 4) || 4));
     return {
       connectionString: databaseUrl,
       ssl: needsSsl ? { rejectUnauthorized: strictSsl } : undefined,
-      max: 8,
+      max: poolMax,
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: connectTimeoutMs,
       statement_timeout: statementTimeoutMs,
@@ -123,6 +124,7 @@ function buildPostgresConfig(): PoolConfig | null {
     Math.min(120_000, Number(process.env.PG_STATEMENT_TIMEOUT_MS || 30_000))
   );
 
+  const hostPoolMax = Math.max(1, Math.min(12, Number(process.env.PG_POOL_MAX || 4) || 4));
   return {
     host,
     user,
@@ -130,7 +132,7 @@ function buildPostgresConfig(): PoolConfig | null {
     database,
     port: Number.isFinite(port) && port > 0 ? port : 5432,
     ssl: needsHostSsl ? { rejectUnauthorized: strictSsl } : undefined,
-    max: 8,
+    max: hostPoolMax,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: connectTimeoutMs,
     statement_timeout: statementTimeoutMs,
@@ -1226,14 +1228,44 @@ export async function pushExtendedSqliteSnapshotToPostgres(
     return { pushed: false, skippedReason: 'LOCAL_EMPTY', tableCount: 0, totalRows: 0, tableRowCounts, gzipBytes: 0 };
   }
 
+  const maxSnapshotBytes = Math.max(
+    1024 * 1024,
+    Math.min(64 * 1024 * 1024, Number(process.env.PG_MAX_EXTENDED_SNAPSHOT_BYTES || 8 * 1024 * 1024) || 8 * 1024 * 1024)
+  );
   if (!options?.force && !options?.allowShrink) {
     try {
-      const remoteRes = await pool.query(
-        `SELECT payload_json FROM pg_institution_snapshots WHERE snapshot_key = $1`,
-        [EXTENDED_SNAPSHOT_KEY]
-      );
+      let skipMetaFetch = false;
+      try {
+        const sizeRes = await pool.query(
+          `SELECT octet_length(payload_json) AS payload_bytes FROM pg_institution_snapshots WHERE snapshot_key = $1`,
+          [EXTENDED_SNAPSHOT_KEY]
+        );
+        const rawBytes = sizeRes?.rows?.[0]?.payload_bytes;
+        if (typeof rawBytes === 'number' || (typeof rawBytes === 'string' && /^\d+$/.test(rawBytes))) {
+          const byteLen = Number(rawBytes);
+          if (byteLen > maxSnapshotBytes) {
+            console.warn(
+              `[PostgresStore] Skipping extended snapshot remote pre-check parse (${byteLen} bytes > limit ${maxSnapshotBytes} bytes) to stay within RAM budget.`
+            );
+            skipMetaFetch = true;
+          }
+        }
+      } catch {
+        // Fallback for mock pools or dialects without octet_length
+      }
+      const remoteRes = skipMetaFetch
+        ? { rows: [] as Array<Record<string, unknown>> }
+        : await pool.query(
+            `SELECT payload_json FROM pg_institution_snapshots WHERE snapshot_key = $1`,
+            [EXTENDED_SNAPSHOT_KEY]
+          );
       if (remoteRes.rows.length > 0 && remoteRes.rows[0]?.payload_json) {
         const raw = remoteRes.rows[0].payload_json;
+        if (typeof raw === 'string' && raw.length > maxSnapshotBytes) {
+          console.warn(
+            `[PostgresStore] Skipping extended snapshot pre-check JSON.parse (${raw.length} chars > limit ${maxSnapshotBytes}).`
+          );
+        } else {
         const parsed = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Partial<ExtendedSnapshotEnvelope>;
         const remoteRows = Number(parsed?.totalRows || 0);
         const remoteCounts = parsed?.tableRowCounts || {};
@@ -1274,6 +1306,7 @@ export async function pushExtendedSqliteSnapshotToPostgres(
             tableRowCounts,
             gzipBytes: 0,
           };
+        }
         }
       }
     } catch (err) {
@@ -1319,6 +1352,42 @@ export async function hydrateExtendedSqliteSnapshotFromPostgres(
   const pool = poolOverride !== undefined ? poolOverride : await getPostgresPool();
   if (!pool) return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
 
+  if (process.env.SKIP_EXTENDED_PG_HYDRATE === 'true') {
+    console.warn('[PostgresStore] Extended snapshot hydration skipped (SKIP_EXTENDED_PG_HYDRATE=true).');
+    return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
+  }
+
+  const maxSnapshotBytes = Math.max(
+    1024 * 1024,
+    Math.min(64 * 1024 * 1024, Number(process.env.PG_MAX_EXTENDED_SNAPSHOT_BYTES || 8 * 1024 * 1024) || 8 * 1024 * 1024)
+  );
+  const maxDecompressedBytes = Math.max(
+    4 * 1024 * 1024,
+    Math.min(96 * 1024 * 1024, Number(process.env.PG_MAX_EXTENDED_DECOMPRESSED_BYTES || 24 * 1024 * 1024) || 24 * 1024 * 1024)
+  );
+
+  try {
+    const sizeRes = await pool.query(
+      `SELECT octet_length(payload_json) AS payload_bytes FROM pg_institution_snapshots WHERE snapshot_key = $1`,
+      [EXTENDED_SNAPSHOT_KEY]
+    );
+    const rawBytes = sizeRes?.rows?.[0]?.payload_bytes;
+    if (typeof rawBytes === 'number' || (typeof rawBytes === 'string' && /^\d+$/.test(rawBytes))) {
+      const byteLen = Number(rawBytes);
+      if (byteLen === 0) {
+        return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
+      }
+      if (byteLen > maxSnapshotBytes) {
+        console.warn(
+          `[PostgresStore] Skipped extended snapshot boot hydration (${byteLen} bytes > ${maxSnapshotBytes} byte RAM safety limit) to prevent OOM.`
+        );
+        return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
+      }
+    }
+  } catch {
+    // Fallback for mock pools without octet_length support
+  }
+
   const remoteRes = await pool.query(
     `SELECT payload_json FROM pg_institution_snapshots WHERE snapshot_key = $1`,
     [EXTENDED_SNAPSHOT_KEY]
@@ -1327,14 +1396,38 @@ export async function hydrateExtendedSqliteSnapshotFromPostgres(
     return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
   }
 
-  const raw = remoteRes.rows[0].payload_json;
+  let raw: unknown = remoteRes.rows[0].payload_json;
+  remoteRes.rows.length = 0;
+  if (typeof raw === 'string' && raw.length > maxSnapshotBytes) {
+    console.warn(
+      `[PostgresStore] Skipped extended snapshot JSON.parse (${raw.length} chars > ${maxSnapshotBytes} RAM safety limit) to prevent OOM.`
+    );
+    raw = null;
+    return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
+  }
+
   const envelope = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Partial<ExtendedSnapshotEnvelope>;
+  raw = null;
   if (envelope?.format !== 'gzip-base64-json-v1' || typeof envelope.data !== 'string' || !envelope.data) {
     return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
   }
 
-  const decompressed = zlib.gunzipSync(Buffer.from(envelope.data, 'base64')).toString('utf8');
+  let gzBuf: Buffer | null = Buffer.from(envelope.data, 'base64');
+  envelope.data = '';
+  let decompressed: string | null = null;
+  try {
+    decompressed = zlib.gunzipSync(gzBuf, { maxOutputLength: maxDecompressedBytes }).toString('utf8');
+  } catch (err) {
+    gzBuf = null;
+    console.warn(
+      `[PostgresStore] Skipped extended snapshot gunzip to protect RAM (${err instanceof Error ? err.message : String(err)}).`
+    );
+    return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
+  }
+  gzBuf = null;
+
   const parsedTables = JSON.parse(decompressed) as Record<string, Array<Record<string, unknown>>>;
+  decompressed = null;
   if (!parsedTables || typeof parsedTables !== 'object') {
     return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
   }
@@ -2300,7 +2393,7 @@ export async function hydrateFromPostgresOnDemand(
       restoredCounts.users += info.changes;
     }
 
-    const sessRes = await pool.query(`SELECT * FROM pg_user_sessions`);
+    const sessRes = await pool.query(`SELECT * FROM pg_user_sessions ORDER BY last_active_at DESC LIMIT 500`);
     const insSess = sqliteDb.prepare(
       `INSERT OR IGNORE INTO user_sessions (id, user_id, refresh_token_hash, access_jti, remember_me, user_agent, expires_at, last_active_at, revoked_at, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -2339,7 +2432,7 @@ export async function hydrateFromPostgresOnDemand(
       restoredCounts.workspaces += info.changes;
     }
 
-    const txRes = await pool.query(`SELECT * FROM pg_institution_transactions`);
+    const txRes = await pool.query(`SELECT * FROM pg_institution_transactions ORDER BY updated_at DESC LIMIT 500`);
     const insTx = sqliteDb.prepare(
       `INSERT OR IGNORE INTO institution_transactions (id, user_id, user_email, user_role, tx_type, symbol, title, summary, payload_json, status, page_context, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -2391,7 +2484,7 @@ export async function hydrateFromPostgresOnDemand(
       restoredCounts.tradingSessions += info.changes;
     }
 
-    const opRes = await pool.query(`SELECT * FROM pg_trading_session_operations`);
+    const opRes = await pool.query(`SELECT * FROM pg_trading_session_operations ORDER BY created_at DESC LIMIT 500`);
     const insOp = sqliteDb.prepare(
       `INSERT OR IGNORE INTO trading_session_operations (id, session_id, user_id, side, symbol, volume, entry_price, exit_price, pnl, balance_after, notes, status, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -2415,7 +2508,7 @@ export async function hydrateFromPostgresOnDemand(
       restoredCounts.tradingOperations += info.changes;
     }
 
-    const repRes = await pool.query(`SELECT * FROM pg_trading_session_reports`);
+    const repRes = await pool.query(`SELECT * FROM pg_trading_session_reports ORDER BY created_at DESC LIMIT 250`);
     const insRep = sqliteDb.prepare(
       `INSERT OR IGNORE INTO trading_session_reports (id, session_id, user_id, opening_balance, closing_balance, total_pnl, total_operations, buy_count, sell_count, summary_json, report_hash, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -2888,7 +2981,7 @@ export async function hydrateFromPostgresOnDemand(
     pgLastError = err instanceof Error ? err.message : String(err);
   }
 
-  // 9. market_data (full paginated pull in chronological 500-row batches, no LIMIT 5000 truncation)
+  // 9. market_data (bounded startup hydration: latest candles per timeframe to keep RAM low on 512MB hosts)
   try {
     const insCandle = sqliteDb.prepare(
       `INSERT OR IGNORE INTO market_data (symbol, timeframe, ts, open, high, low, close, volume, spread, data_source, is_demo)
@@ -2913,17 +3006,38 @@ export async function hydrateFromPostgresOnDemand(
       }
     });
 
-    const PULL_BATCH = 500;
-    let pullOffset = 0;
-    for (;;) {
+    const perTfLimit = Math.max(
+      50,
+      Math.min(500, Number(process.env.PG_STARTUP_MARKET_DATA_LIMIT || 300) || 300)
+    );
+    let timeframes: string[] = [];
+    try {
+      const tfRes = await pool.query(`SELECT DISTINCT timeframe FROM pg_market_data LIMIT 12`);
+      timeframes = (tfRes?.rows || [])
+        .map((r) => String(r.timeframe || '').trim())
+        .filter((tf) => tf.length > 0);
+    } catch {
+      timeframes = [];
+    }
+
+    if (timeframes.length > 0) {
+      for (const tf of timeframes) {
+        const res = await pool.query(
+          `SELECT * FROM pg_market_data WHERE timeframe = $1 ORDER BY ts DESC, symbol ASC, data_source ASC LIMIT $2`,
+          [tf, perTfLimit]
+        );
+        if (res?.rows && res.rows.length > 0) {
+          applyCandles([...res.rows].reverse());
+        }
+      }
+    } else {
       const res = await pool.query(
-        `SELECT * FROM pg_market_data ORDER BY ts ASC, symbol ASC, timeframe ASC, data_source ASC LIMIT $1 OFFSET $2`,
-        [PULL_BATCH, pullOffset]
+        `SELECT * FROM pg_market_data ORDER BY ts DESC, symbol ASC, timeframe ASC, data_source ASC LIMIT $1`,
+        [Math.min(500, perTfLimit)]
       );
-      if (!res.rows || res.rows.length === 0) break;
-      applyCandles(res.rows);
-      if (res.rows.length < PULL_BATCH) break;
-      pullOffset += res.rows.length;
+      if (res?.rows && res.rows.length > 0) {
+        applyCandles([...res.rows].reverse());
+      }
     }
     anySectionSucceeded = true;
   } catch (err) {
@@ -3059,16 +3173,17 @@ export async function hydrateFromPostgresOnDemand(
     pgLastError = err instanceof Error ? err.message : String(err);
   }
 
-  // 13. audit_logs (strict SHA-256 chain continuity restoration)
+  // 13. audit_logs (strict SHA-256 chain continuity restoration, bounded to latest 500 rows for startup RAM safety)
   try {
-    const res = await pool.query(`SELECT * FROM pg_audit_logs ORDER BY created_at ASC, source_seq ASC`);
-    if (res.rows.length > 0) {
+    const res = await pool.query(`SELECT * FROM pg_audit_logs ORDER BY created_at DESC, source_seq DESC LIMIT 500`);
+    const auditRows = res.rows.length > 0 ? [...res.rows].reverse() : [];
+    if (auditRows.length > 0) {
       const localAudits = sqliteDb
         .prepare(`SELECT id, prev_hash, record_hash FROM audit_logs ORDER BY id ASC`)
         .all() as Array<{ id: number; prev_hash: string; record_hash: string }>;
       const seenHashes = new Set(localAudits.map((row) => row.record_hash));
       const byPrevHash = new Map<string, Array<Record<string, unknown>>>();
-      for (const row of res.rows) {
+      for (const row of auditRows) {
         const prev = String(row.prev_hash);
         const list = byPrevHash.get(prev);
         if (list) list.push(row);
@@ -3085,7 +3200,10 @@ export async function hydrateFromPostgresOnDemand(
           localAudits.length === 0
             ? 'GENESIS_SUPREME_GOLD_AI_V1'
             : localAudits[localAudits.length - 1].record_hash;
-        let safetyCounter = res.rows.length + 1;
+        if (localAudits.length === 0 && auditRows.length > 0 && !byPrevHash.has(cursorHash)) {
+          cursorHash = String(auditRows[0].prev_hash);
+        }
+        let safetyCounter = auditRows.length + 1;
         while (safetyCounter-- > 0) {
           const candidates = byPrevHash.get(cursorHash);
           if (!candidates || candidates.length === 0) break;

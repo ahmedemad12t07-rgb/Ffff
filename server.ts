@@ -109,24 +109,8 @@ async function startServer() {
     startupHydrationStatus = 'SKIPPED_NOT_CONFIGURED';
     startupHydrationError = null;
   } else {
-    try {
-      const hyd = await hydrateFromPostgresOnDemand(db);
-      if (hyd && typeof hyd === 'object' && 'hydrated' in hyd && hyd.hydrated) {
-        startupHydrationStatus = 'HYDRATED';
-        startupHydrationError = null;
-      } else {
-        startupHydrationStatus = 'FAILED';
-        startupHydrationError =
-          hyd && typeof hyd === 'object' && 'reason' in hyd && hyd.reason
-            ? String(hyd.reason)
-            : 'Startup PostgreSQL hydration did not complete; running on local SQLite.';
-        console.warn('[Persistence] PostgreSQL startup hydration incomplete:', startupHydrationError);
-      }
-    } catch (err) {
-      startupHydrationStatus = 'FAILED';
-      startupHydrationError = err instanceof Error ? err.message : String(err);
-      console.warn('[Persistence] PostgreSQL startup hydration failed:', startupHydrationError);
-    }
+    startupHydrationStatus = 'PENDING';
+    startupHydrationError = null;
   }
 
   app.set('trust proxy', 1);
@@ -168,28 +152,86 @@ async function startServer() {
   const PORT = portFromArg ?? (Number.isFinite(envPort) && envPort > 0 ? envPort : 3000);
   let retriesLeft = 20;
 
+  const startupTimers: Array<ReturnType<typeof setTimeout>> = [];
+  const scheduleStartupTask = (label: string, delayMs: number, task: () => void | Promise<void>) => {
+    const timer = setTimeout(() => {
+      if (isShuttingDown) return;
+      Promise.resolve()
+        .then(task)
+        .catch((err) => {
+          console.warn(`[Startup] Deferred task "${label}" failed:`, err instanceof Error ? err.message : err);
+        });
+    }, delayMs);
+    if (typeof timer.unref === 'function') timer.unref();
+    startupTimers.push(timer);
+  };
+
+  const clearStartupTimers = () => {
+    while (startupTimers.length > 0) {
+      const t = startupTimers.pop();
+      if (t) clearTimeout(t);
+    }
+  };
+
+  const runDeferredHydration = async () => {
+    if (!isPostgresConfigured() || isShuttingDown) return;
+    try {
+      const hyd = await hydrateFromPostgresOnDemand(db);
+      if (hyd && typeof hyd === 'object' && 'hydrated' in hyd && hyd.hydrated) {
+        startupHydrationStatus = 'HYDRATED';
+        startupHydrationError = null;
+      } else {
+        startupHydrationStatus = 'FAILED';
+        startupHydrationError =
+          hyd && typeof hyd === 'object' && 'reason' in hyd && hyd.reason
+            ? String(hyd.reason)
+            : 'Startup PostgreSQL hydration did not complete; running on local SQLite.';
+        console.warn('[Persistence] PostgreSQL startup hydration incomplete:', startupHydrationError);
+      }
+    } catch (err) {
+      startupHydrationStatus = 'FAILED';
+      startupHydrationError = err instanceof Error ? err.message : String(err);
+      console.warn('[Persistence] PostgreSQL startup hydration failed:', startupHydrationError);
+    }
+  };
+
+  let startupScheduled = false;
   const listenWithRetry = () => {
     httpServer.listen(PORT, '0.0.0.0', () => {
       console.log(`SUPREME GOLD AI INSTITUTION server running on http://0.0.0.0:${PORT}`);
-      void (async () => {
+      if (startupScheduled) return;
+      startupScheduled = true;
+
+      // Stage 1: Defer PostgreSQL hydration slightly after HTTP port opens so /api/health responds immediately
+      if (isPostgresConfigured()) {
+        scheduleStartupTask('postgres-hydration', 1_500, runDeferredHydration);
+      }
+
+      // Stage 2: Start market feed sync after initial heap and hydration settle
+      scheduleStartupTask('market-feed-sync', 10_000, async () => {
         try {
-          const [quote, mtfSync, gemini] = await Promise.all([
-            getUnifiedXauusdQuote({ forceRefresh: true }),
-            syncUnifiedXauusdTimeframes({ timeframes: ['M15', 'H1', 'H4'], count: 240 }),
-            probeGeminiConnectivity().catch(() => null),
-          ]);
+          const quote = await getUnifiedXauusdQuote({ forceRefresh: true });
+          const mtfSync = await syncUnifiedXauusdTimeframes({ timeframes: ['M15', 'H1', 'H4'], count: 200 });
           const importedSummary = mtfSync.results
             .map((r) => `${r.timeframe}:${r.candlesImported}`)
             .join(',');
           console.log(
-            `[MarketFeed] Unified XAUUSD active ($${quote.mid} via ${quote.dataSource}, live=${quote.isLive}, fallback=${quote.fallbackActive}) | Synced [${importedSummary}]. Gemini=${gemini?.connected ? `CONNECTED(${gemini.model})` : 'STANDBY'}.`
+            `[MarketFeed] Unified XAUUSD active ($${quote.mid} via ${quote.dataSource}, live=${quote.isLive}, fallback=${quote.fallbackActive}) | Synced [${importedSummary}].`
           );
           startUnifiedMarketAutoRefresh(60_000);
         } catch (err) {
           console.warn('[MarketFeed] Startup auto-sync skipped:', err instanceof Error ? err.message : err);
         }
-      })();
-      initAutonomousSystem();
+      });
+
+      // Stage 3: Delay Gemini connectivity check and autonomous background loops
+      scheduleStartupTask('autonomous-and-gemini', 20_000, async () => {
+        const gemini = await probeGeminiConnectivity().catch(() => null);
+        console.log(`[Startup] Gemini=${gemini?.connected ? `CONNECTED(${gemini.model})` : 'STANDBY'}.`);
+        if (!isShuttingDown) {
+          initAutonomousSystem();
+        }
+      });
     });
   };
 
@@ -209,11 +251,14 @@ async function startServer() {
     isShuttingDown = true;
     try {
       console.log('[Server] Shutdown signal received, flushing PostgreSQL sync...');
+      clearStartupTimers();
       stopUnifiedMarketAutoRefresh();
       stopAutonomousSystem();
-      await flushPostgresSync(db, 4000).catch((err) => {
-        console.warn('[Server] PostgreSQL shutdown flush warning:', err instanceof Error ? err.message : err);
-      });
+      if (startupHydrationStatus !== 'PENDING') {
+        await flushPostgresSync(db, 4000).catch((err) => {
+          console.warn('[Server] PostgreSQL shutdown flush warning:', err instanceof Error ? err.message : err);
+        });
+      }
       if (vite) {
         await vite.close();
       }

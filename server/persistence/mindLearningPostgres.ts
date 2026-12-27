@@ -5045,17 +5045,59 @@ export async function hydrateMindLearningFromPostgres(
   if (!pool) return { hydrated: false, counts };
 
   try {
-    const [stressRes, versionsRes, evalRes, cmpRes, memoryRes, valRes, chRes, drRes, pendingRes] = await Promise.all([
-      pool.query(`SELECT * FROM pg_mind_stress_simulations ORDER BY created_at ASC`),
-      pool.query(`SELECT * FROM pg_mind_weight_versions ORDER BY mind_id ASC, version_number ASC`),
-      pool.query(`SELECT * FROM pg_mind_reward_evaluations ORDER BY created_at ASC`),
-      pool.query(`SELECT * FROM pg_mind_shadow_comparisons ORDER BY created_at ASC`),
-      pool.query(`SELECT * FROM pg_mind_learning_memory ORDER BY updated_at ASC`).catch(() => ({ rows: [] as any[] })),
-      pool.query(`SELECT * FROM pg_mind_validation_runs ORDER BY created_at ASC`).catch(() => ({ rows: [] as any[] })),
-      pool.query(`SELECT * FROM pg_mind_challenger_reviews ORDER BY created_at ASC`).catch(() => ({ rows: [] as any[] })),
-      pool.query(`SELECT * FROM pg_mind_drift_events ORDER BY created_at ASC`).catch(() => ({ rows: [] as any[] })),
-      pool.query(`SELECT * FROM pg_mind_pending_deltas ORDER BY created_at ASC`).catch(() => ({ rows: [] as any[] })),
-    ]);
+    const rowLimit = Math.max(
+      100,
+      Math.min(500, Number(process.env.PG_STARTUP_MIND_LIMIT || 300) || 300)
+    );
+    const stressRows = (
+      await pool.query(`SELECT * FROM pg_mind_stress_simulations ORDER BY created_at DESC LIMIT $1`, [rowLimit])
+    ).rows.reverse();
+    const versionRows = (
+      await pool.query(`SELECT * FROM pg_mind_weight_versions ORDER BY mind_id ASC, version_number DESC LIMIT $1`, [
+        Math.min(500, rowLimit + 200),
+      ])
+    ).rows.reverse();
+    const evalRows = (
+      await pool.query(`SELECT * FROM pg_mind_reward_evaluations ORDER BY created_at DESC LIMIT $1`, [rowLimit])
+    ).rows.reverse();
+    const cmpRows = (
+      await pool.query(`SELECT * FROM pg_mind_shadow_comparisons ORDER BY created_at DESC LIMIT $1`, [rowLimit])
+    ).rows.reverse();
+    const memoryRows = (
+      await pool
+        .query(`SELECT * FROM pg_mind_learning_memory ORDER BY updated_at DESC LIMIT $1`, [rowLimit])
+        .catch(() => ({ rows: [] as any[] }))
+    ).rows.reverse();
+    const valRows = (
+      await pool
+        .query(`SELECT * FROM pg_mind_validation_runs ORDER BY created_at DESC LIMIT $1`, [rowLimit])
+        .catch(() => ({ rows: [] as any[] }))
+    ).rows.reverse();
+    const chRows = (
+      await pool
+        .query(`SELECT * FROM pg_mind_challenger_reviews ORDER BY created_at DESC LIMIT $1`, [rowLimit])
+        .catch(() => ({ rows: [] as any[] }))
+    ).rows.reverse();
+    const drRows = (
+      await pool
+        .query(`SELECT * FROM pg_mind_drift_events ORDER BY created_at DESC LIMIT $1`, [rowLimit])
+        .catch(() => ({ rows: [] as any[] }))
+    ).rows.reverse();
+    const pendingRows = (
+      await pool
+        .query(`SELECT * FROM pg_mind_pending_deltas ORDER BY created_at DESC LIMIT $1`, [rowLimit])
+        .catch(() => ({ rows: [] as any[] }))
+    ).rows.reverse();
+
+    const stressRes = { rows: stressRows };
+    const versionsRes = { rows: versionRows };
+    const evalRes = { rows: evalRows };
+    const cmpRes = { rows: cmpRows };
+    const memoryRes = { rows: memoryRows };
+    const valRes = { rows: valRows };
+    const chRes = { rows: chRows };
+    const drRes = { rows: drRows };
+    const pendingRes = { rows: pendingRows };
 
     const applyTx = targetDb.transaction(() => {
       const insStress = targetDb.prepare(

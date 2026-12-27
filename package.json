@@ -5,8 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "start": "NODE_ENV=production DISABLE_HMR=true tsx server.ts",
-    "build": "vite build",
+    "start": "NODE_ENV=production DISABLE_HMR=true node --max-old-space-size=384 dist/server.mjs",
+    "build": "vite build && npm run build:server",
     "build:server": "esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/server.mjs",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",

@@ -243,9 +243,11 @@ export async function syncRealGoldMarketFeed(timeframe = 'M15'): Promise<{
 }> {
   if (isOfflineBuildMode()) {
     const now = new Date().toISOString();
-    const localBars = db
-      .prepare(`SELECT open, close FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = ? AND is_demo = 0 ORDER BY ts ASC`)
-      .all(timeframe) as Array<{ open: number; close: number }>;
+    const localBars = (
+      db
+        .prepare(`SELECT open, close FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = ? AND is_demo = 0 ORDER BY ts DESC LIMIT 300`)
+        .all(timeframe) as Array<{ open: number; close: number }>
+    ).reverse();
     const latestLocal = localBars[localBars.length - 1];
     const firstLocal = localBars[0];
     const changePct =
