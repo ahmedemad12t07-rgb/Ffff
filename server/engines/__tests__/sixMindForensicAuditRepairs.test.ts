@@ -471,6 +471,10 @@ describe('Six-Mind Forensic Audit Repairs', () => {
           regimeLabel: i % 2 === 0 ? 'TRENDING' : 'RANGING',
           metrics: {}, // intentionally missing spread/sl to exercise FALLBACK_DEFAULT_0_08
           reason: 'Fallback cost ratio trace',
+          evidenceProvenance: 'REAL_HISTORICAL_VERIFIED',
+          datasetId: 'DS-FORENSIC-COST-TEST',
+          candleSource: 'Deriv WebSocket (frxXAUUSD)',
+          evidenceHash: `evhash-${mId}-${i}`,
           createdAt: new Date(Date.UTC(2026, 11, 26, 2, i)).toISOString(),
         });
       }

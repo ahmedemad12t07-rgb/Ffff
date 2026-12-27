@@ -1,10 +1,12 @@
 import crypto from 'crypto';
 import {
   ALLOWED_LEARNING_MINDS,
+  computeEvidenceHash,
   countRewardEvaluationsForMind,
   countShadowComparisonsForMind,
   deduplicateAndFilterEvaluations,
   ensureMindLearningSqliteSchema,
+  evaluateEvidenceGate,
   generateLearningRecordId,
   getActiveWeightVersion,
   getWeightVersionById,
@@ -14,6 +16,7 @@ import {
   listValidationRuns,
   updateWeightVersionStatus,
   type LearningMindId,
+  type MindEvidenceProvenance,
   type MindValidationRunRecord,
 } from '../persistence/mindLearningPostgres.ts';
 import { buildPurgedEmbargoFolds } from '../../EMP_005_QUANT/backend/validation/statisticalAndValidationEngine.ts';
@@ -198,6 +201,8 @@ export function computeCalibrationBrierAndEce(
 export type StatisticalComputationStatus =
   | 'VALID'
   | 'INSUFFICIENT_SAMPLE'
+  | 'INSUFFICIENT_EVIDENCE'
+  | 'PROVENANCE_REJECTED'
   | 'TIE_OR_ZERO_VARIANCE';
 
 export function computePurgedDsrAndPbo(
@@ -362,15 +367,41 @@ export function runCandidateStatisticalValidation(
   const minSample = options?.minSample ?? 15;
   const minPaired = options?.minPaired ?? 10;
 
-  const sampleSize = countRewardEvaluationsForMind(mindId, candidateVersionId, 'SHADOW');
-  const pairedComparisonsCount = countShadowComparisonsForMind(mindId, candidateVersionId);
+  const rawCandidateSampleCount = countRewardEvaluationsForMind(mindId, candidateVersionId, 'SHADOW');
+  const rawComparisonsCount = countShadowComparisonsForMind(mindId, candidateVersionId);
 
   const rawCandidateEvals = listRewardEvaluations(mindId, 300, 'SHADOW', candidateVersionId);
   const {
-    unique: candidateEvals,
+    unique: dedupedCandidateEvals,
     duplicatesRemovedCount,
     unresolvedExcludedCount,
   } = deduplicateAndFilterEvaluations(rawCandidateEvals, { excludeUnresolved: true, preferActive: false });
+
+  // Strict evidence provenance gate — NEVER admit SYNTHETIC / UNKNOWN / INSUFFICIENT_EVIDENCE into validation
+  let excludedSyntheticCount = 0;
+  let excludedUnknownCount = 0;
+  let excludedInsufficientCount = 0;
+  const exclusionReasons = new Set<string>();
+  const verifiedEvals = dedupedCandidateEvals.filter((ev) => {
+    const decision = evaluateEvidenceGate({
+      stage: 'STATISTICAL_VALIDATION',
+      evidenceProvenance: ev.evidenceProvenance,
+      datasetId: ev.datasetId,
+      candleSource: ev.candleSource,
+      evidenceHash: ev.evidenceHash,
+    });
+    if (!decision.allowed) {
+      if (decision.status === 'EXCLUDED_SYNTHETIC') excludedSyntheticCount += 1;
+      else if (decision.status === 'INSUFFICIENT_EVIDENCE') excludedInsufficientCount += 1;
+      else excludedUnknownCount += 1;
+      exclusionReasons.add(decision.status);
+      return false;
+    }
+    return true;
+  });
+  const candidateEvals = verifiedEvals;
+  const sampleSize = candidateEvals.length;
+
   const rawComparisons = listShadowComparisons(mindId, 300, candidateVersionId);
   const cmpByRef = new Map<string, (typeof rawComparisons)[number]>();
   for (const c of rawComparisons) {
@@ -379,7 +410,26 @@ export function runCandidateStatisticalValidation(
       cmpByRef.set(c.cycleOrTradeId, c);
     }
   }
-  const comparisons = Array.from(cmpByRef.values()).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const comparisons = Array.from(cmpByRef.values())
+    .filter((c) => {
+      const decision = evaluateEvidenceGate({
+        stage: 'STATISTICAL_VALIDATION',
+        evidenceProvenance: c.evidenceProvenance,
+        datasetId: c.datasetId,
+        candleSource: c.candleSource,
+        evidenceHash: c.evidenceHash,
+      });
+      if (!decision.allowed) {
+        if (decision.status === 'EXCLUDED_SYNTHETIC') excludedSyntheticCount += 1;
+        else if (decision.status === 'INSUFFICIENT_EVIDENCE') excludedInsufficientCount += 1;
+        else excludedUnknownCount += 1;
+        exclusionReasons.add(decision.status);
+        return false;
+      }
+      return true;
+    })
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const pairedComparisonsCount = comparisons.length;
 
   // Separate CLOSED_TRADE vs COUNTERFACTUAL_WAIT vs BACKTEST_CHECK cleanly for audit visibility
   const closedTradeCount = candidateEvals.filter((e) => e.sourceType === 'CLOSED_TRADE').length;
@@ -399,7 +449,16 @@ export function runCandidateStatisticalValidation(
   const baselineUnique = deduplicateAndFilterEvaluations(rawBaselineEvals, {
     excludeUnresolved: true,
     preferActive: true,
-  }).unique;
+  }).unique.filter(
+    (b) =>
+      evaluateEvidenceGate({
+        stage: 'STATISTICAL_VALIDATION',
+        evidenceProvenance: b.evidenceProvenance,
+        datasetId: b.datasetId,
+        candleSource: b.candleSource,
+        evidenceHash: b.evidenceHash,
+      }).allowed
+  );
   const baselineByRef = new Map(baselineUnique.map((b) => [b.sourceRefId, b.netScore]));
   const matchedPairs: number[] = [];
   for (const ev of candidateEvals) {
@@ -553,15 +612,26 @@ export function runCandidateStatisticalValidation(
     regimeSummaries.some((r) => r.count >= 4 && r.meanNetScore < -1.0);
 
   const failureReasons: string[] = [];
+  const hasProvenanceExclusion = excludedSyntheticCount > 0 || excludedUnknownCount > 0;
+  if (excludedSyntheticCount > 0) {
+    failureReasons.push(
+      `PROVENANCE_EXCLUDED_SYNTHETIC: تم استبعاد ${excludedSyntheticCount} سجل/مقارنة اصطناعية من التحقق الإحصائي.`
+    );
+  }
+  if (excludedUnknownCount > 0) {
+    failureReasons.push(
+      `PROVENANCE_EXCLUDED_UNKNOWN: تم استبعاد ${excludedUnknownCount} سجل/مقارنة غير موثقة المصدر من التحقق الإحصائي.`
+    );
+  }
   if (sampleSize < minSample) {
-    failureReasons.push(`SAMPLE_INSUFFICIENT: ${sampleSize}/${minSample} تقييم SHADOW للمرشح ${candidateVersionId}.`);
+    failureReasons.push(`SAMPLE_INSUFFICIENT: ${sampleSize}/${minSample} تقييم SHADOW حقيقي موثق للمرشح ${candidateVersionId}.`);
   }
   if (effectivePairedCount < minPaired) {
-    failureReasons.push(`PAIRED_COMPARISONS_INSUFFICIENT: ${effectivePairedCount}/${minPaired} مقارنة مقترنة للمرشح.`);
+    failureReasons.push(`PAIRED_COMPARISONS_INSUFFICIENT: ${effectivePairedCount}/${minPaired} مقارنة مقترنة حقيقية موثقة للمرشح.`);
   }
   if (pairingSource === 'INSUFFICIENT_PAIRED_COMPARISONS' || !hasPairedInferenceSeries) {
     failureReasons.push(
-      `PAIRED_ADVANTAGES_UNAVAILABLE: لا توجد سلسلة تفوق مقترنة كافية (${pairedAdvantages.length}/${minPaired})؛ تم منع تعويضها بـ evalScores.`
+      `PAIRED_ADVANTAGES_UNAVAILABLE: لا توجد سلسلة تفوق مقترنة موثقة كافية (${pairedAdvantages.length}/${minPaired})؛ تم منع تعويضها بـ evalScores.`
     );
   }
   if (statisticalStatus !== 'VALID') {
@@ -600,6 +670,52 @@ export function runCandidateStatisticalValidation(
   const passed = failureReasons.length === 0;
   const createdAt = new Date().toISOString();
 
+  // Derive honest run-level evidenceProvenance (never upgrade synthetic/unknown/incomplete)
+  const verifiedProvSet = new Set<MindEvidenceProvenance>();
+  for (const ev of candidateEvals) {
+    if (ev.evidenceProvenance) verifiedProvSet.add(ev.evidenceProvenance);
+  }
+  for (const c of comparisons) {
+    if (c.evidenceProvenance) verifiedProvSet.add(c.evidenceProvenance);
+  }
+  const runEvidenceProvenance: MindEvidenceProvenance =
+    sampleSize === 0
+      ? excludedSyntheticCount > 0
+        ? 'SYNTHETIC'
+        : excludedUnknownCount > 0
+          ? 'UNKNOWN'
+          : 'INSUFFICIENT_EVIDENCE'
+      : sampleSize < minSample || effectivePairedCount < minPaired
+        ? 'INSUFFICIENT_EVIDENCE'
+        : verifiedProvSet.has('REAL_HISTORICAL_VERIFIED')
+          ? 'REAL_HISTORICAL_VERIFIED'
+          : verifiedProvSet.has('LIVE_MARKET_VERIFIED')
+            ? 'LIVE_MARKET_VERIFIED'
+            : 'UNKNOWN';
+
+  const runDatasetIds = Array.from(
+    new Set(
+      [...candidateEvals.map((e) => e.datasetId), ...comparisons.map((c) => c.datasetId)].filter(
+        (v): v is string => Boolean(v && v.trim())
+      )
+    )
+  );
+  const runCandleSources = Array.from(
+    new Set(
+      [...candidateEvals.map((e) => e.candleSource), ...comparisons.map((c) => c.candleSource)].filter(
+        (v): v is string => Boolean(v && v.trim())
+      )
+    )
+  );
+  const runDatasetId = runDatasetIds.length > 0 ? runDatasetIds.slice(0, 3).join('|') : null;
+  const runCandleSource = runCandleSources.length === 1 ? runCandleSources[0] : runCandleSources.length > 0 ? runCandleSources[0] : null;
+  const effectiveStatisticalStatus: StatisticalComputationStatus =
+    runEvidenceProvenance === 'SYNTHETIC' || runEvidenceProvenance === 'UNKNOWN'
+      ? 'PROVENANCE_REJECTED'
+      : runEvidenceProvenance === 'INSUFFICIENT_EVIDENCE' && sampleSize < minSample
+        ? 'INSUFFICIENT_EVIDENCE'
+        : statisticalStatus;
+
   const reproPayload = {
     mindId,
     candidateVersionId,
@@ -613,7 +729,10 @@ export function runCandidateStatisticalValidation(
     ciHigh: exposedCiHigh,
     dsr,
     pbo,
-    statisticalStatus,
+    statisticalStatus: effectiveStatisticalStatus,
+    evidenceProvenance: runEvidenceProvenance,
+    datasetId: runDatasetId,
+    candleSource: runCandleSource,
     effectiveSampleSize,
     rho1,
     brierScore: exposedBrierScore,
@@ -622,6 +741,7 @@ export function runCandidateStatisticalValidation(
     passed,
   };
   const reproducibilityHash = crypto.createHash('sha256').update(JSON.stringify(reproPayload)).digest('hex');
+  const evidenceHash = computeEvidenceHash(reproPayload);
 
   const record: MindValidationRunRecord = {
     id: generateLearningRecordId(`MVR-${mindId}`),
@@ -642,21 +762,37 @@ export function runCandidateStatisticalValidation(
     ece: exposedEce,
     costStressPassed,
     reproducibilityHash,
+    evidenceProvenance: runEvidenceProvenance,
+    datasetId: runDatasetId,
+    candleSource: runCandleSource,
+    evaluatedAt: createdAt,
+    evidenceHash,
     details: {
       pairingSource,
       pairingUnit,
       pairedAdvantageCount: pairedAdvantages.length,
       isTrulyPaired: pairingSource === 'COUNTERFACTUAL_PNL_DELTA' || pairingSource === 'PAIRED_SOURCE_REF_ACTIVE_BASELINE',
       resolvedPairedCount: Math.max(replayedDeltas.length, matchedPairs.length),
+      rawCandidateSampleCount,
+      rawComparisonsCount,
       rawShadowComparisonsCount: pairedComparisonsCount,
-      unresolvedShadowComparisonsCount: Math.max(0, pairedComparisonsCount - replayedDeltas.length),
+      unresolvedShadowComparisonsCount: Math.max(0, rawComparisonsCount - replayedDeltas.length),
       rawEvalCount: candidateEvals.length,
       closedTradeCount,
       counterfactualWaitCount,
       backtestCheckCount,
       duplicatesRemovedCount,
       unresolvedExcludedCount,
-      statisticalStatus,
+      excludedSyntheticCount,
+      excludedUnknownCount,
+      excludedInsufficientCount,
+      hasProvenanceExclusion,
+      exclusionReasons: Array.from(exclusionReasons),
+      evidenceProvenance: runEvidenceProvenance,
+      datasetId: runDatasetId,
+      candleSource: runCandleSource,
+      evidenceHash,
+      statisticalStatus: effectiveStatisticalStatus,
       nonZeroCount,
       effectiveSampleSize,
       rho1,

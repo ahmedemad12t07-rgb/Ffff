@@ -98,6 +98,474 @@ export type MindRewardSourceType =
 
 export type MindEvaluationMode = 'SHADOW' | 'ACTIVE';
 
+export type MindEvidenceProvenance =
+  | 'REAL_HISTORICAL_VERIFIED'
+  | 'LIVE_MARKET_VERIFIED'
+  | 'SYNTHETIC'
+  | 'UNKNOWN'
+  | 'INSUFFICIENT_EVIDENCE';
+
+export const ALL_EVIDENCE_PROVENANCES: readonly MindEvidenceProvenance[] = [
+  'REAL_HISTORICAL_VERIFIED',
+  'LIVE_MARKET_VERIFIED',
+  'SYNTHETIC',
+  'UNKNOWN',
+  'INSUFFICIENT_EVIDENCE',
+] as const;
+
+export const VERIFIED_REAL_PROVENANCES: readonly MindEvidenceProvenance[] = [
+  'REAL_HISTORICAL_VERIFIED',
+  'LIVE_MARKET_VERIFIED',
+] as const;
+
+export type LegacyEvidenceClassification =
+  | 'VERIFIED_REAL'
+  | 'SYNTHETIC'
+  | 'UNKNOWN'
+  | 'INSUFFICIENT_EVIDENCE';
+
+export type EvidenceGateStage =
+  | 'REWARD'
+  | 'SHADOW_COMPARE'
+  | 'STATISTICAL_VALIDATION'
+  | 'CHALLENGER'
+  | 'DRIFT'
+  | 'META'
+  | 'STRESS_SAFETY_TEST'
+  | 'PROMOTION';
+
+export interface EvidenceMetadata {
+  evidenceProvenance: MindEvidenceProvenance;
+  datasetId: string | null;
+  candleSource: string | null;
+  evaluationHorizon?: string | null;
+  evaluatedAt: string | null;
+  evidenceHash: string | null;
+}
+
+export interface EvidenceGateDecision {
+  allowed: boolean;
+  provenance: MindEvidenceProvenance;
+  status:
+    | 'ALLOWED'
+    | 'EXCLUDED_SYNTHETIC'
+    | 'EXCLUDED_UNKNOWN'
+    | 'INSUFFICIENT_EVIDENCE'
+    | 'INVALID_PROVENANCE_METADATA';
+  reason: string;
+}
+
+export function isValidEvidenceProvenance(value: unknown): value is MindEvidenceProvenance {
+  return typeof value === 'string' && (ALL_EVIDENCE_PROVENANCES as readonly string[]).includes(value);
+}
+
+export function isVerifiedRealProvenance(value: unknown): boolean {
+  return value === 'REAL_HISTORICAL_VERIFIED' || value === 'LIVE_MARKET_VERIFIED';
+}
+
+export function isSyntheticOrDemoSourceName(source?: string | null): boolean {
+  const s = String(source || '').trim().toUpperCase();
+  if (!s) return false;
+  return (
+    s.includes('DEMO') ||
+    s.includes('SYNTHETIC') ||
+    s.includes('UNIT_TEST') ||
+    s.includes('TEST_FIXTURE') ||
+    s.includes('FIXTURE') ||
+    s.includes('MOCK') ||
+    s.includes('FAKE') ||
+    s.includes('SIMULATED_DEMO') ||
+    s === 'SYN'
+  );
+}
+
+export function isVerifiedRealMarketSourceName(source?: string | null): boolean {
+  const s = String(source || '').trim();
+  if (!s) return false;
+  if (isSyntheticOrDemoSourceName(s)) return false;
+  const u = s.toUpperCase();
+  return (
+    u.includes('DERIV') ||
+    u.includes('FRXXAUUSD') ||
+    u.includes('MT5_LIVE') ||
+    u.includes('XAUUSD_SPOT') ||
+    u.includes('CSV_HISTORICAL_ARCHIVE') ||
+    u.includes('CSV_SPOT') ||
+    u.includes('DUKASCOPY') ||
+    u.includes('YAHOO') ||
+    u.includes('BIQUOTE') ||
+    u.includes('OANDA') ||
+    u.includes('TWELVE') ||
+    u.includes('ALPHA_VANTAGE')
+  );
+}
+
+export function computeEvidenceHash(payload: Record<string, unknown>): string {
+  const sortedKeys = Object.keys(payload).sort();
+  const normalized: Record<string, unknown> = {};
+  for (const k of sortedKeys) {
+    normalized[k] = payload[k] === undefined ? null : payload[k];
+  }
+  return crypto.createHash('sha256').update(JSON.stringify(normalized)).digest('hex');
+}
+
+export function validateOhlcBarIntegrity(
+  bars: Array<{ open: number; high: number; low: number; close: number; ts?: number }>
+): { valid: boolean; invalidCount: number; reasons: string[] } {
+  if (!Array.isArray(bars) || bars.length === 0) {
+    return { valid: false, invalidCount: 0, reasons: ['EMPTY_BARS'] };
+  }
+  let invalidCount = 0;
+  const reasons = new Set<string>();
+  let prevTs = -Infinity;
+  for (const b of bars) {
+    const okNums =
+      Number.isFinite(b.open) &&
+      Number.isFinite(b.high) &&
+      Number.isFinite(b.low) &&
+      Number.isFinite(b.close) &&
+      b.open > 0 &&
+      b.high > 0 &&
+      b.low > 0 &&
+      b.close > 0;
+    if (!okNums) {
+      invalidCount += 1;
+      reasons.add('NON_FINITE_OR_NON_POSITIVE_OHLC');
+      continue;
+    }
+    if (b.high < Math.max(b.open, b.close, b.low) || b.low > Math.min(b.open, b.close, b.high)) {
+      invalidCount += 1;
+      reasons.add('OHLC_BOUNDS_VIOLATION');
+    }
+    if (typeof b.ts === 'number') {
+      if (!Number.isFinite(b.ts) || b.ts <= 0) {
+        invalidCount += 1;
+        reasons.add('INVALID_TIMESTAMP');
+      } else if (b.ts < prevTs) {
+        invalidCount += 1;
+        reasons.add('NON_MONOTONIC_TIMESTAMP');
+      } else {
+        prevTs = b.ts;
+      }
+    }
+  }
+  return { valid: invalidCount === 0, invalidCount, reasons: Array.from(reasons) };
+}
+
+export function classifyEvidenceProvenance(params: {
+  claimedProvenance?: unknown;
+  candleSource?: string | null;
+  priceSource?: string | null;
+  datasetId?: string | null;
+  isDemo?: boolean | number | null;
+  isSynthetic?: boolean | null;
+  ohlcValid?: boolean | null;
+  noLookahead?: boolean | null;
+  horizonComplete?: boolean | null;
+  cycleIntegrityValid?: boolean | null;
+}): { provenance: MindEvidenceProvenance; reasons: string[] } {
+  const reasons: string[] = [];
+  const source = params.candleSource || params.priceSource || null;
+  if (
+    params.isDemo === true ||
+    Number(params.isDemo) === 1 ||
+    params.isSynthetic === true ||
+    isSyntheticOrDemoSourceName(source) ||
+    params.claimedProvenance === 'SYNTHETIC' ||
+    params.claimedProvenance === 'SYNTHETIC_SCENARIO' ||
+    params.claimedProvenance === 'BLOCK_BOOTSTRAP_MC'
+  ) {
+    reasons.push('SYNTHETIC_OR_DEMO_SOURCE');
+    return { provenance: 'SYNTHETIC', reasons };
+  }
+
+  if (params.horizonComplete === false) {
+    reasons.push('INCOMPLETE_HORIZON');
+    return { provenance: 'INSUFFICIENT_EVIDENCE', reasons };
+  }
+
+  const claimed = isValidEvidenceProvenance(params.claimedProvenance)
+    ? params.claimedProvenance
+    : params.claimedProvenance === 'HISTORICAL_REPLAY'
+      ? 'REAL_HISTORICAL_VERIFIED'
+      : 'UNKNOWN';
+
+  if (claimed === 'INSUFFICIENT_EVIDENCE') {
+    reasons.push('EXPLICIT_INSUFFICIENT_EVIDENCE');
+    return { provenance: 'INSUFFICIENT_EVIDENCE', reasons };
+  }
+
+  if (claimed === 'REAL_HISTORICAL_VERIFIED') {
+    if (!isVerifiedRealMarketSourceName(source)) reasons.push('UNVERIFIED_OR_MISSING_HISTORICAL_SOURCE');
+    if (!params.datasetId || !String(params.datasetId).trim()) reasons.push('MISSING_DATASET_ID');
+    if (params.ohlcValid !== true) reasons.push('OHLC_NOT_VERIFIED');
+    if (params.noLookahead !== true) reasons.push('NO_LOOKAHEAD_NOT_VERIFIED');
+    if (params.horizonComplete !== true) reasons.push('HORIZON_NOT_VERIFIED');
+    if (reasons.length === 0) return { provenance: 'REAL_HISTORICAL_VERIFIED', reasons: [] };
+    return { provenance: 'UNKNOWN', reasons };
+  }
+
+  if (claimed === 'LIVE_MARKET_VERIFIED') {
+    if (!isVerifiedRealMarketSourceName(source)) reasons.push('UNVERIFIED_OR_MISSING_LIVE_SOURCE');
+    if (params.cycleIntegrityValid !== true) reasons.push('CYCLE_INTEGRITY_NOT_VERIFIED');
+    if (reasons.length === 0) return { provenance: 'LIVE_MARKET_VERIFIED', reasons: [] };
+    return { provenance: 'UNKNOWN', reasons };
+  }
+
+  reasons.push('MISSING_OR_UNVERIFIED_PROVENANCE');
+  return { provenance: 'UNKNOWN', reasons };
+}
+
+export function evaluateEvidenceGate(params: {
+  stage: EvidenceGateStage;
+  evidenceProvenance?: unknown;
+  datasetId?: string | null;
+  candleSource?: string | null;
+  evidenceHash?: string | null;
+  requireMetadataForVerified?: boolean;
+}): EvidenceGateDecision {
+  const prov: MindEvidenceProvenance = isValidEvidenceProvenance(params.evidenceProvenance)
+    ? params.evidenceProvenance
+    : 'UNKNOWN';
+
+  if (params.stage === 'STRESS_SAFETY_TEST') {
+    return {
+      allowed: true,
+      provenance: prov,
+      status: 'ALLOWED',
+      reason: prov === 'SYNTHETIC' ? 'SYNTHETIC_ALLOWED_FOR_STRESS_SAFETY_ONLY' : 'ALLOWED_FOR_STRESS_SAFETY',
+    };
+  }
+
+  if (prov === 'SYNTHETIC') {
+    return {
+      allowed: false,
+      provenance: 'SYNTHETIC',
+      status: 'EXCLUDED_SYNTHETIC',
+      reason: `PROVENANCE_BLOCKED_SYNTHETIC_AT_${params.stage}: البيانات الاصطناعية ممنوعة من إثبات الأداء أو الترقية.`,
+    };
+  }
+  if (prov === 'UNKNOWN') {
+    return {
+      allowed: false,
+      provenance: 'UNKNOWN',
+      status: 'EXCLUDED_UNKNOWN',
+      reason: `PROVENANCE_BLOCKED_UNKNOWN_AT_${params.stage}: السجل غير الموثق المصدر ممنوع من التقييم أو الترقية.`,
+    };
+  }
+  if (prov === 'INSUFFICIENT_EVIDENCE') {
+    return {
+      allowed: false,
+      provenance: 'INSUFFICIENT_EVIDENCE',
+      status: 'INSUFFICIENT_EVIDENCE',
+      reason: `INSUFFICIENT_EVIDENCE_AT_${params.stage}: لا تتحول الأدلة غير المكتملة إلى نجاح أو فشل إحصائي.`,
+    };
+  }
+
+  const requireMeta = params.requireMetadataForVerified !== false;
+  if (requireMeta && (!params.candleSource || !isVerifiedRealMarketSourceName(params.candleSource))) {
+    return {
+      allowed: false,
+      provenance: 'UNKNOWN',
+      status: 'INVALID_PROVENANCE_METADATA',
+      reason: `MISSING_OR_UNVERIFIED_CANDLE_SOURCE_AT_${params.stage}: مصدر الشموع/الأسعار غير موثق.`,
+    };
+  }
+  if (requireMeta && (!params.datasetId || !String(params.datasetId).trim())) {
+    return {
+      allowed: false,
+      provenance: 'UNKNOWN',
+      status: 'INVALID_PROVENANCE_METADATA',
+      reason: `MISSING_DATASET_ID_AT_${params.stage}: مرجع مجموعة البيانات (datasetId) مفقود.`,
+    };
+  }
+  if (requireMeta && (!params.evidenceHash || !String(params.evidenceHash).trim())) {
+    return {
+      allowed: false,
+      provenance: 'UNKNOWN',
+      status: 'INVALID_PROVENANCE_METADATA',
+      reason: `MISSING_EVIDENCE_HASH_AT_${params.stage}: بصمة الأدلة (evidenceHash) مفقودة.`,
+    };
+  }
+
+  return {
+    allowed: true,
+    provenance: prov,
+    status: 'ALLOWED',
+    reason: 'VERIFIED_REAL_EVIDENCE_ALLOWED',
+  };
+}
+
+export function classifyLegacyRecordProvenance(record: {
+  evidenceProvenance?: unknown;
+  provenance?: unknown;
+  candleSource?: string | null;
+  datasetId?: string | null;
+  evidenceHash?: string | null;
+  outcomeClassification?: string | null;
+  details?: Record<string, unknown> | null;
+}): LegacyEvidenceClassification {
+  const ep = record.evidenceProvenance;
+  const legacyProv = String(record.provenance || '').toUpperCase();
+  const outcome = String(record.outcomeClassification || '').toUpperCase();
+
+  if (outcome === 'UNRESOLVED' || outcome === 'INSUFFICIENT_EVIDENCE' || ep === 'INSUFFICIENT_EVIDENCE') {
+    return 'INSUFFICIENT_EVIDENCE';
+  }
+  if (
+    ep === 'SYNTHETIC' ||
+    legacyProv === 'SYNTHETIC_SCENARIO' ||
+    legacyProv === 'BLOCK_BOOTSTRAP_MC' ||
+    isSyntheticOrDemoSourceName(record.candleSource) ||
+    record.details?.usesDemoBars === true ||
+    record.details?.isRealMarketData === false
+  ) {
+    return 'SYNTHETIC';
+  }
+  if (
+    isVerifiedRealProvenance(ep) &&
+    isVerifiedRealMarketSourceName(record.candleSource) &&
+    Boolean(record.datasetId && String(record.datasetId).trim()) &&
+    Boolean(record.evidenceHash && String(record.evidenceHash).trim())
+  ) {
+    return 'VERIFIED_REAL';
+  }
+  // Never promote blank provenance or bare legacy 'HIST'/'HISTORICAL_REPLAY' without verified source/dataset/hash
+  return 'UNKNOWN';
+}
+
+export interface LegacyEvidenceAuditSummary {
+  auditedAt: string;
+  tables: Record<
+    string,
+    {
+      total: number;
+      VERIFIED_REAL: number;
+      SYNTHETIC: number;
+      UNKNOWN: number;
+      INSUFFICIENT_EVIDENCE: number;
+      excludedFromPromotion: number;
+    }
+  >;
+  totals: {
+    total: number;
+    VERIFIED_REAL: number;
+    SYNTHETIC: number;
+    UNKNOWN: number;
+    INSUFFICIENT_EVIDENCE: number;
+    excludedFromPromotion: number;
+  };
+}
+
+export function auditLegacyLearningEvidence(targetDb: Database.Database = db): LegacyEvidenceAuditSummary {
+  ensureMindLearningSqliteSchemaOn(targetDb);
+  const emptyBucket = () => ({
+    total: 0,
+    VERIFIED_REAL: 0,
+    SYNTHETIC: 0,
+    UNKNOWN: 0,
+    INSUFFICIENT_EVIDENCE: 0,
+    excludedFromPromotion: 0,
+  });
+
+  const tables: LegacyEvidenceAuditSummary['tables'] = {
+    pg_mind_reward_evaluations: emptyBucket(),
+    pg_mind_shadow_comparisons: emptyBucket(),
+    pg_mind_stress_simulations: emptyBucket(),
+    pg_mind_validation_runs: emptyBucket(),
+    pg_mind_challenger_reviews: emptyBucket(),
+    pg_mind_weight_versions: emptyBucket(),
+  };
+
+  const bump = (table: string, cls: LegacyEvidenceClassification) => {
+    const b = tables[table];
+    b.total += 1;
+    b[cls] += 1;
+    if (cls !== 'VERIFIED_REAL') b.excludedFromPromotion += 1;
+  };
+
+  for (const r of targetDb.prepare(`SELECT evidence_provenance, dataset_id, candle_source, evidence_hash, outcome_classification, metrics_json FROM pg_mind_reward_evaluations`).all() as Array<Record<string, unknown>>) {
+    const details = parseJsonSafe<Record<string, unknown>>(r.metrics_json, {});
+    bump('pg_mind_reward_evaluations', classifyLegacyRecordProvenance({
+      evidenceProvenance: r.evidence_provenance,
+      provenance: details.provenance,
+      candleSource: r.candle_source ? String(r.candle_source) : null,
+      datasetId: r.dataset_id ? String(r.dataset_id) : null,
+      evidenceHash: r.evidence_hash ? String(r.evidence_hash) : null,
+      outcomeClassification: r.outcome_classification ? String(r.outcome_classification) : null,
+      details,
+    }));
+  }
+
+  for (const r of targetDb.prepare(`SELECT provenance, evidence_provenance, dataset_id, candle_source, evidence_hash, simulated_pnl_delta, counterfactual_details_json FROM pg_mind_shadow_comparisons`).all() as Array<Record<string, unknown>>) {
+    const cf = parseJsonSafe<Record<string, unknown>>(r.counterfactual_details_json, {});
+    const isUnresolved = cf.status === 'UNRESOLVED' || String(r.provenance || '').startsWith('UNRESOLVED_');
+    bump('pg_mind_shadow_comparisons', classifyLegacyRecordProvenance({
+      evidenceProvenance: isUnresolved ? 'INSUFFICIENT_EVIDENCE' : r.evidence_provenance,
+      provenance: r.provenance,
+      candleSource: r.candle_source ? String(r.candle_source) : null,
+      datasetId: r.dataset_id ? String(r.dataset_id) : null,
+      evidenceHash: r.evidence_hash ? String(r.evidence_hash) : null,
+      details: cf,
+    }));
+  }
+
+  for (const r of targetDb.prepare(`SELECT provenance, evidence_provenance, dataset_id, candle_source, evidence_hash, details_json FROM pg_mind_stress_simulations`).all() as Array<Record<string, unknown>>) {
+    const details = parseJsonSafe<Record<string, unknown>>(r.details_json, {});
+    bump('pg_mind_stress_simulations', classifyLegacyRecordProvenance({
+      evidenceProvenance: r.evidence_provenance,
+      provenance: r.provenance,
+      candleSource: r.candle_source ? String(r.candle_source) : null,
+      datasetId: r.dataset_id ? String(r.dataset_id) : null,
+      evidenceHash: r.evidence_hash ? String(r.evidence_hash) : null,
+      details,
+    }));
+  }
+
+  for (const r of targetDb.prepare(`SELECT evidence_provenance, dataset_id, candle_source, evidence_hash, details_json FROM pg_mind_validation_runs`).all() as Array<Record<string, unknown>>) {
+    const details = parseJsonSafe<Record<string, unknown>>(r.details_json, {});
+    bump('pg_mind_validation_runs', classifyLegacyRecordProvenance({
+      evidenceProvenance: r.evidence_provenance,
+      candleSource: r.candle_source ? String(r.candle_source) : null,
+      datasetId: r.dataset_id ? String(r.dataset_id) : null,
+      evidenceHash: r.evidence_hash ? String(r.evidence_hash) : null,
+      details,
+    }));
+  }
+
+  for (const r of targetDb.prepare(`SELECT verdict, evidence_provenance, dataset_id, candle_source, evidence_hash, details_json FROM pg_mind_challenger_reviews`).all() as Array<Record<string, unknown>>) {
+    const details = parseJsonSafe<Record<string, unknown>>(r.details_json, {});
+    bump('pg_mind_challenger_reviews', classifyLegacyRecordProvenance({
+      evidenceProvenance: r.verdict === 'NEEDS_EVIDENCE' ? 'INSUFFICIENT_EVIDENCE' : r.evidence_provenance,
+      candleSource: r.candle_source ? String(r.candle_source) : null,
+      datasetId: r.dataset_id ? String(r.dataset_id) : null,
+      evidenceHash: r.evidence_hash ? String(r.evidence_hash) : null,
+      details,
+    }));
+  }
+
+  for (const r of targetDb.prepare(`SELECT provenance, evidence_provenance, dataset_id, candle_source, evidence_hash FROM pg_mind_weight_versions`).all() as Array<Record<string, unknown>>) {
+    bump('pg_mind_weight_versions', classifyLegacyRecordProvenance({
+      evidenceProvenance: r.evidence_provenance,
+      provenance: r.provenance,
+      candleSource: r.candle_source ? String(r.candle_source) : null,
+      datasetId: r.dataset_id ? String(r.dataset_id) : null,
+      evidenceHash: r.evidence_hash ? String(r.evidence_hash) : null,
+    }));
+  }
+
+  const totals = emptyBucket();
+  for (const b of Object.values(tables)) {
+    totals.total += b.total;
+    totals.VERIFIED_REAL += b.VERIFIED_REAL;
+    totals.SYNTHETIC += b.SYNTHETIC;
+    totals.UNKNOWN += b.UNKNOWN;
+    totals.INSUFFICIENT_EVIDENCE += b.INSUFFICIENT_EVIDENCE;
+    totals.excludedFromPromotion += b.excludedFromPromotion;
+  }
+  return { auditedAt: new Date().toISOString(), tables, totals };
+}
+
 export interface WeightBoundSpec {
   min: number;
   max: number;
@@ -121,6 +589,11 @@ export interface MindRewardEvaluationRecord {
   outcomeClassification?: MindOutcomeClassification;
   causalAttributionWeight?: number;
   reason: string;
+  evidenceProvenance?: MindEvidenceProvenance;
+  datasetId?: string | null;
+  candleSource?: string | null;
+  evaluatedAt?: string | null;
+  evidenceHash?: string | null;
   createdAt: string;
 }
 
@@ -136,6 +609,11 @@ export interface MindStressSimulationRecord {
   riskCapBreached: boolean;
   costMultiplier: number;
   provenance?: MindStressProvenance;
+  evidenceProvenance?: MindEvidenceProvenance;
+  datasetId?: string | null;
+  candleSource?: string | null;
+  evaluatedAt?: string | null;
+  evidenceHash?: string | null;
   details: Record<string, unknown>;
   createdAt: string;
 }
@@ -152,6 +630,10 @@ export interface MindWeightVersionRecord {
   challengerRunId: string | null;
   driftState: MindDriftState;
   provenance: string;
+  evidenceProvenance?: MindEvidenceProvenance;
+  datasetId?: string | null;
+  candleSource?: string | null;
+  evidenceHash?: string | null;
   weights: Record<string, number>;
   bounds: Record<string, WeightBoundSpec>;
   rewardScoreAtSave: number;
@@ -182,6 +664,12 @@ export interface MindShadowComparisonRecord {
   shadowConfidence: number | null;
   simulatedPnlDelta: number | null;
   provenance?: string;
+  evidenceProvenance?: MindEvidenceProvenance;
+  datasetId?: string | null;
+  candleSource?: string | null;
+  evaluationHorizon?: string | null;
+  evaluatedAt?: string | null;
+  evidenceHash?: string | null;
   counterfactualDetails?: Record<string, unknown>;
   details: Record<string, unknown>;
   createdAt: string;
@@ -246,6 +734,11 @@ export interface MindValidationRunRecord {
   ece: number | null;
   costStressPassed: boolean;
   reproducibilityHash: string;
+  evidenceProvenance?: MindEvidenceProvenance;
+  datasetId?: string | null;
+  candleSource?: string | null;
+  evaluatedAt?: string | null;
+  evidenceHash?: string | null;
   details: Record<string, unknown>;
   createdAt: string;
 }
@@ -261,6 +754,11 @@ export interface MindChallengerReviewRecord {
   costCollapseFlag: boolean;
   temporalInstabilityScore: number;
   leakageFlags: string[];
+  evidenceProvenance?: MindEvidenceProvenance;
+  datasetId?: string | null;
+  candleSource?: string | null;
+  evaluatedAt?: string | null;
+  evidenceHash?: string | null;
   details: Record<string, unknown>;
   createdAt: string;
 }
@@ -775,6 +1273,43 @@ export async function ensureMindLearningPostgresSchema(pool: Pool): Promise<void
 
     ALTER TABLE pg_mind_stress_simulations ADD COLUMN IF NOT EXISTS provenance TEXT NOT NULL DEFAULT 'SYNTHETIC_SCENARIO';
 
+    -- Additive non-destructive evidence integrity provenance columns (default UNKNOWN; never auto-upgrade legacy rows)
+    ALTER TABLE pg_mind_reward_evaluations ADD COLUMN IF NOT EXISTS evidence_provenance TEXT NOT NULL DEFAULT 'UNKNOWN';
+    ALTER TABLE pg_mind_reward_evaluations ADD COLUMN IF NOT EXISTS dataset_id TEXT;
+    ALTER TABLE pg_mind_reward_evaluations ADD COLUMN IF NOT EXISTS candle_source TEXT;
+    ALTER TABLE pg_mind_reward_evaluations ADD COLUMN IF NOT EXISTS evaluated_at TIMESTAMPTZ;
+    ALTER TABLE pg_mind_reward_evaluations ADD COLUMN IF NOT EXISTS evidence_hash TEXT;
+
+    ALTER TABLE pg_mind_shadow_comparisons ADD COLUMN IF NOT EXISTS evidence_provenance TEXT NOT NULL DEFAULT 'UNKNOWN';
+    ALTER TABLE pg_mind_shadow_comparisons ADD COLUMN IF NOT EXISTS dataset_id TEXT;
+    ALTER TABLE pg_mind_shadow_comparisons ADD COLUMN IF NOT EXISTS candle_source TEXT;
+    ALTER TABLE pg_mind_shadow_comparisons ADD COLUMN IF NOT EXISTS evaluation_horizon TEXT;
+    ALTER TABLE pg_mind_shadow_comparisons ADD COLUMN IF NOT EXISTS evaluated_at TIMESTAMPTZ;
+    ALTER TABLE pg_mind_shadow_comparisons ADD COLUMN IF NOT EXISTS evidence_hash TEXT;
+
+    ALTER TABLE pg_mind_stress_simulations ADD COLUMN IF NOT EXISTS evidence_provenance TEXT NOT NULL DEFAULT 'UNKNOWN';
+    ALTER TABLE pg_mind_stress_simulations ADD COLUMN IF NOT EXISTS dataset_id TEXT;
+    ALTER TABLE pg_mind_stress_simulations ADD COLUMN IF NOT EXISTS candle_source TEXT;
+    ALTER TABLE pg_mind_stress_simulations ADD COLUMN IF NOT EXISTS evaluated_at TIMESTAMPTZ;
+    ALTER TABLE pg_mind_stress_simulations ADD COLUMN IF NOT EXISTS evidence_hash TEXT;
+
+    ALTER TABLE pg_mind_validation_runs ADD COLUMN IF NOT EXISTS evidence_provenance TEXT NOT NULL DEFAULT 'UNKNOWN';
+    ALTER TABLE pg_mind_validation_runs ADD COLUMN IF NOT EXISTS dataset_id TEXT;
+    ALTER TABLE pg_mind_validation_runs ADD COLUMN IF NOT EXISTS candle_source TEXT;
+    ALTER TABLE pg_mind_validation_runs ADD COLUMN IF NOT EXISTS evaluated_at TIMESTAMPTZ;
+    ALTER TABLE pg_mind_validation_runs ADD COLUMN IF NOT EXISTS evidence_hash TEXT;
+
+    ALTER TABLE pg_mind_challenger_reviews ADD COLUMN IF NOT EXISTS evidence_provenance TEXT NOT NULL DEFAULT 'UNKNOWN';
+    ALTER TABLE pg_mind_challenger_reviews ADD COLUMN IF NOT EXISTS dataset_id TEXT;
+    ALTER TABLE pg_mind_challenger_reviews ADD COLUMN IF NOT EXISTS candle_source TEXT;
+    ALTER TABLE pg_mind_challenger_reviews ADD COLUMN IF NOT EXISTS evaluated_at TIMESTAMPTZ;
+    ALTER TABLE pg_mind_challenger_reviews ADD COLUMN IF NOT EXISTS evidence_hash TEXT;
+
+    ALTER TABLE pg_mind_weight_versions ADD COLUMN IF NOT EXISTS evidence_provenance TEXT NOT NULL DEFAULT 'UNKNOWN';
+    ALTER TABLE pg_mind_weight_versions ADD COLUMN IF NOT EXISTS dataset_id TEXT;
+    ALTER TABLE pg_mind_weight_versions ADD COLUMN IF NOT EXISTS candle_source TEXT;
+    ALTER TABLE pg_mind_weight_versions ADD COLUMN IF NOT EXISTS evidence_hash TEXT;
+
     ALTER TABLE pg_mind_learning_memory ADD COLUMN IF NOT EXISTS memory_category TEXT NOT NULL DEFAULT 'EPISODIC_DECISION';
     ALTER TABLE pg_mind_learning_memory ADD COLUMN IF NOT EXISTS evidence_status TEXT NOT NULL DEFAULT 'HYPOTHESIS';
     ALTER TABLE pg_mind_learning_memory ADD COLUMN IF NOT EXISTS confidence DOUBLE PRECISION DEFAULT 0.5;
@@ -1103,6 +1638,43 @@ function ensureMindLearningAdditiveSqliteColumns(targetDb: Database.Database): v
   ensureSqliteColumn(targetDb, 'pg_mind_shadow_comparisons', 'counterfactual_details_json', `TEXT DEFAULT '{}'`);
 
   ensureSqliteColumn(targetDb, 'pg_mind_stress_simulations', 'provenance', `TEXT NOT NULL DEFAULT 'SYNTHETIC_SCENARIO'`);
+
+  // Additive non-destructive evidence provenance columns (default UNKNOWN; never auto-upgrade legacy rows)
+  ensureSqliteColumn(targetDb, 'pg_mind_reward_evaluations', 'evidence_provenance', `TEXT NOT NULL DEFAULT 'UNKNOWN'`);
+  ensureSqliteColumn(targetDb, 'pg_mind_reward_evaluations', 'dataset_id', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_reward_evaluations', 'candle_source', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_reward_evaluations', 'evaluated_at', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_reward_evaluations', 'evidence_hash', `TEXT`);
+
+  ensureSqliteColumn(targetDb, 'pg_mind_shadow_comparisons', 'evidence_provenance', `TEXT NOT NULL DEFAULT 'UNKNOWN'`);
+  ensureSqliteColumn(targetDb, 'pg_mind_shadow_comparisons', 'dataset_id', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_shadow_comparisons', 'candle_source', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_shadow_comparisons', 'evaluation_horizon', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_shadow_comparisons', 'evaluated_at', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_shadow_comparisons', 'evidence_hash', `TEXT`);
+
+  ensureSqliteColumn(targetDb, 'pg_mind_stress_simulations', 'evidence_provenance', `TEXT NOT NULL DEFAULT 'UNKNOWN'`);
+  ensureSqliteColumn(targetDb, 'pg_mind_stress_simulations', 'dataset_id', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_stress_simulations', 'candle_source', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_stress_simulations', 'evaluated_at', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_stress_simulations', 'evidence_hash', `TEXT`);
+
+  ensureSqliteColumn(targetDb, 'pg_mind_validation_runs', 'evidence_provenance', `TEXT NOT NULL DEFAULT 'UNKNOWN'`);
+  ensureSqliteColumn(targetDb, 'pg_mind_validation_runs', 'dataset_id', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_validation_runs', 'candle_source', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_validation_runs', 'evaluated_at', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_validation_runs', 'evidence_hash', `TEXT`);
+
+  ensureSqliteColumn(targetDb, 'pg_mind_challenger_reviews', 'evidence_provenance', `TEXT NOT NULL DEFAULT 'UNKNOWN'`);
+  ensureSqliteColumn(targetDb, 'pg_mind_challenger_reviews', 'dataset_id', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_challenger_reviews', 'candle_source', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_challenger_reviews', 'evaluated_at', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_challenger_reviews', 'evidence_hash', `TEXT`);
+
+  ensureSqliteColumn(targetDb, 'pg_mind_weight_versions', 'evidence_provenance', `TEXT NOT NULL DEFAULT 'UNKNOWN'`);
+  ensureSqliteColumn(targetDb, 'pg_mind_weight_versions', 'dataset_id', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_weight_versions', 'candle_source', `TEXT`);
+  ensureSqliteColumn(targetDb, 'pg_mind_weight_versions', 'evidence_hash', `TEXT`);
 
   ensureSqliteColumn(targetDb, 'pg_mind_learning_memory', 'memory_category', `TEXT NOT NULL DEFAULT 'EPISODIC_DECISION'`);
   ensureSqliteColumn(targetDb, 'pg_mind_learning_memory', 'evidence_status', `TEXT NOT NULL DEFAULT 'HYPOTHESIS'`);
@@ -1439,6 +2011,9 @@ export function parseJsonSafe<T>(raw: unknown, fallback: T): T {
 }
 
 function mapRewardRow(row: any): MindRewardEvaluationRecord {
+  const evProv: MindEvidenceProvenance = isValidEvidenceProvenance(row.evidence_provenance)
+    ? row.evidence_provenance
+    : 'UNKNOWN';
   return {
     id: String(row.id),
     mindId: assertLearningMindId(String(row.mind_id)),
@@ -1461,11 +2036,19 @@ function mapRewardRow(row: any): MindRewardEvaluationRecord {
         ? Number(row.causal_attribution_weight)
         : undefined,
     reason: String(row.reason),
+    evidenceProvenance: evProv,
+    datasetId: row.dataset_id ? String(row.dataset_id) : null,
+    candleSource: row.candle_source ? String(row.candle_source) : null,
+    evaluatedAt: row.evaluated_at ? String(row.evaluated_at) : null,
+    evidenceHash: row.evidence_hash ? String(row.evidence_hash) : null,
     createdAt: String(row.created_at),
   };
 }
 
 function mapStressRow(row: any): MindStressSimulationRecord {
+  const evProv: MindEvidenceProvenance = isValidEvidenceProvenance(row.evidence_provenance)
+    ? row.evidence_provenance
+    : 'UNKNOWN';
   return {
     id: String(row.id),
     mindId: assertLearningMindId(String(row.mind_id)),
@@ -1478,6 +2061,11 @@ function mapStressRow(row: any): MindStressSimulationRecord {
     riskCapBreached: Boolean(Number(row.risk_cap_breached) === 1 || row.risk_cap_breached === true),
     costMultiplier: Number(row.cost_multiplier),
     provenance: (row.provenance ? String(row.provenance) : 'SYNTHETIC_SCENARIO') as MindStressProvenance,
+    evidenceProvenance: evProv,
+    datasetId: row.dataset_id ? String(row.dataset_id) : null,
+    candleSource: row.candle_source ? String(row.candle_source) : null,
+    evaluatedAt: row.evaluated_at ? String(row.evaluated_at) : null,
+    evidenceHash: row.evidence_hash ? String(row.evidence_hash) : null,
     details: parseJsonSafe<Record<string, unknown>>(row.details_json, {}),
     createdAt: String(row.created_at),
   };
@@ -1494,6 +2082,9 @@ function inferLifecycleFromStatus(status: MindWeightVersionStatus): MindLifecycl
 
 function mapWeightVersionRow(row: any): MindWeightVersionRecord {
   const status = String(row.status) as MindWeightVersionStatus;
+  const evProv: MindEvidenceProvenance = isValidEvidenceProvenance(row.evidence_provenance)
+    ? row.evidence_provenance
+    : 'UNKNOWN';
   return {
     id: String(row.id),
     mindId: assertLearningMindId(String(row.mind_id)),
@@ -1506,6 +2097,10 @@ function mapWeightVersionRow(row: any): MindWeightVersionRecord {
     challengerRunId: row.challenger_run_id ? String(row.challenger_run_id) : null,
     driftState: (row.drift_state ? String(row.drift_state) : 'NORMAL') as MindDriftState,
     provenance: row.provenance ? String(row.provenance) : 'SYSTEM_LEARNED',
+    evidenceProvenance: evProv,
+    datasetId: row.dataset_id ? String(row.dataset_id) : null,
+    candleSource: row.candle_source ? String(row.candle_source) : null,
+    evidenceHash: row.evidence_hash ? String(row.evidence_hash) : null,
     weights: parseJsonSafe<Record<string, number>>(row.weights_json, {}),
     bounds: parseJsonSafe<Record<string, WeightBoundSpec>>(row.bounds_json, {}),
     rewardScoreAtSave: Number(row.reward_score_at_save ?? 0),
@@ -1525,6 +2120,9 @@ function mapWeightVersionRow(row: any): MindWeightVersionRecord {
 }
 
 function mapShadowComparisonRow(row: any): MindShadowComparisonRecord {
+  const evProv: MindEvidenceProvenance = isValidEvidenceProvenance(row.evidence_provenance)
+    ? row.evidence_provenance
+    : 'UNKNOWN';
   return {
     id: String(row.id),
     mindId: assertLearningMindId(String(row.mind_id)),
@@ -1543,6 +2141,12 @@ function mapShadowComparisonRow(row: any): MindShadowComparisonRecord {
         ? Number(row.simulated_pnl_delta)
         : null,
     provenance: row.provenance ? String(row.provenance) : 'LIVE_CYCLE_SHADOW_COMPARE',
+    evidenceProvenance: evProv,
+    datasetId: row.dataset_id ? String(row.dataset_id) : null,
+    candleSource: row.candle_source ? String(row.candle_source) : null,
+    evaluationHorizon: row.evaluation_horizon ? String(row.evaluation_horizon) : null,
+    evaluatedAt: row.evaluated_at ? String(row.evaluated_at) : null,
+    evidenceHash: row.evidence_hash ? String(row.evidence_hash) : null,
     counterfactualDetails: parseJsonSafe<Record<string, unknown>>(row.counterfactual_details_json, {}),
     details: parseJsonSafe<Record<string, unknown>>(row.details_json, {}),
     createdAt: String(row.created_at),
@@ -2899,6 +3503,34 @@ export function insertRewardEvaluation(record: MindRewardEvaluationRecord): Mind
   assertLearningMindId(record.mindId);
   const metricsJson = JSON.stringify(record.metrics ?? {});
   const componentScoresJson = JSON.stringify(record.componentScores ?? {});
+  const evidenceProvenance: MindEvidenceProvenance = isValidEvidenceProvenance(record.evidenceProvenance)
+    ? record.evidenceProvenance
+    : 'UNKNOWN';
+  const datasetId = record.datasetId ?? null;
+  const candleSource = record.candleSource ?? null;
+  const evaluatedAt = record.evaluatedAt ?? record.createdAt;
+  const evidenceHash =
+    record.evidenceHash ??
+    computeEvidenceHash({
+      id: record.id,
+      mindId: record.mindId,
+      sourceType: record.sourceType,
+      sourceRefId: record.sourceRefId,
+      weightVersionId: record.weightVersionId,
+      evidenceProvenance,
+      datasetId,
+      candleSource,
+      netScore: record.netScore,
+      evaluatedAt,
+    });
+  const normalized: MindRewardEvaluationRecord = {
+    ...record,
+    evidenceProvenance,
+    datasetId,
+    candleSource,
+    evaluatedAt,
+    evidenceHash,
+  };
 
   db.transaction(() => {
     db.prepare(
@@ -2906,29 +3538,34 @@ export function insertRewardEvaluation(record: MindRewardEvaluationRecord): Mind
         id, mind_id, source_type, source_ref_id, weight_version_id, evaluation_mode,
         reward_points, penalty_points, net_score, outcome_pnl, regime_label,
         metrics_json, component_scores_json, outcome_classification, causal_attribution_weight,
-        reason, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        reason, created_at, evidence_provenance, dataset_id, candle_source, evaluated_at, evidence_hash
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
-      record.id,
-      record.mindId,
-      record.sourceType,
-      record.sourceRefId,
-      record.weightVersionId ?? null,
-      record.evaluationMode,
-      record.rewardPoints,
-      record.penaltyPoints,
-      record.netScore,
-      record.outcomePnl ?? null,
-      record.regimeLabel ?? null,
+      normalized.id,
+      normalized.mindId,
+      normalized.sourceType,
+      normalized.sourceRefId,
+      normalized.weightVersionId ?? null,
+      normalized.evaluationMode,
+      normalized.rewardPoints,
+      normalized.penaltyPoints,
+      normalized.netScore,
+      normalized.outcomePnl ?? null,
+      normalized.regimeLabel ?? null,
       metricsJson,
       componentScoresJson,
-      record.outcomeClassification ?? null,
-      record.causalAttributionWeight ?? null,
-      record.reason,
-      record.createdAt
+      normalized.outcomeClassification ?? null,
+      normalized.causalAttributionWeight ?? null,
+      normalized.reason,
+      normalized.createdAt,
+      evidenceProvenance,
+      datasetId,
+      candleSource,
+      evaluatedAt,
+      evidenceHash
     );
 
-    queueMindSyncOutbox('MIND_REWARD_EVAL_SAVED', record.id, record as unknown as Record<string, unknown>);
+    queueMindSyncOutbox('MIND_REWARD_EVAL_SAVED', normalized.id, normalized as unknown as Record<string, unknown>);
   })();
 
   mirrorToPostgresNonBlocking(async (pool) => {
@@ -2937,32 +3574,37 @@ export function insertRewardEvaluation(record: MindRewardEvaluationRecord): Mind
         id, mind_id, source_type, source_ref_id, weight_version_id, evaluation_mode,
         reward_points, penalty_points, net_score, outcome_pnl, regime_label,
         metrics_json, component_scores_json, outcome_classification, causal_attribution_weight,
-        reason, created_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14,$15,$16,$17::timestamptz)
+        reason, created_at, evidence_provenance, dataset_id, candle_source, evaluated_at, evidence_hash
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14,$15,$16,$17::timestamptz,$18,$19,$20,$21::timestamptz,$22)
       ON CONFLICT (id) DO NOTHING`,
       [
-        record.id,
-        record.mindId,
-        record.sourceType,
-        record.sourceRefId,
-        record.weightVersionId ?? null,
-        record.evaluationMode,
-        record.rewardPoints,
-        record.penaltyPoints,
-        record.netScore,
-        record.outcomePnl ?? null,
-        record.regimeLabel ?? null,
+        normalized.id,
+        normalized.mindId,
+        normalized.sourceType,
+        normalized.sourceRefId,
+        normalized.weightVersionId ?? null,
+        normalized.evaluationMode,
+        normalized.rewardPoints,
+        normalized.penaltyPoints,
+        normalized.netScore,
+        normalized.outcomePnl ?? null,
+        normalized.regimeLabel ?? null,
         metricsJson,
         componentScoresJson,
-        record.outcomeClassification ?? null,
-        record.causalAttributionWeight ?? null,
-        record.reason,
-        record.createdAt,
+        normalized.outcomeClassification ?? null,
+        normalized.causalAttributionWeight ?? null,
+        normalized.reason,
+        normalized.createdAt,
+        evidenceProvenance,
+        datasetId,
+        candleSource,
+        evaluatedAt,
+        evidenceHash,
       ]
     );
   });
 
-  return record;
+  return normalized;
 }
 
 export function listRewardEvaluations(
@@ -3065,31 +3707,69 @@ export function insertStressSimulation(record: MindStressSimulationRecord): Mind
   assertLearningMindId(record.mindId);
   const detailsJson = JSON.stringify(record.details ?? {});
   const provenance: MindStressProvenance = record.provenance ?? 'SYNTHETIC_SCENARIO';
+  const evidenceProvenance: MindEvidenceProvenance = isValidEvidenceProvenance(record.evidenceProvenance)
+    ? record.evidenceProvenance
+    : provenance === 'SYNTHETIC_SCENARIO' || provenance === 'BLOCK_BOOTSTRAP_MC'
+      ? 'SYNTHETIC'
+      : 'UNKNOWN';
+  const datasetId = record.datasetId ?? null;
+  const candleSource = record.candleSource ?? null;
+  const evaluatedAt = record.evaluatedAt ?? record.createdAt;
+  const evidenceHash =
+    record.evidenceHash ??
+    computeEvidenceHash({
+      id: record.id,
+      mindId: record.mindId,
+      candidateVersionId: record.candidateVersionId,
+      scenarioCode: record.scenarioCode,
+      provenance,
+      evidenceProvenance,
+      datasetId,
+      candleSource,
+      worstDrawdownPct: record.worstDrawdownPct,
+      worstLossUsd: record.worstLossUsd,
+      evaluatedAt,
+    });
+  const normalized: MindStressSimulationRecord = {
+    ...record,
+    provenance,
+    evidenceProvenance,
+    datasetId,
+    candleSource,
+    evaluatedAt,
+    evidenceHash,
+  };
 
   db.transaction(() => {
     db.prepare(
       `INSERT INTO pg_mind_stress_simulations (
         id, mind_id, candidate_version_id, scenario_code, scenario_label,
         passed, worst_drawdown_pct, worst_loss_usd, risk_cap_breached,
-        cost_multiplier, provenance, details_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        cost_multiplier, provenance, details_json, created_at,
+        evidence_provenance, dataset_id, candle_source, evaluated_at, evidence_hash
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
-      record.id,
-      record.mindId,
-      record.candidateVersionId,
-      record.scenarioCode,
-      record.scenarioLabel,
-      record.passed ? 1 : 0,
-      record.worstDrawdownPct,
-      record.worstLossUsd,
-      record.riskCapBreached ? 1 : 0,
-      record.costMultiplier,
+      normalized.id,
+      normalized.mindId,
+      normalized.candidateVersionId,
+      normalized.scenarioCode,
+      normalized.scenarioLabel,
+      normalized.passed ? 1 : 0,
+      normalized.worstDrawdownPct,
+      normalized.worstLossUsd,
+      normalized.riskCapBreached ? 1 : 0,
+      normalized.costMultiplier,
       provenance,
       detailsJson,
-      record.createdAt
+      normalized.createdAt,
+      evidenceProvenance,
+      datasetId,
+      candleSource,
+      evaluatedAt,
+      evidenceHash
     );
 
-    queueMindSyncOutbox('MIND_STRESS_SIM_SAVED', record.id, { ...record, provenance } as unknown as Record<string, unknown>);
+    queueMindSyncOutbox('MIND_STRESS_SIM_SAVED', normalized.id, normalized as unknown as Record<string, unknown>);
   })();
 
   mirrorToPostgresNonBlocking(async (pool) => {
@@ -3097,28 +3777,34 @@ export function insertStressSimulation(record: MindStressSimulationRecord): Mind
       `INSERT INTO pg_mind_stress_simulations (
         id, mind_id, candidate_version_id, scenario_code, scenario_label,
         passed, worst_drawdown_pct, worst_loss_usd, risk_cap_breached,
-        cost_multiplier, provenance, details_json, created_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::timestamptz)
+        cost_multiplier, provenance, details_json, created_at,
+        evidence_provenance, dataset_id, candle_source, evaluated_at, evidence_hash
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::timestamptz,$14,$15,$16,$17::timestamptz,$18)
       ON CONFLICT (id) DO NOTHING`,
       [
-        record.id,
-        record.mindId,
-        record.candidateVersionId,
-        record.scenarioCode,
-        record.scenarioLabel,
-        record.passed,
-        record.worstDrawdownPct,
-        record.worstLossUsd,
-        record.riskCapBreached,
-        record.costMultiplier,
+        normalized.id,
+        normalized.mindId,
+        normalized.candidateVersionId,
+        normalized.scenarioCode,
+        normalized.scenarioLabel,
+        normalized.passed,
+        normalized.worstDrawdownPct,
+        normalized.worstLossUsd,
+        normalized.riskCapBreached,
+        normalized.costMultiplier,
         provenance,
         detailsJson,
-        record.createdAt,
+        normalized.createdAt,
+        evidenceProvenance,
+        datasetId,
+        candleSource,
+        evaluatedAt,
+        evidenceHash,
       ]
     );
   });
 
-  return { ...record, provenance };
+  return normalized;
 }
 
 export function getStressSimulationById(id: string): MindStressSimulationRecord | null {
@@ -3213,6 +3899,13 @@ export function insertWeightVersion(
   const evidenceTargetEvals = Number(record.evidenceTargetEvals ?? 15) || 15;
   const evidenceTargetComparisons = Number(record.evidenceTargetComparisons ?? 10) || 10;
 
+  const evidenceProvenance: MindEvidenceProvenance = isValidEvidenceProvenance(record.evidenceProvenance)
+    ? record.evidenceProvenance
+    : 'UNKNOWN';
+  const datasetId = record.datasetId ?? null;
+  const candleSource = record.candleSource ?? null;
+  const evidenceHash = record.evidenceHash ?? null;
+
   const normalizedRecord: MindWeightVersionRecord = {
     ...record,
     lifecycleState,
@@ -3221,6 +3914,10 @@ export function insertWeightVersion(
     challengerRunId,
     driftState,
     provenance,
+    evidenceProvenance,
+    datasetId,
+    candleSource,
+    evidenceHash,
     isFrozen,
     frozenAt,
     evidenceTargetEvals,
@@ -3234,8 +3931,9 @@ export function insertWeightVersion(
         lifecycle_state, validation_run_id, challenger_verdict, challenger_run_id, drift_state, provenance,
         weights_json, bounds_json, reward_score_at_save, last_stress_sim_id,
         mgr003_cleared, mgr004_cleared, is_frozen, frozen_at, evidence_target_evals, evidence_target_comparisons,
-        sha256_hash, change_reason, promoted_by, created_at, promoted_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        sha256_hash, change_reason, promoted_by, created_at, promoted_at,
+        evidence_provenance, dataset_id, candle_source, evidence_hash
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       normalizedRecord.id,
       normalizedRecord.mindId,
@@ -3262,7 +3960,11 @@ export function insertWeightVersion(
       normalizedRecord.changeReason,
       normalizedRecord.promotedBy ?? null,
       normalizedRecord.createdAt,
-      normalizedRecord.promotedAt ?? null
+      normalizedRecord.promotedAt ?? null,
+      evidenceProvenance,
+      datasetId,
+      candleSource,
+      evidenceHash
     );
 
     queueMindSyncOutbox('MIND_WEIGHT_VERSION_SAVED', normalizedRecord.id, normalizedRecord as unknown as Record<string, unknown>);
@@ -3862,6 +4564,38 @@ export function insertShadowComparison(record: MindShadowComparisonRecord): Mind
   const detailsJson = JSON.stringify(record.details ?? {});
   const counterfactualDetailsJson = JSON.stringify(record.counterfactualDetails ?? {});
   const provenance = record.provenance ?? 'LIVE_CYCLE_SHADOW_COMPARE';
+  const evidenceProvenance: MindEvidenceProvenance = isValidEvidenceProvenance(record.evidenceProvenance)
+    ? record.evidenceProvenance
+    : 'UNKNOWN';
+  const datasetId = record.datasetId ?? null;
+  const candleSource = record.candleSource ?? null;
+  const evaluationHorizon = record.evaluationHorizon ?? null;
+  const evaluatedAt = record.evaluatedAt ?? record.createdAt;
+  const evidenceHash =
+    record.evidenceHash ??
+    computeEvidenceHash({
+      id: record.id,
+      mindId: record.mindId,
+      cycleOrTradeId: record.cycleOrTradeId,
+      activeVersionId: record.activeVersionId,
+      shadowVersionId: record.shadowVersionId,
+      datasetId,
+      evaluationHorizon,
+      evidenceProvenance,
+      candleSource,
+      simulatedPnlDelta: record.simulatedPnlDelta ?? null,
+      evaluatedAt,
+    });
+  const normalized: MindShadowComparisonRecord = {
+    ...record,
+    provenance,
+    evidenceProvenance,
+    datasetId,
+    candleSource,
+    evaluationHorizon,
+    evaluatedAt,
+    evidenceHash,
+  };
 
   db.transaction(() => {
     db.prepare(
@@ -3869,42 +4603,49 @@ export function insertShadowComparison(record: MindShadowComparisonRecord): Mind
         id, mind_id, cycle_or_trade_id, active_version_id, shadow_version_id,
         active_decision, shadow_decision, diverged, active_confidence,
         shadow_confidence, simulated_pnl_delta, provenance, counterfactual_details_json,
-        details_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        details_json, created_at,
+        evidence_provenance, dataset_id, candle_source, evaluation_horizon, evaluated_at, evidence_hash
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
-      record.id,
-      record.mindId,
-      record.cycleOrTradeId,
-      record.activeVersionId,
-      record.shadowVersionId,
-      record.activeDecision,
-      record.shadowDecision,
-      record.diverged ? 1 : 0,
-      record.activeConfidence ?? null,
-      record.shadowConfidence ?? null,
-      record.simulatedPnlDelta ?? null,
+      normalized.id,
+      normalized.mindId,
+      normalized.cycleOrTradeId,
+      normalized.activeVersionId,
+      normalized.shadowVersionId,
+      normalized.activeDecision,
+      normalized.shadowDecision,
+      normalized.diverged ? 1 : 0,
+      normalized.activeConfidence ?? null,
+      normalized.shadowConfidence ?? null,
+      normalized.simulatedPnlDelta ?? null,
       provenance,
       counterfactualDetailsJson,
       detailsJson,
-      record.createdAt
+      normalized.createdAt,
+      evidenceProvenance,
+      datasetId,
+      candleSource,
+      evaluationHorizon,
+      evaluatedAt,
+      evidenceHash
     );
 
-    queueMindSyncOutbox('MIND_SHADOW_CMP_SAVED', record.id, { ...record, provenance } as unknown as Record<string, unknown>);
+    queueMindSyncOutbox('MIND_SHADOW_CMP_SAVED', normalized.id, normalized as unknown as Record<string, unknown>);
   })();
 
   mirrorToPostgresNonBlocking(async (pool) => {
-    const pgActiveVersionId = await ensureWeightVersionInPg(pool, record.activeVersionId);
-    const pgShadowVersionId = await ensureWeightVersionInPg(pool, record.shadowVersionId);
+    const pgActiveVersionId = await ensureWeightVersionInPg(pool, normalized.activeVersionId);
+    const pgShadowVersionId = await ensureWeightVersionInPg(pool, normalized.shadowVersionId);
     if (!pgActiveVersionId || !pgShadowVersionId) {
       recordLearningMirrorFailure(
         new Error(
-          `PG_SHADOW_CMP_VERSION_MISSING: تعذر مطابقة active(${record.activeVersionId}) أو shadow(${record.shadowVersionId}) في PostgreSQL.`
+          `PG_SHADOW_CMP_VERSION_MISSING: تعذر مطابقة active(${normalized.activeVersionId}) أو shadow(${normalized.shadowVersionId}) في PostgreSQL.`
         ),
         {
           source: 'SHADOW_CMP_MIRROR',
           errorCode: 'PG_SHADOW_CMP_VERSION_MISSING',
-          mindId: record.mindId,
-          context: { activeVersionId: record.activeVersionId, shadowVersionId: record.shadowVersionId },
+          mindId: normalized.mindId,
+          context: { activeVersionId: normalized.activeVersionId, shadowVersionId: normalized.shadowVersionId },
         }
       );
       return;
@@ -3915,8 +4656,9 @@ export function insertShadowComparison(record: MindShadowComparisonRecord): Mind
         id, mind_id, cycle_or_trade_id, active_version_id, shadow_version_id,
         active_decision, shadow_decision, diverged, active_confidence,
         shadow_confidence, simulated_pnl_delta, provenance, counterfactual_details_json,
-        details_json, created_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,$15::timestamptz)
+        details_json, created_at,
+        evidence_provenance, dataset_id, candle_source, evaluation_horizon, evaluated_at, evidence_hash
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,$15::timestamptz,$16,$17,$18,$19,$20::timestamptz,$21)
       ON CONFLICT (id) DO UPDATE SET
         simulated_pnl_delta = COALESCE(EXCLUDED.simulated_pnl_delta, pg_mind_shadow_comparisons.simulated_pnl_delta),
         counterfactual_details_json = CASE
@@ -3928,28 +4670,44 @@ export function insertShadowComparison(record: MindShadowComparisonRecord): Mind
           WHEN EXCLUDED.simulated_pnl_delta IS NOT NULL OR pg_mind_shadow_comparisons.simulated_pnl_delta IS NULL
             THEN EXCLUDED.provenance
           ELSE pg_mind_shadow_comparisons.provenance
-        END`,
+        END,
+        evidence_provenance = CASE
+          WHEN EXCLUDED.simulated_pnl_delta IS NOT NULL OR pg_mind_shadow_comparisons.simulated_pnl_delta IS NULL
+            THEN EXCLUDED.evidence_provenance
+          ELSE pg_mind_shadow_comparisons.evidence_provenance
+        END,
+        dataset_id = COALESCE(EXCLUDED.dataset_id, pg_mind_shadow_comparisons.dataset_id),
+        candle_source = COALESCE(EXCLUDED.candle_source, pg_mind_shadow_comparisons.candle_source),
+        evaluation_horizon = COALESCE(EXCLUDED.evaluation_horizon, pg_mind_shadow_comparisons.evaluation_horizon),
+        evaluated_at = COALESCE(EXCLUDED.evaluated_at, pg_mind_shadow_comparisons.evaluated_at),
+        evidence_hash = COALESCE(EXCLUDED.evidence_hash, pg_mind_shadow_comparisons.evidence_hash)`,
       [
-        record.id,
-        record.mindId,
-        record.cycleOrTradeId,
+        normalized.id,
+        normalized.mindId,
+        normalized.cycleOrTradeId,
         pgActiveVersionId,
         pgShadowVersionId,
-        record.activeDecision,
-        record.shadowDecision,
-        record.diverged,
-        record.activeConfidence ?? null,
-        record.shadowConfidence ?? null,
-        record.simulatedPnlDelta ?? null,
+        normalized.activeDecision,
+        normalized.shadowDecision,
+        normalized.diverged,
+        normalized.activeConfidence ?? null,
+        normalized.shadowConfidence ?? null,
+        normalized.simulatedPnlDelta ?? null,
         provenance,
         counterfactualDetailsJson,
         detailsJson,
-        record.createdAt,
+        normalized.createdAt,
+        evidenceProvenance,
+        datasetId,
+        candleSource,
+        evaluationHorizon,
+        evaluatedAt,
+        evidenceHash,
       ]
     );
   });
 
-  return { ...record, provenance };
+  return normalized;
 }
 
 export function updateShadowComparisonCounterfactual(params: {
@@ -3957,11 +4715,38 @@ export function updateShadowComparisonCounterfactual(params: {
   simulatedPnlDelta: number | null;
   counterfactualDetails: Record<string, unknown>;
   provenance?: string;
+  evidenceProvenance?: MindEvidenceProvenance;
+  datasetId?: string | null;
+  candleSource?: string | null;
+  evaluationHorizon?: string | null;
+  evaluatedAt?: string | null;
+  evidenceHash?: string | null;
 }): boolean {
   ensureMindLearningSqliteSchema();
   const detailsObj = params.counterfactualDetails ?? {};
   const detailsJson = JSON.stringify(detailsObj);
   const provenance = params.provenance ?? 'DETERMINISTIC_BAR_REPLAY';
+  const evidenceProvenance: MindEvidenceProvenance = isValidEvidenceProvenance(params.evidenceProvenance)
+    ? params.evidenceProvenance
+    : provenance.startsWith('UNRESOLVED_')
+      ? 'INSUFFICIENT_EVIDENCE'
+      : 'UNKNOWN';
+  const datasetId = params.datasetId ?? null;
+  const candleSource = params.candleSource ?? null;
+  const evaluationHorizon = params.evaluationHorizon ?? null;
+  const evaluatedAt = params.evaluatedAt ?? new Date().toISOString();
+  const evidenceHash =
+    params.evidenceHash ??
+    computeEvidenceHash({
+      id: params.id,
+      simulatedPnlDelta: params.simulatedPnlDelta,
+      provenance,
+      evidenceProvenance,
+      datasetId,
+      candleSource,
+      evaluationHorizon,
+      evaluatedAt,
+    });
 
   // Skip redundant writes & duplicate outbox rows when an unresolved comparison is unchanged
   const existing = db
@@ -4007,15 +4792,38 @@ export function updateShadowComparisonCounterfactual(params: {
       `UPDATE pg_mind_shadow_comparisons
        SET simulated_pnl_delta = ?,
            counterfactual_details_json = ?,
-           provenance = ?
+           provenance = ?,
+           evidence_provenance = ?,
+           dataset_id = COALESCE(?, dataset_id),
+           candle_source = COALESCE(?, candle_source),
+           evaluation_horizon = COALESCE(?, evaluation_horizon),
+           evaluated_at = ?,
+           evidence_hash = ?
        WHERE id = ?`
-    ).run(params.simulatedPnlDelta, detailsJson, provenance, params.id);
+    ).run(
+      params.simulatedPnlDelta,
+      detailsJson,
+      provenance,
+      evidenceProvenance,
+      datasetId,
+      candleSource,
+      evaluationHorizon,
+      evaluatedAt,
+      evidenceHash,
+      params.id
+    );
 
     queueMindSyncOutbox('MIND_SHADOW_CMP_COUNTERFACTUAL_UPDATED', params.id, {
       id: params.id,
       simulatedPnlDelta: params.simulatedPnlDelta,
       counterfactualDetails: detailsObj,
       provenance,
+      evidenceProvenance,
+      datasetId,
+      candleSource,
+      evaluationHorizon,
+      evaluatedAt,
+      evidenceHash,
     });
   })();
 
@@ -4024,9 +4832,26 @@ export function updateShadowComparisonCounterfactual(params: {
       `UPDATE pg_mind_shadow_comparisons
        SET simulated_pnl_delta = $1,
            counterfactual_details_json = $2::jsonb,
-           provenance = $3
-       WHERE id = $4`,
-      [params.simulatedPnlDelta, detailsJson, provenance, params.id]
+           provenance = $3,
+           evidence_provenance = $4,
+           dataset_id = COALESCE($5, dataset_id),
+           candle_source = COALESCE($6, candle_source),
+           evaluation_horizon = COALESCE($7, evaluation_horizon),
+           evaluated_at = $8::timestamptz,
+           evidence_hash = $9
+       WHERE id = $10`,
+      [
+        params.simulatedPnlDelta,
+        detailsJson,
+        provenance,
+        evidenceProvenance,
+        datasetId,
+        candleSource,
+        evaluationHorizon,
+        evaluatedAt,
+        evidenceHash,
+        params.id,
+      ]
     );
   });
 
@@ -4219,6 +5044,73 @@ export function countShadowComparisonsForMind(
   return Number(row?.cnt || 0);
 }
 
+export function countVerifiedRewardEvaluationsForMind(
+  mindId: LearningMindId,
+  candidateVersionId: string,
+  evaluationMode: MindEvaluationMode = 'SHADOW'
+): number {
+  ensureMindLearningSqliteSchema();
+  const safeMind = assertLearningMindId(mindId);
+  if (!candidateVersionId || !candidateVersionId.trim()) return 0;
+  const rows = db
+    .prepare(
+      `SELECT source_type, source_ref_id, evidence_provenance, dataset_id, candle_source, evidence_hash
+       FROM pg_mind_reward_evaluations
+       WHERE mind_id = ? AND weight_version_id = ? AND evaluation_mode = ?
+         AND (outcome_classification IS NULL OR outcome_classification NOT IN ('UNRESOLVED', 'INSUFFICIENT_EVIDENCE'))`
+    )
+    .all(safeMind, candidateVersionId, evaluationMode) as Array<Record<string, unknown>>;
+  const uniqueVerified = new Set<string>();
+  for (const r of rows) {
+    const gate = evaluateEvidenceGate({
+      stage: 'PROMOTION',
+      evidenceProvenance: r.evidence_provenance,
+      datasetId: r.dataset_id ? String(r.dataset_id) : null,
+      candleSource: r.candle_source ? String(r.candle_source) : null,
+      evidenceHash: r.evidence_hash ? String(r.evidence_hash) : null,
+    });
+    if (gate.allowed) uniqueVerified.add(`${String(r.source_type)}::${String(r.source_ref_id)}`);
+  }
+  return uniqueVerified.size;
+}
+
+export function countVerifiedShadowComparisonsForMind(
+  mindId: LearningMindId,
+  candidateVersionId: string,
+  activeVersionId?: string | null
+): number {
+  ensureMindLearningSqliteSchema();
+  const safeMind = assertLearningMindId(mindId);
+  if (!candidateVersionId || !candidateVersionId.trim()) return 0;
+  const rows = activeVersionId
+    ? (db
+        .prepare(
+          `SELECT cycle_or_trade_id, evidence_provenance, dataset_id, candle_source, evidence_hash
+           FROM pg_mind_shadow_comparisons
+           WHERE mind_id = ? AND shadow_version_id = ? AND active_version_id = ?`
+        )
+        .all(safeMind, candidateVersionId, activeVersionId) as Array<Record<string, unknown>>)
+    : (db
+        .prepare(
+          `SELECT cycle_or_trade_id, evidence_provenance, dataset_id, candle_source, evidence_hash
+           FROM pg_mind_shadow_comparisons
+           WHERE mind_id = ? AND shadow_version_id = ?`
+        )
+        .all(safeMind, candidateVersionId) as Array<Record<string, unknown>>);
+  const uniqueVerified = new Set<string>();
+  for (const r of rows) {
+    const gate = evaluateEvidenceGate({
+      stage: 'PROMOTION',
+      evidenceProvenance: r.evidence_provenance,
+      datasetId: r.dataset_id ? String(r.dataset_id) : null,
+      candleSource: r.candle_source ? String(r.candle_source) : null,
+      evidenceHash: r.evidence_hash ? String(r.evidence_hash) : null,
+    });
+    if (gate.allowed) uniqueVerified.add(String(r.cycle_or_trade_id));
+  }
+  return uniqueVerified.size;
+}
+
 export function countLifetimeRewardEvaluationsForMind(
   mindId: LearningMindId,
   evaluationMode?: MindEvaluationMode
@@ -4250,37 +5142,58 @@ export function insertValidationRun(record: MindValidationRunRecord): MindValida
   ensureMindLearningSqliteSchema();
   assertLearningMindId(record.mindId);
   const detailsJson = JSON.stringify(record.details ?? {});
+  const evidenceProvenance: MindEvidenceProvenance = isValidEvidenceProvenance(record.evidenceProvenance)
+    ? record.evidenceProvenance
+    : 'UNKNOWN';
+  const datasetId = record.datasetId ?? null;
+  const candleSource = record.candleSource ?? null;
+  const evaluatedAt = record.evaluatedAt ?? record.createdAt;
+  const evidenceHash = record.evidenceHash ?? record.reproducibilityHash;
+  const normalized: MindValidationRunRecord = {
+    ...record,
+    evidenceProvenance,
+    datasetId,
+    candleSource,
+    evaluatedAt,
+    evidenceHash,
+  };
   db.transaction(() => {
     db.prepare(
       `INSERT INTO pg_mind_validation_runs (
         id, mind_id, candidate_version_id, baseline_version_id, passed, sample_size, paired_count,
         p_value, fdr_q_value, ci_low, ci_high, wilcoxon_stat, dsr, pbo, brier_score, ece,
-        cost_stress_passed, reproducibility_hash, details_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        cost_stress_passed, reproducibility_hash, details_json, created_at,
+        evidence_provenance, dataset_id, candle_source, evaluated_at, evidence_hash
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
-      record.id,
-      record.mindId,
-      record.candidateVersionId,
-      record.baselineVersionId ?? null,
-      record.passed ? 1 : 0,
-      record.sampleSize,
-      record.pairedCount,
-      record.pValue ?? null,
-      record.fdrQValue ?? null,
-      record.ciLow ?? null,
-      record.ciHigh ?? null,
-      record.wilcoxonStat ?? null,
-      record.dsr ?? null,
-      record.pbo ?? null,
-      record.brierScore ?? null,
-      record.ece ?? null,
-      record.costStressPassed ? 1 : 0,
-      record.reproducibilityHash,
+      normalized.id,
+      normalized.mindId,
+      normalized.candidateVersionId,
+      normalized.baselineVersionId ?? null,
+      normalized.passed ? 1 : 0,
+      normalized.sampleSize,
+      normalized.pairedCount,
+      normalized.pValue ?? null,
+      normalized.fdrQValue ?? null,
+      normalized.ciLow ?? null,
+      normalized.ciHigh ?? null,
+      normalized.wilcoxonStat ?? null,
+      normalized.dsr ?? null,
+      normalized.pbo ?? null,
+      normalized.brierScore ?? null,
+      normalized.ece ?? null,
+      normalized.costStressPassed ? 1 : 0,
+      normalized.reproducibilityHash,
       detailsJson,
-      record.createdAt
+      normalized.createdAt,
+      evidenceProvenance,
+      datasetId,
+      candleSource,
+      evaluatedAt,
+      evidenceHash
     );
 
-    queueMindSyncOutbox('MIND_VALIDATION_RUN_SAVED', record.id, record as unknown as Record<string, unknown>);
+    queueMindSyncOutbox('MIND_VALIDATION_RUN_SAVED', normalized.id, normalized as unknown as Record<string, unknown>);
   })();
 
   mirrorToPostgresNonBlocking(async (pool) => {
@@ -4288,41 +5201,44 @@ export function insertValidationRun(record: MindValidationRunRecord): MindValida
       `INSERT INTO pg_mind_validation_runs (
         id, mind_id, candidate_version_id, baseline_version_id, passed, sample_size, paired_count,
         p_value, fdr_q_value, ci_low, ci_high, wilcoxon_stat, dsr, pbo, brier_score, ece,
-        cost_stress_passed, reproducibility_hash, details_json, created_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::jsonb,$20::timestamptz)
+        cost_stress_passed, reproducibility_hash, details_json, created_at,
+        evidence_provenance, dataset_id, candle_source, evaluated_at, evidence_hash
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::jsonb,$20::timestamptz,$21,$22,$23,$24::timestamptz,$25)
       ON CONFLICT (id) DO NOTHING`,
       [
-        record.id,
-        record.mindId,
-        record.candidateVersionId,
-        record.baselineVersionId ?? null,
-        record.passed,
-        record.sampleSize,
-        record.pairedCount,
-        record.pValue ?? null,
-        record.fdrQValue ?? null,
-        record.ciLow ?? null,
-        record.ciHigh ?? null,
-        record.wilcoxonStat ?? null,
-        record.dsr ?? null,
-        record.pbo ?? null,
-        record.brierScore ?? null,
-        record.ece ?? null,
-        record.costStressPassed,
-        record.reproducibilityHash,
+        normalized.id,
+        normalized.mindId,
+        normalized.candidateVersionId,
+        normalized.baselineVersionId ?? null,
+        normalized.passed,
+        normalized.sampleSize,
+        normalized.pairedCount,
+        normalized.pValue ?? null,
+        normalized.fdrQValue ?? null,
+        normalized.ciLow ?? null,
+        normalized.ciHigh ?? null,
+        normalized.wilcoxonStat ?? null,
+        normalized.dsr ?? null,
+        normalized.pbo ?? null,
+        normalized.brierScore ?? null,
+        normalized.ece ?? null,
+        normalized.costStressPassed,
+        normalized.reproducibilityHash,
         detailsJson,
-        record.createdAt,
+        normalized.createdAt,
+        evidenceProvenance,
+        datasetId,
+        candleSource,
+        evaluatedAt,
+        evidenceHash,
       ]
     );
   });
 
-  return record;
+  return normalized;
 }
 
-export function getValidationRunById(id: string): MindValidationRunRecord | null {
-  ensureMindLearningSqliteSchema();
-  const r = db.prepare(`SELECT * FROM pg_mind_validation_runs WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
-  if (!r) return null;
+function mapValidationRunRow(r: Record<string, unknown>): MindValidationRunRecord {
   return {
     id: String(r.id),
     mindId: assertLearningMindId(String(r.mind_id)),
@@ -4342,9 +5258,20 @@ export function getValidationRunById(id: string): MindValidationRunRecord | null
     ece: r.ece !== null && r.ece !== undefined ? Number(r.ece) : null,
     costStressPassed: Boolean(Number(r.cost_stress_passed) === 1 || r.cost_stress_passed === true),
     reproducibilityHash: String(r.reproducibility_hash),
+    evidenceProvenance: isValidEvidenceProvenance(r.evidence_provenance) ? r.evidence_provenance : 'UNKNOWN',
+    datasetId: r.dataset_id ? String(r.dataset_id) : null,
+    candleSource: r.candle_source ? String(r.candle_source) : null,
+    evaluatedAt: r.evaluated_at ? String(r.evaluated_at) : null,
+    evidenceHash: r.evidence_hash ? String(r.evidence_hash) : null,
     details: parseJsonSafe<Record<string, unknown>>(r.details_json, {}),
     createdAt: String(r.created_at),
   };
+}
+
+export function getValidationRunById(id: string): MindValidationRunRecord | null {
+  ensureMindLearningSqliteSchema();
+  const r = db.prepare(`SELECT * FROM pg_mind_validation_runs WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+  return r ? mapValidationRunRow(r) : null;
 }
 
 export function listValidationRuns(mindId?: LearningMindId, candidateVersionId?: string, limit = 30): MindValidationRunRecord[] {
@@ -4359,28 +5286,7 @@ export function listValidationRuns(mindId?: LearningMindId, candidateVersionId?:
   } else {
     rows = db.prepare(`SELECT * FROM pg_mind_validation_runs ORDER BY created_at DESC LIMIT ?`).all(safeLimit) as Array<Record<string, unknown>>;
   }
-  return rows.map((r) => ({
-    id: String(r.id),
-    mindId: assertLearningMindId(String(r.mind_id)),
-    candidateVersionId: String(r.candidate_version_id),
-    baselineVersionId: r.baseline_version_id ? String(r.baseline_version_id) : null,
-    passed: Boolean(Number(r.passed) === 1 || r.passed === true),
-    sampleSize: Number(r.sample_size || 0),
-    pairedCount: Number(r.paired_count || 0),
-    pValue: r.p_value !== null && r.p_value !== undefined ? Number(r.p_value) : null,
-    fdrQValue: r.fdr_q_value !== null && r.fdr_q_value !== undefined ? Number(r.fdr_q_value) : null,
-    ciLow: r.ci_low !== null && r.ci_low !== undefined ? Number(r.ci_low) : null,
-    ciHigh: r.ci_high !== null && r.ci_high !== undefined ? Number(r.ci_high) : null,
-    wilcoxonStat: r.wilcoxon_stat !== null && r.wilcoxon_stat !== undefined ? Number(r.wilcoxon_stat) : null,
-    dsr: r.dsr !== null && r.dsr !== undefined ? Number(r.dsr) : null,
-    pbo: r.pbo !== null && r.pbo !== undefined ? Number(r.pbo) : null,
-    brierScore: r.brier_score !== null && r.brier_score !== undefined ? Number(r.brier_score) : null,
-    ece: r.ece !== null && r.ece !== undefined ? Number(r.ece) : null,
-    costStressPassed: Boolean(Number(r.cost_stress_passed) === 1 || r.cost_stress_passed === true),
-    reproducibilityHash: String(r.reproducibility_hash),
-    details: parseJsonSafe<Record<string, unknown>>(r.details_json, {}),
-    createdAt: String(r.created_at),
-  }));
+  return rows.map(mapValidationRunRow);
 }
 
 export function insertChallengerReview(record: MindChallengerReviewRecord): MindChallengerReviewRecord {
@@ -4389,30 +5295,62 @@ export function insertChallengerReview(record: MindChallengerReviewRecord): Mind
   const riskFlagsJson = JSON.stringify(record.riskFlags ?? []);
   const leakageFlagsJson = JSON.stringify(record.leakageFlags ?? []);
   const detailsJson = JSON.stringify(record.details ?? {});
+  const evidenceProvenance: MindEvidenceProvenance = isValidEvidenceProvenance(record.evidenceProvenance)
+    ? record.evidenceProvenance
+    : 'UNKNOWN';
+  const datasetId = record.datasetId ?? null;
+  const candleSource = record.candleSource ?? null;
+  const evaluatedAt = record.evaluatedAt ?? record.createdAt;
+  const evidenceHash =
+    record.evidenceHash ??
+    computeEvidenceHash({
+      id: record.id,
+      mindId: record.mindId,
+      candidateVersionId: record.candidateVersionId,
+      verdict: record.verdict,
+      evidenceProvenance,
+      datasetId,
+      candleSource,
+      evaluatedAt,
+    });
+  const normalized: MindChallengerReviewRecord = {
+    ...record,
+    evidenceProvenance,
+    datasetId,
+    candleSource,
+    evaluatedAt,
+    evidenceHash,
+  };
 
   db.transaction(() => {
     db.prepare(
       `INSERT INTO pg_mind_challenger_reviews (
         id, mind_id, candidate_version_id, verdict, risk_flags_json,
         concentration_score, single_weight_sensitivity, cost_collapse_flag,
-        temporal_instability_score, leakage_flags_json, details_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        temporal_instability_score, leakage_flags_json, details_json, created_at,
+        evidence_provenance, dataset_id, candle_source, evaluated_at, evidence_hash
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
-      record.id,
-      record.mindId,
-      record.candidateVersionId,
-      record.verdict,
+      normalized.id,
+      normalized.mindId,
+      normalized.candidateVersionId,
+      normalized.verdict,
       riskFlagsJson,
-      record.concentrationScore,
-      record.singleWeightSensitivity,
-      record.costCollapseFlag ? 1 : 0,
-      record.temporalInstabilityScore,
+      normalized.concentrationScore,
+      normalized.singleWeightSensitivity,
+      normalized.costCollapseFlag ? 1 : 0,
+      normalized.temporalInstabilityScore,
       leakageFlagsJson,
       detailsJson,
-      record.createdAt
+      normalized.createdAt,
+      evidenceProvenance,
+      datasetId,
+      candleSource,
+      evaluatedAt,
+      evidenceHash
     );
 
-    queueMindSyncOutbox('MIND_CHALLENGER_REVIEW_SAVED', record.id, record as unknown as Record<string, unknown>);
+    queueMindSyncOutbox('MIND_CHALLENGER_REVIEW_SAVED', normalized.id, normalized as unknown as Record<string, unknown>);
   })();
 
   mirrorToPostgresNonBlocking(async (pool) => {
@@ -4420,27 +5358,33 @@ export function insertChallengerReview(record: MindChallengerReviewRecord): Mind
       `INSERT INTO pg_mind_challenger_reviews (
         id, mind_id, candidate_version_id, verdict, risk_flags_json,
         concentration_score, single_weight_sensitivity, cost_collapse_flag,
-        temporal_instability_score, leakage_flags_json, details_json, created_at
-      ) VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12::timestamptz)
+        temporal_instability_score, leakage_flags_json, details_json, created_at,
+        evidence_provenance, dataset_id, candle_source, evaluated_at, evidence_hash
+      ) VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12::timestamptz,$13,$14,$15,$16::timestamptz,$17)
       ON CONFLICT (id) DO NOTHING`,
       [
-        record.id,
-        record.mindId,
-        record.candidateVersionId,
-        record.verdict,
+        normalized.id,
+        normalized.mindId,
+        normalized.candidateVersionId,
+        normalized.verdict,
         riskFlagsJson,
-        record.concentrationScore,
-        record.singleWeightSensitivity,
-        record.costCollapseFlag,
-        record.temporalInstabilityScore,
+        normalized.concentrationScore,
+        normalized.singleWeightSensitivity,
+        normalized.costCollapseFlag,
+        normalized.temporalInstabilityScore,
         leakageFlagsJson,
         detailsJson,
-        record.createdAt,
+        normalized.createdAt,
+        evidenceProvenance,
+        datasetId,
+        candleSource,
+        evaluatedAt,
+        evidenceHash,
       ]
     );
   });
 
-  return record;
+  return normalized;
 }
 
 export function listChallengerReviews(mindId?: LearningMindId, candidateVersionId?: string, limit = 30): MindChallengerReviewRecord[] {
@@ -4466,6 +5410,11 @@ export function listChallengerReviews(mindId?: LearningMindId, candidateVersionI
     costCollapseFlag: Boolean(Number(r.cost_collapse_flag) === 1 || r.cost_collapse_flag === true),
     temporalInstabilityScore: Number(r.temporal_instability_score || 0),
     leakageFlags: parseJsonSafe<string[]>(r.leakage_flags_json, []),
+    evidenceProvenance: isValidEvidenceProvenance(r.evidence_provenance) ? r.evidence_provenance : 'UNKNOWN',
+    datasetId: r.dataset_id ? String(r.dataset_id) : null,
+    candleSource: r.candle_source ? String(r.candle_source) : null,
+    evaluatedAt: r.evaluated_at ? String(r.evaluated_at) : null,
+    evidenceHash: r.evidence_hash ? String(r.evidence_hash) : null,
     details: parseJsonSafe<Record<string, unknown>>(r.details_json, {}),
     createdAt: String(r.created_at),
   }));

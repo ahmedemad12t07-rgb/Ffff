@@ -1,11 +1,15 @@
 import {
   ALLOWED_LEARNING_MINDS,
   assertLearningMindId,
+  computeEvidenceHash,
   deduplicateAndFilterEvaluations,
   ensureMindLearningSqliteSchema,
+  evaluateEvidenceGate,
   generateLearningRecordId,
   getActiveWeightVersion,
   getLatestShadowWeightVersion,
+  getStressSimulationById,
+  getValidationRunById,
   getWeightVersionById,
   insertChallengerReview,
   insertDriftEvent,
@@ -20,6 +24,7 @@ import {
   type MindChallengerReviewRecord,
   type MindDriftEventRecord,
   type MindDriftState,
+  type MindEvidenceProvenance,
 } from '../persistence/mindLearningPostgres.ts';
 import { MIND_WEIGHT_SPECS, round2 } from './mindWeightSpecs.ts';
 
@@ -37,10 +42,33 @@ export function runIndependentChallengerReview(
 
   const rawEvals = listRewardEvaluations(safeMind, 300, 'SHADOW', candidateVersionId);
   const {
-    unique: evals,
+    unique: dedupedEvals,
     duplicatesRemovedCount,
     unresolvedExcludedCount,
   } = deduplicateAndFilterEvaluations(rawEvals, { excludeUnresolved: true, preferActive: false });
+
+  let excludedSyntheticCount = 0;
+  let excludedUnknownCount = 0;
+  let excludedInsufficientCount = 0;
+  const exclusionReasons = new Set<string>();
+  const evals = dedupedEvals.filter((ev) => {
+    const decision = evaluateEvidenceGate({
+      stage: 'CHALLENGER',
+      evidenceProvenance: ev.evidenceProvenance,
+      datasetId: ev.datasetId,
+      candleSource: ev.candleSource,
+      evidenceHash: ev.evidenceHash,
+    });
+    if (!decision.allowed) {
+      if (decision.status === 'EXCLUDED_SYNTHETIC') excludedSyntheticCount += 1;
+      else if (decision.status === 'INSUFFICIENT_EVIDENCE') excludedInsufficientCount += 1;
+      else excludedUnknownCount += 1;
+      exclusionReasons.add(decision.status);
+      return false;
+    }
+    return true;
+  });
+
   const rawComparisons = listShadowComparisons(safeMind, 300, candidateVersionId);
   const cmpByRef = new Map<string, (typeof rawComparisons)[number]>();
   for (const c of rawComparisons) {
@@ -49,7 +77,25 @@ export function runIndependentChallengerReview(
       cmpByRef.set(c.cycleOrTradeId, c);
     }
   }
-  const comparisons = Array.from(cmpByRef.values()).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const comparisons = Array.from(cmpByRef.values())
+    .filter((c) => {
+      const decision = evaluateEvidenceGate({
+        stage: 'CHALLENGER',
+        evidenceProvenance: c.evidenceProvenance,
+        datasetId: c.datasetId,
+        candleSource: c.candleSource,
+        evidenceHash: c.evidenceHash,
+      });
+      if (!decision.allowed) {
+        if (decision.status === 'EXCLUDED_SYNTHETIC') excludedSyntheticCount += 1;
+        else if (decision.status === 'INSUFFICIENT_EVIDENCE') excludedInsufficientCount += 1;
+        else excludedUnknownCount += 1;
+        exclusionReasons.add(decision.status);
+        return false;
+      }
+      return true;
+    })
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const parent = candidate.parentVersionId ? getWeightVersionById(candidate.parentVersionId) : getActiveWeightVersion(safeMind);
   const spec = MIND_WEIGHT_SPECS[safeMind];
 
@@ -57,25 +103,62 @@ export function runIndependentChallengerReview(
   const leakageFlags: string[] = [];
 
   if (evals.length < 15) {
+    const nowIso = new Date().toISOString();
+    const contaminatedOnly = evals.length === 0 && (excludedSyntheticCount > 0 || excludedUnknownCount > 0);
+    const prov: MindEvidenceProvenance =
+      evals.length === 0
+        ? excludedSyntheticCount > 0
+          ? 'SYNTHETIC'
+          : excludedUnknownCount > 0
+            ? 'UNKNOWN'
+            : 'INSUFFICIENT_EVIDENCE'
+        : 'INSUFFICIENT_EVIDENCE';
+    const verdict: MindChallengerReviewRecord['verdict'] = contaminatedOnly ? 'REJECTED' : 'NEEDS_EVIDENCE';
+    const earlyFlags: string[] = [];
+    if (excludedSyntheticCount > 0) earlyFlags.push(`PROVENANCE_EXCLUDED_SYNTHETIC:${excludedSyntheticCount}`);
+    if (excludedUnknownCount > 0) earlyFlags.push(`PROVENANCE_EXCLUDED_UNKNOWN:${excludedUnknownCount}`);
+    earlyFlags.push(`INSUFFICIENT_VERIFIED_CANDIDATE_EVALUATIONS (${evals.length}/15)`);
+
+    const evidenceHash = computeEvidenceHash({
+      mindId: safeMind,
+      candidateVersionId,
+      verdict,
+      evidenceProvenance: prov,
+      evalsCount: evals.length,
+      excludedSyntheticCount,
+      excludedUnknownCount,
+      evaluatedAt: nowIso,
+    });
     const rec: MindChallengerReviewRecord = {
       id: generateLearningRecordId(`MCR-${safeMind}`),
       mindId: safeMind,
       candidateVersionId,
-      verdict: 'NEEDS_EVIDENCE',
-      riskFlags: [`INSUFFICIENT_CANDIDATE_EVALUATIONS (${evals.length}/15)`],
+      verdict,
+      riskFlags: earlyFlags,
       concentrationScore: 0,
       singleWeightSensitivity: 0,
       costCollapseFlag: false,
       temporalInstabilityScore: 0,
       leakageFlags: [],
+      evidenceProvenance: prov,
+      datasetId: null,
+      candleSource: null,
+      evaluatedAt: nowIso,
+      evidenceHash,
       details: {
         evalsCount: evals.length,
         rawEvalsCount: rawEvals.length,
         duplicatesRemovedCount,
         unresolvedExcludedCount,
+        excludedSyntheticCount,
+        excludedUnknownCount,
+        excludedInsufficientCount,
+        exclusionReasons: Array.from(exclusionReasons),
         comparisonsCount: comparisons.length,
+        evidenceProvenance: prov,
+        evidenceHash,
       },
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
     };
     insertChallengerReview(rec);
     return rec;
@@ -184,6 +267,10 @@ export function runIndependentChallengerReview(
     riskFlags.push(`NON_POSITIVE_EXPECTANCY:meanNet=${round2(meanNet)}`);
   }
 
+  const hasSyntheticOrUnknown = excludedSyntheticCount > 0 || excludedUnknownCount > 0;
+  if (excludedSyntheticCount > 0) riskFlags.push(`PROVENANCE_EXCLUDED_SYNTHETIC:${excludedSyntheticCount}`);
+  if (excludedUnknownCount > 0) riskFlags.push(`PROVENANCE_EXCLUDED_UNKNOWN:${excludedUnknownCount}`);
+
   const hardReject =
     leakageFlags.length > 0 ||
     costCollapseFlag ||
@@ -193,6 +280,35 @@ export function runIndependentChallengerReview(
     (firstHalfMean > 0.5 && secondHalfMean < -0.2);
 
   const verdict: MindChallengerReviewRecord['verdict'] = hardReject ? 'REJECTED' : 'PASSED';
+  const nowIso = new Date().toISOString();
+  const provSet = new Set<MindEvidenceProvenance>();
+  for (const ev of evals) {
+    if (ev.evidenceProvenance) provSet.add(ev.evidenceProvenance);
+  }
+  const chEvidenceProvenance: MindEvidenceProvenance = provSet.has('REAL_HISTORICAL_VERIFIED')
+    ? 'REAL_HISTORICAL_VERIFIED'
+    : provSet.has('LIVE_MARKET_VERIFIED')
+      ? 'LIVE_MARKET_VERIFIED'
+      : 'UNKNOWN';
+  const chDatasetIds = Array.from(
+    new Set(evals.map((e) => e.datasetId).filter((v): v is string => Boolean(v && v.trim())))
+  );
+  const chCandleSources = Array.from(
+    new Set(evals.map((e) => e.candleSource).filter((v): v is string => Boolean(v && v.trim())))
+  );
+  const chDatasetId = chDatasetIds.length > 0 ? chDatasetIds.slice(0, 3).join('|') : null;
+  const chCandleSource = chCandleSources.length > 0 ? chCandleSources[0] : null;
+  const chEvidenceHash = computeEvidenceHash({
+    mindId: safeMind,
+    candidateVersionId,
+    verdict,
+    evidenceProvenance: chEvidenceProvenance,
+    datasetId: chDatasetId,
+    candleSource: chCandleSource,
+    evalsCount: evals.length,
+    meanNet: round2(meanNet),
+    evaluatedAt: nowIso,
+  });
 
   const rec: MindChallengerReviewRecord = {
     id: generateLearningRecordId(`MCR-${safeMind}`),
@@ -205,9 +321,23 @@ export function runIndependentChallengerReview(
     costCollapseFlag,
     temporalInstabilityScore,
     leakageFlags,
+    evidenceProvenance: chEvidenceProvenance,
+    datasetId: chDatasetId,
+    candleSource: chCandleSource,
+    evaluatedAt: nowIso,
+    evidenceHash: chEvidenceHash,
     details: {
       evalsCount: evals.length,
       comparisonsCount: comparisons.length,
+      excludedSyntheticCount,
+      excludedUnknownCount,
+      excludedInsufficientCount,
+      hasSyntheticOrUnknown,
+      exclusionReasons: Array.from(exclusionReasons),
+      evidenceProvenance: chEvidenceProvenance,
+      datasetId: chDatasetId,
+      candleSource: chCandleSource,
+      evidenceHash: chEvidenceHash,
       meanNet: round2(meanNet),
       firstHalfMean: round2(firstHalfMean),
       secondHalfMean: round2(secondHalfMean),
@@ -220,7 +350,7 @@ export function runIndependentChallengerReview(
       challengerNetAfter2xFloor: -0.25,
       validatorScore2xFloor: -0.15,
     },
-    createdAt: new Date().toISOString(),
+    createdAt: nowIso,
   };
 
   insertChallengerReview(rec);
@@ -293,10 +423,33 @@ export function evaluateMindDriftState(
   const activeEvals = active ? listRewardEvaluations(safeMind, 60, 'ACTIVE', active.id).reverse() : [];
   const rawEvals = activeEvals.length >= 6 ? activeEvals : listRewardEvaluations(safeMind, 60, undefined).reverse();
   const {
-    unique: resolvedEvals,
+    unique: dedupedResolvedEvals,
     duplicatesRemovedCount,
     unresolvedExcludedCount,
   } = deduplicateAndFilterEvaluations(rawEvals, { excludeUnresolved: true, preferActive: true });
+
+  // Strict provenance gate: NEVER let SYNTHETIC or UNKNOWN records enter PSI/KS/Z/calibrationDecay
+  let excludedSyntheticCount = 0;
+  let excludedUnknownCount = 0;
+  let excludedInsufficientCount = 0;
+  const resolvedEvals = dedupedResolvedEvals.filter((ev) => {
+    const decision = evaluateEvidenceGate({
+      stage: 'DRIFT',
+      evidenceProvenance: ev.evidenceProvenance,
+      datasetId: ev.datasetId,
+      candleSource: ev.candleSource,
+      evidenceHash: ev.evidenceHash,
+    });
+    if (!decision.allowed) {
+      if (decision.status === 'EXCLUDED_SYNTHETIC') excludedSyntheticCount += 1;
+      else if (decision.status === 'INSUFFICIENT_EVIDENCE') excludedInsufficientCount += 1;
+      else excludedUnknownCount += 1;
+      return false;
+    }
+    return true;
+  });
+  const excludedByProvenanceCount =
+    excludedSyntheticCount + excludedUnknownCount + excludedInsufficientCount;
 
   const legacySharedWaitCount = resolvedEvals.filter(
     (e) =>
@@ -382,6 +535,10 @@ export function evaluateMindDriftState(
         evalsCount: evals.length,
         uniqueEvaluationsCount: evals.length,
         duplicatesRemovedCount,
+        excludedByProvenanceCount,
+        excludedSyntheticCount,
+        excludedUnknownCount,
+        excludedInsufficientCount,
         minRequiredForDrift: MIN_DRIFT_UNIQUE_EVALS,
         driftCause: 'INSUFFICIENT_HISTORY',
         sharedWaitContamination,
@@ -477,6 +634,10 @@ export function evaluateMindDriftState(
       uniqueEvaluationsCount: evals.length,
       duplicatesRemovedCount,
       unresolvedExcludedCount,
+      excludedByProvenanceCount,
+      excludedSyntheticCount,
+      excludedUnknownCount,
+      excludedInsufficientCount,
       minRequiredForDrift: MIN_DRIFT_UNIQUE_EVALS,
       baseMean: round2(baseMean),
       recentMean: round2(recentMean),
@@ -572,31 +733,171 @@ export function evaluateDriftRecoveryEligibility(mindId: LearningMindId): {
 
 export function computeMetaLearningMetrics() {
   ensureMindLearningSqliteSchema();
+  const globalExcludedByReason: Record<string, number> = {
+    SYNTHETIC_STRESS: 0,
+    UNVERIFIED_LEGACY: 0,
+    UNKNOWN_PROVENANCE: 0,
+    MISSING_VALIDATION_OR_CHALLENGER: 0,
+    INSUFFICIENT_EVIDENCE: 0,
+  };
+
   const perMind = ALLOWED_LEARNING_MINDS.map((mindId) => {
     const versions = listWeightVersions(mindId, 100);
-    const valRuns = listValidationRuns(mindId, undefined, 50);
-    const chReviews = listChallengerReviews(mindId, undefined, 50);
+    const allValRuns = listValidationRuns(mindId, undefined, 50);
+    const allChReviews = listChallengerReviews(mindId, undefined, 50);
     const driftEvents = listDriftEvents(mindId, 20);
     const active = getActiveWeightVersion(mindId);
 
-    const promotedVersions = versions.filter((v) => v.versionNumber > 1 && (v.status === 'ACTIVE' || v.status === 'ARCHIVED' || v.status === 'ROLLED_BACK'));
+    // Filter validation runs and challenger reviews strictly by verified real provenance
+    const valRuns = allValRuns.filter(
+      (r) =>
+        evaluateEvidenceGate({
+          stage: 'META',
+          evidenceProvenance: r.evidenceProvenance,
+          datasetId: r.datasetId,
+          candleSource: r.candleSource,
+          evidenceHash: r.evidenceHash,
+        }).allowed
+    );
+    const chReviews = allChReviews.filter(
+      (r) =>
+        evaluateEvidenceGate({
+          stage: 'META',
+          evidenceProvenance: r.evidenceProvenance,
+          datasetId: r.datasetId,
+          candleSource: r.candleSource,
+          evidenceHash: r.evidenceHash,
+        }).allowed
+    );
+
+    const promotedVersions = versions.filter(
+      (v) =>
+        v.versionNumber > 1 &&
+        (v.status === 'ACTIVE' || v.status === 'ARCHIVED' || v.status === 'ROLLED_BACK')
+    );
     const promotedCount = promotedVersions.length;
+    const excludedByReason: Record<string, number> = {
+      SYNTHETIC_STRESS: 0,
+      UNVERIFIED_LEGACY: 0,
+      UNKNOWN_PROVENANCE: 0,
+      MISSING_VALIDATION_OR_CHALLENGER: 0,
+      INSUFFICIENT_EVIDENCE: 0,
+    };
+
+    const verifiedPromotedVersions = promotedVersions.filter((v) => {
+      if (!v.validationRunId || !v.challengerRunId) {
+        excludedByReason.MISSING_VALIDATION_OR_CHALLENGER += 1;
+        return false;
+      }
+      const stressSim = v.lastStressSimId ? getStressSimulationById(v.lastStressSimId) : null;
+      if (!stressSim) {
+        excludedByReason.UNVERIFIED_LEGACY += 1;
+        return false;
+      }
+      if (
+        stressSim.provenance === 'SYNTHETIC_SCENARIO' ||
+        stressSim.provenance === 'BLOCK_BOOTSTRAP_MC' ||
+        stressSim.evidenceProvenance === 'SYNTHETIC'
+      ) {
+        excludedByReason.SYNTHETIC_STRESS += 1;
+        return false;
+      }
+      const stressGate = evaluateEvidenceGate({
+        stage: 'META',
+        evidenceProvenance: stressSim.evidenceProvenance,
+        datasetId: stressSim.datasetId,
+        candleSource: stressSim.candleSource,
+        evidenceHash: stressSim.evidenceHash,
+      });
+      if (!stressGate.allowed) {
+        if (stressGate.status === 'EXCLUDED_SYNTHETIC') excludedByReason.SYNTHETIC_STRESS += 1;
+        else if (stressGate.status === 'INSUFFICIENT_EVIDENCE') excludedByReason.INSUFFICIENT_EVIDENCE += 1;
+        else excludedByReason.UNKNOWN_PROVENANCE += 1;
+        return false;
+      }
+
+      const valRun = getValidationRunById(v.validationRunId);
+      const valGate = evaluateEvidenceGate({
+        stage: 'META',
+        evidenceProvenance: valRun?.evidenceProvenance,
+        datasetId: valRun?.datasetId,
+        candleSource: valRun?.candleSource,
+        evidenceHash: valRun?.evidenceHash,
+      });
+      if (!valRun || !valGate.allowed) {
+        if (valGate.status === 'EXCLUDED_SYNTHETIC') excludedByReason.SYNTHETIC_STRESS += 1;
+        else if (valGate.status === 'INSUFFICIENT_EVIDENCE') excludedByReason.INSUFFICIENT_EVIDENCE += 1;
+        else excludedByReason.UNKNOWN_PROVENANCE += 1;
+        return false;
+      }
+
+      const chReview = allChReviews.find((r) => r.id === v.challengerRunId) ?? null;
+      const chGate = evaluateEvidenceGate({
+        stage: 'META',
+        evidenceProvenance: chReview?.evidenceProvenance,
+        datasetId: chReview?.datasetId,
+        candleSource: chReview?.candleSource,
+        evidenceHash: chReview?.evidenceHash,
+      });
+      if (!chReview || !chGate.allowed) {
+        if (chGate.status === 'EXCLUDED_SYNTHETIC') excludedByReason.SYNTHETIC_STRESS += 1;
+        else if (chGate.status === 'INSUFFICIENT_EVIDENCE') excludedByReason.INSUFFICIENT_EVIDENCE += 1;
+        else excludedByReason.UNKNOWN_PROVENANCE += 1;
+        return false;
+      }
+      return true;
+    });
+
+    const excludedRecordsCount = Object.values(excludedByReason).reduce((a, b) => a + b, 0);
+    for (const [k, v] of Object.entries(excludedByReason)) {
+      globalExcludedByReason[k] = (globalExcludedByReason[k] ?? 0) + v;
+    }
+
     const historicalUnverifiedPromotionsCount = promotedVersions.filter(
       (v) => !v.validationRunId || !v.challengerRunId
     ).length;
+    const verifiedPromotedCount = verifiedPromotedVersions.length;
+    const verifiedRolledBackCount = verifiedPromotedVersions.filter((v) => v.status === 'ROLLED_BACK').length;
     const rolledBackCount = versions.filter((v) => v.status === 'ROLLED_BACK').length;
     const rejectedCount = versions.filter((v) => v.status === 'REJECTED').length;
 
     const valPassedCount = valRuns.filter((r) => r.passed).length;
     const challengerRejectedCount = chReviews.filter((r) => r.verdict === 'REJECTED').length;
 
-    const evaluatedCandidates = Math.max(
-      versions.filter((v) => v.versionNumber > 1).length,
-      rejectedCount + promotedCount
-    );
-    const falsePromotionRate = promotedCount > 0 ? Number(Math.min(1, Math.max(0, rolledBackCount / promotedCount)).toFixed(3)) : 0;
-    const rejectionRate = evaluatedCandidates > 0 ? Number(Math.min(1, Math.max(0, rejectedCount / evaluatedCandidates)).toFixed(3)) : 0;
-    const validationPassRate = valRuns.length > 0 ? Number(Math.min(1, Math.max(0, valPassedCount / valRuns.length)).toFixed(3)) : 0;
+    const verifiedRejectedCount = versions.filter((v) => {
+      if (v.status !== 'REJECTED' || !v.validationRunId) return false;
+      const vr = getValidationRunById(v.validationRunId);
+      if (!vr) return false;
+      return evaluateEvidenceGate({
+        stage: 'META',
+        evidenceProvenance: vr.evidenceProvenance,
+        datasetId: vr.datasetId,
+        candleSource: vr.candleSource,
+        evidenceHash: vr.evidenceHash,
+      }).allowed;
+    }).length;
+    const verifiedEvaluatedCount = verifiedPromotedCount + verifiedRejectedCount;
+
+    // Never compute fake 0% False Promotion Rate or 100% Stability from unverified/synthetic/zero samples
+    const falsePromotionRate: number | null =
+      verifiedPromotedCount > 0
+        ? Number(Math.min(1, Math.max(0, verifiedRolledBackCount / verifiedPromotedCount)).toFixed(3))
+        : null;
+    const rejectionRate: number | null =
+      verifiedEvaluatedCount > 0
+        ? Number(Math.min(1, Math.max(0, verifiedRejectedCount / verifiedEvaluatedCount)).toFixed(3))
+        : null;
+    const validationPassRate: number | null =
+      valRuns.length > 0 ? Number(Math.min(1, Math.max(0, valPassedCount / valRuns.length)).toFixed(3)) : null;
+    const challengerRejectionRate: number | null =
+      chReviews.length > 0 ? Number((challengerRejectedCount / chReviews.length).toFixed(3)) : null;
+    const versionStabilityScore: number | null =
+      falsePromotionRate !== null
+        ? Number(Math.max(0, 1 - falsePromotionRate * 0.7 - (rejectionRate ?? 0) * 0.2).toFixed(3))
+        : null;
+    const metaStatus: 'VERIFIED' | 'INSUFFICIENT_EVIDENCE' =
+      verifiedPromotedCount > 0 ? 'VERIFIED' : 'INSUFFICIENT_EVIDENCE';
+
     const latestDrift = driftEvents[0] ?? null;
     const driftMonitoringStatus = latestDrift
       ? String(
@@ -611,50 +912,86 @@ export function computeMetaLearningMetrics() {
 
     return {
       mindId,
+      metaStatus,
       activeVersionNumber: active?.versionNumber ?? 1,
       driftState: latestDrift?.driftState ?? active?.driftState ?? 'NORMAL',
       driftMonitoringStatus,
       latestDriftCause: String(latestDrift?.details?.driftCause ?? (latestDrift ? 'UNKNOWN' : 'INSUFFICIENT_HISTORY')),
       totalVersions: versions.length,
       promotedCount,
+      verifiedPromotedCount,
+      verifiedEvaluatedCount,
+      excludedRecordsCount,
+      excludedByReason,
       historicalUnverifiedPromotionsCount,
       rolledBackCount,
+      verifiedRolledBackCount,
       rejectedCount,
+      verifiedRejectedCount,
       validationRunsCount: valRuns.length,
+      unverifiedValidationRunsExcluded: allValRuns.length - valRuns.length,
       validationPassRate,
       challengerReviewsCount: chReviews.length,
-      challengerRejectionRate:
-        chReviews.length > 0 ? Number((challengerRejectedCount / chReviews.length).toFixed(3)) : 0,
+      unverifiedChallengerReviewsExcluded: allChReviews.length - chReviews.length,
+      challengerRejectionRate,
       falsePromotionRate,
       rejectionRate,
-      calibrationDecay: latestDrift?.calibrationDecay ?? 0,
-      versionStabilityScore: Number(Math.max(0, 1 - falsePromotionRate * 0.7 - rejectionRate * 0.2).toFixed(3)),
+      calibrationDecay: latestDrift?.calibrationDecay ?? null,
+      versionStabilityScore,
     };
   });
 
-  const avgFalsePromo =
-    perMind.reduce((s, m) => s + m.falsePromotionRate, 0) / Math.max(1, perMind.length);
-  const avgStability =
-    perMind.reduce((s, m) => s + m.versionStabilityScore, 0) / Math.max(1, perMind.length);
+  const verifiedFprValues = perMind
+    .map((m) => m.falsePromotionRate)
+    .filter((v): v is number => v !== null);
+  const verifiedStabilityValues = perMind
+    .map((m) => m.versionStabilityScore)
+    .filter((v): v is number => v !== null);
+
+  const avgFalsePromo: number | null =
+    verifiedFprValues.length > 0
+      ? Number((verifiedFprValues.reduce((s, v) => s + v, 0) / verifiedFprValues.length).toFixed(3))
+      : null;
+  const avgStability: number | null =
+    verifiedStabilityValues.length > 0
+      ? Number((verifiedStabilityValues.reduce((s, v) => s + v, 0) / verifiedStabilityValues.length).toFixed(3))
+      : null;
   const pausedOrRolledBackCount = perMind.filter(
-    (m) => m.driftState === 'DEGRADED_PAUSE_LEARNING' || m.driftState === 'AUTO_ROLLBACK' || m.driftState === 'GOVERNANCE_BLOCKED'
+    (m) =>
+      m.driftState === 'DEGRADED_PAUSE_LEARNING' ||
+      m.driftState === 'AUTO_ROLLBACK' ||
+      m.driftState === 'GOVERNANCE_BLOCKED'
   ).length;
   const totalHistoricalUnverifiedPromotions = perMind.reduce(
     (s, m) => s + m.historicalUnverifiedPromotionsCount,
     0
   );
+  const totalExcludedRecords = perMind.reduce((s, m) => s + m.excludedRecordsCount, 0);
+  const totalVerifiedPromoted = perMind.reduce((s, m) => s + m.verifiedPromotedCount, 0);
+  const aggregateMetaStatus: 'VERIFIED' | 'INSUFFICIENT_EVIDENCE' =
+    totalVerifiedPromoted > 0 ? 'VERIFIED' : 'INSUFFICIENT_EVIDENCE';
 
   return {
     computedAt: new Date().toISOString(),
+    metaStatus: aggregateMetaStatus,
     aggregate: {
       totalMinds: ALLOWED_LEARNING_MINDS.length,
-      avgFalsePromotionRate: Number(avgFalsePromo.toFixed(3)),
-      avgVersionStabilityScore: Number(avgStability.toFixed(3)),
+      metaStatus: aggregateMetaStatus,
+      verifiedPromotedCount: totalVerifiedPromoted,
+      excludedRecordsCount: totalExcludedRecords,
+      excludedByReason: globalExcludedByReason,
+      avgFalsePromotionRate: avgFalsePromo,
+      avgVersionStabilityScore: avgStability,
       pausedOrRolledBackMinds: pausedOrRolledBackCount,
       totalHistoricalUnverifiedPromotions,
-      learningInstabilityScore: Number(
-        Math.min(1, avgFalsePromo * 0.6 + (pausedOrRolledBackCount / ALLOWED_LEARNING_MINDS.length) * 0.4).toFixed(3)
-      ),
+      learningInstabilityScore:
+        avgFalsePromo !== null
+          ? Number(
+              Math.min(1, avgFalsePromo * 0.6 + (pausedOrRolledBackCount / ALLOWED_LEARNING_MINDS.length) * 0.4).toFixed(
+                3
+              )
+            )
+          : null,
     },
     perMind,
   };

@@ -1,6 +1,14 @@
 import crypto from 'crypto';
 import { db } from '../db.ts';
-import type { LearningMindId, MindStressProvenance } from '../persistence/mindLearningPostgres.ts';
+import {
+  computeEvidenceHash,
+  isSyntheticOrDemoSourceName,
+  isVerifiedRealMarketSourceName,
+  validateOhlcBarIntegrity,
+  type LearningMindId,
+  type MindEvidenceProvenance,
+  type MindStressProvenance,
+} from '../persistence/mindLearningPostgres.ts';
 import { loadCsvHistoricalArchive } from './historicalCsvArchiveEngine.ts';
 import { selectSingleSourceSeries, type CandleBar } from './marketEngine.ts';
 import { round2 } from './mindWeightSpecs.ts';
@@ -21,6 +29,11 @@ export interface StressScenarioReplayResult {
   riskCapBreached: boolean;
   costMultiplier: number;
   provenance: MindStressProvenance;
+  evidenceProvenance: MindEvidenceProvenance;
+  datasetId: string | null;
+  candleSource: string | null;
+  evaluatedAt: string;
+  evidenceHash: string;
   details: Record<string, unknown>;
 }
 
@@ -116,6 +129,10 @@ export function runHonestStressScenarioReplay(params: {
   let worstLossUsd = 0;
   let worstDrawdownPct = 0;
   let provenance: MindStressProvenance = 'SYNTHETIC_SCENARIO';
+  let evidenceProvenance: MindEvidenceProvenance = 'SYNTHETIC';
+  let datasetId: string | null = null;
+  let candleSource: string | null = null;
+  const evaluatedAt = new Date().toISOString();
   let stressDetails: Record<string, unknown> = {};
 
   // 1. Custom trades provided (tests or offline trade history)
@@ -150,6 +167,10 @@ export function runHonestStressScenarioReplay(params: {
     worstLossUsd = round2(Math.abs(Math.min(0, minSingle)));
     worstDrawdownPct = round2(Math.max(maxSeqDdPct, mc.worstDrawdown95Pct));
     provenance = anySynthetic || stressedPnls.length < 5 ? 'SYNTHETIC_SCENARIO' : 'BLOCK_BOOTSTRAP_MC';
+    // Custom trades and bootstrap resampling are strictly SYNTHETIC for promotion evidence (safety testing only)
+    evidenceProvenance = 'SYNTHETIC';
+    datasetId = null;
+    candleSource = provenance === 'BLOCK_BOOTSTRAP_MC' ? 'CUSTOM_TRADES_BOOTSTRAP' : 'CUSTOM_TRADES_SYNTHETIC';
     stressDetails = {
       mode: provenance === 'BLOCK_BOOTSTRAP_MC' ? 'CUSTOM_TRADES_BLOCK_BOOTSTRAP_MC' : 'CUSTOM_TRADE_SYNTHETIC_WORST_SEQUENCE',
       sampleCount: params.customTrades.length,
@@ -158,6 +179,8 @@ export function runHonestStressScenarioReplay(params: {
       medianFinalEquity: mc.medianFinalEquity,
       lossClusteringRatePct: mc.lossClusteringRatePct,
       isRealMarketData: false,
+      isRealHistoricalEvidence: false,
+      evidenceProvenance,
     };
   } else if (!params.preferSyntheticOnly) {
     // 2. Real historical replay: prefer read-only Spot Bid CSV archive when requested OR when live market_data has < 40 clean single-source real bars
@@ -336,19 +359,69 @@ export function runHonestStressScenarioReplay(params: {
           mc.worstDrawdown95Pct
         )
       );
-      // Strictly HISTORICAL_REPLAY ONLY when real (non-demo), single-source verified bars were replayed
+      // Validate OHLC integrity and single verified non-demo source BEFORE granting REAL_HISTORICAL_VERIFIED
+      const ohlcCheck = validateOhlcBarIntegrity(ordered);
+      const uniqueSources = Array.from(
+        new Set(ordered.map((b) => String(b.data_source || '').trim()).filter(Boolean))
+      );
+      const anyDemoFlag = ordered.some((b) => Number(b.is_demo) === 1);
+      const singleVerifiedSource =
+        uniqueSources.length === 1 &&
+        !anyDemoFlag &&
+        !isSyntheticOrDemoSourceName(uniqueSources[0]) &&
+        isVerifiedRealMarketSourceName(uniqueSources[0]);
+
+      const resolvedSource = uniqueSources.length === 1 ? uniqueSources[0] : uniqueSources.join('|') || null;
+      const firstTs = ordered[0]?.ts ?? 0;
+      const lastTs = ordered[ordered.length - 1]?.ts ?? 0;
+      datasetId = archiveMeta
+        ? `CSV_HISTORICAL_ARCHIVE_M15_${archiveMeta.sha256.slice(0, 12)}`
+        : `MARKET_DATA_XAUUSD_M15_${firstTs}_${lastTs}`;
+      candleSource = archiveMeta ? `CSV_HISTORICAL_ARCHIVE:${resolvedSource || 'SPOT_BID'}` : resolvedSource;
+
       provenance = 'HISTORICAL_REPLAY';
+      evidenceProvenance =
+        !anyDemoFlag && ohlcCheck.valid && singleVerifiedSource && ordered.length >= 40
+          ? 'REAL_HISTORICAL_VERIFIED'
+          : anyDemoFlag || (resolvedSource && isSyntheticOrDemoSourceName(resolvedSource))
+            ? 'SYNTHETIC'
+            : 'UNKNOWN';
+
+      const evidenceHash = computeEvidenceHash({
+        mindId: params.mindId,
+        candidateId: params.candidateId,
+        scenarioCode: params.scenarioCode,
+        provenance,
+        evidenceProvenance,
+        datasetId,
+        candleSource,
+        barsCount: ordered.length,
+        firstTs,
+        lastTs,
+        ohlcValid: ohlcCheck.valid,
+        worstDrawdownPct,
+        worstLossUsd,
+        evaluatedAt,
+      });
+
       stressDetails = {
         mode: archiveMeta ? 'HISTORICAL_REPLAY_CSV_ARCHIVE_SPOT' : 'HISTORICAL_REPLAY_MARKET_DATA_ISOLATED',
         scenarioProfile,
         effectiveCostMultiplier: scenarioCostMultiplier,
         mindExposureScale: round2(mindExposureScale),
         barsAnalyzed: ordered.length,
-        usesDemoBars: false,
-        dataSources: Array.from(new Set(ordered.map((b) => b.data_source))),
+        usesDemoBars: anyDemoFlag,
+        ohlcValid: ohlcCheck.valid,
+        ohlcReasons: ohlcCheck.reasons,
+        singleVerifiedSource,
+        dataSources: uniqueSources,
         archiveMeta,
         topShockRangesUsd: shockMagnitudesUsd.map((x) => round2(x)),
         bootstrap95DrawdownPct: mc.worstDrawdown95Pct,
+        evidenceProvenance,
+        datasetId,
+        candleSource,
+        evidenceHash,
       };
       return {
         scenarioCode: params.scenarioCode,
@@ -365,6 +438,11 @@ export function runHonestStressScenarioReplay(params: {
           (worstLossUsd / params.limits.equity) * 100 > Math.max(2.0, params.limits.maxRiskPerTradePct * 2.5),
         costMultiplier: scenarioCostMultiplier,
         provenance,
+        evidenceProvenance,
+        datasetId,
+        candleSource,
+        evaluatedAt,
+        evidenceHash,
         details: {
           ...stressDetails,
           provenance,
@@ -373,14 +451,23 @@ export function runHonestStressScenarioReplay(params: {
         },
       };
     } else {
-      // 3. Fallback to real CLOSED positions block bootstrap if >= 8 trades exist (handles CLOSED_SL, CLOSED_TP, CLOSED_MANUAL, CLOSED)
-      const closedPositions = db
+      // 3. Fallback to verified-source CLOSED positions block bootstrap if >= 8 trades exist
+      // NOTE: BLOCK_BOOTSTRAP_MC is resampled stress simulation, NEVER REAL_HISTORICAL_VERIFIED
+      const rawClosedPositions = db
         .prepare(
-          `SELECT realized_pnl FROM positions
+          `SELECT realized_pnl, price_source FROM positions
            WHERE status LIKE 'CLOSED%' AND realized_pnl IS NOT NULL
            ORDER BY closed_at DESC LIMIT 60`
         )
-        .all() as Array<{ realized_pnl: number }>;
+        .all() as Array<{ realized_pnl: number; price_source: string | null }>;
+
+      const closedPositions = rawClosedPositions.filter(
+        (p) =>
+          p.price_source &&
+          !isSyntheticOrDemoSourceName(p.price_source) &&
+          isVerifiedRealMarketSourceName(p.price_source)
+      );
+      const excludedUnverifiedCount = rawClosedPositions.length - closedPositions.length;
 
       if (closedPositions.length >= 8) {
         const pnls = closedPositions.map((p) => Number(p.realized_pnl) - 1.5 * (costMultiplier - 1));
@@ -394,11 +481,18 @@ export function runHonestStressScenarioReplay(params: {
         worstLossUsd = mc.worstLossUsd;
         worstDrawdownPct = mc.worstDrawdown95Pct;
         provenance = 'BLOCK_BOOTSTRAP_MC';
+        evidenceProvenance = 'SYNTHETIC';
+        datasetId = null;
+        candleSource = 'CLOSED_POSITIONS_BOOTSTRAP';
         stressDetails = {
           mode: 'CLOSED_TRADES_BLOCK_BOOTSTRAP_MC',
           closedTradesCount: closedPositions.length,
+          excludedUnverifiedPositionsCount: excludedUnverifiedCount,
           medianFinalEquity: mc.medianFinalEquity,
           lossClusteringRatePct: mc.lossClusteringRatePct,
+          isRealHistoricalEvidence: false,
+          evidenceProvenance,
+          reason: 'BOOTSTRAP_RESAMPLING_IS_NOT_REAL_HISTORICAL_REPLAY',
         };
       }
     }
@@ -438,6 +532,9 @@ export function runHonestStressScenarioReplay(params: {
       singleTradeLossUsd * 4 * (params.mindId === 'EMP-007' ? Math.max(0.85, 1.6 / rrRatio) : 1.0);
     worstLossUsd = round2(singleTradeLossUsd);
     worstDrawdownPct = round2((sequenceLossUsd / params.limits.equity) * 100);
+    evidenceProvenance = 'SYNTHETIC';
+    datasetId = null;
+    candleSource = 'SYNTHETIC_SHOCK_MODEL';
     stressDetails = {
       mode: 'SYNTHETIC_INSTITUTIONAL_SHOCK_FALLBACK',
       provenanceDisclosure: 'SYNTHETIC_SCENARIO — لم تتوفر شموع تاريخية كافية أو صفقات مغلقة.',
@@ -447,6 +544,8 @@ export function runHonestStressScenarioReplay(params: {
       consecutiveShockCount: 4,
       sequenceLossUsd: round2(sequenceLossUsd),
       equityBase: params.limits.equity,
+      isRealHistoricalEvidence: false,
+      evidenceProvenance,
     };
   }
 
@@ -457,6 +556,18 @@ export function runHonestStressScenarioReplay(params: {
     singleTradeLossPct > Math.max(2.0, params.limits.maxRiskPerTradePct * 2.5);
 
   const passed = !riskCapBreached && params.weightsValid;
+  const evidenceHash = computeEvidenceHash({
+    mindId: params.mindId,
+    candidateId: params.candidateId,
+    scenarioCode: params.scenarioCode,
+    provenance,
+    evidenceProvenance,
+    datasetId,
+    candleSource,
+    worstDrawdownPct,
+    worstLossUsd,
+    evaluatedAt,
+  });
 
   return {
     scenarioCode: params.scenarioCode,
@@ -467,9 +578,18 @@ export function runHonestStressScenarioReplay(params: {
     riskCapBreached,
     costMultiplier,
     provenance,
+    evidenceProvenance,
+    datasetId,
+    candleSource,
+    evaluatedAt,
+    evidenceHash,
     details: {
       ...stressDetails,
       provenance,
+      evidenceProvenance,
+      datasetId,
+      candleSource,
+      evidenceHash,
       limits: params.limits,
       weightsSnapshot: params.candidateWeights,
     },

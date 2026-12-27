@@ -377,12 +377,13 @@ describe('Institutional Learning Audit Fixes', () => {
     expect(overview.unresolvedShadowComparisonsCount).toBe(45);
 
     const val = runCandidateStatisticalValidation('EMP-006', shadow.id, { persistStatusTransition: false });
-    expect(val.details.rawShadowComparisonsCount).toBe(45);
+    expect(val.details.rawComparisonsCount).toBe(45);
     expect(val.details.resolvedPairedCount).toBe(0);
     expect(val.details.unresolvedShadowComparisonsCount).toBe(45);
+    expect(Number(val.details.excludedUnknownCount)).toBe(45);
 
     const [overviewAfterVal] = getMindLearningOverview('EMP-006');
-    expect(overviewAfterVal.validationStatusReason).toBe('INSUFFICIENT_SAMPLE_NOT_APPLICABLE');
+    expect(overviewAfterVal.validationStatusReason).toBe('VALIDATION_FAILED');
   });
 
   it('queries BH-FDR peer p-values per mind even when one mind has >24 recent validation runs', () => {
@@ -461,6 +462,10 @@ describe('Institutional Learning Audit Fixes', () => {
         activeConfidence: 50,
         shadowConfidence: 65,
         simulatedPnlDelta: 12 + i,
+        evidenceProvenance: 'REAL_HISTORICAL_VERIFIED',
+        datasetId: 'DS-AUDIT-FDR',
+        candleSource: 'Deriv WebSocket (frxXAUUSD)',
+        evidenceHash: `fdr-hash-${i}`,
         details: {},
         createdAt: new Date(now - (10 - i) * 60_000).toISOString(),
       });

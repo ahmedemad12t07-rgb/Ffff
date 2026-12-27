@@ -67,6 +67,13 @@ function seedPositiveCandidateEvidence(
       closedReason: 'TP',
       evaluationMode: 'SHADOW',
       targetMinds: [mindId],
+      candleSource: 'Deriv WebSocket (frxXAUUSD)',
+      priceSource: 'Deriv WebSocket (frxXAUUSD)',
+      datasetId: `DS-FREEZE-${prefix}-${mindId}`,
+      claimedEvidenceProvenance: 'REAL_HISTORICAL_VERIFIED',
+      ohlcValid: true,
+      noLookahead: true,
+      horizonComplete: true,
     });
   }
   for (let i = 1; i <= cmpCount; i++) {
@@ -78,6 +85,12 @@ function seedPositiveCandidateEvidence(
       activeConfidence: 60,
       shadowConfidence: 78,
       simulatedPnlDelta: 16,
+      candleSource: 'Deriv WebSocket (frxXAUUSD)',
+      datasetId: `DS-FREEZE-${prefix}-${mindId}`,
+      evidenceProvenance: 'REAL_HISTORICAL_VERIFIED',
+      ohlcValid: true,
+      noLookahead: true,
+      horizonComplete: true,
       details: { futureLeakage: false },
     });
   }

@@ -2,6 +2,9 @@ import { addSystemEvent, appendAuditLog, db } from '../db.ts';
 import {
   ALLOWED_LEARNING_MINDS,
   assertLearningMindId,
+  auditLegacyLearningEvidence,
+  classifyEvidenceProvenance,
+  computeEvidenceHash,
   countLifetimeRewardEvaluationsForMind,
   countLifetimeShadowComparisonsForMind,
   countLearningMirrorErrors,
@@ -9,8 +12,11 @@ import {
   countRewardEvaluationsForMind,
   countShadowComparisonsForMind,
   countUnresolvedShadowComparisonsForMind,
+  countVerifiedRewardEvaluationsForMind,
+  countVerifiedShadowComparisonsForMind,
   deduplicateAndFilterEvaluations,
   ensureMindLearningSqliteSchema,
+  evaluateEvidenceGate,
   generateLearningRecordId,
   getActiveWeightVersion,
   getLatestShadowWeightVersion,
@@ -46,6 +52,7 @@ import {
   type MindChallengerReviewRecord,
   type MindDriftEventRecord,
   type MindEvaluationMode,
+  type MindEvidenceProvenance,
   type MindMirrorErrorRecord,
   type MindPendingDeltaRecord,
   type MindPendingDeltaSourceType,
@@ -190,6 +197,16 @@ export interface ClosedTradeEvaluationInput {
   closedReason?: string;
   evaluationMode?: MindEvaluationMode;
   targetMinds?: LearningMindId[];
+  candleSource?: string | null;
+  priceSource?: string | null;
+  datasetId?: string | null;
+  isDemo?: boolean | number | null;
+  isSynthetic?: boolean | null;
+  claimedEvidenceProvenance?: MindEvidenceProvenance;
+  cycleIntegrityValid?: boolean | null;
+  ohlcValid?: boolean | null;
+  noLookahead?: boolean | null;
+  horizonComplete?: boolean | null;
 }
 
 export interface CounterfactualWaitInput {
@@ -204,6 +221,15 @@ export interface CounterfactualWaitInput {
   hardGovernanceBlocked?: boolean;
   evaluationMode?: MindEvaluationMode;
   targetMinds?: LearningMindId[];
+  candleSource?: string | null;
+  datasetId?: string | null;
+  isDemo?: boolean | number | null;
+  isSynthetic?: boolean | null;
+  claimedEvidenceProvenance?: MindEvidenceProvenance;
+  ohlcValid?: boolean | null;
+  noLookahead?: boolean | null;
+  horizonComplete?: boolean | null;
+  evaluationHorizon?: string | null;
 }
 
 export interface ShadowComparisonInput {
@@ -216,6 +242,16 @@ export interface ShadowComparisonInput {
   simulatedPnlDelta?: number | null;
   details?: Record<string, unknown>;
   createdAt?: string;
+  datasetId?: string | null;
+  candleSource?: string | null;
+  evaluationHorizon?: string | null;
+  evidenceProvenance?: MindEvidenceProvenance;
+  isDemo?: boolean | number | null;
+  isSynthetic?: boolean | null;
+  ohlcValid?: boolean | null;
+  noLookahead?: boolean | null;
+  horizonComplete?: boolean | null;
+  cycleIntegrityValid?: boolean | null;
 }
 
 export interface CustomStressTradeSample extends StressReplayTradeInput {}
@@ -230,6 +266,7 @@ export const MIN_EVALUATIONS_FOR_PROMOTION = 15;
 export const MIN_SHADOW_COMPARISONS_FOR_PROMOTION = 10;
 
 export type PromotionBlockedByCode =
+  | 'PROVENANCE_GATE'
   | 'STRESS_GATE'
   | 'SAMPLE_SIZE_GATE'
   | 'STATISTICAL_GATE'
@@ -1167,9 +1204,42 @@ export function recordShadowComparison(input: ShadowComparisonInput): MindShadow
   ensureMindLearningBaselines();
   const active = getActiveMindWeights(safeMind).version;
   const shadow = getShadowMindWeights(safeMind).version;
+  if (active.mindId !== safeMind || shadow.mindId !== safeMind) {
+    throw new Error(
+      `CROSS_MIND_COMPARISON_FORBIDDEN: تعارض هوية العقل في مقارنة الظل (${safeMind} != ${active.mindId}/${shadow.mindId}).`
+    );
+  }
   const diverged =
     input.activeDecision !== input.shadowDecision ||
     Math.abs((input.activeConfidence ?? 0) - (input.shadowConfidence ?? 0)) >= 5;
+
+  const createdAt = input.createdAt ?? new Date().toISOString();
+  const provCheck = classifyEvidenceProvenance({
+    claimedProvenance: input.evidenceProvenance,
+    candleSource: input.candleSource,
+    datasetId: input.datasetId,
+    isDemo: input.isDemo,
+    isSynthetic: input.isSynthetic,
+    ohlcValid: input.ohlcValid,
+    noLookahead: input.noLookahead,
+    horizonComplete: input.horizonComplete,
+    cycleIntegrityValid: input.cycleIntegrityValid,
+  });
+  const datasetId = input.datasetId ?? null;
+  const candleSource = input.candleSource ?? null;
+  const evaluationHorizon = input.evaluationHorizon ?? null;
+  const evidenceHash = computeEvidenceHash({
+    mindId: safeMind,
+    cycleOrTradeId: input.cycleOrTradeId,
+    activeVersionId: active.id,
+    shadowVersionId: shadow.id,
+    datasetId,
+    candleSource,
+    evaluationHorizon,
+    evidenceProvenance: provCheck.provenance,
+    simulatedPnlDelta: input.simulatedPnlDelta ?? null,
+    createdAt,
+  });
 
   return insertShadowComparison({
     id: generateLearningRecordId(`MSC-${safeMind}`),
@@ -1184,9 +1254,23 @@ export function recordShadowComparison(input: ShadowComparisonInput): MindShadow
     shadowConfidence: input.shadowConfidence ?? null,
     simulatedPnlDelta: input.simulatedPnlDelta ?? null,
     provenance: 'LIVE_CYCLE_SHADOW_COMPARE',
+    evidenceProvenance: provCheck.provenance,
+    datasetId,
+    candleSource,
+    evaluationHorizon,
+    evaluatedAt: createdAt,
+    evidenceHash,
     counterfactualDetails: {},
-    details: input.details ?? {},
-    createdAt: input.createdAt ?? new Date().toISOString(),
+    details: {
+      ...(input.details ?? {}),
+      evidenceProvenance: provCheck.provenance,
+      provenanceReasons: provCheck.reasons,
+      datasetId,
+      candleSource,
+      evaluationHorizon,
+      evidenceHash,
+    },
+    createdAt,
   });
 }
 
@@ -1275,8 +1359,17 @@ export function runWorstCaseStressForCandidate(
       riskCapBreached: replay.riskCapBreached,
       costMultiplier: replay.costMultiplier,
       provenance: replay.provenance,
+      evidenceProvenance: replay.evidenceProvenance,
+      datasetId: replay.datasetId,
+      candleSource: replay.candleSource,
+      evaluatedAt: replay.evaluatedAt,
+      evidenceHash: replay.evidenceHash,
       details: {
         ...replay.details,
+        evidenceProvenance: replay.evidenceProvenance,
+        datasetId: replay.datasetId,
+        candleSource: replay.candleSource,
+        evidenceHash: replay.evidenceHash,
         limits,
         weightsSnapshot: candidate.weights,
       },
@@ -1454,13 +1547,22 @@ export function promoteOrRollbackMindWeights(
   const blockedBy: PromotionBlockedByCode[] = [];
   const reasons: string[] = [];
 
+  const activeVersion = getActiveWeightVersion(safeMind);
   // Candidate-scoped evidence ONLY (old history on previous versions NEVER qualifies a new candidate)
   const evaluationCount = countRewardEvaluationsForMind(safeMind, candidate.id, 'SHADOW');
   const shadowComparisonCount = countShadowComparisonsForMind(safeMind, candidate.id);
+  const verifiedEvaluationCount = countVerifiedRewardEvaluationsForMind(safeMind, candidate.id, 'SHADOW');
+  const verifiedShadowComparisonCount = countVerifiedShadowComparisonsForMind(
+    safeMind,
+    candidate.id,
+    activeVersion?.id ?? null
+  );
   const sampleCounts = {
-    evaluations: evaluationCount,
+    evaluations: verifiedEvaluationCount,
+    rawEvaluations: evaluationCount,
     minEvaluations: MIN_EVALUATIONS_FOR_PROMOTION,
-    shadowComparisons: shadowComparisonCount,
+    shadowComparisons: verifiedShadowComparisonCount,
+    rawShadowComparisons: shadowComparisonCount,
     minShadowComparisons: MIN_SHADOW_COMPARISONS_FOR_PROMOTION,
   };
 
@@ -1474,6 +1576,17 @@ export function promoteOrRollbackMindWeights(
     );
   }
 
+  // HARD PROVENANCE GATE: strictly require verified real evidence (never SYNTHETIC, UNKNOWN, or INSUFFICIENT_EVIDENCE)
+  if (
+    verifiedEvaluationCount < MIN_EVALUATIONS_FOR_PROMOTION ||
+    verifiedShadowComparisonCount < MIN_SHADOW_COMPARISONS_FOR_PROMOTION
+  ) {
+    if (!blockedBy.includes('PROVENANCE_GATE')) blockedBy.push('PROVENANCE_GATE');
+    reasons.push(
+      `PROVENANCE_GATE: الأدلة الحقيقية الموثقة غير كافية (${verifiedEvaluationCount}/${MIN_EVALUATIONS_FOR_PROMOTION} تقييم موثق، ${verifiedShadowComparisonCount}/${MIN_SHADOW_COMPARISONS_FOR_PROMOTION} مقارنة ظل موثقة مطابقة للإصدار النشط).`
+    );
+  }
+
   if (candidate.status !== 'STRESS_PASSED') {
     blockedBy.push('STRESS_GATE');
     reasons.push(`يجب أن تكون حالة المرشح STRESS_PASSED قبل الترقية (الحالة الحالية: ${candidate.status}).`);
@@ -1483,6 +1596,24 @@ export function promoteOrRollbackMindWeights(
   if (!stressSim || !stressSim.passed) {
     if (!blockedBy.includes('STRESS_GATE')) blockedBy.push('STRESS_GATE');
     reasons.push('لا يوجد سجل اختبار ضغط ناجح مرتبط بهذا الإصدار.');
+  } else {
+    const isSyntheticStress =
+      stressSim.provenance === 'SYNTHETIC_SCENARIO' ||
+      stressSim.provenance === 'BLOCK_BOOTSTRAP_MC' ||
+      stressSim.evidenceProvenance === 'SYNTHETIC';
+    const stressProvGate = evaluateEvidenceGate({
+      stage: 'PROMOTION',
+      evidenceProvenance: isSyntheticStress ? 'SYNTHETIC' : stressSim.evidenceProvenance,
+      datasetId: stressSim.datasetId,
+      candleSource: stressSim.candleSource,
+      evidenceHash: stressSim.evidenceHash,
+    });
+    if (!stressProvGate.allowed) {
+      if (!blockedBy.includes('PROVENANCE_GATE')) blockedBy.push('PROVENANCE_GATE');
+      reasons.push(
+        `PROVENANCE_GATE_STRESS: اختبار الضغط (${stressSim.provenance}/${stressSim.evidenceProvenance ?? 'UNKNOWN'}) غير مؤهل لإثبات الترقية — مسموح فقط باختبار السلامة الاصطناعي أو يتطلب إعادة تاريخية موثقة.`
+      );
+    }
   }
 
   // Drift gate: block promotion if mind is in degraded/paused/rollback drift state
@@ -1504,7 +1635,8 @@ export function promoteOrRollbackMindWeights(
     : listValidationRuns(safeMind, candidate.id, 1)[0] ?? null;
   const validationStale =
     validationRun &&
-    (validationRun.sampleSize !== evaluationCount || validationRun.pairedCount !== shadowComparisonCount);
+    (validationRun.sampleSize !== verifiedEvaluationCount ||
+      validationRun.pairedCount !== verifiedShadowComparisonCount);
   if ((!validationRun || validationStale) && candidate.status !== 'REJECTED') {
     validationRun = runCandidateStatisticalValidation(safeMind, candidate.id, {
       minSample: MIN_EVALUATIONS_FOR_PROMOTION,
@@ -1518,6 +1650,18 @@ export function promoteOrRollbackMindWeights(
       ? (validationRun!.details.failureReasons as string[])
       : ['فشل أو غياب التحقق الإحصائي المستقل للمرشح.'];
     reasons.push(...valFails);
+  } else {
+    const valProvGate = evaluateEvidenceGate({
+      stage: 'PROMOTION',
+      evidenceProvenance: validationRun.evidenceProvenance,
+      datasetId: validationRun.datasetId,
+      candleSource: validationRun.candleSource,
+      evidenceHash: validationRun.evidenceHash,
+    });
+    if (!valProvGate.allowed) {
+      if (!blockedBy.includes('PROVENANCE_GATE')) blockedBy.push('PROVENANCE_GATE');
+      reasons.push(`PROVENANCE_GATE_VALIDATION: ${valProvGate.reason}`);
+    }
   }
 
   // Independent Challenger Review Gate (re-run if missing or previously NEEDS_EVIDENCE before sample completed)
@@ -1526,7 +1670,7 @@ export function promoteOrRollbackMindWeights(
   const challengerStale =
     challengerReview &&
     (challengerReview.verdict === 'NEEDS_EVIDENCE' ||
-      Number(challengerReview.details?.evalsCount ?? -1) !== evaluationCount);
+      Number(challengerReview.details?.evalsCount ?? -1) !== verifiedEvaluationCount);
   if ((!challengerReview || challengerStale) && validationRun?.passed && candidate.status !== 'REJECTED') {
     challengerReview = runIndependentChallengerReview(safeMind, candidate.id, {
       persistStatusTransition: false,
@@ -1539,6 +1683,18 @@ export function promoteOrRollbackMindWeights(
         ? challengerReview.riskFlags
         : ['فشل أو غياب مراجعة Challenger المستقلة للمرشح.'];
     reasons.push(...chReasons);
+  } else {
+    const chProvGate = evaluateEvidenceGate({
+      stage: 'PROMOTION',
+      evidenceProvenance: challengerReview.evidenceProvenance,
+      datasetId: challengerReview.datasetId,
+      candleSource: challengerReview.candleSource,
+      evidenceHash: challengerReview.evidenceHash,
+    });
+    if (!chProvGate.allowed) {
+      if (!blockedBy.includes('PROVENANCE_GATE')) blockedBy.push('PROVENANCE_GATE');
+      reasons.push(`PROVENANCE_GATE_CHALLENGER: ${chProvGate.reason}`);
+    }
   }
 
   const mgr003Clearance = checkMgr003AndEmp011PromotionClearance(safeMind, candidate.weights, stressSim);
@@ -2269,6 +2425,29 @@ export function getMindLearningOverview(mindId?: LearningMindId) {
       : 'INSUFFICIENT_HISTORY';
     const driftCause = String(latestDrift?.details?.driftCause ?? (latestDrift ? 'UNKNOWN' : 'INSUFFICIENT_HISTORY'));
 
+    const verifiedCandidateEvaluationsCount = shadow.isShadowCandidate
+      ? countVerifiedRewardEvaluationsForMind(id, shadow.version.id, 'SHADOW')
+      : 0;
+    const verifiedCandidateComparisonsCount = shadow.isShadowCandidate
+      ? countVerifiedShadowComparisonsForMind(id, shadow.version.id, active.version.id)
+      : 0;
+    const latestStressSim =
+      shadow.isShadowCandidate && shadow.version.lastStressSimId
+        ? getStressSimulationById(shadow.version.lastStressSimId)
+        : null;
+    const stressEvidenceVerified = Boolean(
+      latestStressSim &&
+        latestStressSim.provenance !== 'SYNTHETIC_SCENARIO' &&
+        latestStressSim.provenance !== 'BLOCK_BOOTSTRAP_MC' &&
+        evaluateEvidenceGate({
+          stage: 'PROMOTION',
+          evidenceProvenance: latestStressSim.evidenceProvenance,
+          datasetId: latestStressSim.datasetId,
+          candleSource: latestStressSim.candleSource,
+          evidenceHash: latestStressSim.evidenceHash,
+        }).allowed
+    );
+
     const promotionBlockers: string[] = [];
     if (!shadow.isShadowCandidate) {
       promotionBlockers.push('NO_ACTIVE_SHADOW_CANDIDATE');
@@ -2278,11 +2457,19 @@ export function getMindLearningOverview(mindId?: LearningMindId) {
       if (candidateShadowEvaluationsCount < MIN_EVALUATIONS_FOR_PROMOTION) {
         promotionBlockers.push(`CANDIDATE_EVIDENCE_INSUFFICIENT (${candidateShadowEvaluationsCount}/${MIN_EVALUATIONS_FOR_PROMOTION})`);
       }
+      if (verifiedCandidateEvaluationsCount < MIN_EVALUATIONS_FOR_PROMOTION) {
+        promotionBlockers.push(`PROVENANCE_GATE:VERIFIED_EVALS (${verifiedCandidateEvaluationsCount}/${MIN_EVALUATIONS_FOR_PROMOTION})`);
+      }
       if (candidateShadowComparisonsCount < MIN_SHADOW_COMPARISONS_FOR_PROMOTION) {
         promotionBlockers.push(`PAIRED_COMPARISONS_INSUFFICIENT (${candidateShadowComparisonsCount}/${MIN_SHADOW_COMPARISONS_FOR_PROMOTION})`);
       }
+      if (verifiedCandidateComparisonsCount < MIN_SHADOW_COMPARISONS_FOR_PROMOTION) {
+        promotionBlockers.push(`PROVENANCE_GATE:VERIFIED_COMPARISONS (${verifiedCandidateComparisonsCount}/${MIN_SHADOW_COMPARISONS_FOR_PROMOTION})`);
+      }
       if (shadow.version.status !== 'STRESS_PASSED') {
         promotionBlockers.push('STRESS_TEST_NOT_PASSED');
+      } else if (!stressEvidenceVerified) {
+        promotionBlockers.push('PROVENANCE_GATE:STRESS_NOT_VERIFIED_REAL');
       }
       if (!latestVal?.passed) {
         promotionBlockers.push(`STATISTICAL_VALIDATION:${validationStatusReason}`);
@@ -2299,6 +2486,14 @@ export function getMindLearningOverview(mindId?: LearningMindId) {
       eligible: shadow.isShadowCandidate && promotionBlockers.length === 0,
       blockers: promotionBlockers,
       nextRequiredAction: promotionBlockers[0] ?? 'READY_FOR_GOVERNANCE_PROMOTION',
+    };
+    const evidenceAudit = auditLegacyLearningEvidence();
+    const evidenceIntegrity = {
+      verifiedCandidateEvaluationsCount,
+      verifiedCandidateComparisonsCount,
+      stressEvidenceVerified,
+      legacyAuditTotals: evidenceAudit.totals,
+      legacyAuditByTable: evidenceAudit.tables,
     };
     const totalRetrievals = memoryRecords.reduce(
       (sum, m) => sum + Number((m.memoryValue as Record<string, unknown>)?.retrievalCount ?? 0),
@@ -2354,6 +2549,7 @@ export function getMindLearningOverview(mindId?: LearningMindId) {
       driftMonitoringStatus,
       driftCause,
       promotionEligibility,
+      evidenceIntegrity,
       memorySummary: {
         totalRecords: memoryRecords.length,
         confirmedCount: memoryRecords.filter((m) => m.evidenceStatus === 'CONFIRMED_LESSON').length,

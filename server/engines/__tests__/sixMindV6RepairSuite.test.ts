@@ -153,6 +153,13 @@ describe('SUPREME GOLD AI — V6 Six-Mind Root Defect Repair Suite', () => {
         closedReason: 'TP',
         evaluationMode: 'SHADOW',
         targetMinds: ['CEO-001'],
+        candleSource: 'Deriv WebSocket (frxXAUUSD)',
+        priceSource: 'Deriv WebSocket (frxXAUUSD)',
+        datasetId: 'DS-V6-TIE',
+        claimedEvidenceProvenance: 'REAL_HISTORICAL_VERIFIED',
+        ohlcValid: true,
+        noLookahead: true,
+        horizonComplete: true,
       });
       if (i <= 10) {
         recordShadowComparison({
@@ -163,6 +170,12 @@ describe('SUPREME GOLD AI — V6 Six-Mind Root Defect Repair Suite', () => {
           activeConfidence: 76,
           shadowConfidence: 76,
           simulatedPnlDelta: 0,
+          candleSource: 'Deriv WebSocket (frxXAUUSD)',
+          datasetId: 'DS-V6-TIE',
+          evidenceProvenance: 'REAL_HISTORICAL_VERIFIED',
+          ohlcValid: true,
+          noLookahead: true,
+          horizonComplete: true,
         });
       }
     }
@@ -206,6 +219,12 @@ describe('SUPREME GOLD AI — V6 Six-Mind Root Defect Repair Suite', () => {
         hardGovernanceBlocked: false,
         evaluationMode: 'SHADOW',
         targetMinds: ['CEO-001', 'MGR-001', 'EMP-005'],
+        candleSource: 'Deriv WebSocket (frxXAUUSD)',
+        datasetId: 'DS-V6-WAIT',
+        claimedEvidenceProvenance: 'REAL_HISTORICAL_VERIFIED',
+        ohlcValid: true,
+        noLookahead: true,
+        horizonComplete: true,
       });
       if (i <= 10) {
         recordShadowComparison({
@@ -214,6 +233,12 @@ describe('SUPREME GOLD AI — V6 Six-Mind Root Defect Repair Suite', () => {
           activeDecision: 'WAIT',
           shadowDecision: 'BUY',
           simulatedPnlDelta: 8 + i * 0.5,
+          candleSource: 'Deriv WebSocket (frxXAUUSD)',
+          datasetId: 'DS-V6-WAIT',
+          evidenceProvenance: 'REAL_HISTORICAL_VERIFIED',
+          ohlcValid: true,
+          noLookahead: true,
+          horizonComplete: true,
         });
         recordShadowComparison({
           mindId: 'EMP-005',
@@ -221,6 +246,12 @@ describe('SUPREME GOLD AI — V6 Six-Mind Root Defect Repair Suite', () => {
           activeDecision: 'WAIT',
           shadowDecision: 'BUY',
           simulatedPnlDelta: 9 + i * 0.4,
+          candleSource: 'Deriv WebSocket (frxXAUUSD)',
+          datasetId: 'DS-V6-WAIT',
+          evidenceProvenance: 'REAL_HISTORICAL_VERIFIED',
+          ohlcValid: true,
+          noLookahead: true,
+          horizonComplete: true,
         });
       }
     }
@@ -257,6 +288,13 @@ describe('SUPREME GOLD AI — V6 Six-Mind Root Defect Repair Suite', () => {
         closedReason: 'TP',
         evaluationMode: 'SHADOW',
         targetMinds: ['CEO-001', 'EMP-005'],
+        candleSource: 'Deriv WebSocket (frxXAUUSD)',
+        priceSource: 'Deriv WebSocket (frxXAUUSD)',
+        datasetId: 'DS-V6-CAL',
+        claimedEvidenceProvenance: 'REAL_HISTORICAL_VERIFIED',
+        ohlcValid: true,
+        noLookahead: true,
+        horizonComplete: true,
       });
     }
 

@@ -52,6 +52,13 @@ function seedPromotionSampleEvidence(mindId: LearningMindId, evalCount = MIN_EVA
       closedReason: 'TP',
       evaluationMode: 'SHADOW',
       targetMinds: [mindId],
+      candleSource: 'Deriv WebSocket (frxXAUUSD)',
+      priceSource: 'Deriv WebSocket (frxXAUUSD)',
+      datasetId: `DS-MSL-${mindId}`,
+      claimedEvidenceProvenance: 'REAL_HISTORICAL_VERIFIED',
+      ohlcValid: true,
+      noLookahead: true,
+      horizonComplete: true,
     });
   }
   for (let i = 1; i <= cmpCount; i++) {
@@ -63,6 +70,12 @@ function seedPromotionSampleEvidence(mindId: LearningMindId, evalCount = MIN_EVA
       activeConfidence: 74,
       shadowConfidence: 76,
       simulatedPnlDelta: 12.5,
+      candleSource: 'Deriv WebSocket (frxXAUUSD)',
+      datasetId: `DS-MSL-${mindId}`,
+      evidenceProvenance: 'REAL_HISTORICAL_VERIFIED',
+      ohlcValid: true,
+      noLookahead: true,
+      horizonComplete: true,
     });
   }
 }
@@ -270,8 +283,9 @@ describe('6-Mind Shadow Learning & PostgreSQL/SQLite Mirror Engine', () => {
       proposedDeltas: { defensiveWaitBias: 0.02 },
       evaluationMode: 'SHADOW',
     });
-    const passedStress = runWorstCaseStressForCandidate('CEO-001', v3.id, undefined, { preferSyntheticOnly: true });
+    const passedStress = runWorstCaseStressForCandidate('CEO-001', v3.id);
     expect(passedStress.passed).toBe(true);
+    expect(passedStress.simulations.every((s) => s.evidenceProvenance === 'REAL_HISTORICAL_VERIFIED')).toBe(true);
     expect(['VALIDATING', 'PROMOTION_PENDING', 'STRESS_PASSED']).toContain(passedStress.candidate.status);
     expect(listStressSimulations('CEO-001', v3.id)).toHaveLength(2);
 
@@ -318,8 +332,9 @@ describe('6-Mind Shadow Learning & PostgreSQL/SQLite Mirror Engine', () => {
       evaluationMode: 'SHADOW',
     });
     seedPromotionSampleEvidence('MGR-002');
-    const stress = runWorstCaseStressForCandidate('MGR-002', v2.id, undefined, { preferSyntheticOnly: true });
+    const stress = runWorstCaseStressForCandidate('MGR-002', v2.id);
     expect(stress.passed).toBe(true);
+    expect(stress.simulations.every((s) => s.evidenceProvenance === 'REAL_HISTORICAL_VERIFIED')).toBe(true);
     const promoted = promoteOrRollbackMindWeights('MGR-002', v2.id);
     if (!promoted.promoted) console.log('MGR-002 PROMOTED FAIL:', promoted.reasons);
     expect(promoted.promoted).toBe(true);

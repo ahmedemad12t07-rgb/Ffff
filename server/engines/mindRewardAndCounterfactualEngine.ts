@@ -2,6 +2,8 @@ import { db } from '../db.ts';
 import {
   ALLOWED_LEARNING_MINDS,
   assertLearningMindId,
+  classifyEvidenceProvenance,
+  computeEvidenceHash,
   countRewardEvaluationsForMind,
   ensureMindLearningSqliteSchema,
   generateLearningRecordId,
@@ -9,11 +11,15 @@ import {
   getLatestShadowWeightVersion,
   getWeightVersionById,
   insertRewardEvaluation,
+  isSyntheticOrDemoSourceName,
+  isVerifiedRealMarketSourceName,
   listMaturedUnresolvedShadowComparisons,
   recordLearningHookFailure,
   updateShadowComparisonCounterfactual,
+  validateOhlcBarIntegrity,
   type LearningMindId,
   type MindEvaluationMode,
+  type MindEvidenceProvenance,
   type MindOutcomeClassification,
   type MindRewardEvaluationRecord,
 } from '../persistence/mindLearningPostgres.ts';
@@ -58,6 +64,16 @@ export interface ClosedTradeEvaluationV2Input {
   evaluationMode: MindEvaluationMode;
   targetMinds?: LearningMindId[];
   weightVersionIdOverride?: string;
+  candleSource?: string | null;
+  priceSource?: string | null;
+  datasetId?: string | null;
+  isDemo?: boolean | number | null;
+  isSynthetic?: boolean | null;
+  claimedEvidenceProvenance?: MindEvidenceProvenance;
+  cycleIntegrityValid?: boolean | null;
+  ohlcValid?: boolean | null;
+  noLookahead?: boolean | null;
+  horizonComplete?: boolean | null;
 }
 
 export interface CounterfactualWaitV2Input {
@@ -75,6 +91,15 @@ export interface CounterfactualWaitV2Input {
   evaluationMode: MindEvaluationMode;
   targetMinds?: LearningMindId[];
   weightVersionIdOverride?: string;
+  candleSource?: string | null;
+  datasetId?: string | null;
+  isDemo?: boolean | number | null;
+  isSynthetic?: boolean | null;
+  claimedEvidenceProvenance?: MindEvidenceProvenance;
+  ohlcValid?: boolean | null;
+  noLookahead?: boolean | null;
+  horizonComplete?: boolean | null;
+  evaluationHorizon?: string | null;
 }
 
 export function assertExplicitEvaluationMode(mode: unknown, caller: string): MindEvaluationMode {
@@ -417,6 +442,36 @@ export function evaluateClosedTradeV2(
     }
 
     const scored = scoreClosedTradeMultiDimensional(mindId, input);
+    const sourceLabel = input.candleSource ?? input.priceSource ?? null;
+    const provCheck =
+      scored.outcomeClassification === 'INSUFFICIENT_EVIDENCE'
+        ? { provenance: 'INSUFFICIENT_EVIDENCE' as MindEvidenceProvenance, reasons: ['INSUFFICIENT_TRADE_DATA'] }
+        : classifyEvidenceProvenance({
+            claimedProvenance: input.claimedEvidenceProvenance,
+            candleSource: input.candleSource,
+            priceSource: input.priceSource,
+            datasetId: input.datasetId,
+            isDemo: input.isDemo,
+            isSynthetic: input.isSynthetic,
+            ohlcValid: input.ohlcValid,
+            noLookahead: input.noLookahead,
+            horizonComplete: input.horizonComplete,
+            cycleIntegrityValid: input.cycleIntegrityValid,
+          });
+    const datasetId = input.datasetId ?? null;
+    const evidenceHash = computeEvidenceHash({
+      mindId,
+      sourceType: 'CLOSED_TRADE',
+      sourceRefId: input.tradeId,
+      weightVersionId: versionId,
+      evaluationMode: mode,
+      evidenceProvenance: provCheck.provenance,
+      datasetId,
+      candleSource: sourceLabel,
+      netScore: scored.netScore,
+      outcomePnl: Number.isFinite(input.netPnl) ? round2(input.netPnl) : null,
+      evaluatedAt: now,
+    });
     const rec = insertRewardEvaluation({
       id: generateLearningRecordId(`MRE-${mindId}`),
       mindId,
@@ -429,11 +484,23 @@ export function evaluateClosedTradeV2(
       netScore: scored.netScore,
       outcomePnl: Number.isFinite(input.netPnl) ? round2(input.netPnl) : null,
       regimeLabel: input.regimeLabel ?? null,
-      metrics: scored.metrics,
+      metrics: {
+        ...scored.metrics,
+        evidenceProvenance: provCheck.provenance,
+        provenanceReasons: provCheck.reasons,
+        datasetId,
+        candleSource: sourceLabel,
+        evidenceHash,
+      },
       componentScores: scored.componentScores as unknown as Record<string, number>,
       outcomeClassification: scored.outcomeClassification,
       causalAttributionWeight: scored.causalAttributionWeight,
       reason: scored.reason,
+      evidenceProvenance: provCheck.provenance,
+      datasetId,
+      candleSource: sourceLabel,
+      evaluatedAt: now,
+      evidenceHash,
       createdAt: now,
     });
     evaluations.push(rec);
@@ -685,6 +752,18 @@ export function evaluateCounterfactualWaitV2(
         (mode === 'ACTIVE'
           ? getActiveWeightVersion(mindId)?.id ?? null
           : getLatestShadowWeightVersion(mindId)?.id ?? getActiveWeightVersion(mindId)?.id ?? null);
+      const datasetId = input.datasetId ?? null;
+      const candleSource = input.candleSource ?? null;
+      const evidenceHash = computeEvidenceHash({
+        mindId,
+        sourceType: 'COUNTERFACTUAL_WAIT',
+        sourceRefId: input.cycleId,
+        weightVersionId: versionId,
+        evaluationMode: mode,
+        evidenceProvenance: 'INSUFFICIENT_EVIDENCE',
+        unresolvedReason,
+        evaluatedAt: now,
+      });
       evaluations.push(
         insertRewardEvaluation({
           id: generateLearningRecordId(`MRW-${mindId}`),
@@ -703,6 +782,10 @@ export function evaluateCounterfactualWaitV2(
             unresolvedReason,
             rewardConfigVersion: REWARD_CONFIG_VERSION,
             provenance: 'MISSING_DATA',
+            evidenceProvenance: 'INSUFFICIENT_EVIDENCE',
+            datasetId,
+            candleSource,
+            evidenceHash,
           },
           componentScores: {
             decisionQuality: 0,
@@ -722,6 +805,11 @@ export function evaluateCounterfactualWaitV2(
             unresolvedReason === 'MARKET_CLOSED_OR_STALE_DATA'
               ? `UNRESOLVED: تم استبعاد دورة إغلاق السوق أو البيانات القديمة (${input.waitReason || 'STALE'}) — لا مكافأة وهمية.`
               : 'UNRESOLVED: لا يتوفر سعر أفق حقيقي لإغلاق تقييم الانتظار البديل — لم يُسجل أي ربح أو عقوبة وهمية.',
+          evidenceProvenance: 'INSUFFICIENT_EVIDENCE',
+          datasetId,
+          candleSource,
+          evaluatedAt: now,
+          evidenceHash,
           createdAt: now,
         })
       );
@@ -789,6 +877,35 @@ export function evaluateCounterfactualWaitV2(
       netFinancialOutcomeAfterCosts: isUnresolved ? 0 : clampScore(Math.tanh(-directionalMove / 25)),
     };
 
+    const waitProvCheck = isUnresolved
+      ? { provenance: 'INSUFFICIENT_EVIDENCE' as MindEvidenceProvenance, reasons: ['UNRESOLVED_OUTCOME'] }
+      : classifyEvidenceProvenance({
+          claimedProvenance: input.claimedEvidenceProvenance,
+          candleSource: input.candleSource,
+          datasetId: input.datasetId,
+          isDemo: input.isDemo,
+          isSynthetic: input.isSynthetic,
+          ohlcValid: input.ohlcValid,
+          noLookahead: input.noLookahead,
+          horizonComplete: input.horizonComplete ?? true,
+        });
+    const waitDatasetId = input.datasetId ?? null;
+    const waitCandleSource = input.candleSource ?? null;
+    const waitEvidenceHash = computeEvidenceHash({
+      mindId,
+      sourceType: 'COUNTERFACTUAL_WAIT',
+      sourceRefId: input.cycleId,
+      weightVersionId: versionId,
+      evaluationMode: mode,
+      evidenceProvenance: waitProvCheck.provenance,
+      datasetId: waitDatasetId,
+      candleSource: waitCandleSource,
+      priceAtDecision: input.priceAtDecision,
+      priceAfterHorizon: priceAfter,
+      evaluationHorizon: input.evaluationHorizon ?? null,
+      evaluatedAt: now,
+    });
+
     const rec = insertRewardEvaluation({
       id: generateLearningRecordId(`MRW-${mindId}`),
       mindId,
@@ -825,11 +942,21 @@ export function evaluateCounterfactualWaitV2(
         rewardConfigVersion: REWARD_CONFIG_VERSION,
         specializedMindId: mindId,
         provenance: isUnresolved ? 'MISSING_DATA' : 'PAPER_SIMULATION',
+        evidenceProvenance: waitProvCheck.provenance,
+        provenanceReasons: waitProvCheck.reasons,
+        datasetId: waitDatasetId,
+        candleSource: waitCandleSource,
+        evidenceHash: waitEvidenceHash,
       },
       componentScores: componentScores as unknown as Record<string, number>,
       outcomeClassification: specOutcome.classification,
       causalAttributionWeight: round2(specOutcome.causalAttributionWeight),
       reason: specOutcome.reason,
+      evidenceProvenance: waitProvCheck.provenance,
+      datasetId: waitDatasetId,
+      candleSource: waitCandleSource,
+      evaluatedAt: now,
+      evidenceHash: waitEvidenceHash,
       createdAt: now,
     });
     evaluations.push(rec);
@@ -852,6 +979,7 @@ export function evaluateMissingClosedPaperTrades(options?: {
   evaluatedTradesCount: number;
   skippedAlreadyEvaluated: number;
   skippedIncompleteData: number;
+  skippedUnverifiedSource: number;
   recordsCreated: number;
 } {
   ensureMindLearningSqliteSchema();
@@ -887,6 +1015,7 @@ export function evaluateMissingClosedPaperTrades(options?: {
   let evaluatedTradesCount = 0;
   let skippedAlreadyEvaluated = 0;
   let skippedIncompleteData = 0;
+  let skippedUnverifiedSource = 0;
   let recordsCreated = 0;
 
   const existsStmt = db.prepare(
@@ -905,6 +1034,16 @@ export function evaluateMissingClosedPaperTrades(options?: {
       (row.open_price ?? 0) <= 0
     ) {
       skippedIncompleteData += 1;
+      continue;
+    }
+
+    // Never auto-evaluate demo, synthetic, missing, or unverified price_source positions
+    if (
+      !row.price_source ||
+      isSyntheticOrDemoSourceName(row.price_source) ||
+      !isVerifiedRealMarketSourceName(row.price_source)
+    ) {
+      skippedUnverifiedSource += 1;
       continue;
     }
 
@@ -938,6 +1077,11 @@ export function evaluateMissingClosedPaperTrades(options?: {
       regimeLabel: 'LEGACY_BACKFILL',
       evaluationMode: mode,
       targetMinds: missingMinds,
+      priceSource: row.price_source,
+      candleSource: row.price_source,
+      datasetId: `POSITIONS:${row.id}`,
+      claimedEvidenceProvenance: 'LIVE_MARKET_VERIFIED',
+      cycleIntegrityValid: true,
     });
     evaluatedTradesCount += 1;
     recordsCreated += out.evaluations.length;
@@ -948,6 +1092,7 @@ export function evaluateMissingClosedPaperTrades(options?: {
     evaluatedTradesCount,
     skippedAlreadyEvaluated,
     skippedIncompleteData,
+    skippedUnverifiedSource,
     recordsCreated,
   };
 }
@@ -1080,50 +1225,37 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
     const horizonBar = !isMarketClosed && Number.isFinite(decisionTs)
       ? (db
           .prepare(
-            `SELECT close, ts FROM market_data
+            `SELECT open, high, low, close, ts, data_source, is_demo FROM market_data
              WHERE symbol = 'XAUUSD' AND timeframe = 'M15' AND is_demo = 0
                AND data_source NOT IN ('DEMO SYNTHETIC DATASET', 'M2_UNIT_TEST_FIXTURE', 'UNIT_TEST_FIXTURE')
                AND ts > ? AND ts <= ?
              ORDER BY ts DESC LIMIT 1`
           )
-          .get(decisionTs, horizonTs) as { close: number; ts: number } | undefined)
+          .get(decisionTs, horizonTs) as
+          | { open: number; high: number; low: number; close: number; ts: number; data_source: string; is_demo: number }
+          | undefined)
       : undefined;
 
+    const horizonBarOhlcValid = horizonBar ? validateOhlcBarIntegrity([horizonBar]).valid : false;
+    const horizonBarVerifiedSource = horizonBar
+      ? Number(horizonBar.is_demo) === 0 &&
+        !isSyntheticOrDemoSourceName(horizonBar.data_source) &&
+        isVerifiedRealMarketSourceName(horizonBar.data_source)
+      : false;
+
     // Strict temporal integrity: NEVER substitute currentMarketPrice for a missing historical horizon bar.
-    const priceAfterHorizon = isMarketClosed ? null : (horizonBar?.close ?? null);
+    const priceAfterHorizon =
+      isMarketClosed || !horizonBar || !horizonBarOhlcValid ? null : horizonBar.close;
     const alreadyRecordedUnresolved = Boolean(hasExistingUnresolvedWaitStmt.get(prevWait.id, mode));
     // Avoid duplicating UNRESOLVED rows / outbox events if the real horizon bar still has not arrived
     if (alreadyRecordedUnresolved && priceAfterHorizon === null) {
       continue;
     }
 
-    let prevRawSignal: 'BUY' | 'SELL' | 'WAIT' = 'WAIT';
-    let prevAtr14: number | null = params.atr14;
-
-    const prevCmpRow = db
-      .prepare(
-        `SELECT details_json FROM pg_mind_shadow_comparisons
-         WHERE cycle_or_trade_id = ? AND details_json IS NOT NULL
-         ORDER BY CASE WHEN mind_id = 'CEO-001' THEN 0 ELSE 1 END, created_at DESC
-         LIMIT 1`
-      )
-      .get(prevWait.id) as { details_json?: string | null } | undefined;
-    if (prevCmpRow?.details_json) {
-      try {
-        const parsed = JSON.parse(prevCmpRow.details_json) as { rawSignal?: string; atr14?: number | null };
-        if (parsed.rawSignal === 'BUY' || parsed.rawSignal === 'SELL' || parsed.rawSignal === 'WAIT') {
-          prevRawSignal = parsed.rawSignal;
-        }
-        if (typeof parsed.atr14 === 'number' && Number.isFinite(parsed.atr14) && parsed.atr14 > 0) {
-          prevAtr14 = parsed.atr14;
-        }
-      } catch {
-        // fallback below
-      }
-    }
-    if (prevRawSignal === 'WAIT' && prevWait.steps_json) {
-      if (prevWait.steps_json.includes('الإشارة BUY حُوِّلت إلى WAIT')) prevRawSignal = 'BUY';
-      else if (prevWait.steps_json.includes('الإشارة SELL حُوِّلت إلى WAIT')) prevRawSignal = 'SELL';
+    let stepsFallbackSignal: 'BUY' | 'SELL' | 'WAIT' = 'WAIT';
+    if (prevWait.steps_json) {
+      if (prevWait.steps_json.includes('الإشارة BUY حُوِّلت إلى WAIT')) stepsFallbackSignal = 'BUY';
+      else if (prevWait.steps_json.includes('الإشارة SELL حُوِّلت إلى WAIT')) stepsFallbackSignal = 'SELL';
     }
 
     const reasonUpper = prevReasonUpper;
@@ -1138,20 +1270,65 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
       reasonUpper.includes('OFFLINE') ||
       reasonUpper.includes('SPREAD');
 
-    const recs = evaluateCounterfactualWaitV2({
-      cycleId: prevWait.id,
-      intendedDirection: prevRawSignal,
-      priceAtDecision: prevWait.market_price,
-      priceAfterHorizon,
-      spreadAtDecisionUsd: params.spreadUsd,
-      atr14: prevAtr14,
-      regimeLabel: prevWait.market_regime ?? params.regimeLabel ?? undefined,
-      waitReason: prevWait.trade_skip_reason ?? undefined,
-      hardGovernanceBlocked: prevGovBlocked,
-      confidenceAtDecision: prevWait.confidence ?? null,
-      dataQualityValid: !isMarketClosed,
-      evaluationMode: mode,
-    });
+    const perMindCmpStmt = db.prepare(
+      `SELECT details_json FROM pg_mind_shadow_comparisons
+       WHERE mind_id = ? AND cycle_or_trade_id = ? AND details_json IS NOT NULL
+       ORDER BY created_at DESC
+       LIMIT 1`
+    );
+    const evalHorizonLabel = `${Math.round(horizonMs / 60_000)}m`;
+    const horizonDatasetId = horizonBar ? `MARKET_DATA_XAUUSD_M15_TS_${horizonBar.ts}` : null;
+
+    // STRICT MIND ISOLATION: never use CEO-001's comparison details for any other mind
+    const recs: MindRewardEvaluationRecord[] = [];
+    for (const targetMind of ALLOWED_LEARNING_MINDS) {
+      let mindRawSignal: 'BUY' | 'SELL' | 'WAIT' = stepsFallbackSignal;
+      let mindAtr14: number | null = params.atr14;
+      const prevCmpRow = perMindCmpStmt.get(targetMind, prevWait.id) as { details_json?: string | null } | undefined;
+      if (prevCmpRow?.details_json) {
+        try {
+          const parsed = JSON.parse(prevCmpRow.details_json) as { rawSignal?: string; atr14?: number | null };
+          if (parsed.rawSignal === 'BUY' || parsed.rawSignal === 'SELL' || parsed.rawSignal === 'WAIT') {
+            mindRawSignal = parsed.rawSignal;
+          }
+          if (typeof parsed.atr14 === 'number' && Number.isFinite(parsed.atr14) && parsed.atr14 > 0) {
+            mindAtr14 = parsed.atr14;
+          }
+        } catch {
+          // ignore malformed details_json and fall back to cycle steps
+        }
+      }
+
+      recs.push(
+        ...evaluateCounterfactualWaitV2({
+          cycleId: prevWait.id,
+          intendedDirection: mindRawSignal,
+          priceAtDecision: prevWait.market_price,
+          priceAfterHorizon,
+          spreadAtDecisionUsd: params.spreadUsd,
+          atr14: mindAtr14,
+          regimeLabel: prevWait.market_regime ?? params.regimeLabel ?? undefined,
+          waitReason: prevWait.trade_skip_reason ?? undefined,
+          hardGovernanceBlocked: prevGovBlocked,
+          confidenceAtDecision: prevWait.confidence ?? null,
+          dataQualityValid: !isMarketClosed,
+          evaluationMode: mode,
+          targetMinds: [targetMind],
+          candleSource: horizonBar?.data_source ?? null,
+          datasetId: horizonDatasetId,
+          ohlcValid: horizonBarOhlcValid,
+          noLookahead: true,
+          horizonComplete: priceAfterHorizon !== null,
+          evaluationHorizon: evalHorizonLabel,
+          claimedEvidenceProvenance:
+            horizonBar && horizonBarOhlcValid && horizonBarVerifiedSource
+              ? 'REAL_HISTORICAL_VERIFIED'
+              : priceAfterHorizon === null
+                ? 'INSUFFICIENT_EVIDENCE'
+                : 'UNKNOWN',
+        })
+      );
+    }
     for (const ev of recs) {
       if (ev.outcomeClassification === 'UNRESOLVED' || ev.outcomeClassification === 'INSUFFICIENT_EVIDENCE') {
         continue;
@@ -1230,12 +1407,17 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
     const entryPrice = Number(details.marketPrice ?? 0);
     const atr = Number(details.atr14 ?? params.atr14 ?? 3.5) || 3.5;
 
+    const evalHorizonLabel = `${Math.round(horizonMs / 60_000)}m`;
+    const nowIso = new Date().toISOString();
     if (!Number.isFinite(decisionTs) || !Number.isFinite(entryPrice) || entryPrice <= 0) {
       unresolvedComparisonsCount += 1;
       updateShadowComparisonCounterfactual({
         id: cmp.id,
         simulatedPnlDelta: null,
         provenance: 'UNRESOLVED_NO_ENTRY_PRICE',
+        evidenceProvenance: 'INSUFFICIENT_EVIDENCE',
+        evaluationHorizon: evalHorizonLabel,
+        evaluatedAt: nowIso,
         counterfactualDetails: {
           status: 'UNRESOLVED',
           unresolvedReason: 'MISSING_DECISION_TS_OR_ENTRY_PRICE',
@@ -1263,6 +1445,9 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
           id: cmp.id,
           simulatedPnlDelta: null,
           provenance: 'UNRESOLVED_NO_HORIZON_BARS',
+          evidenceProvenance: 'INSUFFICIENT_EVIDENCE',
+          evaluationHorizon: evalHorizonLabel,
+          evaluatedAt: nowIso,
           counterfactualDetails: {
             status: 'UNRESOLVED',
             unresolvedReason: 'NO_HISTORICAL_BARS_IN_HORIZON',
@@ -1271,6 +1456,36 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
           },
         });
       }
+      continue;
+    }
+
+    const ohlcCheck = validateOhlcBarIntegrity(bars);
+    const barSources = Array.from(new Set(bars.map((b) => String(b.data_source || '').trim()).filter(Boolean)));
+    const singleSource = barSources.length === 1 ? barSources[0] : null;
+    const anyDemo = bars.some((b) => Number(b.is_demo) === 1);
+    const sourceVerified =
+      Boolean(singleSource) &&
+      !anyDemo &&
+      !isSyntheticOrDemoSourceName(singleSource) &&
+      isVerifiedRealMarketSourceName(singleSource);
+
+    if (!ohlcCheck.valid) {
+      unresolvedComparisonsCount += 1;
+      updateShadowComparisonCounterfactual({
+        id: cmp.id,
+        simulatedPnlDelta: null,
+        provenance: 'UNRESOLVED_INVALID_BAR_INTEGRITY',
+        evidenceProvenance: 'UNKNOWN',
+        candleSource: singleSource,
+        evaluationHorizon: evalHorizonLabel,
+        evaluatedAt: nowIso,
+        counterfactualDetails: {
+          status: 'UNRESOLVED',
+          unresolvedReason: 'OHLC_INTEGRITY_FAILED',
+          ohlcReasons: ohlcCheck.reasons,
+          invalidBarsCount: ohlcCheck.invalidCount,
+        },
+      });
       continue;
     }
 
@@ -1309,10 +1524,37 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
     });
 
     const pnlDelta = round2(shadowSim.pnlUsd - activeSim.pnlUsd);
+    const replayDatasetId = `MARKET_DATA_XAUUSD_M15_${bars[0].ts}_${bars[bars.length - 1].ts}`;
+    const replayEvidenceProvenance: MindEvidenceProvenance =
+      ohlcCheck.valid && sourceVerified
+        ? 'REAL_HISTORICAL_VERIFIED'
+        : anyDemo || isSyntheticOrDemoSourceName(singleSource)
+          ? 'SYNTHETIC'
+          : 'UNKNOWN';
+    const replayEvidenceHash = computeEvidenceHash({
+      id: cmp.id,
+      mindId: cmp.mindId,
+      activeVersionId: cmp.activeVersionId,
+      shadowVersionId: cmp.shadowVersionId,
+      datasetId: replayDatasetId,
+      candleSource: singleSource,
+      evaluationHorizon: evalHorizonLabel,
+      evidenceProvenance: replayEvidenceProvenance,
+      pnlDelta,
+      barsCount: bars.length,
+      evaluatedAt: nowIso,
+    });
+
     updateShadowComparisonCounterfactual({
       id: cmp.id,
       simulatedPnlDelta: pnlDelta,
       provenance: 'DETERMINISTIC_BAR_REPLAY',
+      evidenceProvenance: replayEvidenceProvenance,
+      datasetId: replayDatasetId,
+      candleSource: singleSource,
+      evaluationHorizon: evalHorizonLabel,
+      evaluatedAt: nowIso,
+      evidenceHash: replayEvidenceHash,
       counterfactualDetails: {
         status: 'REPLAYED',
         barsCount: bars.length,
@@ -1322,6 +1564,10 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
         activeSim,
         shadowSim,
         simulatedPnlDelta: pnlDelta,
+        evidenceProvenance: replayEvidenceProvenance,
+        datasetId: replayDatasetId,
+        candleSource: singleSource,
+        evidenceHash: replayEvidenceHash,
       },
     });
     replayedComparisonsCount += 1;

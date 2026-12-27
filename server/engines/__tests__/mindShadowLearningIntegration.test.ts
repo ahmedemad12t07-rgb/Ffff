@@ -148,6 +148,13 @@ function seedPromotionSampleEvidence(mindId: LearningMindId) {
       closedReason: 'TP',
       evaluationMode: 'SHADOW',
       targetMinds: [mindId],
+      candleSource: 'Deriv WebSocket (frxXAUUSD)',
+      priceSource: 'Deriv WebSocket (frxXAUUSD)',
+      datasetId: `DS-INT-${mindId}`,
+      claimedEvidenceProvenance: 'REAL_HISTORICAL_VERIFIED',
+      ohlcValid: true,
+      noLookahead: true,
+      horizonComplete: true,
     });
   }
   for (let i = 1; i <= MIN_SHADOW_COMPARISONS_FOR_PROMOTION; i++) {
@@ -159,6 +166,12 @@ function seedPromotionSampleEvidence(mindId: LearningMindId) {
       activeConfidence: 74,
       shadowConfidence: 76,
       simulatedPnlDelta: 12.5,
+      candleSource: 'Deriv WebSocket (frxXAUUSD)',
+      datasetId: `DS-INT-${mindId}`,
+      evidenceProvenance: 'REAL_HISTORICAL_VERIFIED',
+      ohlcValid: true,
+      noLookahead: true,
+      horizonComplete: true,
     });
   }
 }
@@ -221,8 +234,9 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
       proposedDeltas: { defensiveWaitBias: 0.03 },
       evaluationMode: 'SHADOW',
     });
+    seedNeutralCandles(MARKET_OPEN_MS);
     seedPromotionSampleEvidence('CEO-001');
-    const stress = runWorstCaseStressForCandidate('CEO-001', v2.id, undefined, { preferSyntheticOnly: true });
+    const stress = runWorstCaseStressForCandidate('CEO-001', v2.id);
     expect(stress.passed).toBe(true);
     vi.advanceTimersByTime(31 * 60_000);
     const promo = promoteOrRollbackMindWeights('CEO-001', v2.id, 'CACHE_TEST');
@@ -287,7 +301,7 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
       evaluationMode: 'SHADOW',
     });
     seedPromotionSampleEvidence('MGR-001');
-    const stress = runWorstCaseStressForCandidate('MGR-001', mgr1V2.id, undefined, { preferSyntheticOnly: true });
+    const stress = runWorstCaseStressForCandidate('MGR-001', mgr1V2.id);
     expect(stress.passed).toBe(true);
     vi.advanceTimersByTime(31 * 60_000);
     expect(promoteOrRollbackMindWeights('MGR-001', mgr1V2.id).promoted).toBe(true);
@@ -489,8 +503,9 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
       proposedDeltas: { defensiveWaitBias: 0.02 },
       evaluationMode: 'SHADOW',
     });
+    seedNeutralCandles(MARKET_OPEN_MS);
     seedPromotionSampleEvidence('CEO-001');
-    expect(runWorstCaseStressForCandidate('CEO-001', v2.id, undefined, { preferSyntheticOnly: true }).passed).toBe(true);
+    expect(runWorstCaseStressForCandidate('CEO-001', v2.id).passed).toBe(true);
     vi.advanceTimersByTime(31 * 60_000);
     expect(promoteOrRollbackMindWeights('CEO-001', v2.id).promoted).toBe(true);
     expect(getActiveMindWeights('CEO-001').version.versionNumber).toBe(2);
