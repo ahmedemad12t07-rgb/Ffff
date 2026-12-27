@@ -3383,6 +3383,12 @@ export function getMgr3CommandCenterState() {
   const configVersions = db.prepare(`SELECT * FROM mgr3_risk_config_versions ORDER BY created_at DESC`).all();
   const engines = db.prepare(`SELECT * FROM mgr3_engines ORDER BY engine_id ASC`).all();
   const specialists = db.prepare(`SELECT * FROM mgr3_specialists ORDER BY specialist_id ASC`).all();
+  const directReports = db
+    .prepare(
+      `SELECT id, name_en, name_ar, role_title, supervisor_id, status, implementation_status, test_status, approval_status
+       FROM agents WHERE supervisor_id = 'MGR-003' ORDER BY id ASC`
+    )
+    .all();
   const reports = db.prepare(`SELECT * FROM mgr3_risk_reports ORDER BY created_at DESC LIMIT 30`).all();
   const memoryRecords = db.prepare(`SELECT * FROM mgr3_memory_records ORDER BY timestamp DESC LIMIT 80`).all();
   const incidents = db.prepare(`SELECT * FROM mgr3_emergency_incidents ORDER BY created_at DESC LIMIT 20`).all();
@@ -3453,6 +3459,7 @@ export function getMgr3CommandCenterState() {
     configVersions,
     engines,
     specialists,
+    directReports,
     reports,
     memoryRecords,
     incidents,

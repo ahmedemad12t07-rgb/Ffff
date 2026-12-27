@@ -139,7 +139,8 @@ export interface Group2TelemetryParams {
   cycleId?: string;
   marketPrice?: number;
   bidPrice?: number;
-  spreadUsd?: number;
+  spreadUsd?: number | null;
+  spreadReported?: boolean;
   maxSpreadUsd?: number;
   volatilityClass?: string;
   atr14?: number | null;
@@ -184,11 +185,17 @@ export function runGroup2SpecialistTelemetry(params: Group2TelemetryParams = {})
   const nowMs = params.nowMs ?? startedMs;
   const nowIso = new Date(nowMs).toISOString();
   const liveMid = Number.isFinite(params.marketPrice) ? Number(params.marketPrice) : 0;
-  const liveSpread = Number.isFinite(params.spreadUsd) && Number(params.spreadUsd) >= 0 ? Number(params.spreadUsd) : 0.35;
+  const hasValidSpread =
+    params.spreadReported !== false &&
+    typeof params.spreadUsd === 'number' &&
+    Number.isFinite(params.spreadUsd) &&
+    params.spreadUsd >= 0;
+  const liveSpread: number | null = hasValidSpread ? Number(params.spreadUsd) : null;
+  const spreadStatus: 'AVAILABLE' | 'UNAVAILABLE' = hasValidSpread ? 'AVAILABLE' : 'UNAVAILABLE';
   const bidPrice =
     Number.isFinite(params.bidPrice) && Number(params.bidPrice) > 0
       ? Number(params.bidPrice)
-      : liveMid > 0
+      : liveMid > 0 && liveSpread !== null
         ? Number((liveMid - liveSpread / 2).toFixed(3))
         : 0;
   const maxSpreadUsd = Number.isFinite(params.maxSpreadUsd) && Number(params.maxSpreadUsd) > 0 ? Number(params.maxSpreadUsd) : 1.5;
@@ -251,17 +258,23 @@ export function runGroup2SpecialistTelemetry(params: Group2TelemetryParams = {})
           zeroLiveExecution: true,
         },
       };
-    } else if (bidPrice <= 0) {
+    } else if (bidPrice <= 0 || liveSpread === null) {
       outcomes['EMP-007'] = {
         mindId: 'EMP-007',
         status: 'IDLE',
         engineRan: 'E23_BID_ASK_SPREAD',
-        summaryText: 'في انتظار تسعير صالح لتشغيل محرك تكلفة التنفيذ والسبريد (IDLE)',
+        summaryText:
+          liveSpread === null
+            ? 'السبريد الفعلي غير متوفر (spread_status=UNAVAILABLE) — في وضع انتظار (WAIT/IDLE) دون افتراض 0.35'
+            : 'في انتظار تسعير صالح لتشغيل محرك تكلفة التنفيذ والسبريد (IDLE)',
         metrics: {
           auditChainValid: true,
           auditEntries: auditChain.totalEntries,
           datasetsCount: datasets.length,
           openDemoPositions,
+          spreadStatus,
+          spreadUsd: liveSpread,
+          spreadCostUsd: null,
           zeroLiveExecution: true,
         },
       };
@@ -289,6 +302,8 @@ export function runGroup2SpecialistTelemetry(params: Group2TelemetryParams = {})
           auditEntries: auditChain.totalEntries,
           datasetsCount: datasets.length,
           openDemoPositions,
+          spreadStatus: 'AVAILABLE',
+          spreadUsd: liveSpread,
           spreadCostUsd: e23.output?.spreadCostUsd ?? null,
           doubleCountPrevented: Boolean(e23.output?.doubleCountPrevented),
           zeroLiveExecution: true,
@@ -383,13 +398,18 @@ export function runGroup2SpecialistTelemetry(params: Group2TelemetryParams = {})
 
   // ── 5. EMP-010: Session Timing & Spread Liquidity Engine ───────────────────
   try {
-    if (!Number.isFinite(params.spreadUsd) && !params.preComputedEmp010Session) {
+    if (!hasValidSpread && !params.preComputedEmp010Session) {
       outcomes['EMP-010'] = {
         mindId: 'EMP-010',
         status: 'IDLE',
         engineRan: 'evaluateSessionAndLiquidityConditions',
-        summaryText: 'في انتظار تسعير سبريد صالح لتقييم الجلسة والسيولة (IDLE)',
-        metrics: { snapshotsCount: safeCount(`SELECT COUNT(*) as c FROM emp010_session_snapshots`) },
+        summaryText: 'السبريد الفعلي غير متوفر (spread_status=UNAVAILABLE) — في انتظار تسعير Bid/Ask صالح لتقييم الجلسة والسيولة (WAIT/IDLE)',
+        metrics: {
+          spreadStatus: 'UNAVAILABLE',
+          spreadUsd: null,
+          tradeEligibility: 'BLOCKED',
+          snapshotsCount: safeCount(`SELECT COUNT(*) as c FROM emp010_session_snapshots`),
+        },
       };
     } else {
       const emp10 =
@@ -397,6 +417,7 @@ export function runGroup2SpecialistTelemetry(params: Group2TelemetryParams = {})
         evaluateSessionAndLiquidityConditions({
           nowMs,
           spreadUsd: liveSpread,
+          spreadReported: hasValidSpread,
           maxSpreadUsd,
           volatilityClass: params.volatilityClass ?? 'MEDIUM',
           atr14: params.atr14 ?? null,
@@ -404,14 +425,16 @@ export function runGroup2SpecialistTelemetry(params: Group2TelemetryParams = {})
           persistSnapshot: params.persistEmp010Snapshot ?? false,
         });
       const snapshotsCount = safeCount(`SELECT COUNT(*) as c FROM emp010_session_snapshots`);
+      const emp10SpreadLabel = emp10.spreadStatus === 'AVAILABLE' && emp10.spreadUsd !== null ? `$${emp10.spreadUsd}` : 'UNAVAILABLE';
       outcomes['EMP-010'] = {
         mindId: 'EMP-010',
-        status: 'ACTIVE',
+        status: emp10.spreadStatus === 'UNAVAILABLE' ? 'IDLE' : 'ACTIVE',
         engineRan: 'evaluateSessionAndLiquidityConditions',
-        summaryText: `جلسة ${emp10.activeSession} (${emp10.tradeEligibility}) · سبريد $${emp10.spreadUsd} · معامل الحجم=${emp10.sizeMultiplier} · لقطات=${snapshotsCount}`,
+        summaryText: `جلسة ${emp10.activeSession} (${emp10.tradeEligibility}) · سبريد ${emp10SpreadLabel} · معامل الحجم=${emp10.sizeMultiplier} · لقطات=${snapshotsCount}`,
         metrics: {
           activeSession: emp10.activeSession,
           tradeEligibility: emp10.tradeEligibility,
+          spreadStatus: emp10.spreadStatus,
           spreadUsd: emp10.spreadUsd,
           spreadRatioToTypical: emp10.spreadToNormalRatio,
           sizeMultiplier: emp10.sizeMultiplier,

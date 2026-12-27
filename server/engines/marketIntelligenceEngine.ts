@@ -1405,7 +1405,19 @@ export function getMgr1DashboardState() {
     last_run_at: string | null;
     last_output_json: string | null;
     notes: string;
+    supervisor_id?: string | null;
+    ownership_type?: string;
   }>;
+
+  const directReports = db
+    .prepare(
+      `SELECT id, name_en, name_ar, role_title, supervisor_id, status, implementation_status, test_status, approval_status
+       FROM agents WHERE supervisor_id = 'MGR-001' ORDER BY id ASC`
+    )
+    .all();
+  const crossDepartmentInputs = specialists.filter(
+    (s) => s.ownership_type === 'CROSS_DEPT_INPUT' || (s.supervisor_id && s.supervisor_id !== 'MGR-001')
+  );
 
   const engines = db.prepare(`SELECT * FROM mgr1_engines ORDER BY engine_id ASC`).all();
   const reports = db.prepare(`SELECT * FROM mgr1_intelligence_reports ORDER BY created_at DESC LIMIT 15`).all();
@@ -1451,10 +1463,11 @@ export function getMgr1DashboardState() {
   }
 
   const managementReport = {
-    requiredSpecialists: 8,
-    createdSpecialists: specialists.filter((s) => s.created_status === 'COMPLETED').length,
-    implementedSpecialists: specialists.filter((s) => s.implementation_status === 'COMPLETED').length,
-    connectedSpecialists: specialists.filter((s) => s.connection_status === 'COMPLETED').length,
+    requiredSpecialists: directReports.length,
+    createdSpecialists: specialists.filter((s) => s.ownership_type !== 'CROSS_DEPT_INPUT' && s.created_status === 'COMPLETED').length,
+    implementedSpecialists: specialists.filter((s) => s.ownership_type !== 'CROSS_DEPT_INPUT' && s.implementation_status === 'COMPLETED').length,
+    connectedSpecialists: specialists.filter((s) => s.ownership_type !== 'CROSS_DEPT_INPUT' && s.connection_status === 'COMPLETED').length,
+    crossDepartmentInputsCount: crossDepartmentInputs.length,
     executedTests,
     passedTests,
     failedTests,
@@ -1465,6 +1478,8 @@ export function getMgr1DashboardState() {
   return {
     lifecycleStages,
     specialists,
+    directReports,
+    crossDepartmentInputs,
     engines,
     reports,
     economicEvents,
@@ -1746,7 +1761,10 @@ export function runMgr1AcceptanceSuite(actorId: string, actorRole: string) {
       upsert.run(r.test_id, r.title, r.expected_result, r.actual_result, r.evidence, r.pass_or_fail, r.remaining_issues, now);
     }
     const allPassed = results.every((r) => r.pass_or_fail === 'PASS');
-    db.prepare(`UPDATE mgr1_specialists SET test_status = ?, updated_at = ?`).run(allPassed ? 'PASS' : 'PARTIAL', now);
+    db.prepare(
+      `UPDATE mgr1_specialists SET test_status = ?, updated_at = ?
+       WHERE ownership_type = 'DIRECT_REPORT' OR supervisor_id = 'MGR-001'`
+    ).run(allPassed ? 'PASS' : 'PARTIAL', now);
     db.prepare(`UPDATE agents SET test_status = ?, last_updated = ? WHERE id = 'MGR-001'`).run(allPassed ? 'TESTED' : 'PARTIAL', now);
   });
   tx();

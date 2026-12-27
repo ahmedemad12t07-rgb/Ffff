@@ -63,9 +63,22 @@ export async function runFullConnectivityProbe(
   // 3. Free Market Data & Historical Feed probe (Deriv WS primary -> Yahoo GC=F + biquote.io fallback)
   await probeFreeMarketConnectivity().catch(() => null);
 
-  // 4. Deriv API WebSocket & Broker Gateway probe
+  // 4. Deriv API public market quote & Broker Gateway governance-aware probe
+  const brokerModeRow = db
+    .prepare(`SELECT value_json FROM institution_settings WHERE key = 'broker_mode'`)
+    .get() as { value_json: string } | undefined;
+  let brokerMode = 'DISABLED_NO_LIVE_TRADING';
+  if (brokerModeRow?.value_json) {
+    try {
+      brokerMode = String(JSON.parse(brokerModeRow.value_json) || 'DISABLED_NO_LIVE_TRADING').toUpperCase();
+    } catch {
+      brokerMode = String(brokerModeRow.value_json).toUpperCase();
+    }
+  }
+  const brokerDisabledByGovernance = brokerMode === 'DISABLED_NO_LIVE_TRADING';
   const derivToken = derivEngine.getEffectiveToken();
-  if (derivToken) {
+
+  if (!brokerDisabledByGovernance && derivToken) {
     await derivEngine.authorize().catch(() => null);
   } else {
     try {
@@ -81,12 +94,36 @@ export async function runFullConnectivityProbe(
          WHERE service_key = 'deriv_api'`
       ).run(now);
     }
-    const brokerUrl = process.env.BROKER_API_URL?.trim();
-    if (!brokerUrl) {
+    const brokerUrlEnv = process.env.BROKER_API_URL?.trim() || '';
+    const isLegacyBrokerEndpoint = derivEngine.isLegacyRetiredWsUrl(
+      brokerUrlEnv || derivEngine.getEffectiveWsUrl()
+    );
+    if (brokerDisabledByGovernance) {
+      db.prepare(
+        `UPDATE connectivity_checks
+         SET connection_status = 'DISABLED',
+             last_successful_check = NULL,
+             last_error = ?,
+             latency_ms = 0,
+             data_freshness = ?,
+             health_status = 'DISABLED',
+             updated_at = ?
+         WHERE service_key = 'broker_api'`
+      ).run(
+        isLegacyBrokerEndpoint
+          ? 'الوسيط معطّل وفق الحوكمة (broker_mode=DISABLED_NO_LIVE_TRADING)؛ الرابط القديم ws.derivws.com متقاعد (Cloudflare HTTP 530)'
+          : 'الوسيط معطّل وفق الحوكمة (broker_mode=DISABLED_NO_LIVE_TRADING)',
+        isLegacyBrokerEndpoint ? 'BROKER_DISABLED_LEGACY_URL' : 'BROKER_DISABLED_NO_LIVE_TRADING',
+        now
+      );
+    } else if (!brokerUrlEnv) {
       db.prepare(
         `UPDATE connectivity_checks
          SET connection_status = 'NOT_CONFIGURED',
-             last_error = 'متغير DERIV_API_TOKEN غير مهيأ في الإعدادات',
+             last_successful_check = NULL,
+             last_error = 'متغير DERIV_API_TOKEN أو BROKER_API_URL غير مهيأ في الإعدادات',
+             latency_ms = 0,
+             data_freshness = 'BROKER_NOT_CONFIGURED',
              health_status = 'UNCONFIGURED',
              updated_at = ?
          WHERE service_key = 'broker_api'`
@@ -94,22 +131,41 @@ export async function runFullConnectivityProbe(
     }
   }
 
-  // 5. MT5 Bridge stays explicitly DISABLED unless MT5_BRIDGE_URL is configured (never falsely stamp DERIV_YAHOO_LIVE as mt5_bridge CONNECTED)
-  const mt5Configured = Boolean(process.env.MT5_BRIDGE_URL?.trim());
-  if (mt5Configured) {
-    await mt5BridgeEngine.testConnection().catch(() => null);
-  } else {
+  // 5. MT5 Bridge stays strictly NOT_CONFIGURED (if URL unset) or DISABLED (if broker disabled / token unset)
+  // Never falsely stamp free gold feed results as mt5_bridge CONNECTED, and never open an unauthorized MT5 connection.
+  const mt5Configured = Boolean(mt5BridgeEngine.getEffectiveUrl().url);
+  const mt5TokenConfigured = Boolean(process.env.MT5_BRIDGE_TOKEN?.trim());
+  if (!mt5Configured) {
     db.prepare(
       `UPDATE connectivity_checks
-       SET service_name = 'MT5 Bridge (Disabled / Not Required)',
-           connection_status = 'DISABLED',
-           last_error = NULL,
+       SET service_name = 'MetaTrader 5 Bridge REST API',
+           connection_status = 'NOT_CONFIGURED',
+           last_successful_check = NULL,
+           last_error = 'MT5_BRIDGE_URL غير مهيأ',
            latency_ms = 0,
-           data_freshness = 'NOT_REQUIRED_EXCLUDED',
-           health_status = 'DISABLED',
+           data_freshness = 'MT5_BRIDGE_NOT_CONFIGURED',
+           health_status = 'UNCONFIGURED',
            updated_at = ?
        WHERE service_key = 'mt5_bridge'`
     ).run(now);
+  } else if (brokerDisabledByGovernance || !mt5TokenConfigured) {
+    const reason = brokerDisabledByGovernance
+      ? 'broker_mode=DISABLED_NO_LIVE_TRADING'
+      : 'MT5_BRIDGE_TOKEN غير مهيأ';
+    db.prepare(
+      `UPDATE connectivity_checks
+       SET service_name = 'MetaTrader 5 Bridge REST API',
+           connection_status = 'DISABLED',
+           last_successful_check = NULL,
+           last_error = ?,
+           latency_ms = 0,
+           data_freshness = 'MT5_BRIDGE_DISABLED',
+           health_status = 'DISABLED',
+           updated_at = ?
+       WHERE service_key = 'mt5_bridge'`
+    ).run(`MT5 معطّل (${reason})؛ لم يتم إجراء اتصال خارجي أو التحقق من جسر MT5.`, now);
+  } else {
+    await mt5BridgeEngine.testConnection().catch(() => null);
   }
 
   // 6. Economic Calendar & Macro Feed probe (Yahoo DXY + ^TNX + US Treasury FiscalData sorted newest-first)

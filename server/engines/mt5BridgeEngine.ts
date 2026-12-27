@@ -64,6 +64,20 @@ export class Mt5BridgeEngine {
   private lastCheckIso: string | null = null;
   private lastError: string | null = null;
   private lastLatencyMs: number | null = null;
+  private mt5BridgeVerified = false;
+
+  public isBrokerDisabled(): boolean {
+    try {
+      const row = db
+        .prepare(`SELECT value_json FROM institution_settings WHERE key = 'broker_mode'`)
+        .get() as { value_json: string } | undefined;
+      if (!row?.value_json) return true;
+      const parsed = JSON.parse(row.value_json);
+      return String(parsed || '').toUpperCase() === 'DISABLED_NO_LIVE_TRADING';
+    } catch {
+      return true;
+    }
+  }
 
   public getEffectiveUrl(): { url: string; source: 'SECRETS_ENV' | 'DB_SETTINGS' | 'NONE' } {
     const envUrl = process.env.MT5_BRIDGE_URL?.trim();
@@ -312,14 +326,16 @@ export class Mt5BridgeEngine {
     }
 
     const activeQuoteSource = cachedQuote?.source || 'Deriv WS (frxXAUUSD) -> Yahoo (GC=F) + biquote.io';
+    const hasToken = Boolean(process.env.MT5_BRIDGE_TOKEN?.trim());
+    const brokerDisabled = this.isBrokerDisabled();
     return {
       configured: Boolean(url),
       source: url ? source : 'FREE_FEED',
       bridgeUrlMasked: url ? this.maskUrl(url) : null,
-      connected: Boolean(url) && this.lastError === null && this.lastCheckIso !== null,
-      lastSuccessfulCheck: this.lastCheckIso || cachedQuote?.timestamp || null,
+      connected: Boolean(url) && !brokerDisabled && hasToken && this.mt5BridgeVerified && this.lastError === null,
+      lastSuccessfulCheck: this.mt5BridgeVerified ? this.lastCheckIso : null,
       lastError: this.lastError,
-      latencyMs: this.lastLatencyMs ?? cachedQuote?.latencyMs ?? null,
+      latencyMs: this.mt5BridgeVerified ? this.lastLatencyMs : null,
       twelveDataConfigured: false,
       quoteSource: activeQuoteSource,
       cachedAccount: acct,
@@ -328,34 +344,47 @@ export class Mt5BridgeEngine {
   }
 
   /**
-   * Tests live connectivity via free multi-tier XAU/USD feed:
-   * 1) Deriv WebSocket (frxXAUUSD public or DERIV_API_TOKEN)
-   * 2) Yahoo Finance (GC=F) + biquote.io fallback
+   * Checks MT5 Bridge connectivity honestly without ever substituting the free gold quote feed
+   * or initiating an outbound broker connection when MT5 is unconfigured or disabled.
    */
   public async testConnection(): Promise<{ success: boolean; latencyMs: number; error?: string; provider?: string }> {
-    try {
-      const quote = await fetchFreeLiveGoldQuote(true);
-      this.lastLatencyMs = quote.latencyMs;
-      this.lastCheckIso = new Date().toISOString();
-      this.lastError = null;
-      this.cachedQuote = {
-        symbol: 'XAUUSD',
-        bid: quote.bid,
-        ask: quote.ask,
-        spread: quote.spread,
-        last: quote.last,
-        timestamp: quote.timestamp,
-        latencyMs: quote.latencyMs,
-        source: quote.dataSource,
-      };
-      this.updateConnectivityRecord('CONNECTED', 'HEALTHY', quote.latencyMs, null);
-      return { success: true, latencyMs: quote.latencyMs, provider: quote.dataSource };
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : 'تعذر الاتصال بمصادر أسعار الذهب الحية';
+    const { url } = this.getEffectiveUrl();
+    if (!url) {
+      this.mt5BridgeVerified = false;
+      const errMsg = 'MT5_BRIDGE_NOT_CONFIGURED: متغير MT5_BRIDGE_URL غير مهيأ.';
       this.lastError = errMsg;
-      this.updateConnectivityRecord('DISCONNECTED', 'DEGRADED', 0, errMsg);
-      return { success: false, latencyMs: 0, error: errMsg, provider: 'Deriv WS / Yahoo+Biquote' };
+      this.lastLatencyMs = 0;
+      this.updateConnectivityRecord('NOT_CONFIGURED', 'UNCONFIGURED', 0, errMsg);
+      return { success: false, latencyMs: 0, error: errMsg, provider: 'MT5_BRIDGE' };
     }
+
+    const brokerDisabled = this.isBrokerDisabled();
+    const hasToken = Boolean(process.env.MT5_BRIDGE_TOKEN?.trim());
+    if (brokerDisabled || !hasToken) {
+      this.mt5BridgeVerified = false;
+      const reason = brokerDisabled
+        ? 'broker_mode=DISABLED_NO_LIVE_TRADING'
+        : 'MT5_BRIDGE_TOKEN غير مهيأ';
+      const errMsg = `MT5_BRIDGE_DISABLED: جسر MT5 معطّل (${reason})؛ لم يتم إجراء أي اتصال خارجي.`;
+      this.lastError = errMsg;
+      this.lastLatencyMs = 0;
+      this.updateConnectivityRecord('DISABLED', 'DISABLED', 0, errMsg);
+      return { success: false, latencyMs: 0, error: errMsg, provider: 'MT5_BRIDGE' };
+    }
+
+    // Only attempt read-only account verification when explicitly enabled and token-configured
+    const start = Date.now();
+    const acctRes = await this.fetchAccountInfo('SYSTEM', 'SYSTEM_PROBE');
+    const latencyMs = Date.now() - start;
+    if (acctRes.success && acctRes.account && acctRes.accountSource === 'MT5_BRIDGE') {
+      return { success: true, latencyMs, provider: 'MT5_BRIDGE' };
+    }
+    this.mt5BridgeVerified = false;
+    const errMsg = acctRes.error || 'MT5_BRIDGE_UNREACHABLE: تعذر التحقق الحقيقي من جسر MT5.';
+    this.lastError = errMsg;
+    this.lastLatencyMs = 0;
+    this.updateConnectivityRecord('DISCONNECTED', 'DEGRADED', 0, errMsg);
+    return { success: false, latencyMs: 0, error: errMsg, provider: 'MT5_BRIDGE' };
   }
 
   /**
@@ -371,9 +400,17 @@ export class Mt5BridgeEngine {
   }> {
     const { url } = this.getEffectiveUrl();
     if (!url) {
+      this.mt5BridgeVerified = false;
       return {
         success: false,
         error: 'MT5_BRIDGE_NOT_CONFIGURED: No MT5 Bridge URL is configured; refusing to synthesize a fake demo balance.',
+      };
+    }
+    if (this.isBrokerDisabled()) {
+      this.mt5BridgeVerified = false;
+      return {
+        success: false,
+        error: 'MT5_BRIDGE_DISABLED: broker_mode=DISABLED_NO_LIVE_TRADING; refusing to open an external MT5 connection.',
       };
     }
 
@@ -448,6 +485,7 @@ export class Mt5BridgeEngine {
     }
 
     const latencyMs = Date.now() - start;
+    this.mt5BridgeVerified = true;
     this.cachedAccount = accountData;
     this.lastCheckIso = accountData.asOf;
     this.lastLatencyMs = latencyMs;
@@ -530,11 +568,6 @@ export class Mt5BridgeEngine {
       };
 
       this.cachedQuote = quoteData;
-      this.lastCheckIso = new Date().toISOString();
-      this.lastLatencyMs = liveQuote.latencyMs;
-      this.lastError = null;
-
-      this.updateConnectivityRecord('CONNECTED', 'HEALTHY', liveQuote.latencyMs, null);
 
       try {
         markToMarketOpenPositions(liveQuote, actorId, actorId, actorRole);
@@ -636,33 +669,61 @@ export class Mt5BridgeEngine {
       const now = new Date().toISOString();
       const mt5Configured = Boolean(this.getEffectiveUrl().url);
       if (!mt5Configured) {
+        this.mt5BridgeVerified = false;
         db.prepare(
           `INSERT INTO connectivity_checks (service_key, service_name, connection_status, last_successful_check, last_error, latency_ms, data_freshness, health_status, updated_at)
-           VALUES ('mt5_bridge', 'MT5 Bridge (Disabled / Not Required)', 'DISABLED', NULL, NULL, 0, 'NOT_REQUIRED_EXCLUDED', 'DISABLED', ?)
+           VALUES ('mt5_bridge', 'MetaTrader 5 Bridge REST API', 'NOT_CONFIGURED', NULL, ?, 0, 'MT5_BRIDGE_NOT_CONFIGURED', 'UNCONFIGURED', ?)
            ON CONFLICT(service_key) DO UPDATE SET
-             service_name = 'MT5 Bridge (Disabled / Not Required)',
-             connection_status = 'DISABLED',
-             last_error = NULL,
+             service_name = 'MetaTrader 5 Bridge REST API',
+             connection_status = 'NOT_CONFIGURED',
+             last_successful_check = NULL,
+             last_error = excluded.last_error,
              latency_ms = 0,
-             data_freshness = 'NOT_REQUIRED_EXCLUDED',
-             health_status = 'DISABLED',
+             data_freshness = 'MT5_BRIDGE_NOT_CONFIGURED',
+             health_status = 'UNCONFIGURED',
              updated_at = excluded.updated_at`
-        ).run(now);
+        ).run(err || 'MT5_BRIDGE_URL غير مهيأ', now);
         return;
       }
+
+      if (status === 'DISABLED' || (status === 'CONNECTED' && !this.mt5BridgeVerified)) {
+        db.prepare(
+          `INSERT INTO connectivity_checks (service_key, service_name, connection_status, last_successful_check, last_error, latency_ms, data_freshness, health_status, updated_at)
+           VALUES ('mt5_bridge', 'MetaTrader 5 Bridge REST API', 'DISABLED', NULL, ?, 0, 'MT5_BRIDGE_DISABLED', 'DISABLED', ?)
+           ON CONFLICT(service_key) DO UPDATE SET
+             service_name = 'MetaTrader 5 Bridge REST API',
+             connection_status = 'DISABLED',
+             last_successful_check = NULL,
+             last_error = excluded.last_error,
+             latency_ms = 0,
+             data_freshness = 'MT5_BRIDGE_DISABLED',
+             health_status = 'DISABLED',
+             updated_at = excluded.updated_at`
+        ).run(err || 'MT5 معطّل: لم يتم التحقق من اتصال حقيقي.', now);
+        return;
+      }
+
       db.prepare(
         `INSERT INTO connectivity_checks (service_key, service_name, connection_status, last_successful_check, last_error, latency_ms, data_freshness, health_status, updated_at)
-         VALUES ('mt5_bridge', 'MetaTrader 5 Bridge REST API', ?, ?, ?, ?, 'MT5_BRIDGE_CONFIGURED', ?, ?)
+         VALUES ('mt5_bridge', 'MetaTrader 5 Bridge REST API', ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(service_key) DO UPDATE SET
            service_name = excluded.service_name,
            connection_status = excluded.connection_status,
-           last_successful_check = CASE WHEN excluded.connection_status = 'CONNECTED' THEN excluded.updated_at ELSE last_successful_check END,
+           last_successful_check = CASE WHEN excluded.connection_status = 'CONNECTED' THEN excluded.updated_at ELSE NULL END,
            last_error = excluded.last_error,
            latency_ms = excluded.latency_ms,
            data_freshness = excluded.data_freshness,
            health_status = excluded.health_status,
            updated_at = excluded.updated_at`
-      ).run(status, status === 'CONNECTED' ? now : null, err, latencyMs, health, now);
+      ).run(
+        status,
+        status === 'CONNECTED' ? now : null,
+        err,
+        latencyMs,
+        status === 'CONNECTED' ? 'MT5_BRIDGE_VERIFIED' : 'MT5_BRIDGE_UNVERIFIED',
+        health,
+        now
+      );
     } catch {
       // Best-effort database update
     }

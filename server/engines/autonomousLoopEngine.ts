@@ -791,9 +791,11 @@ export async function runMasterAutonomousCycle(
     const emp006Snap = runSpecialistEmp006('M15');
     const emp008Risk = evaluateEmp008ActiveNewsRisk(nowMs);
     const mgr2Preview = classifyMgr2MarketRegime('M15');
+    const effectiveSpreadUsd = liveQuote.spreadReported === false ? null : liveQuote.spread;
     const emp010Session = evaluateSessionAndLiquidityConditions({
       nowMs,
-      spreadUsd: liveQuote.spread,
+      spreadUsd: effectiveSpreadUsd,
+      spreadReported: liveQuote.spreadReported,
       maxSpreadUsd,
       volatilityClass: mgr2Preview.indicators.volatilityClassification,
       atr14: mgr2Preview.indicators.atr14,
@@ -1265,7 +1267,8 @@ export async function runMasterAutonomousCycle(
     try {
       persistedEmp10 = evaluateSessionAndLiquidityConditions({
         nowMs,
-        spreadUsd: liveQuote.spread,
+        spreadUsd: liveQuote.spreadReported === false ? null : liveQuote.spread,
+        spreadReported: liveQuote.spreadReported,
         maxSpreadUsd,
         volatilityClass: mgr2Preview.indicators.volatilityClassification,
         atr14: mgr2Preview.indicators.atr14,
@@ -1383,7 +1386,7 @@ export async function runMasterAutonomousCycle(
     const g1Telemetry = runGroup1SpecialistTelemetry({
       nowMs,
       marketPrice: liveQuote.mid,
-      spreadUsd: liveQuote.spread,
+      spreadUsd: liveQuote.spreadReported === false ? undefined : liveQuote.spread,
     });
     for (const id of ['EMP-001', 'EMP-002', 'EMP-003', 'EMP-004', 'EMP-005'] as const) {
       group1Statuses[id] = g1Telemetry.outcomes[id].status;
@@ -1398,7 +1401,8 @@ export async function runMasterAutonomousCycle(
       cycleId,
       marketPrice: liveQuote.mid,
       bidPrice: liveQuote.bid,
-      spreadUsd: liveQuote.spread,
+      spreadUsd: liveQuote.spreadReported === false ? null : liveQuote.spread,
+      spreadReported: liveQuote.spreadReported,
       maxSpreadUsd,
       volatilityClass: mgr2Preview.indicators.volatilityClassification,
       atr14: mgr2Preview.indicators.atr14,

@@ -930,6 +930,8 @@ export function initDatabase(): void {
       last_run_at TEXT,
       last_output_json TEXT,
       notes TEXT NOT NULL,
+      supervisor_id TEXT,
+      ownership_type TEXT NOT NULL DEFAULT 'DIRECT_REPORT',
       updated_at TEXT NOT NULL
     );
 
@@ -1280,6 +1282,9 @@ export function initDatabase(): void {
       last_run_at TEXT,
       last_output_json TEXT,
       notes TEXT NOT NULL,
+      agent_id TEXT,
+      supervisor_id TEXT,
+      record_type TEXT NOT NULL DEFAULT 'LEGACY_FUNCTIONAL_ROLE',
       updated_at TEXT NOT NULL
     );
 
@@ -3916,6 +3921,36 @@ function seedMgr1Data(): void {
     insertSpec.run(sp[0], sp[1], sp[2], sp[3], sp[4], sp[5], sp[6], now);
   }
 
+  // R-04: Safe metadata migration & single-supervisor reconciliation against authoritative `agents` table.
+  // Never delete historical EMP-006/EMP-010 rows; classify cross-department inputs honestly.
+  try {
+    const m1Cols = db.prepare(`PRAGMA table_info(mgr1_specialists)`).all() as Array<{ name: string }>;
+    if (!m1Cols.some((c) => c.name === 'supervisor_id')) {
+      db.exec(`ALTER TABLE mgr1_specialists ADD COLUMN supervisor_id TEXT`);
+    }
+    if (!m1Cols.some((c) => c.name === 'ownership_type')) {
+      db.exec(`ALTER TABLE mgr1_specialists ADD COLUMN ownership_type TEXT NOT NULL DEFAULT 'DIRECT_REPORT'`);
+    }
+    const mgr1Rows = db
+      .prepare(`SELECT specialist_id FROM mgr1_specialists`)
+      .all() as Array<{ specialist_id: string }>;
+    const getAgentSup = db.prepare(`SELECT supervisor_id FROM agents WHERE id = ?`);
+    const updOwnership = db.prepare(
+      `UPDATE mgr1_specialists
+       SET supervisor_id = ?, ownership_type = ?, notes = CASE WHEN ? = 'CROSS_DEPT_INPUT' AND notes NOT LIKE '%MGR-002%' THEN notes || ' | تبعية مباشرة معتمدة: MGR-002 (مدخل تحليلي فقط لـ MGR-001 دون تبعية مزدوجة)' ELSE notes END
+       WHERE specialist_id = ?`
+    );
+    for (const r of mgr1Rows) {
+      const ag = getAgentSup.get(r.specialist_id) as { supervisor_id: string | null } | undefined;
+      if (ag?.supervisor_id) {
+        const ownershipType = ag.supervisor_id === 'MGR-001' ? 'DIRECT_REPORT' : 'CROSS_DEPT_INPUT';
+        updOwnership.run(ag.supervisor_id, ownershipType, ownershipType, r.specialist_id);
+      }
+    }
+  } catch {
+    // non-fatal migration
+  }
+
   // 14 Internal Analysis Engines of MGR-001
   const engines: Array<[string, string, string, string, string]> = [
     ['MGR1-ENG-01', 'Market Data Intelligence Engine', 'محرك استخبارات بيانات السوق', 'جلب وتجميع وفهرسة بيانات الذهب XAUUSD عبر M15/H1/H4', 'XAUUSD Market Feed'],
@@ -4221,6 +4256,91 @@ function seedMgr3Data(): void {
   );
   for (const s of specialists) {
     insertSpec.run(s[0], s[1], s[2], s[3], JSON.stringify(s[4]), JSON.stringify(s[5]), JSON.stringify(s[6]), now);
+  }
+
+  // R-04: Safe metadata migration linking historical EMP-RISK-001..005 roles to canonical agents EMP-011/012/013
+  // without deleting historical rows or inventing replacement IDs.
+  try {
+    const m3Cols = db.prepare(`PRAGMA table_info(mgr3_specialists)`).all() as Array<{ name: string }>;
+    if (!m3Cols.some((c) => c.name === 'agent_id')) {
+      db.exec(`ALTER TABLE mgr3_specialists ADD COLUMN agent_id TEXT`);
+    }
+    if (!m3Cols.some((c) => c.name === 'supervisor_id')) {
+      db.exec(`ALTER TABLE mgr3_specialists ADD COLUMN supervisor_id TEXT`);
+    }
+    if (!m3Cols.some((c) => c.name === 'record_type')) {
+      db.exec(`ALTER TABLE mgr3_specialists ADD COLUMN record_type TEXT NOT NULL DEFAULT 'LEGACY_FUNCTIONAL_ROLE'`);
+    }
+
+    const legacyRoleToAgent: Record<string, string> = {
+      'EMP-RISK-001': 'EMP-011',
+      'EMP-RISK-002': 'EMP-012',
+      'EMP-RISK-003': 'EMP-011',
+      'EMP-RISK-004': 'EMP-013',
+      'EMP-RISK-005': 'EMP-011',
+    };
+    const updLegacyLink = db.prepare(
+      `UPDATE mgr3_specialists
+       SET agent_id = ?, supervisor_id = 'MGR-003', record_type = 'LEGACY_FUNCTIONAL_ROLE'
+       WHERE specialist_id = ?`
+    );
+    for (const [legacyId, canonicalAgentId] of Object.entries(legacyRoleToAgent)) {
+      updLegacyLink.run(canonicalAgentId, legacyId);
+    }
+
+    const canonicalAgents: Array<[string, string, string, string, string[], string[], string[], string]> = [
+      [
+        'EMP-011',
+        'Capital Management Specialist',
+        'مختص إدارة رأس المال',
+        'وحدة إدارة رأس المال وحجم العقود وحماية الحساب تحت إشراف MGR-003',
+        ['EMP-RISK-001: إدارة رأس المال', 'EMP-RISK-003: حساب حجم العقود', 'EMP-RISK-005: حماية الحساب والطوارئ'],
+        ['read_account_state', 'calculate_position_size', 'monitor_account_protection'],
+        ['لا ينفذ أوامر تداول حقيقية', 'لا يتجاوز حدود المخاطر المعتمدة'],
+        'EMP-011',
+      ],
+      [
+        'EMP-012',
+        'Quantitative Risk & Probability Analyst',
+        'محلل المخاطر الكمّية والاحتمالات',
+        'وحدة تحليل التراجع والاحتمالات والمخاطر الكمية تحت إشراف MGR-003 (يبقى IDLE حتى اكتمال البيانات والاختبارات)',
+        ['EMP-RISK-002: المخاطر الكمية ومونت كارلو والتراجع'],
+        ['analyze_drawdown_distribution', 'run_monte_carlo_risk'],
+        ['يبقى IDLE دون اعتماد أو بيانات كافية', 'ممنوع اختلاق نتائج تداول'],
+        'EMP-012',
+      ],
+      [
+        'EMP-013',
+        'Execution Integrity Monitor',
+        'مراقب سلامة التنفيذ',
+        'وحدة مراقبة السبريد والانزلاق وسلامة التنفيذ والإيقاف الطارئ (وضع PAPER فقط) تحت إشراف MGR-003',
+        ['EMP-RISK-004: مراقبة مخاطر التنفيذ والتعرض والسبريد'],
+        ['monitor_execution_costs', 'enforce_exposure_and_idempotency'],
+        ['وضع PAPER فقط — لا تداول حقيقي', 'لا يفعّل وسيط MT5'],
+        'EMP-013',
+      ],
+    ];
+    const insCanonical = db.prepare(
+      `INSERT OR IGNORE INTO mgr3_specialists (
+        specialist_id, name_en, name_ar, mission_ar, responsibilities_json, permissions_json, restrictions_json,
+        created_status, implementation_status, independence_tested, test_status, notes, agent_id, supervisor_id, record_type, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'CREATED', 'IMPLEMENTED', 0, 'NOT_RUN', 'سجل مرتبط مباشرة بمعرف الوكيل المعتمد في جدول agents دون إنشاء معرفات بديلة', ?, 'MGR-003', 'CANONICAL_AGENT', ?)`
+    );
+    for (const c of canonicalAgents) {
+      insCanonical.run(
+        c[0],
+        c[1],
+        c[2],
+        c[3],
+        JSON.stringify(c[4]),
+        JSON.stringify(c[5]),
+        JSON.stringify(c[6]),
+        c[7],
+        now
+      );
+    }
+  } catch {
+    // non-fatal migration
   }
 
   // 15 Risk Engines with all 12 Mandatory Governance Fields

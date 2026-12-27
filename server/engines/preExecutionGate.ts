@@ -163,7 +163,10 @@ export function computeProvisionalSlTp(params: {
   const contractSize = params.contractSize ?? 100;
   const equity = params.equity ?? 10000;
   const maxRiskPct = params.maxRiskPerTradePct ?? 1.0;
-  const spread = params.spread ?? 0.35;
+  const spread =
+    typeof params.spread === 'number' && Number.isFinite(params.spread) && params.spread >= 0
+      ? params.spread
+      : 0;
   const dollarPerPoint = Math.max(0.01, lots * contractSize);
   const maxRiskUsd = Math.max(25, equity * (Math.max(0.1, maxRiskPct) / 100));
   const minSafeDistance = Math.max(2.5, round2(spread * 5));
@@ -454,7 +457,8 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
   // 3. EMP-010 Trading Session, Liquidity & Spread Norm
   const emp010 = evaluateSessionAndLiquidityConditions({
     nowMs,
-    spreadUsd: input.quote.spread,
+    spreadUsd: input.quote.spreadReported === false ? null : input.quote.spread,
+    spreadReported: input.quote.spreadReported,
     maxSpreadUsd,
     volatilityClass: mgr2Snapshot.indicators.volatilityClassification,
     atr14: mgr2Snapshot.indicators.atr14,

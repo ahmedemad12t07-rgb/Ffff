@@ -29,6 +29,7 @@ export interface Emp010SessionEvaluation {
   clarity: string;
   marketCondition: string;
   spreadUsd: number | null;
+  spreadStatus: 'AVAILABLE' | 'UNAVAILABLE';
   typicalSpreadUsd: number;
   maxAllowedSpreadUsd: number;
   spreadToNormalRatio: number | null;
@@ -52,6 +53,7 @@ export function ensureEmp010Database(): void {
       clarity TEXT NOT NULL,
       volatility_class TEXT NOT NULL,
       spread_usd REAL,
+      spread_status TEXT NOT NULL DEFAULT 'UNAVAILABLE',
       typical_spread_usd REAL NOT NULL,
       spread_to_normal_ratio REAL,
       trade_eligibility TEXT NOT NULL,
@@ -63,6 +65,14 @@ export function ensureEmp010Database(): void {
     );
     CREATE INDEX IF NOT EXISTS idx_emp010_snapshots_created ON emp010_session_snapshots(created_at DESC);
   `);
+  try {
+    const cols = db.prepare(`PRAGMA table_info(emp010_session_snapshots)`).all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === 'spread_status')) {
+      db.exec(`ALTER TABLE emp010_session_snapshots ADD COLUMN spread_status TEXT NOT NULL DEFAULT 'UNAVAILABLE'`);
+    }
+  } catch {
+    // non-fatal migration check
+  }
 }
 
 function round2(n: number): number {
@@ -73,6 +83,7 @@ export function evaluateSessionAndLiquidityConditions(options?: {
   dateUtc?: Date;
   nowMs?: number;
   spreadUsd?: number | null;
+  spreadReported?: boolean;
   maxSpreadUsd?: number;
   volatilityClass?: string;
   atr14?: number | null;
@@ -96,16 +107,27 @@ export function evaluateSessionAndLiquidityConditions(options?: {
       : DEFAULT_MAX_AUTONOMOUS_SPREAD_USD;
 
   let spreadUsd: number | null =
-    typeof options?.spreadUsd === 'number' && Number.isFinite(options.spreadUsd) && options.spreadUsd >= 0
+    options?.spreadReported !== false &&
+    typeof options?.spreadUsd === 'number' &&
+    Number.isFinite(options.spreadUsd) &&
+    options.spreadUsd >= 0
       ? round2(options.spreadUsd)
       : null;
 
-  if (spreadUsd === null) {
+  if (spreadUsd === null && options?.spreadReported !== false && options?.spreadUsd === undefined) {
     const stored = getStoredLatestGoldQuote(nowMs);
-    if (stored && Number.isFinite(stored.spread)) {
+    if (
+      stored &&
+      stored.spreadReported !== false &&
+      typeof stored.spread === 'number' &&
+      Number.isFinite(stored.spread) &&
+      stored.spread >= 0
+    ) {
       spreadUsd = round2(stored.spread);
     }
   }
+
+  const spreadStatus: 'AVAILABLE' | 'UNAVAILABLE' = spreadUsd !== null ? 'AVAILABLE' : 'UNAVAILABLE';
 
   const closure = isGoldMarketClosedUtc(nowMs);
   const warnings: string[] = [];
@@ -223,6 +245,18 @@ export function evaluateSessionAndLiquidityConditions(options?: {
     warnings.push('تقلب مرتفع خلال الجلسة — تخفيض معامل حجم الصفقة.');
   }
 
+  if (spreadStatus === 'UNAVAILABLE') {
+    const unavailMsg = 'السبريد الفعلي غير متوفر (UNAVAILABLE) — تم منع افتراض سبريد ثابت وحظر التقييم التنفيذي.';
+    warnings.push(unavailMsg);
+    if (tradeEligibility !== 'BLOCKED') {
+      clarity = 'SPREAD_UNAVAILABLE_BLOCK';
+      tradeEligibility = 'BLOCKED';
+      sizeMultiplier = 0;
+      confidenceAdjustment = Math.min(confidenceAdjustment, -25);
+      blockReason = unavailMsg;
+    }
+  }
+
   const status: Emp010SessionEvaluation['status'] =
     tradeEligibility === 'BLOCKED'
       ? 'SESSION_BLOCKED'
@@ -238,9 +272,9 @@ export function evaluateSessionAndLiquidityConditions(options?: {
       db.prepare(
         `INSERT INTO emp010_session_snapshots (
            id, cycle_id, utc_time, hour_utc, active_session, expected_liquidity,
-           clarity, volatility_class, spread_usd, typical_spread_usd, spread_to_normal_ratio,
+           clarity, volatility_class, spread_usd, spread_status, typical_spread_usd, spread_to_normal_ratio,
            trade_eligibility, size_multiplier, confidence_adjustment, block_reason, warnings_json, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         snapshotId,
         options.cycleId ?? null,
@@ -251,6 +285,7 @@ export function evaluateSessionAndLiquidityConditions(options?: {
         clarity,
         volatilityClass,
         spreadUsd,
+        spreadStatus,
         typicalSpreadUsd,
         spreadToNormalRatio,
         tradeEligibility,
@@ -281,6 +316,7 @@ export function evaluateSessionAndLiquidityConditions(options?: {
           tradeEligibility,
           sizeMultiplier,
           spreadUsd,
+          spreadStatus,
           spreadToNormalRatio,
           blockReason,
           warnings,
@@ -303,6 +339,7 @@ export function evaluateSessionAndLiquidityConditions(options?: {
     clarity,
     marketCondition: `${activeSession} · ${volatilityClass} · ${tradeEligibility}`,
     spreadUsd,
+    spreadStatus,
     typicalSpreadUsd,
     maxAllowedSpreadUsd,
     spreadToNormalRatio,

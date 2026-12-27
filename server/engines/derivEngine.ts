@@ -320,6 +320,17 @@ class DerivEngineManager {
     return resolveDerivPublicMarketWsUrl(this.cachedWsUrl || process.env.DERIV_WS_URL);
   }
 
+  public isLegacyRetiredWsUrl(rawUrl?: string): boolean {
+    const candidate = (rawUrl || this.cachedWsUrl || process.env.DERIV_WS_URL || '').trim();
+    if (!candidate) return false;
+    try {
+      const parsed = new URL(sanitizeDerivWsUrl(candidate));
+      return LEGACY_RETIRED_DERIV_WS_HOSTS.has(parsed.hostname.toLowerCase());
+    } catch {
+      return false;
+    }
+  }
+
   public saveConfig(token: string, wsUrl?: string, updatedBy = 'USER'): void {
     const now = new Date().toISOString();
     const cleanToken = token.trim();
@@ -415,6 +426,29 @@ class DerivEngineManager {
       return {
         success: false,
         error: 'متغير DERIV_API_TOKEN غير مهيأ. يرجى إدخال المفتاح في الإعدادات للمتابعة.',
+        latencyMs: 0,
+      };
+    }
+
+    if (this.isLegacyRetiredWsUrl(wsUrl)) {
+      this.accountInfo = null;
+      const now = new Date().toISOString();
+      const host = new URL(wsUrl).hostname;
+      const errMsg = `LEGACY_DERIV_WS_RETIRED: الرابط القديم (${host}) متقاعد ويعيد Cloudflare HTTP 530؛ تم إيقاف محاولة تفويض الوسيط. تغذية السوق العامة تستخدم api.derivws.com للقراءة فقط.`;
+      db.prepare(
+        `UPDATE connectivity_checks SET
+          connection_status = 'DEPRECATED',
+          last_successful_check = NULL,
+          last_error = ?,
+          latency_ms = 0,
+          data_freshness = 'LEGACY_ENDPOINT_RETIRED',
+          health_status = 'DISABLED',
+          updated_at = ?
+        WHERE service_key = 'broker_api'`
+      ).run(errMsg, now);
+      return {
+        success: false,
+        error: errMsg,
         latencyMs: 0,
       };
     }
