@@ -239,7 +239,8 @@ describe('SUPREME SIX-MIND MASTER REPAIR & EVOLUTION VERIFICATION SUITE', () => 
       expect(ovRes.status).toBe(200);
       const ovJson = (await ovRes.json()) as { metaLearning: any; profiles: any[]; minds: any[] };
       expect(ovJson.profiles).toHaveLength(6);
-      expect(typeof ovJson.metaLearning.aggregate.avgVersionStabilityScore).toBe('number');
+      expect(ovJson.metaLearning.metaStatus).toBe('INSUFFICIENT_EVIDENCE');
+      expect(ovJson.metaLearning.aggregate.avgVersionStabilityScore).toBeNull();
       expect(ovJson.metaLearning.perMind).toHaveLength(6);
 
       const viewerChallenge = await fetch(`${srv.baseUrl}/api/learning/minds/CEO-001/challenge`, {
@@ -855,6 +856,10 @@ describe('SUPREME SIX-MIND MASTER REPAIR & EVOLUTION VERIFICATION SUITE', () => 
       proposedDeltas: { defensiveWaitBias: 0.02 },
       evaluationMode: 'SHADOW',
     });
+    // Isolated unit-test fixture ONLY (never touches production DB): explicit provenance
+    // required by Real Evidence Integrity Repair to exercise governance veto & promotion gates.
+    const testFixtureSource = 'Deriv WebSocket (frxXAUUSD)';
+    const testFixtureDataset = 'ISOLATED_VITEST_PROMOTION_GATE_CONTRACT_FIXTURE';
     for (let i = 1; i <= 18; i++) {
       evaluateClosedTradeForMinds({
         tradeId: `PASS-TRD-${i}`,
@@ -871,6 +876,13 @@ describe('SUPREME SIX-MIND MASTER REPAIR & EVOLUTION VERIFICATION SUITE', () => 
         closedReason: 'TP',
         evaluationMode: 'SHADOW',
         targetMinds: ['CEO-001'],
+        candleSource: testFixtureSource,
+        priceSource: testFixtureSource,
+        datasetId: testFixtureDataset,
+        claimedEvidenceProvenance: 'REAL_HISTORICAL_VERIFIED',
+        ohlcValid: true,
+        noLookahead: true,
+        horizonComplete: true,
       });
       if (i <= 12) {
         recordShadowComparison({
@@ -881,6 +893,12 @@ describe('SUPREME SIX-MIND MASTER REPAIR & EVOLUTION VERIFICATION SUITE', () => 
           activeConfidence: 60,
           shadowConfidence: 78,
           simulatedPnlDelta: 18,
+          evidenceProvenance: 'REAL_HISTORICAL_VERIFIED',
+          candleSource: testFixtureSource,
+          datasetId: testFixtureDataset,
+          ohlcValid: true,
+          noLookahead: true,
+          horizonComplete: true,
           details: { futureLeakage: false },
         });
       }
@@ -930,11 +948,17 @@ describe('SUPREME SIX-MIND MASTER REPAIR & EVOLUTION VERIFICATION SUITE', () => 
         netScore: i === 1 ? 10 : 0.1,
         outcomePnl: i === 1 ? 200 : 1,
         regimeLabel: 'TRENDING',
+        evidenceProvenance: 'REAL_HISTORICAL_VERIFIED',
+        candleSource: testFixtureSource,
+        datasetId: testFixtureDataset,
         metrics: {
           spreadAtEntryUsd: 0.35,
           confidenceAtEntry: 75,
           won: true,
           futureLeakage: i === 1,
+          ohlcValid: true,
+          noLookahead: i !== 1,
+          horizonComplete: true,
         },
         reason: 'Concentrated lucky outlier',
         createdAt: new Date(BASE_TS + i * 1000).toISOString(),

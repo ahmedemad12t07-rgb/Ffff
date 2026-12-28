@@ -64,7 +64,7 @@ import {
   syncRealGoldMarketFeed,
   type MarketDataMode,
 } from './engines/marketEngine.ts';
-import { getArchiveSummaryAllTimeframes } from './engines/historicalCsvArchiveEngine.ts';
+import { getArchiveSummaryAllTimeframes, getFullHistoricalArchiveInventory } from './engines/historicalCsvArchiveEngine.ts';
 import {
   fetchFreeGoldCandlesOnly,
   fetchFreeLiveGoldQuote,
@@ -1691,10 +1691,12 @@ export function registerApiRoutes(app: Express): void {
 
   app.get('/api/market/historical/archive', requireAuth, (_req: Request, res: Response) => {
     try {
+      const inventory = getFullHistoricalArchiveInventory();
       res.json({
         readOnly: true,
         isolatedFromLiveMarketData: true,
         archives: getArchiveSummaryAllTimeframes(),
+        ...inventory,
       });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'تعذر قراءة الأرشيف التاريخي.' });

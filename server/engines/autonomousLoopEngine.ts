@@ -1133,7 +1133,13 @@ export async function runMasterAutonomousCycle(
       });
     } else {
       try {
-        const execLots = unifiedGate.finalLots > 0 ? unifiedGate.finalLots : AUTO_DEFAULT_LOTS;
+        if (!Number.isFinite(unifiedGate.finalLots) || unifiedGate.finalLots <= 0) {
+          throw Object.assign(
+            new Error('تم رفض التنفيذ التلقائي (Fail-Closed): حجم العقد المحسوب من MGR-003 غير موجب.'),
+            { code: 'MGR003_SIZE_BELOW_MIN_LOT' }
+          );
+        }
+        const execLots = unifiedGate.finalLots;
         const opened = await openDemoTrade({
           userId: actor.id,
           userEmail: actor.email,
@@ -1157,7 +1163,7 @@ export async function runMasterAutonomousCycle(
 
         steps.push({
           stepKey: 'D_TRADE_EXECUTION',
-          titleAr: 'تنفيذ الصفقة التلقائي (0.05 Lots)',
+          titleAr: `تنفيذ الصفقة التلقائي (${opened.position.lots} Lots)`,
           status: 'COMPLETED',
           detail: `تم فتح صفقة ${signal} بحجم ${opened.position.lots} Lots بسعر دخول $${opened.position.open_price} (${opened.position.id})`,
           completedAt: new Date().toISOString(),

@@ -67,6 +67,7 @@ export function isCsvArchiveSource(bar: Pick<CandleBar, 'data_source'>): boolean
 export function getSourceFamily(dataSource: string): string {
   const s = String(dataSource || '').trim();
   if (!s) return 'UNKNOWN';
+  if (s === 'ARCHIVE_CSV_SPOT_M1_SAMPLE') return 'ARCHIVE_CSV_SPOT_M1_SAMPLE';
   if (s === 'ARCHIVE_CSV_SPOT_BID' || s.toUpperCase().includes('ARCHIVE_CSV')) return 'ARCHIVE_CSV_SPOT';
   if (s.startsWith('Deriv')) return 'DERIV_SPOT';
   if (s.includes('GC=F') || s.includes('Yahoo Finance')) return 'YAHOO_GCF';

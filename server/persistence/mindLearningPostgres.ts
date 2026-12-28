@@ -2180,9 +2180,47 @@ export function queueMindSyncOutbox(
   targetDb: Database.Database = db
 ): MindSyncOutboxRecord {
   ensureMindLearningSqliteSchemaOn(targetDb);
+  const payloadJson = JSON.stringify(payload);
+
+  // Deduplicate exact identical PENDING events without discarding sequential state updates
+  const existing = targetDb
+    .prepare(
+      `SELECT id, attempts, error_message, last_error_code, next_retry_at, last_attempt_at, created_at
+       FROM pg_mind_sync_outbox
+       WHERE status = 'PENDING' AND event_type = ? AND aggregate_id = ? AND payload_json = ?
+       ORDER BY created_at ASC, rowid ASC
+       LIMIT 1`
+    )
+    .get(eventType, aggregateId, payloadJson) as
+    | {
+        id: string;
+        attempts: number;
+        error_message: string | null;
+        last_error_code: string | null;
+        next_retry_at: string | null;
+        last_attempt_at: string | null;
+        created_at: string;
+      }
+    | undefined;
+  if (existing) {
+    return {
+      id: existing.id,
+      eventType,
+      aggregateId,
+      payloadJson: payload,
+      status: 'PENDING',
+      attempts: Number(existing.attempts ?? 0),
+      errorMessage: existing.error_message,
+      lastErrorCode: existing.last_error_code,
+      nextRetryAt: existing.next_retry_at,
+      lastAttemptAt: existing.last_attempt_at,
+      createdAt: existing.created_at,
+      processedAt: null,
+    };
+  }
+
   const id = generateLearningRecordId('OUTBOX');
   const createdAt = new Date().toISOString();
-  const payloadJson = JSON.stringify(payload);
 
   targetDb
     .prepare(

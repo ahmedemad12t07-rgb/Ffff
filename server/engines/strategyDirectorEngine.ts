@@ -6,9 +6,9 @@ import {
 } from './interMindBus.ts';
 import {
   assertNonOverlappingIsOos,
-  getCsvArchiveIsOosSplit,
-  loadCsvHistoricalArchive,
-  normalizeArchiveTimeframe,
+  getExtendedCsvArchiveIsOosSplit,
+  loadExtendedCsvHistoricalArchive,
+  normalizeExtendedArchiveTimeframe,
 } from './historicalCsvArchiveEngine.ts';
 import {
   analyzeTimeframeStructure,
@@ -991,11 +991,11 @@ export function auditStrategyDataIntegrity(
   if (opts?.customBars) {
     filteredBars = allowDemo ? opts.customBars : opts.customBars.filter((b) => !isDemoOrTestSource(b));
   } else if (effectiveMode === 'ARCHIVE_CSV_SPOT') {
-    const archiveTf = normalizeArchiveTimeframe(tf);
+    const archiveTf = normalizeExtendedArchiveTimeframe(tf);
     if (!archiveTf) {
       filteredBars = [];
     } else {
-      filteredBars = loadCsvHistoricalArchive(archiveTf, { excludeClosedMarketFlatBars: true }).bars;
+      filteredBars = loadExtendedCsvHistoricalArchive(archiveTf, { excludeClosedMarketFlatBars: true }).bars;
     }
   } else if (!allowDemo) {
     // Strictly isolate LIVE operational audit from DEMO and CSV_HISTORICAL_UPLOAD without deleting any stored rows
@@ -1218,9 +1218,9 @@ export function evaluateRealisticTradingCosts(
   let bars: CandleBar[] = [];
 
   if (scope === 'ARCHIVE_CSV_SPOT') {
-    const archiveTf = normalizeArchiveTimeframe(tf);
-    if (!archiveTf) throw new Error(`الأرشيف التاريخي CSV يدعم M15 وH1 وH4 فقط (${tf}).`);
-    bars = loadCsvHistoricalArchive(archiveTf, { excludeClosedMarketFlatBars: true }).bars;
+    const archiveTf = normalizeExtendedArchiveTimeframe(tf);
+    if (!archiveTf) throw new Error(`الأرشيف التاريخي CSV يدعم M15 وM30 وH1 وH4 وD1 فقط (${tf}).`);
+    bars = loadExtendedCsvHistoricalArchive(archiveTf, { excludeClosedMarketFlatBars: true }).bars;
   } else {
     const allBars = db
       .prepare(
@@ -1430,10 +1430,10 @@ export function runAntiOverfittingRobustnessSuite(
     oosBars = bars.slice(Math.min(bars.length - 10, rawSplit + Math.ceil(embargo / 2)));
     embargoBarsCount = embargo;
   } else if (scope === 'ARCHIVE_CSV_SPOT') {
-    const archiveTf = normalizeArchiveTimeframe(timeframe);
-    if (!archiveTf) throw new Error(`الأرشيف التاريخي CSV يدعم M15 وH1 وH4 فقط (${timeframe}).`);
-    const split = getCsvArchiveIsOosSplit(archiveTf);
-    bars = loadCsvHistoricalArchive(archiveTf, { excludeClosedMarketFlatBars: true }).bars;
+    const archiveTf = normalizeExtendedArchiveTimeframe(timeframe);
+    if (!archiveTf) throw new Error(`الأرشيف التاريخي CSV يدعم M15 وM30 وH1 وH4 وD1 فقط (${timeframe}).`);
+    const split = getExtendedCsvArchiveIsOosSplit(archiveTf);
+    bars = loadExtendedCsvHistoricalArchive(archiveTf, { excludeClosedMarketFlatBars: true }).bars;
     inSampleBars = split.inSampleBars;
     oosBars = split.outOfSampleBars;
     embargoBarsCount = split.embargoCount;
@@ -1948,10 +1948,10 @@ export function runAndCompareExperiment(
     inSampleBars = bars.slice(0, Math.max(20, rawSplit - Math.floor(embargo / 2)));
     oosBars = bars.slice(Math.min(bars.length - 10, rawSplit + Math.ceil(embargo / 2)));
   } else if (scope === 'ARCHIVE_CSV_SPOT') {
-    const archiveTf = normalizeArchiveTimeframe(timeframe);
-    if (!archiveTf) throw new Error(`الأرشيف التاريخي CSV يدعم M15 وH1 وH4 فقط (${timeframe}).`);
-    const split = getCsvArchiveIsOosSplit(archiveTf);
-    bars = loadCsvHistoricalArchive(archiveTf, { excludeClosedMarketFlatBars: true }).bars;
+    const archiveTf = normalizeExtendedArchiveTimeframe(timeframe);
+    if (!archiveTf) throw new Error(`الأرشيف التاريخي CSV يدعم M15 وM30 وH1 وH4 وD1 فقط (${timeframe}).`);
+    const split = getExtendedCsvArchiveIsOosSplit(archiveTf);
+    bars = loadExtendedCsvHistoricalArchive(archiveTf, { excludeClosedMarketFlatBars: true }).bars;
     inSampleBars = split.inSampleBars;
     oosBars = split.outOfSampleBars;
   } else {

@@ -5,8 +5,10 @@ import { isGoldMarketClosedUtc } from './freeGoldFeedEngine.ts';
 import type { CandleBar } from './marketEngine.ts';
 
 export type ArchiveTimeframe = 'M15' | 'H1' | 'H4';
+export type ExtendedArchiveTimeframe = 'M15' | 'M30' | 'H1' | 'H4' | 'D1';
 
 export const ARCHIVE_CSV_DATA_SOURCE = 'ARCHIVE_CSV_SPOT_BID';
+export const ARCHIVE_M1_SAMPLE_DATA_SOURCE = 'ARCHIVE_CSV_SPOT_M1_SAMPLE';
 
 const ARCHIVE_FILES: Record<ArchiveTimeframe, string> = {
   M15: path.resolve(process.cwd(), 'public/assets/aistudio/xauusd-m15-bid-2025-12-10-2026-12-10_213ea498.csv'),
@@ -14,14 +16,53 @@ const ARCHIVE_FILES: Record<ArchiveTimeframe, string> = {
   H4: path.resolve(process.cwd(), 'public/assets/aistudio/xauusd-h4-bid-2025-12-10-2026-12-10_b5d13f80.csv'),
 };
 
-const DEFAULT_EMBARGO_BARS: Record<ArchiveTimeframe, number> = {
+const EXTENDED_ARCHIVE_FILES: Record<ExtendedArchiveTimeframe, string> = {
+  M15: ARCHIVE_FILES.M15,
+  M30: path.resolve(process.cwd(), 'public/assets/aistudio/xauusd-m30-bid-2025-12-10-2026-12-10_7b3c8619.csv'),
+  H1: ARCHIVE_FILES.H1,
+  H4: ARCHIVE_FILES.H4,
+  D1: path.resolve(process.cwd(), 'public/assets/aistudio/xauusd-d1-bid-2025-12-10-2026-12-10_364475df.csv'),
+};
+
+const M1_SAMPLE_FILE = path.resolve(process.cwd(), 'public/assets/aistudio/XAUUSD_M1_LAST_500_dcd0ab8d.csv');
+
+export interface QuarantinedArchiveEntry {
+  timeframe: string;
+  filePath: string;
+  sha256: string;
+  rawRows: number;
+  classification: 'GOLD_FUTURES_PROXY_GC_F';
+  quarantineReason: string;
+  evidenceSummary: string;
+  allowedInSpotArchive: false;
+  allowedInLiveMarketData: false;
+}
+
+export const QUARANTINED_ARCHIVE_FILES: readonly QuarantinedArchiveEntry[] = [
+  {
+    timeframe: 'M15',
+    filePath: 'public/assets/aistudio/XAUUSD_M15_LAST_500_20bd6d8f.csv',
+    sha256: '20bd6d8fd7a9d5be0a8a436979e11394a0ad1e4f737b9393081347b70fc26b43',
+    rawRows: 500,
+    classification: 'GOLD_FUTURES_PROXY_GC_F',
+    quarantineReason: 'تم العزل الجنائي: الملف يمثل عقود ذهب آجلة (Futures Proxy) وليس Spot XAUUSD.',
+    evidenceSummary:
+      '381/500 صف بدقة IEEE float32 (مثل 3653.39990234375) وفارق سعري ثابت +$14.07 إلى +$16.08 فوق تغذية Deriv Spot frxXAUUSD على 18 شمعة متداخلة يوم 2026-12-24.',
+    allowedInSpotArchive: false,
+    allowedInLiveMarketData: false,
+  },
+];
+
+const DEFAULT_EMBARGO_BARS: Record<ExtendedArchiveTimeframe, number> = {
   M15: 32, // 8 hours clean embargo gap between IS and OOS
+  M30: 16, // 8 hours clean embargo gap
   H1: 16,  // 16 hours clean embargo gap
   H4: 8,   // 32 hours clean embargo gap
+  D1: 5,   // 5 trading days clean embargo gap
 };
 
 export interface CsvArchiveLoadResult {
-  timeframe: ArchiveTimeframe;
+  timeframe: ExtendedArchiveTimeframe;
   filePath: string;
   sha256: string;
   dataSource: string;
@@ -43,7 +84,7 @@ export interface CsvArchiveLoadResult {
 }
 
 export interface CsvArchiveIsOosSplit {
-  timeframe: ArchiveTimeframe;
+  timeframe: ExtendedArchiveTimeframe;
   dataSource: string;
   sha256: string;
   totalCleanBars: number;
@@ -57,11 +98,41 @@ export interface CsvArchiveIsOosSplit {
   oosLockedFromTraining: true;
 }
 
+export interface SupplementarySampleResult {
+  timeframe: 'M1';
+  filePath: string;
+  sha256: string;
+  dataSource: string;
+  originNote: string;
+  hasVolume: true;
+  rawCount: number;
+  validBarsCount: number;
+  invalidSyntaxCount: number;
+  ohlcInvalidCount: number;
+  duplicateTsCount: number;
+  outOfOrderCount: number;
+  firstTs: number | null;
+  lastTs: number | null;
+  firstIso: string | null;
+  lastIso: string | null;
+  crossCheckNote: string;
+  bars: CandleBar[];
+}
+
 const archiveCache = new Map<string, CsvArchiveLoadResult>();
+const sampleCache = new Map<string, SupplementarySampleResult>();
 
 export function normalizeArchiveTimeframe(tf: string): ArchiveTimeframe | null {
   const upper = String(tf || '').trim().toUpperCase();
   if (upper === 'M15' || upper === 'H1' || upper === 'H4') {
+    return upper;
+  }
+  return null;
+}
+
+export function normalizeExtendedArchiveTimeframe(tf: string): ExtendedArchiveTimeframe | null {
+  const upper = String(tf || '').trim().toUpperCase();
+  if (upper === 'M15' || upper === 'M30' || upper === 'H1' || upper === 'H4' || upper === 'D1') {
     return upper;
   }
   return null;
@@ -85,8 +156,15 @@ export function loadCsvHistoricalArchive(
   timeframe: ArchiveTimeframe,
   opts?: { excludeClosedMarketFlatBars?: boolean; bypassCache?: boolean }
 ): CsvArchiveLoadResult {
+  return loadExtendedCsvHistoricalArchive(timeframe, opts);
+}
+
+export function loadExtendedCsvHistoricalArchive(
+  timeframe: ExtendedArchiveTimeframe,
+  opts?: { excludeClosedMarketFlatBars?: boolean; bypassCache?: boolean }
+): CsvArchiveLoadResult {
   const excludeClosedFlat = opts?.excludeClosedMarketFlatBars !== false;
-  const filePath = ARCHIVE_FILES[timeframe];
+  const filePath = EXTENDED_ARCHIVE_FILES[timeframe];
   if (!fs.existsSync(filePath)) {
     throw new Error(`ملف الأرشيف التاريخي غير موجود للإطار ${timeframe}: ${filePath}`);
   }
@@ -223,7 +301,14 @@ export function getCsvArchiveIsOosSplit(
   timeframe: ArchiveTimeframe,
   opts?: { inSampleRatio?: number; embargoBars?: number }
 ): CsvArchiveIsOosSplit {
-  const archive = loadCsvHistoricalArchive(timeframe, { excludeClosedMarketFlatBars: true });
+  return getExtendedCsvArchiveIsOosSplit(timeframe, opts);
+}
+
+export function getExtendedCsvArchiveIsOosSplit(
+  timeframe: ExtendedArchiveTimeframe,
+  opts?: { inSampleRatio?: number; embargoBars?: number }
+): CsvArchiveIsOosSplit {
+  const archive = loadExtendedCsvHistoricalArchive(timeframe, { excludeClosedMarketFlatBars: true });
   const bars = archive.bars;
   const ratio = Math.min(0.75, Math.max(0.5, opts?.inSampleRatio ?? 0.6));
   const embargoTarget = Math.max(4, Math.floor(opts?.embargoBars ?? DEFAULT_EMBARGO_BARS[timeframe]));
@@ -270,6 +355,104 @@ export function getCsvArchiveIsOosSplit(
 }
 
 /**
+ * Loads the isolated 1-day M1 XAUUSD Spot OHLCV sample (500 bars, 2026-09-25).
+ * Kept strictly separated from the 1-year Spot Bid archive (different schema with volume).
+ */
+export function loadM1SpotSampleArchive(opts?: { bypassCache?: boolean }): SupplementarySampleResult {
+  if (!fs.existsSync(M1_SAMPLE_FILE)) {
+    throw new Error(`ملف عينة M1 التاريخية غير موجود: ${M1_SAMPLE_FILE}`);
+  }
+  const rawBuffer = fs.readFileSync(M1_SAMPLE_FILE);
+  const sha256 = crypto.createHash('sha256').update(rawBuffer).digest('hex');
+  const cacheKey = `M1_SAMPLE:${sha256}`;
+  if (!opts?.bypassCache && sampleCache.has(cacheKey)) {
+    return sampleCache.get(cacheKey)!;
+  }
+
+  const lines = rawBuffer.toString('utf8').split(/\r?\n/).filter((l) => l.length > 0);
+  const dataLines = lines.length > 0 && lines[0].toLowerCase().includes('timestamp') ? lines.slice(1) : lines;
+
+  let rawCount = 0;
+  let invalidSyntaxCount = 0;
+  let ohlcInvalidCount = 0;
+  let duplicateTsCount = 0;
+  let outOfOrderCount = 0;
+  let prevTs = -Infinity;
+  const seenTs = new Set<number>();
+  const bars: CandleBar[] = [];
+
+  for (const line of dataLines) {
+    rawCount++;
+    const parts = line.split(',');
+    if (parts.length < 5) {
+      invalidSyntaxCount++;
+      continue;
+    }
+    const rawTs = parts[0].trim();
+    const ts = /^\d+$/.test(rawTs) ? (rawTs.length <= 10 ? Number(rawTs) * 1000 : Number(rawTs)) : Date.parse(rawTs);
+    const open = Number(parts[1]);
+    const high = Number(parts[2]);
+    const low = Number(parts[3]);
+    const close = Number(parts[4]);
+    const volume = parts[5] !== undefined ? Number(parts[5]) : 0;
+
+    if (!Number.isFinite(ts) || ts <= 0 || ![open, high, low, close].every(Number.isFinite) || open <= 0 || high <= 0 || low <= 0 || close <= 0) {
+      invalidSyntaxCount++;
+      continue;
+    }
+    if (high < low || high < Math.max(open, close) || low > Math.min(open, close)) {
+      ohlcInvalidCount++;
+      continue;
+    }
+    if (seenTs.has(ts)) {
+      duplicateTsCount++;
+      continue;
+    }
+    seenTs.add(ts);
+    if (ts < prevTs) outOfOrderCount++;
+    prevTs = Math.max(prevTs, ts);
+
+    bars.push({
+      ts,
+      open,
+      high,
+      low,
+      close,
+      volume: Number.isFinite(volume) && volume >= 0 ? volume : 0,
+      spread: null,
+      data_source: ARCHIVE_M1_SAMPLE_DATA_SOURCE,
+      is_demo: 0,
+    });
+  }
+
+  if (outOfOrderCount > 0) bars.sort((a, b) => a.ts - b.ts);
+
+  const result: SupplementarySampleResult = {
+    timeframe: 'M1',
+    filePath: M1_SAMPLE_FILE,
+    sha256,
+    dataSource: ARCHIVE_M1_SAMPLE_DATA_SOURCE,
+    originNote: 'Isolated single-day Spot XAUUSD M1 OHLCV sample (2026-09-25 12:25–20:44 UTC; includes tick volume; vendor unattributed)',
+    hasVolume: true,
+    rawCount,
+    validBarsCount: bars.length,
+    invalidSyntaxCount,
+    ohlcInvalidCount,
+    duplicateTsCount,
+    outOfOrderCount,
+    firstTs: bars[0]?.ts ?? null,
+    lastTs: bars[bars.length - 1]?.ts ?? null,
+    firstIso: bars[0] ? new Date(bars[0].ts).toISOString() : null,
+    lastIso: bars[bars.length - 1] ? new Date(bars[bars.length - 1].ts).toISOString() : null,
+    crossCheckNote: 'Matched 33 full 15-bar buckets against xauusd-m15-bid on 2026-09-25: mean abs close diff $0.233, max $1.005 (normal Spot bid/mid spread).',
+    bars,
+  };
+
+  sampleCache.set(cacheKey, result);
+  return result;
+}
+
+/**
  * Guard invariant ensuring IS (training) and OOS (validation) datasets never overlap
  * and retain a positive chronological embargo gap.
  */
@@ -291,29 +474,72 @@ export function assertNonOverlappingIsOos(
   }
 }
 
+function summarizeExtendedTimeframe(tf: ExtendedArchiveTimeframe) {
+  const res = loadExtendedCsvHistoricalArchive(tf, { excludeClosedMarketFlatBars: true });
+  const split = getExtendedCsvArchiveIsOosSplit(tf);
+  return {
+    timeframe: tf,
+    filePath: path.relative(process.cwd(), res.filePath),
+    sha256: res.sha256,
+    dataSource: res.dataSource,
+    rawCount: res.rawCount,
+    validBarsCount: res.validBarsCount,
+    closedMarketFlatExcludedCount: res.closedMarketFlatExcludedCount,
+    validFlatBarsRetainedCount: res.validFlatBarsRetainedCount,
+    activeNonFlatCount: res.activeNonFlatCount,
+    invalidSyntaxCount: res.invalidSyntaxCount,
+    ohlcInvalidCount: res.ohlcInvalidCount,
+    duplicateTsCount: res.duplicateTsCount,
+    outOfOrderCount: res.outOfOrderCount,
+    firstIso: res.firstIso,
+    lastIso: res.lastIso,
+    inSampleRange: split.inSampleRange,
+    embargoCount: split.embargoCount,
+    oosRange: split.oosRange,
+  };
+}
+
 export function getArchiveSummaryAllTimeframes() {
-  return (['M15', 'H1', 'H4'] as ArchiveTimeframe[]).map((tf) => {
-    const res = loadCsvHistoricalArchive(tf, { excludeClosedMarketFlatBars: true });
-    const split = getCsvArchiveIsOosSplit(tf);
-    return {
-      timeframe: tf,
-      filePath: path.relative(process.cwd(), res.filePath),
-      sha256: res.sha256,
-      dataSource: res.dataSource,
-      rawCount: res.rawCount,
-      validBarsCount: res.validBarsCount,
-      closedMarketFlatExcludedCount: res.closedMarketFlatExcludedCount,
-      validFlatBarsRetainedCount: res.validFlatBarsRetainedCount,
-      activeNonFlatCount: res.activeNonFlatCount,
-      invalidSyntaxCount: res.invalidSyntaxCount,
-      ohlcInvalidCount: res.ohlcInvalidCount,
-      duplicateTsCount: res.duplicateTsCount,
-      outOfOrderCount: res.outOfOrderCount,
-      firstIso: res.firstIso,
-      lastIso: res.lastIso,
-      inSampleRange: split.inSampleRange,
-      embargoCount: split.embargoCount,
-      oosRange: split.oosRange,
-    };
-  });
+  return (['M15', 'H1', 'H4'] as ArchiveTimeframe[]).map((tf) => summarizeExtendedTimeframe(tf));
+}
+
+export function getExtendedArchiveSummaryAllTimeframes() {
+  return (['M15', 'M30', 'H1', 'H4', 'D1'] as ExtendedArchiveTimeframe[]).map((tf) => summarizeExtendedTimeframe(tf));
+}
+
+export function getFullHistoricalArchiveInventory() {
+  const extendedArchives = getExtendedArchiveSummaryAllTimeframes();
+  const m1Sample = loadM1SpotSampleArchive();
+  const supplementarySamples = [
+    {
+      timeframe: m1Sample.timeframe,
+      filePath: path.relative(process.cwd(), m1Sample.filePath),
+      sha256: m1Sample.sha256,
+      dataSource: m1Sample.dataSource,
+      hasVolume: m1Sample.hasVolume,
+      rawCount: m1Sample.rawCount,
+      validBarsCount: m1Sample.validBarsCount,
+      invalidSyntaxCount: m1Sample.invalidSyntaxCount,
+      ohlcInvalidCount: m1Sample.ohlcInvalidCount,
+      duplicateTsCount: m1Sample.duplicateTsCount,
+      outOfOrderCount: m1Sample.outOfOrderCount,
+      firstIso: m1Sample.firstIso,
+      lastIso: m1Sample.lastIso,
+      crossCheckNote: m1Sample.crossCheckNote,
+    },
+  ];
+  const totalRawSpotBidRows = extendedArchives.reduce((sum, a) => sum + a.rawCount, 0);
+  const totalCleanSpotBidRows = extendedArchives.reduce((sum, a) => sum + a.validBarsCount, 0);
+  const totalQuarantinedRows = QUARANTINED_ARCHIVE_FILES.reduce((sum, q) => sum + q.rawRows, 0);
+
+  return {
+    totalCsvFiles: extendedArchives.length + supplementarySamples.length + QUARANTINED_ARCHIVE_FILES.length,
+    coveredTimeframes: ['M1', 'M15', 'M30', 'H1', 'H4', 'D1'] as const,
+    totalRawCsvRows: totalRawSpotBidRows + m1Sample.rawCount + totalQuarantinedRows,
+    totalRawSpotBidRows,
+    totalCleanSpotBidRows,
+    extendedArchives,
+    supplementarySamples,
+    quarantinedFiles: QUARANTINED_ARCHIVE_FILES,
+  };
 }

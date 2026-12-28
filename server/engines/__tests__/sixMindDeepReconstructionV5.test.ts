@@ -222,16 +222,18 @@ describe('Six Minds Deep Root-Level Reconstruction V5', () => {
     expect(countShadowComparisonsForMind('CEO-001', candId)).toBe(1);
 
     const val = runCandidateStatisticalValidation('CEO-001', candId, { persistStatusTransition: false });
-    expect(val.sampleSize).toBe(2);
-    expect(val.pairedCount).toBe(1);
+    // Hardened Real Evidence Integrity Repair strictly excludes rows lacking verified provenance (UNKNOWN)
+    expect(val.sampleSize).toBe(0);
+    expect(val.pairedCount).toBe(0);
     expect(val.passed).toBe(false);
     expect(val.details.duplicatesRemovedCount).toBe(1);
     expect(val.details.unresolvedExcludedCount).toBe(2);
     expect(val.details.calibrationStatus).toBe('INSUFFICIENT_CALIBRATION_PAIRS');
 
     const ch = runIndependentChallengerReview('CEO-001', candId, { persistStatusTransition: false });
-    expect(ch.verdict).toBe('NEEDS_EVIDENCE');
-    expect(ch.details.evalsCount).toBe(2);
+    // Hardened Real Evidence Integrity Repair rejects candidates with 0 verified evaluations
+    expect(ch.verdict).toBe('REJECTED');
+    expect(ch.details.evalsCount).toBe(0);
     expect(ch.details.duplicatesRemovedCount).toBe(1);
     expect(ch.details.unresolvedExcludedCount).toBe(2);
 

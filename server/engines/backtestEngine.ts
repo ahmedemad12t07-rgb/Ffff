@@ -1,9 +1,9 @@
 import { appendAuditLog, db } from '../db.ts';
 import {
   assertNonOverlappingIsOos,
-  getCsvArchiveIsOosSplit,
-  loadCsvHistoricalArchive,
-  normalizeArchiveTimeframe,
+  getExtendedCsvArchiveIsOosSplit,
+  loadExtendedCsvHistoricalArchive,
+  normalizeExtendedArchiveTimeframe,
 } from './historicalCsvArchiveEngine.ts';
 import {
   assertHomogeneousBars,
@@ -768,12 +768,12 @@ export function runQuantitativeBacktest(req: BacktestRequest, actorId: string, a
   let splitMetadata: Record<string, unknown> | null = null;
 
   if (scope === 'ARCHIVE_CSV_SPOT') {
-    const archiveTf = normalizeArchiveTimeframe(req.timeframe);
+    const archiveTf = normalizeExtendedArchiveTimeframe(req.timeframe);
     if (!archiveTf) {
-      throw new Error(`الأرشيف التاريخي CSV يدعم M15 وH1 وH4 فقط (المطلوب: ${req.timeframe}).`);
+      throw new Error(`الأرشيف التاريخي CSV يدعم M15 وM30 وH1 وH4 وD1 فقط (المطلوب: ${req.timeframe}).`);
     }
-    const archive = loadCsvHistoricalArchive(archiveTf, { excludeClosedMarketFlatBars: true });
-    const split = getCsvArchiveIsOosSplit(archiveTf);
+    const archive = loadExtendedCsvHistoricalArchive(archiveTf, { excludeClosedMarketFlatBars: true });
+    const split = getExtendedCsvArchiveIsOosSplit(archiveTf);
     bars = archive.bars;
 
     if (req.testType === 'Out-of-Sample') {
