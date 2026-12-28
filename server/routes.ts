@@ -192,6 +192,7 @@ import {
   runAndCompareExperiment,
   runAntiOverfittingRobustnessSuite,
   runMgr2AcceptanceSuite,
+  runSupremeStrategyResearchCompletionProgram,
   selectIntelligentStrategies,
   validateStrategyAntiOverfit,
   type Mgr2ReportType,
@@ -4039,6 +4040,15 @@ export function registerApiRoutes(app: Express): void {
       res.status(201).json(result);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'توقف فحص المتانة بسبب جودة البيانات أو نقص المعطيات.' });
+    }
+  });
+
+  app.post('/api/mgr2/strategies/run-completion-program', requireAuth, requirePermission('manage_strategies'), (req: Request, res: Response) => {
+    try {
+      const out = runSupremeStrategyResearchCompletionProgram(req.user!.id, req.user!.role_id);
+      res.json(out);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'فشل تنفيذ برنامج استكمال أبحاث الاستراتيجيات.' });
     }
   });
 
