@@ -642,6 +642,7 @@ export async function runMasterAutonomousCycle(
   let tradePositionId: string | null = null;
   let tradeSkipReason: string | null = null;
   let errorMessage: string | null = null;
+  let cycleRowPersistedInTx = false;
   let shadowLearningTaskPayload: {
     cycleId: string;
     finalSignal: 'BUY' | 'SELL' | 'WAIT';
@@ -876,32 +877,14 @@ export async function runMasterAutonomousCycle(
       recordLearningHookFailure('autonomousLoopEngine.shadowUnifiedGate', err);
     }
 
-    if (rawSignal !== 'WAIT' && !unifiedGate.allowed && unifiedGate.primaryBlockCode) {
+    if (unifiedGate.decisionClass === 'BLOCK' || unifiedGate.decisionClass === 'REJECT') {
       tradeSkipReason = unifiedGate.primaryBlockReason;
-      appendAuditLog('MGR-003', 'RISK', unifiedGate.primaryBlockCode, 'autonomous_cycles', cycleId, {
-        rawSignal,
-        convertedTo: 'WAIT',
-        reasonCode: unifiedGate.primaryBlockCode,
-        detail: unifiedGate.primaryBlockReason,
-        blockReasons: unifiedGate.blockReasons,
-        spreadUsd: liveQuote.spread,
-        maxSpreadUsd,
-        quoteTimestamp: liveQuote.timestamp,
-        dataSource: liveQuote.dataSource,
-      });
-      addSystemEvent(
-        'AUTONOMOUS_ENGINE',
-        'WARNING',
-        `بوابة القرار الموحدة منعت فتح ${rawSignal} (${unifiedGate.primaryBlockCode})`,
-        unifiedGate.primaryBlockReason || unifiedGate.primaryBlockCode,
-        actor.id
-      );
     }
 
     const nowB = new Date().toISOString();
     const cycleHeadline =
-      rawSignal !== 'WAIT' && !unifiedGate.allowed
-        ? `دورة ذاتية ${cycleId}: ${rawSignal}->WAIT (${unifiedGate.primaryBlockCode}) @ $${liveQuote.mid}`
+      unifiedGate.decisionClass === 'BLOCK' || unifiedGate.decisionClass === 'REJECT'
+        ? `دورة ذاتية ${cycleId}: ${rawSignal}->WAIT [${unifiedGate.decisionClass}] (${unifiedGate.primaryBlockSource ?? 'UNIFIED_GATE'}: ${unifiedGate.primaryBlockCode}) @ $${liveQuote.mid}`
         : `دورة ذاتية ${cycleId}: ${signal} @ $${liveQuote.mid}`;
 
     // NOTE: Do NOT blindly stamp Group 1 (CEO-001, MGR-001..004, EMP-001..005) or
@@ -913,9 +896,11 @@ export async function runMasterAutonomousCycle(
       titleAr: 'تشغيل العقول النشطة + دمج الأخبار والجلسات وبوابة التحقق الموحدة',
       status: 'COMPLETED',
       detail:
-        rawSignal !== 'WAIT' && !unifiedGate.allowed
-          ? `تقرير ${mgr1Report.id} (${mgr1Report.primary_regime} | جلسة ${emp010Session.activeSession} | أخبار ${emp008Risk.status}) -> الإشارة ${rawSignal} حُوِّلت إلى WAIT عبر البوابة الموحدة (${unifiedGate.primaryBlockReason})`
-          : `تقرير ${mgr1Report.id} (${mgr1Report.primary_regime} | جلسة ${emp010Session.activeSession} | أخبار ${emp008Risk.status}) -> القرار الموحد: ${signal} (ثقة ${confidence}%) · ${derived.rationale}`,
+        unifiedGate.decisionClass === 'BLOCK' || unifiedGate.decisionClass === 'REJECT'
+          ? `تقرير ${mgr1Report.id} (${mgr1Report.primary_regime} | جلسة ${emp010Session.activeSession} | أخبار ${emp008Risk.status}) -> الإشارة ${rawSignal} صُنّفت ${unifiedGate.decisionClass} عبر ${unifiedGate.primaryBlockSource ?? 'UNIFIED_GATE'} (${unifiedGate.primaryBlockReason})`
+          : unifiedGate.decisionClass === 'WAIT'
+            ? `تقرير ${mgr1Report.id} (${mgr1Report.primary_regime} | جلسة ${emp010Session.activeSession} | أخبار ${emp008Risk.status}) -> لا توجد إشارة صالحة (WAIT · ثقة ${confidence}%)${unifiedGate.primaryBlockReason ? ` · حواجز سوق نشطة: ${unifiedGate.primaryBlockReason}` : ''}`
+            : `تقرير ${mgr1Report.id} (${mgr1Report.primary_regime} | جلسة ${emp010Session.activeSession} | أخبار ${emp008Risk.status}) -> القرار الموحد: ${signal} (ثقة ${confidence}%) · ${derived.rationale}`,
       completedAt: nowB,
     });
 
@@ -962,117 +947,240 @@ export async function runMasterAutonomousCycle(
       .get() as { id: string } | undefined;
 
     const wasBlockedOrRejected =
-      unifiedGate.hardGovernanceBlocked || (rawSignal !== 'WAIT' && !unifiedGate.allowed);
+      unifiedGate.decisionClass === 'BLOCK' || unifiedGate.decisionClass === 'REJECT';
     const canApproveOpportunity =
       !wasBlockedOrRejected &&
       unifiedGate.allowed &&
       (signal === 'BUY' || signal === 'SELL') &&
       openCount < AUTO_MAX_OPEN_POSITIONS;
 
-    if (strategyRow) {
-      opportunityId = `OPP-AUTO-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-      const oppStatus = wasBlockedOrRejected
-        ? 'BLOCKED'
-        : signal === 'WAIT'
-          ? 'WAIT_NO_TRADE'
-          : openCount >= AUTO_MAX_OPEN_POSITIONS
-            ? 'DEFERRED_MAX_POSITIONS'
-            : 'APPROVED';
+    const resolveGateActorRole = (source: string | null): string => {
+      if (!source) return 'SYSTEM';
+      if (source === 'MGR-004' || source === 'EMP-014' || source.startsWith('MGR-004/')) return 'AUDITOR';
+      if (source === 'MGR-003' || source === 'EMP-011') return 'RISK';
+      if (source === 'MGR-002' || source === 'EMP-006' || source === 'EMP-007' || source === 'EMP-006/MGR-002') {
+        return 'STRATEGY';
+      }
+      if (source === 'EMP-010' || source === 'EMP-008' || source === 'FREE_GOLD_FEED') return 'MARKET_GUARD';
+      if (source === 'MGR-001' || source === 'CEO-001') return 'DIRECTOR';
+      return 'SYSTEM';
+    };
 
-      const oppRiskAssessment = wasBlockedOrRejected
-        ? `مرفوض/محظور من البوابة الموحدة: ${unifiedGate.primaryBlockReason || 'حوكمة/مخاطر'}`
-        : signal === 'WAIT'
-          ? 'حياد WAIT — لا توجد فرصة تداول معتمدة للتنفيذ'
-          : openCount >= AUTO_MAX_OPEN_POSITIONS
-            ? `مؤجل لبلوغ الحد الأقصى للصفقات المفتوحة (${openCount}/${AUTO_MAX_OPEN_POSITIONS})`
-            : `معتمد بعد اجتياز MGR-002 + MGR-003/EMP-011 + MGR-004/EMP-014 (${unifiedGate.finalLots} Lots, SL/TP آلي)`;
+    const effectiveBlockerActor =
+      unifiedGate.decisionClass === 'BLOCK'
+        ? !unifiedGate.mgr004.allowed
+          ? unifiedGate.primaryBlockSource || 'MGR-004'
+          : unifiedGate.mgr003.emp011Halted
+            ? 'EMP-011'
+            : 'MGR-003'
+        : unifiedGate.decisionClass === 'REJECT'
+          ? unifiedGate.primaryBlockSource || 'UNIFIED_GATE'
+          : 'UNIFIED_GATE';
+    const effectiveBlockerRole = resolveGateActorRole(
+      unifiedGate.decisionClass === 'WAIT' || unifiedGate.decisionClass === 'ALLOW' ? null : effectiveBlockerActor
+    );
+    const auditorFindingsTotal =
+      unifiedGate.mgr004.emp014BlockingFindings +
+      unifiedGate.mgr004.openCriticalLegacyFindings +
+      unifiedGate.mgr004.openCriticalMgr4Findings;
 
-      const safeSpreadCost = Number.isFinite(Number(liveQuote.spread))
-        ? round2(Math.max(0, Number(liveQuote.spread)))
-        : Number.isFinite(Number(liveQuote.ask) - Number(liveQuote.bid))
-          ? round2(Math.max(0, Number(liveQuote.ask) - Number(liveQuote.bid)))
-          : 0;
-
-      db.prepare(
-        `INSERT INTO opportunities (
-           id, strategy_id, symbol, timeframe, direction, strategy_conditions, data_quality,
-           timeframe_alignment, execution_cost_estimate, risk_assessment, status, is_demo,
-           reviewed_by, created_at, updated_at
-         ) VALUES (?, ?, 'XAUUSD', 'M15', ?, ?, ?, ?, ?, ?, ?, 0, 'MGR-004', ?, ?)`
-      ).run(
-        opportunityId,
-        strategyRow.id,
-        signal,
-        derived.rationale,
-        `Feed (${m15Struct.dataSource}) · ConfGrade=${unifiedGate.mgr003.dataConfidenceGrade}`,
-        `H4:${h4Struct.bias} | H1:${h1Struct.bias} | M15:${m15Struct.bias}`,
-        safeSpreadCost,
-        oppRiskAssessment,
-        oppStatus,
-        nowC,
-        nowC
-      );
+    const oppIdToInsert = strategyRow
+      ? `OPP-AUTO-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`
+      : null;
+    if (oppIdToInsert) {
+      opportunityId = oppIdToInsert;
     }
+    const oppStatus = wasBlockedOrRejected
+      ? 'BLOCKED'
+      : signal === 'WAIT'
+        ? 'WAIT_NO_TRADE'
+        : openCount >= AUTO_MAX_OPEN_POSITIONS
+          ? 'DEFERRED_MAX_POSITIONS'
+          : 'APPROVED';
+
+    const oppRiskAssessment = wasBlockedOrRejected
+      ? `${unifiedGate.decisionClass === 'BLOCK' ? 'محظور' : 'مرفوض'} من البوابة الموحدة (${effectiveBlockerActor}): ${unifiedGate.primaryBlockReason || 'حوكمة/مخاطر'}`
+      : signal === 'WAIT'
+        ? `حياد WAIT — لا توجد فرصة تداول معتمدة للتنفيذ${unifiedGate.primaryBlockReason ? ` (معلومة سوق: ${unifiedGate.primaryBlockReason})` : ''}`
+        : openCount >= AUTO_MAX_OPEN_POSITIONS
+          ? `مؤجل لبلوغ الحد الأقصى للصفقات المفتوحة (${openCount}/${AUTO_MAX_OPEN_POSITIONS})`
+          : `معتمد بعد اجتياز MGR-002 + MGR-003/EMP-011 + MGR-004/EMP-014 (${unifiedGate.finalLots} Lots, SL/TP آلي)`;
+
+    const safeSpreadCost = Number.isFinite(Number(liveQuote.spread))
+      ? round2(Math.max(0, Number(liveQuote.spread)))
+      : Number.isFinite(Number(liveQuote.ask) - Number(liveQuote.bid))
+        ? round2(Math.max(0, Number(liveQuote.ask) - Number(liveQuote.bid)))
+        : 0;
 
     const decisionType = wasBlockedOrRejected ? 'NO_TRADE' : signal === 'WAIT' ? 'WAIT' : 'ACCEPT';
     const riskClearance = unifiedGate.riskClearance;
+    const cycleSkipReasonForTx =
+      unifiedGate.decisionClass === 'WAIT'
+        ? unifiedGate.primaryBlockReason || 'SIGNAL_IS_WAIT_NO_CLEAR_SETUP'
+        : tradeSkipReason;
 
-    db.prepare(
-      `INSERT INTO decisions (
-         id, decision_type, title, rationale, target_type, target_id,
-         risk_clearance, audit_clearance, issued_by, created_at
-       ) VALUES (?, ?, ?, ?, 'opportunities', ?, ?, ?, 'CEO-001', ?)`
-    ).run(
-      decisionId,
-      decisionType,
-      `قرار ذاتي (${signal}) لـ XAUUSD @ $${liveQuote.mid}`,
-      `${derived.rationale} | دورة القيادة: ${leadershipCycleId} (${topPriorityText}) | بوابة موحدة: ${unifiedGate.primaryBlockReason || 'CLEARED'}`,
-      opportunityId,
-      riskClearance,
-      auditApprovalStatus,
-      nowC
-    );
+    // Persist autonomous_cycles + opportunities + decisions + memory_records + audit_logs + system_events
+    // inside ONE atomic SQLite transaction so a decision or audit record can never exist without its cycle.
+    const persistGateDecisionTx = db.transaction(() => {
+      db.prepare(
+        `INSERT INTO autonomous_cycles (
+           id, trigger_source, status, signal, confidence, market_price, market_regime,
+           decision_id, opportunity_id, leadership_cycle_id, audit_approval_status,
+           trade_executed, trade_position_id, trade_skip_reason, steps_json,
+           error_message, duration_ms, started_at, completed_at
+         ) VALUES (?, ?, 'IN_PROGRESS', ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, '[]', NULL, 0, ?, ?)`
+      ).run(
+        cycleId,
+        triggerSource,
+        signal,
+        confidence,
+        marketPrice,
+        marketRegime,
+        decisionId,
+        opportunityId,
+        leadershipCycleId,
+        auditApprovalStatus,
+        cycleSkipReasonForTx,
+        startedAt,
+        nowC
+      );
 
-    db.prepare(`UPDATE mgr1_intelligence_reports SET sent_to_ceo = 1 WHERE id = ?`).run(mgr1Report.id);
+      if (strategyRow && opportunityId) {
+        db.prepare(
+          `INSERT INTO opportunities (
+             id, strategy_id, symbol, timeframe, direction, strategy_conditions, data_quality,
+             timeframe_alignment, execution_cost_estimate, risk_assessment, status, is_demo,
+             reviewed_by, created_at, updated_at
+           ) VALUES (?, ?, 'XAUUSD', 'M15', ?, ?, ?, ?, ?, ?, ?, 0, 'MGR-004', ?, ?)`
+        ).run(
+          opportunityId,
+          strategyRow.id,
+          signal,
+          derived.rationale,
+          `Feed (${m15Struct.dataSource}) · ConfGrade=${unifiedGate.mgr003.dataConfidenceGrade}`,
+          `H4:${h4Struct.bias} | H1:${h1Struct.bias} | M15:${m15Struct.bias}`,
+          safeSpreadCost,
+          oppRiskAssessment,
+          oppStatus,
+          nowC,
+          nowC
+        );
+      }
 
-    // Do NOT grant CEO-001 self-approval during an autonomous loop cycle;
-    // approval_status must be controlled explicitly through governance verification.
+      db.prepare(
+        `INSERT INTO decisions (
+           id, decision_type, title, rationale, target_type, target_id,
+           risk_clearance, audit_clearance, issued_by, created_at
+         ) VALUES (?, ?, ?, ?, 'opportunities', ?, ?, ?, 'CEO-001', ?)`
+      ).run(
+        decisionId,
+        decisionType,
+        `قرار ذاتي (${unifiedGate.decisionClass}: ${signal}) لـ XAUUSD @ $${liveQuote.mid}`,
+        `${derived.rationale} | دورة القيادة: ${leadershipCycleId} (${topPriorityText}) | القرار: ${unifiedGate.decisionClass} | المصدر المانع: ${unifiedGate.primaryBlockSource ?? 'NONE'} | المدقق المستقل: MGR-004 | بوابة موحدة: ${unifiedGate.primaryBlockReason || 'CLEARED'}`,
+        opportunityId,
+        riskClearance,
+        auditApprovalStatus,
+        nowC
+      );
 
-    db.prepare(
-      `INSERT INTO memory_records (
-         id, category, title, content, source, verification_score, version, parent_id, created_by, created_at
-       ) VALUES (?, 'AUTONOMOUS_EXECUTION', ?, ?, 'MGR-004', ?, 1, NULL, 'MGR-004', ?)`
-    ).run(
-      `MEM-AUTO-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
-      `قرار موحد ${auditApprovalStatus} · ${signal} XAUUSD`,
-      `الدورة ${cycleId} | القيادة ${leadershipCycleId} | القرار ${decisionId} | السعر $${liveQuote.mid} | ${unifiedGate.primaryBlockReason || derived.rationale}`,
-      Math.round(confidence),
-      nowC
-    );
+      db.prepare(`UPDATE mgr1_intelligence_reports SET sent_to_ceo = 1 WHERE id = ?`).run(mgr1Report.id);
 
-    appendAuditLog('MGR-004', 'AUDITOR', 'UNIFIED_PRE_EXECUTION_GATE_MGR004', 'decisions', decisionId, {
-      cycleId,
-      leadershipCycleId,
-      opportunityId,
-      rawSignal,
-      finalSignal: signal,
-      auditApprovalStatus,
-      riskClearance,
-      canApproveOpportunity,
-      mgr002Regime: unifiedGate.mgr002.regime,
-      mgr003Action: unifiedGate.mgr003.capitalAction,
-      dataConfidenceGrade: unifiedGate.mgr003.dataConfidenceGrade,
-      emp008Status: unifiedGate.emp008.status,
-      emp010Session: unifiedGate.emp010.activeSession,
-      emp014BlockingFindings: unifiedGate.mgr004.emp014BlockingFindings,
-      blockReasons: unifiedGate.blockReasons,
+      // Do NOT grant CEO-001 self-approval during an autonomous loop cycle;
+      // approval_status must be controlled explicitly through governance verification.
+
+      db.prepare(
+        `INSERT INTO memory_records (
+           id, category, title, content, source, verification_score, version, parent_id, created_by, created_at
+         ) VALUES (?, 'AUTONOMOUS_EXECUTION', ?, ?, ?, ?, 1, NULL, ?, ?)`
+      ).run(
+        `MEM-AUTO-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+        `قرار موحد [${unifiedGate.decisionClass}] ${auditApprovalStatus} · ${signal} XAUUSD`,
+        `الدورة ${cycleId} | القيادة ${leadershipCycleId} | القرار ${decisionId} | التصنيف ${unifiedGate.decisionClass} | المصدر المانع ${unifiedGate.primaryBlockSource ?? 'NONE'} | المدقق المستقل MGR-004 | السعر $${liveQuote.mid} | ${unifiedGate.primaryBlockReason || derived.rationale}`,
+        effectiveBlockerActor,
+        Math.round(confidence),
+        effectiveBlockerActor,
+        nowC
+      );
+
+      appendAuditLog(
+        effectiveBlockerActor,
+        effectiveBlockerRole,
+        'UNIFIED_PRE_EXECUTION_GATE_DECISION',
+        'decisions',
+        decisionId,
+        {
+          cycleId,
+          leadershipCycleId,
+          opportunityId,
+          rawSignal,
+          finalSignal: signal,
+          decisionClass: unifiedGate.decisionClass,
+          auditApprovalStatus,
+          riskClearance,
+          blockerSource: unifiedGate.primaryBlockSource,
+          blockingSources: unifiedGate.blockingSources,
+          auditorId: unifiedGate.auditorId,
+          auditorBlocked: !unifiedGate.mgr004.allowed,
+          auditorFindingsCount: auditorFindingsTotal,
+          primaryBlockCode: unifiedGate.primaryBlockCode,
+          primaryBlockReason: unifiedGate.primaryBlockReason,
+          canApproveOpportunity,
+          mgr002Regime: unifiedGate.mgr002.regime,
+          mgr003Action: unifiedGate.mgr003.capitalAction,
+          dataConfidenceGrade: unifiedGate.mgr003.dataConfidenceGrade,
+          emp008Status: unifiedGate.emp008.status,
+          emp010Session: unifiedGate.emp010.activeSession,
+          emp014BlockingFindings: unifiedGate.mgr004.emp014BlockingFindings,
+          spreadUsd: liveQuote.spread,
+          maxSpreadUsd,
+          quoteTimestamp: liveQuote.timestamp,
+          dataSource: liveQuote.dataSource,
+          blockReasons: unifiedGate.blockReasons,
+        }
+      );
+
+      if (unifiedGate.decisionClass === 'BLOCK') {
+        addSystemEvent(
+          'AUTONOMOUS_ENGINE',
+          'CRITICAL',
+          `حظر حوكمي/أمني من بوابة القرار الموحدة (${effectiveBlockerActor}: ${unifiedGate.primaryBlockCode ?? 'BLOCK'})`,
+          `الدورة ${cycleId} | القرار ${decisionId} | ${unifiedGate.primaryBlockReason ?? auditApprovalStatus}`,
+          effectiveBlockerActor
+        );
+      } else if (unifiedGate.decisionClass === 'REJECT') {
+        addSystemEvent(
+          'AUTONOMOUS_ENGINE',
+          'WARNING',
+          `بوابة القرار الموحدة رفضت ${rawSignal} (${effectiveBlockerActor}: ${unifiedGate.primaryBlockCode ?? 'REJECT'})`,
+          `الدورة ${cycleId} | القرار ${decisionId} | ${unifiedGate.primaryBlockReason ?? auditApprovalStatus}`,
+          effectiveBlockerActor
+        );
+      } else if (unifiedGate.decisionClass === 'WAIT') {
+        addSystemEvent(
+          'AUTONOMOUS_ENGINE',
+          'INFO',
+          `قرار بوابة موحدة WAIT — لا توجد إشارة تداول صالحة`,
+          `الدورة ${cycleId} | القرار ${decisionId}${unifiedGate.primaryBlockReason ? ` | حواجز سوق مرصودة: ${unifiedGate.primaryBlockReason} (${unifiedGate.blockingSources.join(', ')})` : ''}`,
+          'UNIFIED_GATE'
+        );
+      } else {
+        addSystemEvent(
+          'AUTONOMOUS_ENGINE',
+          'INFO',
+          `بوابة القرار الموحدة اعتمدت إشارة ${signal}`,
+          `الدورة ${cycleId} | القرار ${decisionId} | المدقق المستقل: MGR-004 | ثقة ${confidence}%`,
+          'UNIFIED_GATE'
+        );
+      }
     });
+    persistGateDecisionTx();
+    cycleRowPersistedInTx = true;
 
     steps.push({
       stepKey: 'C_LEADERSHIP_AUDIT',
       titleAr: 'دورة القيادة اليومية وبوابة التحقق MGR-002 / MGR-003 / MGR-004',
       status: 'COMPLETED',
-      detail: `دورة القيادة ${leadershipCycleId} (الأولوية: ${topPriorityText}) · القرار ${decisionId} (${decisionType}) · التدقيق: ${auditApprovalStatus} · المخاطر: ${riskClearance}`,
+      detail: `دورة القيادة ${leadershipCycleId} (الأولوية: ${topPriorityText}) · القرار ${decisionId} (${decisionType} / ${unifiedGate.decisionClass}) · المصدر المانع: ${unifiedGate.primaryBlockSource ?? 'NONE'} · التدقيق المستقل MGR-004: ${auditApprovalStatus} · المخاطر: ${riskClearance}`,
       completedAt: nowC,
     });
 
@@ -1216,20 +1324,48 @@ export async function runMasterAutonomousCycle(
         if (guardCode && knownGateCodes.has(guardCode)) {
           const preOpenSignal = signal;
           const errMsg = openErr instanceof Error ? openErr.message : String(openErr);
+          const errGate = (openErr as { gateResult?: UnifiedPreExecutionGateResult })?.gateResult;
+          const guardSource =
+            errGate?.primaryBlockSource ||
+            (guardCode.startsWith('EMP010_')
+              ? 'EMP-010'
+              : guardCode.startsWith('EMP008_')
+                ? 'EMP-008'
+                : guardCode.startsWith('EMP011_')
+                  ? 'EMP-011'
+                  : guardCode.startsWith('EMP014_')
+                    ? 'EMP-014'
+                    : guardCode.startsWith('EMP006_')
+                      ? 'EMP-006/MGR-002'
+                      : guardCode.startsWith('EMP007_')
+                        ? 'EMP-007'
+                        : guardCode.startsWith('MGR002_')
+                          ? 'MGR-002'
+                          : guardCode.startsWith('MGR004_') || guardCode === 'OFFLINE_BUILD_MODE_ACTIVE'
+                            ? 'MGR-004'
+                            : guardCode.startsWith('MGR003_')
+                              ? 'MGR-003'
+                              : ['MARKET_CLOSED_UTC', 'STALE_QUOTE', 'STORED_FALLBACK_BLOCKED', 'NO_LIVE_QUOTE', 'HIGH_SPREAD_BLOCKED', 'OUT_OF_RANGE_PRICE', 'ABNORMAL_PRICE_JUMP', 'UNCONFIRMED_GAP_JUMP'].includes(guardCode)
+                                ? 'FREE_GOLD_FEED'
+                                : 'UNIFIED_GATE');
+          const guardRole = resolveGateActorRole(guardSource);
           signal = 'WAIT';
           tradeSkipReason = `${guardCode}: ${errMsg}`;
-          appendAuditLog('MGR-003', 'RISK', guardCode, 'autonomous_cycles', cycleId, {
+          appendAuditLog(guardSource, guardRole, guardCode, 'autonomous_cycles', cycleId, {
             rawSignal: preOpenSignal,
             convertedTo: 'WAIT',
+            decisionClass: errGate?.decisionClass ?? 'REJECT',
+            blockerSource: guardSource,
+            auditorId: 'MGR-004',
             reasonCode: guardCode,
             detail: errMsg,
           });
           addSystemEvent(
             'AUTONOMOUS_ENGINE',
             'WARNING',
-            `منع فتح صفقة ${preOpenSignal} عند التنفيذ (${guardCode})`,
+            `منع فتح صفقة ${preOpenSignal} عند التنفيذ (${guardSource}: ${guardCode})`,
             errMsg,
-            actor.id
+            guardSource
           );
           steps.push({
             stepKey: 'D_TRADE_EXECUTION',
@@ -1427,7 +1563,7 @@ export async function runMasterAutonomousCycle(
       'MGR-001': `تقرير ${mgr1Report.id} (${mgr1Report.primary_regime}) · ثقة ${confidence}%`,
       'MGR-002': mgr2SummaryTask,
       'MGR-003': `حماية رأس المال: ${unifiedGate.mgr003.capitalAction} · ثقة=${unifiedGate.mgr003.dataConfidenceGrade} · EMP-011=${emp011HaltedLabel}`,
-      'MGR-004': `تدقيق MGR-004 · مخالفات EMP-014 الحرجة=${emp014OpenBlockers} · حالة=${auditApprovalStatus}`,
+      'MGR-004': `تدقيق MGR-004 مستقل · مخالفات EMP-014 الحرجة=${emp014OpenBlockers} · حظر MGR-004=${unifiedGate.mgr004.allowed ? 'لا' : 'نعم'} · قرار البوابة=${unifiedGate.decisionClass}`,
       'EMP-001': g1Telemetry.outcomes['EMP-001'].summaryText,
       'EMP-002': g1Telemetry.outcomes['EMP-002'].summaryText,
       'EMP-003': g1Telemetry.outcomes['EMP-003'].summaryText,
@@ -1653,34 +1789,60 @@ export async function runMasterAutonomousCycle(
   persistEngineState(actor.id);
 
   try {
-    db.prepare(
-      `INSERT INTO autonomous_cycles (
-         id, trigger_source, status, signal, confidence, market_price, market_regime,
-         decision_id, opportunity_id, leadership_cycle_id, audit_approval_status,
-         trade_executed, trade_position_id, trade_skip_reason, steps_json,
-         error_message, duration_ms, started_at, completed_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      cycleId,
-      triggerSource,
-      status,
-      signal,
-      confidence,
-      marketPrice,
-      marketRegime,
-      decisionId,
-      opportunityId,
-      leadershipCycleId,
-      auditApprovalStatus,
-      tradeExecuted ? 1 : 0,
-      tradePositionId,
-      tradeSkipReason,
-      stepsJson,
-      errorMessage,
-      durationMs,
-      startedAt,
-      completedAt
-    );
+    if (cycleRowPersistedInTx) {
+      db.prepare(
+        `UPDATE autonomous_cycles
+         SET status = ?, signal = ?, confidence = ?, market_price = ?, market_regime = ?,
+             audit_approval_status = ?, trade_executed = ?, trade_position_id = ?,
+             trade_skip_reason = ?, steps_json = ?, error_message = ?, duration_ms = ?,
+             completed_at = ?
+         WHERE id = ?`
+      ).run(
+        status,
+        signal,
+        confidence,
+        marketPrice,
+        marketRegime,
+        auditApprovalStatus,
+        tradeExecuted ? 1 : 0,
+        tradePositionId,
+        tradeSkipReason,
+        stepsJson,
+        errorMessage,
+        durationMs,
+        completedAt,
+        cycleId
+      );
+    } else {
+      db.prepare(
+        `INSERT INTO autonomous_cycles (
+           id, trigger_source, status, signal, confidence, market_price, market_regime,
+           decision_id, opportunity_id, leadership_cycle_id, audit_approval_status,
+           trade_executed, trade_position_id, trade_skip_reason, steps_json,
+           error_message, duration_ms, started_at, completed_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        cycleId,
+        triggerSource,
+        status,
+        signal,
+        confidence,
+        marketPrice,
+        marketRegime,
+        decisionId,
+        opportunityId,
+        leadershipCycleId,
+        auditApprovalStatus,
+        tradeExecuted ? 1 : 0,
+        tradePositionId,
+        tradeSkipReason,
+        stepsJson,
+        errorMessage,
+        durationMs,
+        startedAt,
+        completedAt
+      );
+    }
   } catch (dbErr) {
     console.error('[AutonomousCycle] Failed to persist cycle row:', dbErr instanceof Error ? dbErr.message : dbErr);
   }
@@ -2161,3 +2323,140 @@ export function getAutonomousHealthAndStatus() {
     liveQuote,
   };
 }
+
+export interface GateRecordIntegrityReport {
+  checkedAt: string;
+  healthy: boolean;
+  counts: {
+    autonomousCycles: number;
+    autoDecisions: number;
+    autoOpportunities: number;
+    gateAuditLogs: number;
+    orphanDecisionsWithoutCycle: number;
+    orphanAuditLogsWithoutDecision: number;
+    orphanAuditLogsWithoutCycle: number;
+    orphanOpportunitiesWithoutCycle: number;
+    cyclesWithoutDecision: number;
+  };
+  orphanDecisionIds: string[];
+  orphanAuditLogIds: number[];
+  orphanOpportunityIds: string[];
+  cyclesWithoutDecisionIds: string[];
+}
+
+/**
+ * Pure read-only integrity check across autonomous_cycles, decisions, opportunities,
+ * and Unified Gate audit_logs. Never deletes or modifies historical records.
+ */
+export function inspectGateRecordIntegrity(): GateRecordIntegrityReport {
+  const autonomousCycles = (
+    db.prepare(`SELECT COUNT(*) as cnt FROM autonomous_cycles`).get() as { cnt: number }
+  ).cnt;
+  const autoDecisions = (
+    db.prepare(`SELECT COUNT(*) as cnt FROM decisions WHERE id LIKE 'DEC-AUTO-%'`).get() as { cnt: number }
+  ).cnt;
+  const autoOpportunities = (
+    db.prepare(`SELECT COUNT(*) as cnt FROM opportunities WHERE id LIKE 'OPP-AUTO-%'`).get() as { cnt: number }
+  ).cnt;
+  const gateAuditLogs = (
+    db
+      .prepare(
+        `SELECT COUNT(*) as cnt FROM audit_logs
+         WHERE action IN ('UNIFIED_PRE_EXECUTION_GATE_MGR004', 'UNIFIED_PRE_EXECUTION_GATE_DECISION')`
+      )
+      .get() as { cnt: number }
+  ).cnt;
+
+  const orphanDecisionIds = (
+    db
+      .prepare(
+        `SELECT d.id FROM decisions d
+         LEFT JOIN autonomous_cycles c ON c.decision_id = d.id
+         WHERE d.id LIKE 'DEC-AUTO-%' AND c.id IS NULL
+         ORDER BY d.created_at DESC`
+      )
+      .all() as Array<{ id: string }>
+  ).map((r) => r.id);
+
+  const orphanAuditRows = db
+    .prepare(
+      `SELECT a.id, a.target_id FROM audit_logs a
+       LEFT JOIN decisions d ON d.id = a.target_id
+       LEFT JOIN autonomous_cycles c ON c.decision_id = a.target_id
+       WHERE a.action IN ('UNIFIED_PRE_EXECUTION_GATE_MGR004', 'UNIFIED_PRE_EXECUTION_GATE_DECISION')
+         AND (d.id IS NULL OR c.id IS NULL)
+       ORDER BY a.id DESC`
+    )
+    .all() as Array<{ id: number; target_id: string | null }>;
+
+  const orphanAuditLogsWithoutDecision = (
+    db
+      .prepare(
+        `SELECT COUNT(*) as cnt FROM audit_logs a
+         LEFT JOIN decisions d ON d.id = a.target_id
+         WHERE a.action IN ('UNIFIED_PRE_EXECUTION_GATE_MGR004', 'UNIFIED_PRE_EXECUTION_GATE_DECISION')
+           AND d.id IS NULL`
+      )
+      .get() as { cnt: number }
+  ).cnt;
+
+  const orphanAuditLogsWithoutCycle = (
+    db
+      .prepare(
+        `SELECT COUNT(*) as cnt FROM audit_logs a
+         LEFT JOIN autonomous_cycles c ON c.decision_id = a.target_id
+         WHERE a.action IN ('UNIFIED_PRE_EXECUTION_GATE_MGR004', 'UNIFIED_PRE_EXECUTION_GATE_DECISION')
+           AND c.id IS NULL`
+      )
+      .get() as { cnt: number }
+  ).cnt;
+
+  const orphanOpportunityIds = (
+    db
+      .prepare(
+        `SELECT o.id FROM opportunities o
+         LEFT JOIN autonomous_cycles c ON c.opportunity_id = o.id
+         WHERE o.id LIKE 'OPP-AUTO-%' AND c.id IS NULL
+         ORDER BY o.created_at DESC`
+      )
+      .all() as Array<{ id: string }>
+  ).map((r) => r.id);
+
+  const cyclesWithoutDecisionIds = (
+    db
+      .prepare(
+        `SELECT id FROM autonomous_cycles
+         WHERE status = 'COMPLETED' AND decision_id IS NULL
+         ORDER BY started_at DESC`
+      )
+      .all() as Array<{ id: string }>
+  ).map((r) => r.id);
+
+  const healthy =
+    orphanDecisionIds.length === 0 &&
+    orphanAuditLogsWithoutDecision === 0 &&
+    orphanAuditLogsWithoutCycle === 0 &&
+    orphanOpportunityIds.length === 0 &&
+    cyclesWithoutDecisionIds.length === 0;
+
+  return {
+    checkedAt: new Date().toISOString(),
+    healthy,
+    counts: {
+      autonomousCycles,
+      autoDecisions,
+      autoOpportunities,
+      gateAuditLogs,
+      orphanDecisionsWithoutCycle: orphanDecisionIds.length,
+      orphanAuditLogsWithoutDecision,
+      orphanAuditLogsWithoutCycle,
+      orphanOpportunitiesWithoutCycle: orphanOpportunityIds.length,
+      cyclesWithoutDecision: cyclesWithoutDecisionIds.length,
+    },
+    orphanDecisionIds,
+    orphanAuditLogIds: orphanAuditRows.map((r) => r.id),
+    orphanOpportunityIds,
+    cyclesWithoutDecisionIds,
+  };
+}
+

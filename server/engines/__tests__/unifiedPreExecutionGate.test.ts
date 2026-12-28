@@ -14,7 +14,11 @@ import * as freeGoldFeed from '../freeGoldFeedEngine.ts';
 import { ensureDemoAccountReady, openDemoTrade } from '../demoTradingEngine.ts';
 import { evaluateSessionAndLiquidityConditions } from '../emp010SessionEngine.ts';
 import { evaluateUnifiedPreExecutionGate } from '../preExecutionGate.ts';
-import { AUTO_DEFAULT_LOTS, runMasterAutonomousCycle } from '../autonomousLoopEngine.ts';
+import {
+  AUTO_DEFAULT_LOTS,
+  inspectGateRecordIntegrity,
+  runMasterAutonomousCycle,
+} from '../autonomousLoopEngine.ts';
 
 const LONDON_NY_OVERLAP_MS = Date.parse('2026-12-15T14:00:00.000Z');
 
@@ -165,7 +169,7 @@ function resetTestGovernanceState(nowMs = LONDON_NY_OVERLAP_MS) {
   db.prepare(
     `UPDATE risk_profiles
      SET halted = 0, halt_reason = NULL, updated_at = ?
-     WHERE id = 'RISK-DEFAULT'`
+     WHERE id = 'DEFAULT-RISK'`
   ).run(nowIso);
   db.prepare(
     `UPDATE mgr3_kill_switch_state
@@ -342,8 +346,27 @@ describe('Unified Pre-Execution Gate & Architectural Synchronization', () => {
     expect(blockedCycle.error_message).toBeNull();
     expect(blockedCycle.trade_executed).toBe(0);
     expect(blockedCycle.signal).toBe('WAIT');
-    expect(blockedCycle.audit_approval_status).toBe('BLOCKED_BY_MGR004_GATE');
+    expect(blockedCycle.audit_approval_status).toBe('BLOCKED_BY_EMP011_HALT');
     expect(blockedCycle.trade_skip_reason).toContain('EMP011_EMERGENCY_HALT');
+
+    const emp11Log = db
+      .prepare(
+        `SELECT actor_id, actor_role, action, details_json FROM audit_logs
+         WHERE action = 'UNIFIED_PRE_EXECUTION_GATE_DECISION' AND target_id = ?`
+      )
+      .get(blockedCycle.decision_id!) as {
+      actor_id: string;
+      actor_role: string;
+      action: string;
+      details_json: string;
+    };
+    expect(emp11Log.actor_id).toBe('EMP-011');
+    expect(emp11Log.actor_role).toBe('RISK');
+    const emp11Details = JSON.parse(emp11Log.details_json);
+    expect(emp11Details.decisionClass).toBe('BLOCK');
+    expect(emp11Details.blockerSource).toBe('EMP-011');
+    expect(emp11Details.auditorId).toBe('MGR-004');
+    expect(emp11Details.auditorBlocked).toBe(false);
   });
 
   it('blocks execution in MGR-004 + EMP-014 gate when an open CRITICAL audit finding exists', async () => {
@@ -500,5 +523,213 @@ describe('Unified Pre-Execution Gate & Architectural Synchronization', () => {
       .prepare(`SELECT status FROM opportunities WHERE id = ?`)
       .get(cycle.opportunity_id!) as { status: string };
     expect(opp.status).toBe('BLOCKED');
+  });
+
+  it('classifies WAIT separately from REJECT even when spread exceeds $0.60 and attributes blocker truthfully', async () => {
+    seedTrendCandles(LONDON_NY_OVERLAP_MS, 'NEUTRAL');
+    const highSpreadQuote = buildLiveQuote(LONDON_NY_OVERLAP_MS, {
+      bid: 3705.0,
+      ask: 3705.77,
+      mid: 3705.39,
+      spread: 0.77,
+    });
+    mockLiveEnvironment(LONDON_NY_OVERLAP_MS, {
+      bid: 3705.0,
+      ask: 3705.77,
+      mid: 3705.39,
+      spread: 0.77,
+    });
+
+    // Direct gate call with WAIT direction must NOT be classified as REJECT
+    const waitGate = evaluateUnifiedPreExecutionGate({
+      direction: 'WAIT',
+      signalConfidence: 32,
+      quote: highSpreadQuote,
+      nowMs: LONDON_NY_OVERLAP_MS,
+      requestedLots: 0.05,
+      autonomousMode: true,
+    });
+    expect(waitGate.allowed).toBe(false);
+    expect(waitGate.decisionClass).toBe('WAIT');
+    expect(waitGate.auditApprovalStatus).toBe('WAIT_NO_TRADE_VERIFIED');
+    expect(waitGate.primaryBlockCode).toBe('HIGH_SPREAD_BLOCKED');
+    expect(waitGate.primaryBlockSource).toBe('FREE_GOLD_FEED');
+    expect(waitGate.auditorId).toBe('MGR-004');
+    expect(waitGate.blockReasons[0].actualValue).toBe(0.77);
+    expect(waitGate.blockReasons[0].thresholdValue).toBe(0.6);
+
+    // Full cycle with neutral market + high spread logs linked cycle/decision/opportunity/memory/audit/event
+    const cycle = await runMasterAutonomousCycle('MANUAL_TRIGGER');
+    expect(cycle.signal).toBe('WAIT');
+    expect(cycle.trade_executed).toBe(0);
+    expect(cycle.audit_approval_status).toBe('WAIT_NO_TRADE_VERIFIED');
+
+    const opp = db
+      .prepare(`SELECT status, direction FROM opportunities WHERE id = ?`)
+      .get(cycle.opportunity_id!) as { status: string; direction: string };
+    expect(opp.status).toBe('WAIT_NO_TRADE');
+    expect(opp.direction).toBe('WAIT');
+
+    const dec = db
+      .prepare(`SELECT decision_type, audit_clearance, risk_clearance FROM decisions WHERE id = ?`)
+      .get(cycle.decision_id!) as { decision_type: string; audit_clearance: string; risk_clearance: string };
+    expect(dec.decision_type).toBe('WAIT');
+    expect(dec.audit_clearance).toBe('WAIT_NO_TRADE_VERIFIED');
+    expect(dec.risk_clearance).toBe('BLOCKED_MARKET_NEWS_SESSION');
+
+    const gateAudit = db
+      .prepare(
+        `SELECT actor_id, actor_role, action, details_json FROM audit_logs
+         WHERE action = 'UNIFIED_PRE_EXECUTION_GATE_DECISION' AND target_id = ?`
+      )
+      .get(cycle.decision_id!) as { actor_id: string; actor_role: string; action: string; details_json: string };
+    expect(gateAudit).toBeDefined();
+    expect(gateAudit.actor_id).toBe('UNIFIED_GATE');
+    expect(gateAudit.actor_id).not.toBe('MGR-004');
+    const parsedAudit = JSON.parse(gateAudit.details_json);
+    expect(parsedAudit.decisionClass).toBe('WAIT');
+    expect(parsedAudit.blockerSource).toBe('FREE_GOLD_FEED');
+    expect(parsedAudit.auditorId).toBe('MGR-004');
+    expect(parsedAudit.auditorBlocked).toBe(false);
+    expect(parsedAudit.spreadUsd).toBe(0.77);
+    expect(parsedAudit.maxSpreadUsd).toBe(0.6);
+
+    const waitEvent = db
+      .prepare(`SELECT severity, title, details FROM system_events WHERE details LIKE ? ORDER BY created_at DESC LIMIT 1`)
+      .get(`%${cycle.id}%`) as { severity: string; title: string; details: string } | undefined;
+    expect(waitEvent).toBeDefined();
+    expect(waitEvent!.severity).toBe('INFO');
+    expect(waitEvent!.title).toContain('WAIT');
+    expect(waitEvent!.title).not.toContain('رفض');
+
+    // Separate MGR-004 card text from gate status
+    const mgr4Agent = db.prepare(`SELECT last_task FROM agents WHERE id = 'MGR-004'`).get() as { last_task: string };
+    expect(mgr4Agent.last_task).toContain('حظر MGR-004=لا');
+    expect(mgr4Agent.last_task).not.toContain('REJECTED_BY_UNIFIED_GATE');
+  });
+
+  it('attributes actionable BUY spread rejection to FREE_GOLD_FEED and persists direct openDemoTrade HTTP 400 rejections', async () => {
+    seedTrendCandles(LONDON_NY_OVERLAP_MS, 'BULLISH');
+    const highSpreadQuote = buildLiveQuote(LONDON_NY_OVERLAP_MS, {
+      bid: 3705.0,
+      ask: 3705.77,
+      mid: 3705.39,
+      spread: 0.77,
+    });
+
+    const rejectGate = evaluateUnifiedPreExecutionGate({
+      direction: 'BUY',
+      signalConfidence: 82,
+      quote: highSpreadQuote,
+      nowMs: LONDON_NY_OVERLAP_MS,
+      requestedLots: 0.05,
+      autonomousMode: true,
+    });
+    expect(rejectGate.allowed).toBe(false);
+    expect(rejectGate.decisionClass).toBe('REJECT');
+    expect(rejectGate.auditApprovalStatus).toBe('REJECTED_BY_UNIFIED_GATE');
+    expect(rejectGate.primaryBlockCode).toBe('HIGH_SPREAD_BLOCKED');
+    expect(rejectGate.primaryBlockSource).toBe('FREE_GOLD_FEED');
+    expect(rejectGate.auditorId).toBe('MGR-004');
+    expect(rejectGate.mgr004.allowed).toBe(true);
+
+    // Direct openDemoTrade attempt cannot bypass the gate AND persists its rejection in audit_logs + system_events
+    const beforeAuditCount = (
+      db.prepare(`SELECT COUNT(*) as cnt FROM audit_logs WHERE action = 'UNIFIED_PRE_EXECUTION_GATE_DIRECT_REJECT'`).get() as {
+        cnt: number;
+      }
+    ).cnt;
+
+    await expect(
+      openDemoTrade({
+        userId: 'CEO-001',
+        userEmail: 'ceo@supremegold.local',
+        userRole: 'CEO',
+        direction: 'BUY',
+        lots: 0.05,
+        autonomousMode: true,
+        nowMs: LONDON_NY_OVERLAP_MS,
+        prefetchedQuote: highSpreadQuote,
+      })
+    ).rejects.toMatchObject({ status: 400, code: 'HIGH_SPREAD_BLOCKED' });
+
+    const afterRow = db
+      .prepare(
+        `SELECT actor_id, actor_role, action, details_json FROM audit_logs
+         WHERE action = 'UNIFIED_PRE_EXECUTION_GATE_DIRECT_REJECT' ORDER BY id DESC LIMIT 1`
+      )
+      .get() as { actor_id: string; actor_role: string; action: string; details_json: string } | undefined;
+    expect(afterRow).toBeDefined();
+    expect(afterRow!.actor_id).toBe('FREE_GOLD_FEED');
+    expect(afterRow!.actor_role).toBe('MARKET_GUARD');
+    const afterDetails = JSON.parse(afterRow!.details_json);
+    expect(afterDetails.decisionClass).toBe('REJECT');
+    expect(afterDetails.blockerSource).toBe('FREE_GOLD_FEED');
+    expect(afterDetails.auditorId).toBe('MGR-004');
+    expect(afterDetails.httpStatus).toBe(400);
+    expect(afterDetails.spreadUsd).toBe(0.77);
+    expect(afterDetails.maxSpreadUsd).toBe(0.6);
+
+    const afterAuditCount = (
+      db.prepare(`SELECT COUNT(*) as cnt FROM audit_logs WHERE action = 'UNIFIED_PRE_EXECUTION_GATE_DIRECT_REJECT'`).get() as {
+        cnt: number;
+      }
+    ).cnt;
+    expect(afterAuditCount).toBe(beforeAuditCount + 1);
+
+    // Spread limit invariant: $0.60 unchanged
+    expect(freeGoldFeed.DEFAULT_MAX_AUTONOMOUS_SPREAD_USD).toBe(0.6);
+  });
+
+  it('maintains atomic cycle/decision/opportunity/audit linkage and reports orphan records without deleting history', async () => {
+    seedTrendCandles(LONDON_NY_OVERLAP_MS, 'BULLISH');
+    mockLiveEnvironment(LONDON_NY_OVERLAP_MS);
+
+    const cycle = await runMasterAutonomousCycle('MANUAL_TRIGGER');
+    expect(cycle.decision_id).toBeTruthy();
+    expect(cycle.opportunity_id).toBeTruthy();
+
+    const integrityClean = inspectGateRecordIntegrity();
+    expect(integrityClean.healthy).toBe(true);
+    expect(integrityClean.counts.orphanDecisionsWithoutCycle).toBe(0);
+    expect(integrityClean.counts.orphanAuditLogsWithoutCycle).toBe(0);
+
+    // MGR-003 Kill Switch produces BLOCKED_BY_MGR003_KILL_SWITCH (not MGR-004)
+    db.prepare(`UPDATE risk_profiles SET halted = 1, halt_reason = 'TEST_KILL_SWITCH' WHERE id = 'DEFAULT-RISK'`).run();
+    const ksGate = evaluateUnifiedPreExecutionGate({
+      direction: 'BUY',
+      signalConfidence: 82,
+      quote: buildLiveQuote(LONDON_NY_OVERLAP_MS),
+      nowMs: LONDON_NY_OVERLAP_MS,
+      requestedLots: 0.05,
+      autonomousMode: true,
+    });
+    expect(ksGate.decisionClass).toBe('BLOCK');
+    expect(ksGate.auditApprovalStatus).toBe('BLOCKED_BY_MGR003_KILL_SWITCH');
+    expect(ksGate.primaryBlockSource).toBe('MGR-003');
+    expect(ksGate.mgr004.allowed).toBe(true);
+
+    // Verify no live broker / MT5 execution route is granted in demoTradingEngine orders
+    const liveOrders = (
+      db.prepare(`SELECT COUNT(*) as cnt FROM orders WHERE order_type != 'MARKET_DEMO'`).get() as { cnt: number }
+    ).cnt;
+    expect(liveOrders).toBe(0);
+
+    // Read-only integrity checker must report an injected historical orphan without deleting it
+    const orphanId = 'DEC-AUTO-ORPHAN-CHECK-1';
+    db.prepare(
+      `INSERT INTO decisions (
+         id, decision_type, title, rationale, target_type, target_id,
+         risk_clearance, audit_clearance, issued_by, created_at
+       ) VALUES (?, 'WAIT', 'Orphan probe', 'Integrity detection test', 'opportunities', NULL,
+                 'BLOCKED_MARKET_NEWS_SESSION', 'REJECTED_BY_UNIFIED_GATE', 'CEO-001', ?)`
+    ).run(orphanId, new Date(LONDON_NY_OVERLAP_MS).toISOString());
+
+    const integrityWithOrphan = inspectGateRecordIntegrity();
+    expect(integrityWithOrphan.healthy).toBe(false);
+    expect(integrityWithOrphan.orphanDecisionIds).toContain(orphanId);
+    // Confirm read-only: orphan row still exists untouched
+    const stillThere = db.prepare(`SELECT id FROM decisions WHERE id = ?`).get(orphanId) as { id: string } | undefined;
+    expect(stillThere?.id).toBe(orphanId);
   });
 });

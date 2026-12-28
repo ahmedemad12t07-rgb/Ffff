@@ -1042,22 +1042,99 @@ export async function openDemoTrade(params: {
 }> {
   assertDemoTradingAuthority(params.userRole, 'فتح صفقات تجريبية');
 
+  const recordDirectGateRejection = (args: {
+    blockerSource: string;
+    decisionClass: 'BLOCK' | 'REJECT';
+    reasonCode: string;
+    detail: string;
+    status: number;
+    gateResult?: UnifiedPreExecutionGateResult;
+    spreadUsd?: number | null;
+    maxSpreadUsd?: number | null;
+    quoteTimestamp?: string | null;
+    dataSource?: string | null;
+  }) => {
+    if (params.preEvaluatedGate) return;
+    const role =
+      args.blockerSource === 'MGR-004' || args.blockerSource === 'EMP-014'
+        ? 'AUDITOR'
+        : args.blockerSource === 'MGR-003' || args.blockerSource === 'EMP-011'
+          ? 'RISK'
+          : args.blockerSource === 'FREE_GOLD_FEED' ||
+              args.blockerSource === 'EMP-010' ||
+              args.blockerSource === 'EMP-008'
+            ? 'MARKET_GUARD'
+            : args.blockerSource === 'MGR-002' ||
+                args.blockerSource === 'EMP-006' ||
+                args.blockerSource === 'EMP-007' ||
+                args.blockerSource === 'EMP-006/MGR-002'
+              ? 'STRATEGY'
+              : 'SYSTEM';
+    const action =
+      args.decisionClass === 'BLOCK'
+        ? 'UNIFIED_PRE_EXECUTION_GATE_DIRECT_BLOCK'
+        : 'UNIFIED_PRE_EXECUTION_GATE_DIRECT_REJECT';
+    try {
+      const txAudit = db.transaction(() => {
+        appendAuditLog(args.blockerSource, role, action, 'demo_trade_requests', params.userId, {
+          decisionClass: args.decisionClass,
+          blockerSource: args.blockerSource,
+          blockingSources: args.gateResult?.blockingSources ?? [args.blockerSource],
+          auditorId: 'MGR-004',
+          reasonCode: args.reasonCode,
+          detail: args.detail,
+          httpStatus: args.status,
+          requestedDirection: params.direction,
+          requestedLots: params.lots,
+          autonomousMode: Boolean(params.autonomousMode),
+          spreadUsd: args.spreadUsd ?? null,
+          maxSpreadUsd: args.maxSpreadUsd ?? null,
+          quoteTimestamp: args.quoteTimestamp ?? null,
+          dataSource: args.dataSource ?? null,
+          blockReasons: args.gateResult?.blockReasons ?? [
+            { code: args.reasonCode, source: args.blockerSource, detail: args.detail },
+          ],
+        });
+        addSystemEvent(
+          'DEMO_TRADING',
+          args.decisionClass === 'BLOCK' ? 'CRITICAL' : 'WARNING',
+          `رفض/حظر مباشر قبل فتح صفقة (${args.blockerSource}: ${args.reasonCode})`,
+          args.detail,
+          args.blockerSource
+        );
+      });
+      txAudit();
+    } catch {
+      // Never suppress or alter the protective rejection error if audit logging fails
+    }
+  };
+
   const { profile, contractSize, leverage, minLot, lotStep, maxLot, maxOpenLots, maxRiskPerTradePct } = getBrokerParameters();
   if (profile.halted === 1) {
-    throw Object.assign(
-      new Error(`النظام متوقف حالياً بواسطة Kill Switch (${profile.halt_reason || 'Emergency Halt'}). لا يمكن فتح صفقات جديدة.`),
-      { status: 403, code: 'MGR003_KILL_SWITCH_HALTED' }
-    );
+    const errMsg = `النظام متوقف حالياً بواسطة Kill Switch (${profile.halt_reason || 'Emergency Halt'}). لا يمكن فتح صفقات جديدة.`;
+    recordDirectGateRejection({
+      blockerSource: 'MGR-003',
+      decisionClass: 'BLOCK',
+      reasonCode: 'MGR003_KILL_SWITCH_HALTED',
+      detail: errMsg,
+      status: 403,
+    });
+    throw Object.assign(new Error(errMsg), { status: 403, code: 'MGR003_KILL_SWITCH_HALTED' });
   }
 
   try {
     ensureEmp011Database();
     const emp011Halt = getActiveEmergencyHalt();
     if (emp011Halt.halted) {
-      throw Object.assign(
-        new Error(`توقف طوارئ EMP-011 مفعل (${emp011Halt.protectionLevel}): ${emp011Halt.triggers.join(' | ') || emp011Halt.eventId}`),
-        { status: 403, code: 'EMP011_EMERGENCY_HALT' }
-      );
+      const errMsg = `توقف طوارئ EMP-011 مفعل (${emp011Halt.protectionLevel}): ${emp011Halt.triggers.join(' | ') || emp011Halt.eventId}`;
+      recordDirectGateRejection({
+        blockerSource: 'EMP-011',
+        decisionClass: 'BLOCK',
+        reasonCode: 'EMP011_EMERGENCY_HALT',
+        detail: errMsg,
+        status: 403,
+      });
+      throw Object.assign(new Error(errMsg), { status: 403, code: 'EMP011_EMERGENCY_HALT' });
     }
   } catch (haltErr) {
     if ((haltErr as { code?: string })?.code === 'EMP011_EMERGENCY_HALT') {
@@ -1083,19 +1160,29 @@ export async function openDemoTrade(params: {
 
   let gateResult: UnifiedPreExecutionGateResult | undefined;
   if (params.autonomousMode) {
+    const effectiveMaxSpread = params.maxSpreadUsd ?? DEFAULT_MAX_AUTONOMOUS_SPREAD_USD;
     const quoteGuard = evaluateLiveQuoteForAutonomousTrade(quote, {
-      maxSpreadUsd: params.maxSpreadUsd ?? DEFAULT_MAX_AUTONOMOUS_SPREAD_USD,
+      maxSpreadUsd: effectiveMaxSpread,
       nowMs: params.nowMs,
     });
     if (!quoteGuard.allowed) {
-      throw Object.assign(
-        new Error(`تم حظر فتح الصفقة التلقائية (${quoteGuard.reasonCode}): ${quoteGuard.detail}`),
-        {
-          status: 400,
-          code: quoteGuard.reasonCode,
-          quoteGuard,
-        }
-      );
+      const errMsg = `تم حظر فتح الصفقة التلقائية (${quoteGuard.reasonCode}): ${quoteGuard.detail}`;
+      recordDirectGateRejection({
+        blockerSource: 'FREE_GOLD_FEED',
+        decisionClass: 'REJECT',
+        reasonCode: quoteGuard.reasonCode || 'QUOTE_GUARD_BLOCKED',
+        detail: errMsg,
+        status: 400,
+        spreadUsd: quoteGuard.spreadUsd ?? quote.spread,
+        maxSpreadUsd: effectiveMaxSpread,
+        quoteTimestamp: quote.timestamp,
+        dataSource: quote.dataSource,
+      });
+      throw Object.assign(new Error(errMsg), {
+        status: 400,
+        code: quoteGuard.reasonCode,
+        quoteGuard,
+      });
     }
 
     const reusedGate =
@@ -1113,20 +1200,32 @@ export async function openDemoTrade(params: {
         quote,
         nowMs: params.nowMs,
         requestedLots: roundedLots,
-        maxSpreadUsd: params.maxSpreadUsd ?? DEFAULT_MAX_AUTONOMOUS_SPREAD_USD,
+        maxSpreadUsd: effectiveMaxSpread,
         autonomousMode: true,
         enforceRegimeAndSignals: true,
       });
 
     if (!gateResult.allowed) {
-      throw Object.assign(
-        new Error(`تم حظر الصفقة بواسطة بوابة القرار الموحدة (${gateResult.primaryBlockCode}): ${gateResult.primaryBlockReason}`),
-        {
+      const errMsg = `تم حظر الصفقة بواسطة بوابة القرار الموحدة (${gateResult.primaryBlockCode}): ${gateResult.primaryBlockReason}`;
+      if (!reusedGate) {
+        recordDirectGateRejection({
+          blockerSource: gateResult.primaryBlockSource || 'UNIFIED_GATE',
+          decisionClass: gateResult.decisionClass === 'BLOCK' ? 'BLOCK' : 'REJECT',
+          reasonCode: gateResult.primaryBlockCode || 'UNIFIED_GATE_BLOCKED',
+          detail: errMsg,
           status: 400,
-          code: gateResult.primaryBlockCode || 'UNIFIED_GATE_BLOCKED',
           gateResult,
-        }
-      );
+          spreadUsd: quote.spread,
+          maxSpreadUsd: effectiveMaxSpread,
+          quoteTimestamp: quote.timestamp,
+          dataSource: quote.dataSource,
+        });
+      }
+      throw Object.assign(new Error(errMsg), {
+        status: 400,
+        code: gateResult.primaryBlockCode || 'UNIFIED_GATE_BLOCKED',
+        gateResult,
+      });
     }
 
     if (gateResult.finalLots >= minLot && gateResult.finalLots <= roundedLots) {

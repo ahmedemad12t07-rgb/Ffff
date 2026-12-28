@@ -76,15 +76,27 @@ export interface UnifiedPreExecutionGateResult {
   finalSignal: 'BUY' | 'SELL' | 'WAIT';
   adjustedConfidence: number;
   finalLots: number;
+  decisionClass: 'ALLOW' | 'WAIT' | 'REJECT' | 'BLOCK';
   auditApprovalStatus:
     | 'APPROVED_BY_MGR004_VERIFIED'
     | 'BLOCKED_BY_MGR004_GATE'
+    | 'BLOCKED_BY_EMP011_HALT'
+    | 'BLOCKED_BY_MGR003_KILL_SWITCH'
     | 'REJECTED_BY_UNIFIED_GATE'
     | 'WAIT_NO_TRADE_VERIFIED';
   riskClearance: string;
+  auditorId: 'MGR-004';
   primaryBlockCode: string | null;
+  primaryBlockSource: string | null;
   primaryBlockReason: string | null;
-  blockReasons: Array<{ code: string; source: string; detail: string }>;
+  blockingSources: string[];
+  blockReasons: Array<{
+    code: string;
+    source: string;
+    detail: string;
+    actualValue?: number | string | null;
+    thresholdValue?: number | string | null;
+  }>;
   warnings: string[];
   quoteTimestamp: string;
   quoteGuard: AutonomousQuoteEvaluation;
@@ -409,7 +421,7 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
   const requestedLots = round2(Math.max(0.01, input.requestedLots ?? 0.05));
   const enforceRegimeAndSignals = input.enforceRegimeAndSignals !== false;
 
-  const blockReasons: Array<{ code: string; source: string; detail: string }> = [];
+  const blockReasons: UnifiedPreExecutionGateResult['blockReasons'] = [];
   const warnings: string[] = [];
 
   // Read fast cached ACTIVE weights snapshot (with instant default fallback) merged with optional overrides
@@ -428,10 +440,16 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
     nowMs,
   });
   if (!quoteGuard.allowed) {
+    const qCode = quoteGuard.reasonCode || 'QUOTE_GUARD_BLOCKED';
     blockReasons.push({
-      code: quoteGuard.reasonCode || 'QUOTE_GUARD_BLOCKED',
+      code: qCode,
       source: 'FREE_GOLD_FEED',
       detail: quoteGuard.detail,
+      ...(qCode === 'HIGH_SPREAD_BLOCKED'
+        ? { actualValue: quoteGuard.spreadUsd ?? input.quote.spread, thresholdValue: maxSpreadUsd }
+        : qCode === 'STALE_QUOTE'
+          ? { actualValue: input.quote.ageSeconds ?? null, thresholdValue: null }
+          : {}),
     });
   } else if (emp7Weights.maxSpreadToleranceRatio < 0.85) {
     const learnedSpreadCap = round2(maxSpreadUsd * Math.max(0.45, Math.min(1.0, emp7Weights.maxSpreadToleranceRatio)));
@@ -440,6 +458,8 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
         code: 'HIGH_SPREAD_BLOCKED',
         source: 'EMP-007',
         detail: `السبريد الحالي ($${input.quote.spread}) يتجاوز حد حساسية التنفيذ المتعلم لدى EMP-007 ($${learnedSpreadCap}).`,
+        actualValue: input.quote.spread,
+        thresholdValue: learnedSpreadCap,
       });
     }
   }
@@ -471,6 +491,8 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
       code: 'EMP010_SESSION_BLOCKED',
       source: 'EMP-010',
       detail: emp010.blockReason || `جلسة التداول ${emp010.activeSession} محظورة التنفيذ حالياً.`,
+      actualValue: emp010.spreadUsd ?? emp010.activeSession,
+      thresholdValue: maxSpreadUsd,
     });
   } else if (emp010.warnings.length > 0) {
     warnings.push(...emp010.warnings);
@@ -615,7 +637,13 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
         mgr2Allowed = false;
         const msg = `رفض EMP-007 لمطاردة سعرية ممتدة (pullbackScore=${pullbackScore} < الحد المتعلم ${minPullback}).`;
         mgr2Reasons.push(msg);
-        blockReasons.push({ code: 'EMP007_PULLBACK_SCORE_LOW', source: 'EMP-007', detail: msg });
+        blockReasons.push({
+          code: 'EMP007_PULLBACK_SCORE_LOW',
+          source: 'EMP-007',
+          detail: msg,
+          actualValue: pullbackScore,
+          thresholdValue: minPullback,
+        });
       }
     }
 
@@ -716,9 +744,16 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
       emp011PolicyViolation = `تجاوز حد الخسارة اليومية في سياسة EMP-011 (${currentDailyLoss}% >= ${maxDaily}%).`;
     }
     if (emp011PolicyViolation) {
+      const violatedDd = Number.isFinite(maxDd) && maxDd > 0 && currentDd >= maxDd;
       mgr3Allowed = false;
       mgr3Reasons.push(emp011PolicyViolation);
-      blockReasons.push({ code: 'EMP011_POLICY_LIMIT_BREACHED', source: 'EMP-011', detail: emp011PolicyViolation });
+      blockReasons.push({
+        code: 'EMP011_POLICY_LIMIT_BREACHED',
+        source: 'EMP-011',
+        detail: emp011PolicyViolation,
+        actualValue: violatedDd ? currentDd : currentDailyLoss,
+        thresholdValue: violatedDd ? maxDd : maxDaily,
+      });
     }
   }
 
@@ -830,7 +865,13 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
         mgr3Allowed = false;
         const msg = `حجم العقد المنضبط (${finalLots}) أقل من الحد الأدنى (${brokerOverride.minLot}) بعد تطبيق معاملات المخاطر والسيولة.`;
         mgr3Reasons.push(msg);
-        blockReasons.push({ code: 'MGR003_SIZE_BELOW_MIN_LOT', source: 'MGR-003', detail: msg });
+        blockReasons.push({
+          code: 'MGR003_SIZE_BELOW_MIN_LOT',
+          source: 'MGR-003',
+          detail: msg,
+          actualValue: finalLots,
+          thresholdValue: brokerOverride.minLot,
+        });
         finalLots = 0;
       } else {
         const exposure = evaluateCorrelatedExposureV2({
@@ -960,12 +1001,15 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
   if ((input.direction === 'BUY' || input.direction === 'SELL') && adjustedConfidence < confFloor) {
     blockReasons.push({
       code: 'LOW_ADJUSTED_CONFIDENCE_WAIT',
-      source: 'UNIFIED_GATE',
+      source: 'MGR-001',
       detail: `انخفضت الثقة المعدّلة إلى ${adjustedConfidence}% (أدنى من الحد ${confFloor}%) بعد احتساب مخاطر الجلسة والأخبار والسوق — تحويل القرار إلى WAIT.`,
+      actualValue: adjustedConfidence,
+      thresholdValue: confFloor,
     });
   }
 
   const hardGovernanceBlocked = !mgr4Allowed || profile.halted === 1 || emp011Halt.halted;
+  const isActionableSignal = input.direction === 'BUY' || input.direction === 'SELL';
   const allowed =
     !hardGovernanceBlocked &&
     quoteGuard.allowed &&
@@ -974,15 +1018,29 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
     mgr2Allowed &&
     mgr3Allowed &&
     blockReasons.length === 0 &&
-    (input.direction === 'BUY' || input.direction === 'SELL');
+    isActionableSignal;
 
   const finalSignal: 'BUY' | 'SELL' | 'WAIT' = allowed ? input.direction : 'WAIT';
 
+  // Strict 4-way classification: BLOCK (governance/security halt) vs REJECT (actionable signal blocked by guard)
+  // vs WAIT (no actionable signal; never mislabeled as REJECT) vs ALLOW (all gates passed)
+  const decisionClass: UnifiedPreExecutionGateResult['decisionClass'] = hardGovernanceBlocked
+    ? 'BLOCK'
+    : !isActionableSignal
+      ? 'WAIT'
+      : allowed
+        ? 'ALLOW'
+        : 'REJECT';
+
   const auditApprovalStatus: UnifiedPreExecutionGateResult['auditApprovalStatus'] = hardGovernanceBlocked
-    ? 'BLOCKED_BY_MGR004_GATE'
-    : blockReasons.length > 0
+    ? !mgr4Allowed
+      ? 'BLOCKED_BY_MGR004_GATE'
+      : emp011Halt.halted
+        ? 'BLOCKED_BY_EMP011_HALT'
+        : 'BLOCKED_BY_MGR003_KILL_SWITCH'
+    : decisionClass === 'REJECT'
       ? 'REJECTED_BY_UNIFIED_GATE'
-      : input.direction === 'WAIT'
+      : decisionClass === 'WAIT'
         ? 'WAIT_NO_TRADE_VERIFIED'
         : 'APPROVED_BY_MGR004_VERIFIED';
 
@@ -990,11 +1048,13 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
     ? 'BLOCKED_MGR003_EMP011'
     : !quoteGuard.allowed || emp010.tradeEligibility === 'BLOCKED' || emp008.status === 'BLOCKED'
       ? 'BLOCKED_MARKET_NEWS_SESSION'
-      : input.direction === 'WAIT'
+      : !isActionableSignal
         ? 'NEUTRAL_WAIT'
         : 'CLEARED_BY_MGR003_EMP011';
 
   const primaryBlock = blockReasons[0] ?? null;
+  const primaryBlockSource = primaryBlock?.source ?? null;
+  const blockingSources = Array.from(new Set(blockReasons.map((b) => b.source).filter(Boolean)));
 
   return {
     allowed,
@@ -1002,10 +1062,14 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
     finalSignal,
     adjustedConfidence,
     finalLots: allowed ? finalLots : 0,
+    decisionClass,
     auditApprovalStatus,
     riskClearance,
+    auditorId: 'MGR-004',
     primaryBlockCode: primaryBlock?.code ?? null,
+    primaryBlockSource,
     primaryBlockReason: primaryBlock ? `${primaryBlock.code}: ${primaryBlock.detail}` : null,
+    blockingSources,
     blockReasons,
     warnings,
     quoteTimestamp: input.quote.timestamp,
