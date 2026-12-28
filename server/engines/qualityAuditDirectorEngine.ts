@@ -730,13 +730,25 @@ export function verifyBackupRestoreIntegrity() {
   const sqliteOk = integrityRow?.integrity_check === 'ok';
 
   let snapshotVerified = false;
+  let registeredInBackupRecords = false;
+  let latestDiskBackupFile: string | null = null;
+  let diskBackupSizeBytes: number | null = null;
+  let diskBackupMtime: string | null = null;
+  let diskBackupSha256: string | null = null;
+  let diskBackupsCount = 0;
   let snapshotMessage = 'لا توجد لقطة نسخ احتياطي محفوظة بعد؛ قاعدة SQLite الأساسية سليمة.';
+
   if (latest) {
+    registeredInBackupRecords = true;
     const resolved = path.resolve(process.cwd(), latest.file_path);
     if (!resolved.startsWith(backupDir + path.sep)) {
       return {
         sqliteIntegrityOk: sqliteOk,
         snapshotVerified: false,
+        registeredInBackupRecords: true,
+        latestBackupId: latest.id,
+        latestDiskBackupFile: null,
+        diskBackupsCount: 0,
         message: 'مسار النسخة الاحتياطية خارج مجلد النسخ المسموح (Path Boundary Violation).',
       };
     }
@@ -744,11 +756,14 @@ export function verifyBackupRestoreIntegrity() {
       const buf = fs.readFileSync(resolved);
       const actualHash = crypto.createHash('sha256').update(buf).digest('hex');
       if (actualHash === latest.checksum) {
-        // Open backup file read-only to confirm restore viability
         const testRoDb = new Database(resolved, { readonly: true });
         const chk = testRoDb.prepare(`PRAGMA integrity_check`).get() as { integrity_check: string };
         testRoDb.close();
         snapshotVerified = chk?.integrity_check === 'ok';
+        latestDiskBackupFile = path.basename(resolved);
+        diskBackupSizeBytes = buf.length;
+        diskBackupMtime = fs.statSync(resolved).mtime.toISOString();
+        diskBackupSha256 = actualHash;
         snapshotMessage = snapshotVerified
           ? `تم التحقق من سلامة النسخة (${latest.id}) ومطابقة SHA-256 وقابلية الاستعادة.`
           : 'فشل فحص سلامة ملف النسخة الاحتياطية عند القراءة.';
@@ -756,14 +771,52 @@ export function verifyBackupRestoreIntegrity() {
         snapshotMessage = 'فشل تطابق SHA-256 للنسخة الاحتياطية المحفوظة.';
       }
     }
+  } else if (fs.existsSync(backupDir)) {
+    const dbFiles = fs
+      .readdirSync(backupDir)
+      .filter((f) => f.endsWith('.db'))
+      .map((f) => {
+        const full = path.resolve(backupDir, f);
+        return { name: f, full, stat: fs.statSync(full) };
+      })
+      .filter((entry) => entry.full.startsWith(backupDir + path.sep) && entry.stat.isFile())
+      .sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs);
+    diskBackupsCount = dbFiles.length;
+    if (dbFiles.length > 0) {
+      const newest = dbFiles[0];
+      try {
+        const testRoDb = new Database(newest.full, { readonly: true });
+        const chk = testRoDb.prepare(`PRAGMA integrity_check`).get() as { integrity_check: string };
+        testRoDb.close();
+        const buf = fs.readFileSync(newest.full);
+        diskBackupSha256 = crypto.createHash('sha256').update(buf).digest('hex');
+        latestDiskBackupFile = newest.name;
+        diskBackupSizeBytes = newest.stat.size;
+        diskBackupMtime = newest.stat.mtime.toISOString();
+        snapshotVerified = chk?.integrity_check === 'ok';
+        snapshotMessage = snapshotVerified
+          ? `تم التحقق من نسخة فعلية على القرص (${newest.name}, ${(newest.stat.size / (1024 * 1024)).toFixed(2)} MB, integrity_check=ok)؛ غير مسجلة في backup_records.`
+          : `فشل فحص سلامة النسخة على القرص (${newest.name}).`;
+      } catch (err) {
+        snapshotMessage = `تعذر قراءة ملف النسخة الاحتياطية على القرص (${newest.name}): ${err instanceof Error ? err.message : String(err)}`;
+      }
+    } else if (fs.existsSync(dbPath)) {
+      snapshotMessage = 'SQLite الرئيسي سليم (PRAGMA integrity_check = ok)؛ لا توجد ملفات .db في data/backups/.';
+    }
   } else if (fs.existsSync(dbPath)) {
-    snapshotMessage = 'SQLite الرئيسي سليم (PRAGMA integrity_check = ok)؛ يُنصح بأخذ أول نسخة احتياطية من صفحة الإعدادات.';
+    snapshotMessage = 'SQLite الرئيسي سليم (PRAGMA integrity_check = ok)؛ مجلد data/backups غير موجود بعد.';
   }
 
   return {
     sqliteIntegrityOk: sqliteOk,
     snapshotVerified,
+    registeredInBackupRecords,
     latestBackupId: latest?.id ?? null,
+    latestDiskBackupFile,
+    diskBackupSizeBytes,
+    diskBackupMtime,
+    diskBackupSha256,
+    diskBackupsCount,
     message: snapshotMessage,
   };
 }

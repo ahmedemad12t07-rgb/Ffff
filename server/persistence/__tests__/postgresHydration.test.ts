@@ -819,8 +819,14 @@ describe('PostgreSQL Hydration & Sync Layer', () => {
       .get() as { record_hash: string } | undefined;
     const anchorPrevHash = localAuditTail?.record_hash ?? 'GENESIS_SUPREME_GOLD_AI_V1';
 
-    const hash1 = crypto.createHash('sha256').update('A1').digest('hex');
-    const hash2 = crypto.createHash('sha256').update('A2').digest('hex');
+    const hash1 = crypto
+      .createHash('sha256')
+      .update(`${anchorPrevHash}|SYSTEM|SUPER ADMIN|BOOT_INIT|system|1|${JSON.stringify({ step: 1 })}|2026-01-10T10:00:00.000Z`)
+      .digest('hex');
+    const hash2 = crypto
+      .createHash('sha256')
+      .update(`${hash1}|MGR-004|AUDITOR|VERIFY_CHAIN|system|2|${JSON.stringify({ step: 2 })}|2026-01-10T10:05:00.000Z`)
+      .digest('hex');
     pgState.pg_audit_logs.push(
       {
         record_hash: hash1,

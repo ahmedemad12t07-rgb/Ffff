@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { Pool, type PoolConfig } from 'pg';
 import type Database from 'better-sqlite3';
@@ -3201,7 +3202,11 @@ export async function hydrateFromPostgresOnDemand(
             ? 'GENESIS_SUPREME_GOLD_AI_V1'
             : localAudits[localAudits.length - 1].record_hash;
         if (localAudits.length === 0 && auditRows.length > 0 && !byPrevHash.has(cursorHash)) {
-          cursorHash = String(auditRows[0].prev_hash);
+          // Do NOT substitute a mid-chain prev_hash for GENESIS: hydrating a truncated window breaks verifyCoreAuditLogChain().
+          console.warn(
+            `[PostgresStore] Skipping truncated audit_logs hydration window (missing GENESIS_SUPREME_GOLD_AI_V1 anchor; fetched=${auditRows.length}).`
+          );
+          return;
         }
         let safetyCounter = auditRows.length + 1;
         while (safetyCounter-- > 0) {
@@ -3209,17 +3214,35 @@ export async function hydrateFromPostgresOnDemand(
           if (!candidates || candidates.length === 0) break;
           const next = candidates.find((c) => !seenHashes.has(String(c.record_hash)));
           if (!next) break;
+          const actorId = String(next.actor_id);
+          const actorRole = String(next.actor_role);
+          const action = String(next.action);
+          const targetType = String(next.target_type);
+          const targetId = next.target_id == null ? null : String(next.target_id);
+          const detailsJson = toJsonText(next.details_json, '{}');
+          const prevHash = String(next.prev_hash);
           const recordHash = String(next.record_hash);
+          const createdAt = toIsoTimestamp(next.created_at);
+          const recomputed = crypto
+            .createHash('sha256')
+            .update(`${prevHash}|${actorId}|${actorRole}|${action}|${targetType}|${targetId ?? ''}|${detailsJson}|${createdAt}`)
+            .digest('hex');
+          if (recomputed !== recordHash) {
+            console.warn(
+              `[PostgresStore] Halting audit_logs hydration before row with mismatched SHA-256 hash (action=${action}, created_at=${createdAt}); likely JSONB/timestamp canonicalization mismatch.`
+            );
+            break;
+          }
           const info = insAudit.run(
-            String(next.actor_id),
-            String(next.actor_role),
-            String(next.action),
-            String(next.target_type),
-            next.target_id ?? null,
-            toJsonText(next.details_json, '{}'),
-            String(next.prev_hash),
+            actorId,
+            actorRole,
+            action,
+            targetType,
+            targetId,
+            detailsJson,
+            prevHash,
             recordHash,
-            toIsoTimestamp(next.created_at)
+            createdAt
           );
           restoredCounts.auditLogs += info.changes;
           seenHashes.add(recordHash);
