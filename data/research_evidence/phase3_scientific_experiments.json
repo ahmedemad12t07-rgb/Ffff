@@ -1,0 +1,511 @@
+{
+  "generatedAt": "2026-12-28T10:23:22.250Z",
+  "codeVersion": "SUPREME-RESEARCH-v1.0",
+  "seed": 20261228,
+  "archiveHashes": {
+    "M15": "213ea4985c9d5792f4eecbeeb97266ae79906c8cb1e629b7f662bb37f88d0ebd",
+    "H1": "9e732eb985bb6baafcb3eed6964f3dcbad3f34a82d01da5605d5d76666477134",
+    "D1": "364475df786ccd9f978b95ec94d7a9c15711c715ce63864f0cacfcea5e2bcdfa"
+  },
+  "emp001Exp": {
+    "experimentId": "EXP-EMP001-H1-20261228",
+    "datasetSha256": "9e732eb985bb6baafcb3eed6964f3dcbad3f34a82d01da5605d5d76666477134",
+    "totalCleanH1Bars": 6167,
+    "structureEventsTotal": 280,
+    "oosStructureEvents": 118,
+    "causalLookaheadZeroLeaks": true,
+    "oosContinuation8Bar": {
+      "hits": 56,
+      "total": 118,
+      "rate": 47.46,
+      "low": 38.67,
+      "high": 56.4
+    }
+  },
+  "emp002Exp": {
+    "experimentId": "EXP-EMP002-H1-OOS-20261228",
+    "oosBars": 2459,
+    "engulfingDetected": 339,
+    "fwd4BarCorrect": 157,
+    "precisionWilsonCI": {
+      "rate": 46.31,
+      "low": 41.08,
+      "high": 51.63
+    }
+  },
+  "emp003Exp": {
+    "experimentId": "EXP-EMP003-H1-OOS-20261228",
+    "datasetSha256": "9e732eb985bb6baafcb3eed6964f3dcbad3f34a82d01da5605d5d76666477134",
+    "zonesCreated": 137,
+    "zonesRetested": 94,
+    "zonesHeld": 82,
+    "reactionHoldCI": {
+      "rate": 87.23,
+      "low": 79,
+      "high": 92.54
+    }
+  },
+  "emp004Check": {
+    "indicators": [
+      {
+        "indicator": "EMA20",
+        "validCount": 6148,
+        "warmupNulls": 19,
+        "nanOrInf": 0,
+        "outOfBounds": 0
+      },
+      {
+        "indicator": "EMA50",
+        "validCount": 6118,
+        "warmupNulls": 49,
+        "nanOrInf": 0,
+        "outOfBounds": 0
+      },
+      {
+        "indicator": "EMA200",
+        "validCount": 5968,
+        "warmupNulls": 199,
+        "nanOrInf": 0,
+        "outOfBounds": 0
+      },
+      {
+        "indicator": "SMA20",
+        "validCount": 6148,
+        "warmupNulls": 19,
+        "nanOrInf": 0,
+        "outOfBounds": 0
+      },
+      {
+        "indicator": "SMA50",
+        "validCount": 6118,
+        "warmupNulls": 49,
+        "nanOrInf": 0,
+        "outOfBounds": 0
+      },
+      {
+        "indicator": "ATR14",
+        "validCount": 6153,
+        "warmupNulls": 14,
+        "nanOrInf": 0,
+        "outOfBounds": 0
+      },
+      {
+        "indicator": "RSI14",
+        "validCount": 6153,
+        "warmupNulls": 14,
+        "nanOrInf": 0,
+        "outOfBounds": 0
+      }
+    ],
+    "emaLeakFree": true,
+    "rsiLeakFree": true
+  },
+  "emp005Backtest": {
+    "inSample": {
+      "totalTrades": 67,
+      "wins": 22,
+      "losses": 45,
+      "winRatePct": 32.84,
+      "grossPnl": 904.43,
+      "totalCosts": 603,
+      "netPnl": 301.43,
+      "profitFactor": 1.02,
+      "expectancy": 4.499,
+      "maxDrawdownAbs": 6274.88,
+      "maxDrawdownPct": 38.47,
+      "recoveryFactor": 0.048,
+      "sharpePerTrade": 0.008,
+      "sortinoPerTrade": 0.015,
+      "avgWin": 710.03,
+      "avgLoss": 340.43,
+      "finalBalance": 10301.43,
+      "curveSampled": [
+        10000,
+        9800.69,
+        10413.13,
+        10654.28,
+        10432.17,
+        10946.66,
+        10708.95,
+        11187.14,
+        10955.75,
+        11676.03,
+        14098.54,
+        13122.6,
+        14930.36,
+        15612.79,
+        15038.48,
+        14708.49,
+        15484.99,
+        16310.3,
+        15968.39,
+        15669.2,
+        14936.95,
+        14392.62,
+        13857.25,
+        13282.27,
+        12746.56,
+        12537.24,
+        12225.66,
+        11908.43,
+        12769.31,
+        12387.41,
+        12953.04,
+        12719.76,
+        12406,
+        12062.62,
+        11787.14,
+        12226.25,
+        11906.39,
+        11662.98,
+        11354.68,
+        11877.83,
+        12378.33,
+        12075.15,
+        11743.08,
+        11436.26,
+        11174,
+        10915.48,
+        10631.76,
+        10308.86,
+        10035.42,
+        10426.61,
+        10944.52,
+        10658.3,
+        10407.08,
+        10829.57,
+        10539.75,
+        10229.5,
+        11103.9,
+        10721.7,
+        10400.35,
+        10966.66,
+        10616.73,
+        10411.52,
+        10186,
+        10634.92,
+        10383.62,
+        10149.19,
+        10578.19,
+        10301.43
+      ]
+    },
+    "outOfSample": {
+      "totalTrades": 43,
+      "wins": 15,
+      "losses": 28,
+      "winRatePct": 34.88,
+      "grossPnl": -920.48,
+      "totalCosts": 387,
+      "netPnl": -1307.48,
+      "profitFactor": 0.825,
+      "expectancy": -30.406,
+      "maxDrawdownAbs": 3553.84,
+      "maxDrawdownPct": 35.54,
+      "recoveryFactor": -0.368,
+      "sharpePerTrade": -0.089,
+      "sortinoPerTrade": -0.139,
+      "avgWin": 411.77,
+      "avgLoss": 267.29,
+      "finalBalance": 8692.52,
+      "curveSampled": [
+        10000,
+        9742.95,
+        9510.11,
+        9866.23,
+        9536.81,
+        9298.01,
+        9725.47,
+        9422.85,
+        9183.23,
+        8930.23,
+        8594.79,
+        8304.57,
+        8771.27,
+        8471.55,
+        8223.45,
+        8723.2,
+        8492.58,
+        8140.27,
+        8227.57,
+        7982.75,
+        7744.01,
+        7502.77,
+        7949.72,
+        7743.23,
+        7482.68,
+        7248.69,
+        7007.74,
+        6671.66,
+        6446.16,
+        6781.33,
+        7152.56,
+        6976.59,
+        7412.93,
+        7444.23,
+        7232.29,
+        7704.16,
+        8312.04,
+        8041.03,
+        7672.59,
+        8292.86,
+        8766.04,
+        8442.76,
+        8987.86,
+        8692.52
+      ]
+    },
+    "m15OutOfSample": {
+      "totalTrades": 161,
+      "wins": 60,
+      "losses": 101,
+      "winRatePct": 37.27,
+      "grossPnl": 2144.26,
+      "totalCosts": 1449,
+      "netPnl": 695.26,
+      "profitFactor": 1.053,
+      "expectancy": 4.318,
+      "maxDrawdownAbs": 2022.43,
+      "maxDrawdownPct": 19.79,
+      "recoveryFactor": 0.344,
+      "sharpePerTrade": 0.024,
+      "sortinoPerTrade": 0.04,
+      "avgWin": 228.26,
+      "avgLoss": 128.72,
+      "finalBalance": 10695.26,
+      "curveSampled": [
+        10000,
+        9805.38,
+        9564.44,
+        9769.38,
+        9643.12,
+        9378.61,
+        9244.02,
+        9061.17,
+        9283.47,
+        9664.74,
+        9822.86,
+        9926.53,
+        9326.77,
+        9278.47,
+        9344.98,
+        9522.63,
+        9723.6,
+        9838.34,
+        9639.75,
+        9952.79,
+        9773.5,
+        10100.29,
+        9549.69,
+        9337.2,
+        9421.28,
+        9989.08,
+        9814.21,
+        9548.28,
+        9687.07,
+        9620.12,
+        9187.12,
+        9647.99,
+        9024.03,
+        8797.36,
+        8609.63,
+        8422.82,
+        9177.09,
+        9738.42,
+        10908.65,
+        10957.81,
+        10715.41,
+        10695.26
+      ]
+    },
+    "oosBootstrap95CI": {
+      "mean": -30.4064,
+      "low": -123.2454,
+      "high": 83.966
+    },
+    "costSweep": [
+      {
+        "spreadUsd": 0.3,
+        "netPnl": -1175.48,
+        "pf": 0.841,
+        "expectancy": -27.337,
+        "trades": 43
+      },
+      {
+        "spreadUsd": 0.6,
+        "netPnl": -1307.48,
+        "pf": 0.825,
+        "expectancy": -30.406,
+        "trades": 43
+      },
+      {
+        "spreadUsd": 1,
+        "netPnl": -1483.48,
+        "pf": 0.805,
+        "expectancy": -34.499,
+        "trades": 43
+      },
+      {
+        "spreadUsd": 1.5,
+        "netPnl": -1703.48,
+        "pf": 0.78,
+        "expectancy": -39.616,
+        "trades": 43
+      }
+    ],
+    "walkForward5Fold": {
+      "avgIsExp": 94.656,
+      "avgOosExp": -74.621,
+      "passed": false,
+      "folds": [
+        {
+          "fold": 1,
+          "isExp": 426.943,
+          "oosExp": -176.74,
+          "oosPf": 0.482,
+          "oosTrades": 15
+        },
+        {
+          "fold": 2,
+          "isExp": 82.325,
+          "oosExp": -109.907,
+          "oosPf": 0.504,
+          "oosTrades": 25
+        },
+        {
+          "fold": 3,
+          "isExp": 4.173,
+          "oosExp": -80.714,
+          "oosPf": 0.592,
+          "oosTrades": 19
+        },
+        {
+          "fold": 4,
+          "isExp": -5.731,
+          "oosExp": -99.498,
+          "oosPf": 0.491,
+          "oosTrades": 23
+        },
+        {
+          "fold": 5,
+          "isExp": -34.428,
+          "oosExp": 93.753,
+          "oosPf": 1.611,
+          "oosTrades": 11
+        }
+      ]
+    },
+    "monteCarlo2000": {
+      "paths": 2000,
+      "p5": 5313.1,
+      "p50": 8728.86,
+      "p95": 12562.64,
+      "p95DdPct": 51.33,
+      "p99DdPct": 65.96,
+      "ruinProb": 0.051
+    }
+  },
+  "emp006Exp": {
+    "experimentId": "EXP-EMP006-H1-OOS-20261228",
+    "datasetSha256": "9e732eb985bb6baafcb3eed6964f3dcbad3f34a82d01da5605d5d76666477134",
+    "sweepsDetected": 295,
+    "reclaimsConfirmed3Bar": 142,
+    "reclaimRateCI": {
+      "rate": 48.14,
+      "low": 42.49,
+      "high": 53.82
+    }
+  },
+  "emp007Exp": {
+    "experimentId": "EXP-EMP007-H1-OOS-20261228",
+    "maeUsd": {
+      "p50": 25.19,
+      "p90": 40.84,
+      "p95": 66.62
+    },
+    "mfeUsd": {
+      "p50": 32.3,
+      "p90": 63.82,
+      "p95": 69.54
+    },
+    "slSweep": [
+      {
+        "slAtrMult": 1,
+        "tpAtrMult": 2,
+        "trades": 46,
+        "expectancy": 8.514,
+        "pf": 1.076,
+        "maxDdPct": 9.9
+      },
+      {
+        "slAtrMult": 1.5,
+        "tpAtrMult": 3,
+        "trades": 43,
+        "expectancy": -30.406,
+        "pf": 0.825,
+        "maxDdPct": 35.54
+      },
+      {
+        "slAtrMult": 2,
+        "tpAtrMult": 4,
+        "trades": 36,
+        "expectancy": 81.303,
+        "pf": 1.441,
+        "maxDdPct": 11.52
+      },
+      {
+        "slAtrMult": 2.5,
+        "tpAtrMult": 5,
+        "trades": 35,
+        "expectancy": -3.562,
+        "pf": 0.986,
+        "maxDdPct": 37.41
+      }
+    ]
+  },
+  "emp010Stats": {
+    "ASIA_00_07": {
+      "bars": 7280,
+      "avgRangeUsd": 10.53,
+      "maxRangeUsd": 200.95
+    },
+    "LONDON_07_13": {
+      "bars": 6240,
+      "avgRangeUsd": 9.59,
+      "maxRangeUsd": 194.62
+    },
+    "OVERLAP_13_16": {
+      "bars": 3120,
+      "avgRangeUsd": 15.109,
+      "maxRangeUsd": 286.883
+    },
+    "NY_16_21": {
+      "bars": 5154,
+      "avgRangeUsd": 9.431,
+      "maxRangeUsd": 124.09
+    },
+    "LATE_21_24": {
+      "bars": 2604,
+      "avgRangeUsd": 7.443,
+      "maxRangeUsd": 107.82
+    }
+  },
+  "emp015MonteCarlo5000": {
+    "paths": 5000,
+    "p5": 4957.39,
+    "p50": 8654.73,
+    "p95": 12475.07,
+    "p95DdPct": 54.9,
+    "p99DdPct": 66.61,
+    "ruinProb": 0.071
+  },
+  "mgr003Stress": {
+    "h1Var99Pct": -1.15,
+    "h1WorstBarPct": -5.717,
+    "h1BestBarPct": 2.579,
+    "d1Var95Pct": -2.82,
+    "d1Var99Pct": -4.13,
+    "d1WorstDayPct": -9.983,
+    "d1BestDayPct": 6.581
+  }
+}

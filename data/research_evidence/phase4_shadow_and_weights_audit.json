@@ -1,0 +1,146 @@
+{
+  "generatedAt": "2026-12-28T10:23:44.577Z",
+  "weightsLocalTotal": 12,
+  "weightsUnknownLocal": 12,
+  "external167Note": "NOT_PRESENT_LOCALLY — external PostgreSQL (DATABASE_URL) is NOT_CONFIGURED in this SQLITE_ONLY container.",
+  "weights": [
+    {
+      "id": "MWV-CEO-001-V1-1798449513149-A2B81106",
+      "mind_id": "CEO-001",
+      "version_number": 1,
+      "status": "ACTIVE",
+      "lifecycle_state": "ACTIVE",
+      "evidence_provenance": "UNKNOWN",
+      "candle_source": null,
+      "dataset_id": null
+    },
+    {
+      "id": "MWV-CEO-001-V2-1798451363494-24D7BB2A",
+      "mind_id": "CEO-001",
+      "version_number": 2,
+      "status": "SHADOW",
+      "lifecycle_state": "SHADOW",
+      "evidence_provenance": "UNKNOWN",
+      "candle_source": null,
+      "dataset_id": null
+    },
+    {
+      "id": "MWV-EMP-005-V1-1798449513156-38F2663F",
+      "mind_id": "EMP-005",
+      "version_number": 1,
+      "status": "ACTIVE",
+      "lifecycle_state": "ACTIVE",
+      "evidence_provenance": "UNKNOWN",
+      "candle_source": null,
+      "dataset_id": null
+    },
+    {
+      "id": "MWV-EMP-005-V2-1798451363592-3298C1BE",
+      "mind_id": "EMP-005",
+      "version_number": 2,
+      "status": "SHADOW",
+      "lifecycle_state": "SHADOW",
+      "evidence_provenance": "UNKNOWN",
+      "candle_source": null,
+      "dataset_id": null
+    },
+    {
+      "id": "MWV-EMP-006-V1-1798449513158-6BC113F6",
+      "mind_id": "EMP-006",
+      "version_number": 1,
+      "status": "ACTIVE",
+      "lifecycle_state": "ACTIVE",
+      "evidence_provenance": "UNKNOWN",
+      "candle_source": null,
+      "dataset_id": null
+    },
+    {
+      "id": "MWV-EMP-006-V2-1798451363622-9018E656",
+      "mind_id": "EMP-006",
+      "version_number": 2,
+      "status": "SHADOW",
+      "lifecycle_state": "SHADOW",
+      "evidence_provenance": "UNKNOWN",
+      "candle_source": null,
+      "dataset_id": null
+    },
+    {
+      "id": "MWV-EMP-007-V1-1798449513159-47D21097",
+      "mind_id": "EMP-007",
+      "version_number": 1,
+      "status": "ACTIVE",
+      "lifecycle_state": "ACTIVE",
+      "evidence_provenance": "UNKNOWN",
+      "candle_source": null,
+      "dataset_id": null
+    },
+    {
+      "id": "MWV-EMP-007-V2-1798451363653-3EDE3D29",
+      "mind_id": "EMP-007",
+      "version_number": 2,
+      "status": "SHADOW",
+      "lifecycle_state": "SHADOW",
+      "evidence_provenance": "UNKNOWN",
+      "candle_source": null,
+      "dataset_id": null
+    },
+    {
+      "id": "MWV-MGR-001-V1-1798449513152-D4F01EFE",
+      "mind_id": "MGR-001",
+      "version_number": 1,
+      "status": "ACTIVE",
+      "lifecycle_state": "ACTIVE",
+      "evidence_provenance": "UNKNOWN",
+      "candle_source": null,
+      "dataset_id": null
+    },
+    {
+      "id": "MWV-MGR-001-V2-1798451363533-60B8F7EB",
+      "mind_id": "MGR-001",
+      "version_number": 2,
+      "status": "SHADOW",
+      "lifecycle_state": "SHADOW",
+      "evidence_provenance": "UNKNOWN",
+      "candle_source": null,
+      "dataset_id": null
+    },
+    {
+      "id": "MWV-MGR-002-V1-1798449513154-02FB3114",
+      "mind_id": "MGR-002",
+      "version_number": 1,
+      "status": "ACTIVE",
+      "lifecycle_state": "ACTIVE",
+      "evidence_provenance": "UNKNOWN",
+      "candle_source": null,
+      "dataset_id": null
+    },
+    {
+      "id": "MWV-MGR-002-V2-1798451363563-646A5E67",
+      "mind_id": "MGR-002",
+      "version_number": 2,
+      "status": "SHADOW",
+      "lifecycle_state": "SHADOW",
+      "evidence_provenance": "UNKNOWN",
+      "candle_source": null,
+      "dataset_id": null
+    }
+  ],
+  "liveM15MarketRange": {
+    "cnt": 105,
+    "minIso": "2026-12-24T07:18:13.000Z",
+    "maxIso": "2026-12-28T10:00:00.000Z"
+  },
+  "csvM15ArchiveRange": {
+    "cnt": 24398,
+    "minIso": "2025-12-10T00:00:00.000Z",
+    "maxIso": "2026-12-09T23:45:00.000Z"
+  },
+  "shadowTotal": 66,
+  "countsByClass": {
+    "RESOLVED_VALIDATED": 48,
+    "INSUFFICIENT_EVIDENCE": 7,
+    "UNRESOLVED": 11
+  },
+  "unresolvedCount": 7,
+  "eligibleForRetryNow": 0
+}

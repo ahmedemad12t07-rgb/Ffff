@@ -1,0 +1,980 @@
+{
+  "checkpointId": "CHK-FINAL-GAP-CLOSURE-20261228-V8",
+  "previousCheckpointId": "CHK-FINAL-MASTER-CLOSURE-20261228-V7",
+  "generatedAt": "2026-12-28T13:12:33.795Z",
+  "phaseCompleted": "SUPREME_FINAL_GAP_CLOSURE_V8",
+  "supervisor": "CEO-001",
+  "independentReviewers": [
+    "MGR-004",
+    "EMP-014"
+  ],
+  "independentAuditIds": {
+    "emp014TaskId": "TASK-V5-BLOCKER-RESOLUTION-20261228",
+    "emp014ResultId": "AUD14-V5-BLOCKER-RESOLUTION-20261228",
+    "mgr4AuditId": "MGR4-AUD-V5-BLOCKER-RESOLUTION-20261228"
+  },
+  "backupPath": "data/backups/pre_research_completion_2026-12-28/supreme_gold.db",
+  "safetyVerification": {
+    "brokerMode": "DISABLED_NO_LIVE_TRADING",
+    "liveTradingEnabled": false,
+    "spreadCapUsd": 0.6,
+    "prodWeightsModified": false,
+    "originalCsvsModified": false,
+    "futuresProxyQuarantined": true,
+    "demoDataIsolated": true,
+    "settingsSnapshot": [
+      {
+        "key": "broker_mode",
+        "value_json": "\"DISABLED_NO_LIVE_TRADING\"",
+        "updated_by": "SYSTEM",
+        "updated_at": "2026-12-28T09:17:54.058Z"
+      },
+      {
+        "key": "latest_xauusd_quote",
+        "value_json": "{\"symbol\":\"XAUUSD\",\"bid\":3597.79,\"ask\":3598.44,\"mid\":3598.12,\"spread\":0.65,\"last\":3598.12,\"open\":null,\"high\":null,\"low\":null,\"previousClose\":null,\"change\":null,\"changePct\":null,\"timestamp\":\"2026-12-28T10:35:38.000Z\",\"latencyMs\":370,\"dataSource\":\"Deriv WebSocket (frxXAUUSD)\",\"keySource\":\"DERIV_API_TOKEN\",\"cached\":false,\"dualSourceConfirmed\":false,\"isLive\":true,\"isStoredFallback\":false,\"ageSeconds\":0.4,\"staleReason\":null,\"instrumentType\":\"SPOT_XAUUSD\",\"isFuturesProxy\":false,\"instrumentLabelEn\":\"Spot XAUUSD\",\"instrumentLabelAr\":\"ذهب فوري (Spot XAUUSD)\"}",
+        "updated_by": "SYSTEM",
+        "updated_at": "2026-12-28T10:35:38.414Z"
+      },
+      {
+        "key": "LAST_FULL_APP_SYNC_JSON",
+        "value_json": "{\"cycleId\":\"AUTO-1798454064911-6D1F\",\"syncedAt\":\"2026-12-28T10:34:26.434Z\",\"marketPrice\":3600.41,\"signal\":\"WAIT\",\"confidence\":18.9,\"auditApprovalStatus\":\"WAIT_NO_TRADE_VERIFIED\",\"emp008Status\":\"CLEAR\",\"emp010Session\":\"LONDON_SESSION\",\"mgr002Regime\":\"حركة عرضية\",\"mgr003Action\":\"NORMAL_ALLOWED_RISK\",\"group1Summary\":{\"activeCount\":10,\"totalCount\":10,\"nonActive\":[],\"barsAnalyzed\":110,\"durationMs\":26,\"zeroLiveExecutionEmp005\":true,\"statuses\":{\"CEO-001\":\"ACTIVE\",\"MGR-001\":\"ACTIVE\",\"MGR-002\":\"ACTIVE\",\"MGR-003\":\"ACTIVE\",\"MGR-004\":\"ACTIVE\",\"EMP-001\":\"ACTIVE\",\"EMP-002\":\"ACTIVE\",\"EMP-003\":\"ACTIVE\",\"EMP-004\":\"ACTIVE\",\"EMP-005\":\"ACTIVE\"}},\"group2Summary\":{\"activeCount\":9,\"idleCount\":1,\"degradedCount\":0,\"errorCount\":0,\"totalCount\":10,\"nonActive\":[\"EMP-012:IDLE\"],\"durationMs\":24,\"zeroLiveExecution\":true,\"statuses\":{\"EMP-006\":\"ACTIVE\",\"EMP-007\":\"ACTIVE\",\"EMP-008\":\"ACTIVE\",\"EMP-009\":\"ACTIVE\",\"EMP-010\":\"ACTIVE\",\"EMP-011\":\"ACTIVE\",\"EMP-012\":\"IDLE\",\"EMP-013\":\"ACTIVE\",\"EMP-014\":\"ACTIVE\",\"EMP-015\":\"ACTIVE\"}},\"syncedModules\":[\"الاتصالات (9/11)\",\"EMP-010 (LONDON_SESSION)\",\"MGR-001\",\"MGR-002\",\"MGR-003\",\"MGR-004 (20 وحدة)\",\"G1-Specialists (5/5 ACTIVE, 110 M15 bars, 26ms)\",\"G2-Minds (9/10 ACTIVE, 1 IDLE, 0 DEGRADED, 24ms)\"]}",
+        "updated_by": "CEO-001",
+        "updated_at": "2026-12-28T10:34:26.434Z"
+      }
+    ]
+  },
+  "officialBuiltInDbSuites": {
+    "totalRows": 476,
+    "totalPass": 436,
+    "totalFail": 0,
+    "totalBlocked": 40,
+    "totalNotRun": 0
+  },
+  "realDefectsFixed": [
+    "server/engines/riskDirectorEngine.ts (RISK-TEST-009): propagate ABNORMAL_VOLATILITY_SPIKE/ABNORMAL_PRICE_GAP as extremeVolatility",
+    "server/engines/strategyDirectorEngine.ts (MGR2-TEST-022): allowDemoData:true for synthetic is_demo:1 corruptBars fixture"
+  ],
+  "quantitativeResearchSummary": {
+    "totalTrials": 31,
+    "strictPass": 0,
+    "exploratoryWeak": 9,
+    "rejected": 22,
+    "overallConclusion": "NO_STATISTICALLY_SIGNIFICANT_REPRODUCIBLE_EDGE_AFTER_COSTS_AND_MULTIPLE_TESTING",
+    "h2Sl20Tp40Retest": [
+      {
+        "tf": "M15",
+        "oosTrades": 148,
+        "oosNetPnl": 467.55,
+        "oosPf": 1.026,
+        "oosExpectancy": 3.159,
+        "bootCiLow": -40.449,
+        "bootCiHigh": 49.844,
+        "wfPositiveFolds": "4/5",
+        "dsr": 0.0254,
+        "bhFdrQ": 0.987514,
+        "verdict": "EXPLORATORY_WEAK_NOT_CERTIFIED"
+      },
+      {
+        "tf": "M30",
+        "oosTrades": 74,
+        "oosNetPnl": 2152.69,
+        "oosPf": 1.179,
+        "oosExpectancy": 29.09,
+        "bootCiLow": -57.551,
+        "bootCiHigh": 115.52,
+        "wfPositiveFolds": "3/5",
+        "dsr": 0.0704,
+        "bhFdrQ": 0.910602,
+        "verdict": "EXPLORATORY_WEAK_NOT_CERTIFIED"
+      },
+      {
+        "tf": "H1",
+        "oosTrades": 36,
+        "oosNetPnl": 4400.12,
+        "oosPf": 1.576,
+        "oosExpectancy": 122.226,
+        "bootCiLow": -70.718,
+        "bootCiHigh": 320.693,
+        "wfPositiveFolds": "2/5",
+        "dsr": 0.1895,
+        "bhFdrQ": 0.910602,
+        "verdict": "REJECTED_INSUFFICIENT_EDGE"
+      },
+      {
+        "tf": "H4",
+        "oosTrades": 8,
+        "oosNetPnl": -2863.14,
+        "oosPf": 0.395,
+        "oosExpectancy": -357.892,
+        "bootCiLow": -817.213,
+        "bootCiHigh": 322.27,
+        "wfPositiveFolds": "1/5",
+        "dsr": 0,
+        "bhFdrQ": 0.910602,
+        "verdict": "REJECTED_INSUFFICIENT_EDGE"
+      }
+    ],
+    "topExploratoryNotCertified": {
+      "hypothesis": "H8_ASIA_RANGE_LONDON_BREAKOUT",
+      "timeframe": "H1",
+      "mc5000": {
+        "hypothesis": "H8_ASIA_RANGE_LONDON_BREAKOUT",
+        "timeframe": "H1",
+        "paths": 5000,
+        "p5Final": 8248.05,
+        "p50Final": 14742.03,
+        "p95Final": 21419.59,
+        "p95DdPct": 44.51,
+        "p99DdPct": 61.66,
+        "ruinProbPct": 0.74
+      },
+      "costSweep": [
+        {
+          "spreadUsd": 0.3,
+          "slipUsd": 0.15,
+          "trades": 74,
+          "netPnl": 5143.12,
+          "pf": 1.393,
+          "expectancy": 69.502
+        },
+        {
+          "spreadUsd": 0.6,
+          "slipUsd": 0.15,
+          "trades": 74,
+          "netPnl": 4876.72,
+          "pf": 1.368,
+          "expectancy": 65.902
+        },
+        {
+          "spreadUsd": 1,
+          "slipUsd": 0.15,
+          "trades": 74,
+          "netPnl": 4521.52,
+          "pf": 1.336,
+          "expectancy": 61.102
+        },
+        {
+          "spreadUsd": 1.5,
+          "slipUsd": 0.15,
+          "trades": 74,
+          "netPnl": 4077.52,
+          "pf": 1.297,
+          "expectancy": 55.102
+        }
+      ]
+    }
+  },
+  "shadowStatusNow": [
+    {
+      "evidence_provenance": "INSUFFICIENT_EVIDENCE",
+      "provenance": "UNRESOLVED_NO_HORIZON_BARS",
+      "cnt": 13
+    },
+    {
+      "evidence_provenance": "REAL_HISTORICAL_VERIFIED",
+      "provenance": "DETERMINISTIC_BAR_REPLAY",
+      "cnt": 60
+    },
+    {
+      "evidence_provenance": "UNKNOWN",
+      "provenance": "LIVE_CYCLE_SHADOW_COMPARE",
+      "cnt": 5
+    }
+  ],
+  "localWeightsNow": [
+    {
+      "status": "ACTIVE",
+      "evidence_provenance": "UNKNOWN",
+      "cnt": 6
+    },
+    {
+      "status": "SHADOW",
+      "evidence_provenance": "UNKNOWN",
+      "cnt": 6
+    }
+  ],
+  "externalBlockers": [
+    "EMP-009 40 UNAVAILABLE original legacy test spec definitions (TEST-001..025, EMP009-TEST-001..015) + GATE-16/17 independent sign-off",
+    "EMP-008 real licensed historical first-print consensus & intraday news archive (EMP008_NEWS_API_URL/KEY, ISM, FRED/ALFRED, BEA, BLS v2, INSTITUTIONAL_API_KEY)",
+    "RESOLVED (Phase 13): Multi-year XAUUSD Spot M1 Bid/Ask history (2020-01-01..2025-12-09 UTC, 2,105,124 bars) downloaded via verified Dukascopy Spot mirrors, forensically validated, and cataloged into research DB; ready for approved re-run of quantitative experiments."
+  ],
+  "evidenceHashes": {
+    "phase1CsvQuality": "3ec6b1ad0b41bbd64d313f75669ac0c3181fcb49bd9dc36c4bc8f6d6a253de85",
+    "phase1ArchiveLineage": "a501870bc1ab7db3578e6e0e6ca899e2fcc81c68af99de2585a01bae1231e7f1",
+    "phase2VitestMinds": "fb975a5cf14be63f365a10015e692e4f3eb675098f28edd59d4f65a0ff80fbe2",
+    "phase2VitestEngines": "94e9794a37fdfa0faf01e130d6303df82673160a8f8fe98e7946e8a2780819c4",
+    "phase3Experiments": "902c2ad5a7b8f8d4a04e080e544dead95cbe73685160e4b535f28b877fdc4b91",
+    "phase4ShadowWeights": "a365d46f6aec9c83912db808583ccbeb2edc2feffda2150976c0e34158179e2d",
+    "phase5AuditReport": "cff1225edb6fb18953398252b4b18a6d0bb8a519109b5a1cbb176a9c41462dc3",
+    "phase6OfficialBuiltInSuites": "8b6f36dce9630e582d60ce41abb5ba9ba59b1841f20aceb716bd69286e7dfd39",
+    "phase7ContinuousResearch": "8dc531fe9fd4a16149f66a579cf86db6279be1cb27e18749c9c2b4e1c02dc947",
+    "phase8AuditReport": "5a769aa6b515ecd56ddacb926567891b5a5a146a79b0a988b732624362138dc0",
+    "phase9ReproducibilityAudit": "074432db3137946ed54380d91cfc5c0a58787c9dea749d480fec137a69d89f3e",
+    "phase10FinalGapClosure": "d3c6e656ce65f1f3fe7bb15158394ddbd4e48f566a47df9a1b9a027774fc0e38",
+    "phase10AuditReport": "20e3f62607803e74296f3173dd60a4b7496580c744677d1c696d067cb25cb4f4",
+    "phase11FinalBlockerResolution": "cba1b7870eb264d8dc43722a63ad7a613131d054e8cb09e4da4e02bd853726e6",
+    "phase11ResearchAuditReport": "9c881a86c8d728bf14e60cc5a2ab4462701ded3b9bb64869bf992611a1730d5e",
+    "phase11IndependentAuditReport": "3c3e76deef886153d9ff7b3d99508804097984711397cd64a2da5306d8e5f70d",
+    "phase12CsvDeepAudit": "de1e0ff58d5374e57f71c869614b8501da74427d9c8a97cf4522f28ad43b0c3d",
+    "phase13HistoricalPipeline": "1fe305f682fe4badf19d803db5aaf31d603b564c7e621f50501bfc8f48925e49",
+    "closurePhase13Resolution": "4ac449cd62e85e00ce67464bd4ddea83ac3f7fa5975c972501a08f97059d0adc",
+    "closureQuant31Revalidation": "bee273670c2c36ee10a5d23dff62ac3e42502de63c6b5cb529aa4fcb63e84bc1",
+    "closureStep4MethodologyVerification": "8849807a00cffdb0ef360fffc105680ded4a1fa44f1dd34c64dc519da40d272e",
+    "closurePhases5To7Audit": "c1e5b15c5fb79d86458dbbd8e4e021bfbcb072d5d0c121e4cd440d249daed528",
+    "finalMasterCertificationReport": "0aab5ac57ed7581d61df81677e9c2a49c00a18625ba77696720fb223576966f5",
+    "v8Tracks1To3Audit": "bfa11b3ee52f6c2a7d5fff232e0364687c548cad769d83ab8db7b9cb8fa2fa3e",
+    "v8Step4MissingSuitesDb": "b051958b3a93f2e4843c8c0b83115712d5f3d2b86e8e636d7fa19ad4dfbe97b7",
+    "v8VitestFullRun": "abf6d6ce5409313ce0b9422d57f20fe32752d463d9ec8d6eeb77f19110b03f5a",
+    "v8FinalGapClosureReport": "7c61afca6060aba023d1bccc3230eefae47f29a93f0665064ecbd65bb2813793"
+  },
+  "hashAlgorithmNote": "Exact raw-byte SHA-256 of files on disk verified via sha256sum.",
+  "auditCenterBefore": {
+    "finalClassification": "RESEARCH INCOMPLETE",
+    "overallCompleteness": {
+      "verifiedComplete": 38,
+      "partiallyComplete": 61,
+      "notComplete": 66,
+      "notTested": 38,
+      "blocked": 3,
+      "invalidEvidence": 2,
+      "notApplicable": 6,
+      "applicableTotal": 208,
+      "total": 214,
+      "percentage": 18.3,
+      "displayValue": "18.3%",
+      "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+    },
+    "managersCompleteness": {
+      "verifiedComplete": 4,
+      "partiallyComplete": 7,
+      "notComplete": 13,
+      "notTested": 4,
+      "blocked": 0,
+      "invalidEvidence": 0,
+      "notApplicable": 1,
+      "applicableTotal": 28,
+      "total": 29,
+      "percentage": 14.3,
+      "displayValue": "14.3%",
+      "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+    },
+    "employeesCompleteness": {
+      "verifiedComplete": 15,
+      "partiallyComplete": 29,
+      "notComplete": 49,
+      "notTested": 14,
+      "blocked": 1,
+      "invalidEvidence": 1,
+      "notApplicable": 4,
+      "applicableTotal": 109,
+      "total": 113,
+      "percentage": 13.8,
+      "displayValue": "13.8%",
+      "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+    },
+    "enginesCompleteness": {
+      "verifiedComplete": 18,
+      "partiallyComplete": 18,
+      "notComplete": 0,
+      "notTested": 18,
+      "blocked": 0,
+      "invalidEvidence": 0,
+      "notApplicable": 0,
+      "applicableTotal": 54,
+      "total": 54,
+      "percentage": 33.3,
+      "displayValue": "33.3%",
+      "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+    },
+    "gapsCount": 170,
+    "buckets": {
+      "verified": 38,
+      "failedOrInvalid": 2,
+      "missingOrIncomplete": 127,
+      "untested": 38,
+      "blocked": 3,
+      "notApplicable": 6
+    }
+  },
+  "auditCenterAfter": {
+    "finalClassification": "RESEARCH INCOMPLETE",
+    "overallCompleteness": {
+      "verifiedComplete": 48,
+      "partiallyComplete": 78,
+      "notComplete": 53,
+      "notTested": 26,
+      "blocked": 1,
+      "invalidEvidence": 2,
+      "notApplicable": 6,
+      "applicableTotal": 208,
+      "total": 214,
+      "percentage": 23.1,
+      "displayValue": "23.1%",
+      "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+    },
+    "managersCompleteness": {
+      "verifiedComplete": 8,
+      "partiallyComplete": 11,
+      "notComplete": 9,
+      "notTested": 0,
+      "blocked": 0,
+      "invalidEvidence": 0,
+      "notApplicable": 1,
+      "applicableTotal": 28,
+      "total": 29,
+      "percentage": 28.6,
+      "displayValue": "28.6%",
+      "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+    },
+    "employeesCompleteness": {
+      "verifiedComplete": 20,
+      "partiallyComplete": 40,
+      "notComplete": 41,
+      "notTested": 7,
+      "blocked": 0,
+      "invalidEvidence": 1,
+      "notApplicable": 4,
+      "applicableTotal": 109,
+      "total": 113,
+      "percentage": 18.3,
+      "displayValue": "18.3%",
+      "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+    },
+    "enginesCompleteness": {
+      "verifiedComplete": 18,
+      "partiallyComplete": 18,
+      "notComplete": 0,
+      "notTested": 18,
+      "blocked": 0,
+      "invalidEvidence": 0,
+      "notApplicable": 0,
+      "applicableTotal": 54,
+      "total": 54,
+      "percentage": 33.3,
+      "displayValue": "33.3%",
+      "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+    },
+    "dimensionMatrix": [
+      {
+        "code": "A",
+        "pct": "97.4%",
+        "verified": 38,
+        "total": 39
+      },
+      {
+        "code": "B",
+        "pct": "0.0%",
+        "verified": 0,
+        "total": 41
+      },
+      {
+        "code": "C",
+        "pct": "0.0%",
+        "verified": 0,
+        "total": 21
+      },
+      {
+        "code": "D",
+        "pct": "20.0%",
+        "verified": 10,
+        "total": 50
+      },
+      {
+        "code": "E",
+        "pct": "0.0%",
+        "verified": 0,
+        "total": 16
+      },
+      {
+        "code": "F",
+        "pct": "0.0%",
+        "verified": 0,
+        "total": 20
+      },
+      {
+        "code": "G",
+        "pct": "0.0%",
+        "verified": 0,
+        "total": 21
+      }
+    ],
+    "gapsCount": 160,
+    "buckets": {
+      "verified": 48,
+      "failedOrInvalid": 2,
+      "missingOrIncomplete": 131,
+      "untested": 26,
+      "blocked": 1,
+      "notApplicable": 6
+    }
+  },
+  "resumptionPoint": "Awaiting explicit approval before re-running quantitative strategy experiments on the newly ingested 6-year XAUUSD Spot M1/M5/M15/M30/H1/H4/D1 Bid/Ask dataset (2020-01-01..2025-12-09 UTC) + 1-year Bid CSV archive (2025-12-10..2026-12-09 UTC).",
+  "reproBackupPath": "data/backups/pre_repro_audit_2026-12-28/supreme_gold.db",
+  "reproAuditIds": {
+    "emp014TaskId": "TASK-REPRO-AUDIT-20261228",
+    "emp014ResultId": "AUD14-REPRO-20261228",
+    "mgr4AuditId": "MGR4-AUD-REPRO-20261228"
+  },
+  "reproAuditFinalClassification": "RESEARCH INCOMPLETE",
+  "reproClassificationSummary": [
+    {
+      "item": "EMP-001 (M15/H1/H4/D1 causal events)",
+      "status": "REPRODUCED"
+    },
+    {
+      "item": "EMP-002 (H1/M15 candle patterns)",
+      "status": "REPRODUCED"
+    },
+    {
+      "item": "EMP-003 (H1 OOS 680 zones, 139 trades, +$2,835.48)",
+      "status": "REPRODUCED"
+    },
+    {
+      "item": "EMP-005 / MGR-002 Phase 7 H1 & M15 baseline",
+      "status": "REPRODUCED"
+    },
+    {
+      "item": "EMP-005 Phase 3 (10 oz) vs Phase 7 (12 oz) baseline",
+      "status": "PARTIALLY REPRODUCED"
+    },
+    {
+      "item": "H2 SL 2.0xATR / TP 4.0xATR (M15/M30/H1/H4)",
+      "status": "REPRODUCED"
+    },
+    {
+      "item": "H8_ASIA_RANGE_LONDON_BREAKOUT (H1)",
+      "status": "REPRODUCED"
+    },
+    {
+      "item": "H4_DONCHIAN20_EMA200_TREND (H1)",
+      "status": "REPRODUCED"
+    },
+    {
+      "item": "H8 Monte Carlo 5,000 paths (0.74% ruin, seed 20262006)",
+      "status": "REPRODUCED"
+    },
+    {
+      "item": "EMP-015 Monte Carlo 5,000 paths (7.10% path ruin, seed 20261243)",
+      "status": "REPRODUCED"
+    },
+    {
+      "item": "IS/Embargo/OOS split integrity (zero overlap)",
+      "status": "VERIFIED"
+    },
+    {
+      "item": "52 H1 vs M15 bar diff explanation (44 flat + 8 rollover)",
+      "status": "VERIFIED"
+    },
+    {
+      "item": "Main SQLite test suite sum (396/0/40/40 = 476)",
+      "status": "VERIFIED"
+    },
+    {
+      "item": "EMP-007 main DB validation table",
+      "status": "NOT TESTED"
+    },
+    {
+      "item": "EMP-008 historical PIT news/consensus archive",
+      "status": "BLOCKED"
+    },
+    {
+      "item": "EMP-009 40 legacy spec IDs",
+      "status": "BLOCKED"
+    },
+    {
+      "item": "Strategy statistical certification (all 31 trials)",
+      "status": "BLOCKED"
+    }
+  ],
+  "independenceDisclosure": {
+    "level": "PARTIALLY INDEPENDENT",
+    "technicallyFullyIndependentHumanTeam": false,
+    "note": "EMP-014, MGR-004, and Research Audit Center checks executed inside the same container and agent session using separate read-only verification logic. Not an external human sign-off."
+  },
+  "finalGapClosureBackupPath": "data/backups/pre_final_gap_closure_2026-12-28/supreme_gold.db",
+  "finalGapClosureBackupSha256": "3597e3324bc7a2f88c1638ebf73a199d1f24bff9ae342b4b6176d909057e02a2",
+  "optionalExternalSyncNotBlocking": [
+    "DATABASE_URL (Render PostgreSQL optional cloud mirror; 167 external weights not present locally; SQLITE_ONLY holds 12 baseline rows)"
+  ],
+  "auditCenterAfterPhase10": {
+    "finalClassification": "RESEARCH INCOMPLETE",
+    "overallCompleteness": {
+      "verifiedComplete": 49,
+      "partiallyComplete": 79,
+      "notComplete": 52,
+      "notTested": 25,
+      "blocked": 1,
+      "invalidEvidence": 2,
+      "notApplicable": 6,
+      "applicableTotal": 208,
+      "total": 214,
+      "percentage": 23.6,
+      "displayValue": "23.6%",
+      "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+    },
+    "managersCompleteness": {
+      "verifiedComplete": 8,
+      "partiallyComplete": 11,
+      "notComplete": 9,
+      "notTested": 0,
+      "blocked": 0,
+      "invalidEvidence": 0,
+      "notApplicable": 1,
+      "applicableTotal": 28,
+      "total": 29,
+      "percentage": 28.6,
+      "displayValue": "28.6%",
+      "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+    },
+    "employeesCompleteness": {
+      "verifiedComplete": 21,
+      "partiallyComplete": 41,
+      "notComplete": 40,
+      "notTested": 6,
+      "blocked": 0,
+      "invalidEvidence": 1,
+      "notApplicable": 4,
+      "applicableTotal": 109,
+      "total": 113,
+      "percentage": 19.3,
+      "displayValue": "19.3%",
+      "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+    },
+    "enginesCompleteness": {
+      "verifiedComplete": 18,
+      "partiallyComplete": 18,
+      "notComplete": 0,
+      "notTested": 18,
+      "blocked": 0,
+      "invalidEvidence": 0,
+      "notApplicable": 0,
+      "applicableTotal": 54,
+      "total": 54,
+      "percentage": 33.3,
+      "displayValue": "33.3%",
+      "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+    },
+    "dimensionMatrix": [
+      {
+        "code": "A",
+        "labelAr": "الأسس البحثية",
+        "completeness": {
+          "verifiedComplete": 38,
+          "partiallyComplete": 1,
+          "notComplete": 0,
+          "notTested": 0,
+          "blocked": 0,
+          "invalidEvidence": 0,
+          "notApplicable": 0,
+          "applicableTotal": 39,
+          "total": 39,
+          "percentage": 97.4,
+          "displayValue": "97.4%",
+          "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+        }
+      },
+      {
+        "code": "B",
+        "labelAr": "سلامة البيانات",
+        "completeness": {
+          "verifiedComplete": 0,
+          "partiallyComplete": 33,
+          "notComplete": 6,
+          "notTested": 0,
+          "blocked": 0,
+          "invalidEvidence": 2,
+          "notApplicable": 0,
+          "applicableTotal": 41,
+          "total": 41,
+          "percentage": 0,
+          "displayValue": "0.0%",
+          "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+        }
+      },
+      {
+        "code": "C",
+        "labelAr": "صحة المنهجية",
+        "completeness": {
+          "verifiedComplete": 0,
+          "partiallyComplete": 18,
+          "notComplete": 3,
+          "notTested": 0,
+          "blocked": 0,
+          "invalidEvidence": 0,
+          "notApplicable": 0,
+          "applicableTotal": 21,
+          "total": 21,
+          "percentage": 0,
+          "displayValue": "0.0%",
+          "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+        }
+      },
+      {
+        "code": "D",
+        "labelAr": "التحقق التجريبي",
+        "completeness": {
+          "verifiedComplete": 11,
+          "partiallyComplete": 12,
+          "notComplete": 2,
+          "notTested": 25,
+          "blocked": 0,
+          "invalidEvidence": 0,
+          "notApplicable": 0,
+          "applicableTotal": 50,
+          "total": 50,
+          "percentage": 22,
+          "displayValue": "22.0%",
+          "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+        }
+      },
+      {
+        "code": "E",
+        "labelAr": "الأدلة الإحصائية",
+        "completeness": {
+          "verifiedComplete": 0,
+          "partiallyComplete": 1,
+          "notComplete": 15,
+          "notTested": 0,
+          "blocked": 0,
+          "invalidEvidence": 0,
+          "notApplicable": 6,
+          "applicableTotal": 16,
+          "total": 22,
+          "percentage": 0,
+          "displayValue": "0.0%",
+          "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+        }
+      },
+      {
+        "code": "F",
+        "labelAr": "الاستنتاجات البحثية",
+        "completeness": {
+          "verifiedComplete": 0,
+          "partiallyComplete": 0,
+          "notComplete": 20,
+          "notTested": 0,
+          "blocked": 0,
+          "invalidEvidence": 0,
+          "notApplicable": 0,
+          "applicableTotal": 20,
+          "total": 20,
+          "percentage": 0,
+          "displayValue": "0.0%",
+          "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+        }
+      },
+      {
+        "code": "G",
+        "labelAr": "النضج البحثي",
+        "completeness": {
+          "verifiedComplete": 0,
+          "partiallyComplete": 14,
+          "notComplete": 6,
+          "notTested": 0,
+          "blocked": 1,
+          "invalidEvidence": 0,
+          "notApplicable": 0,
+          "applicableTotal": 21,
+          "total": 21,
+          "percentage": 0,
+          "displayValue": "0.0%",
+          "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+        }
+      }
+    ],
+    "evidenceStatusBuckets": {
+      "verified": 49,
+      "failedOrInvalid": 2,
+      "missingOrIncomplete": 131,
+      "untested": 25,
+      "blocked": 1,
+      "notApplicable": 6
+    },
+    "gapsCount": 159,
+    "emp007Completeness": {
+      "verifiedComplete": 2,
+      "partiallyComplete": 4,
+      "notComplete": 2,
+      "notTested": 0,
+      "blocked": 0,
+      "invalidEvidence": 0,
+      "notApplicable": 0,
+      "applicableTotal": 8,
+      "total": 8,
+      "percentage": 25,
+      "displayValue": "25.0%",
+      "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+    }
+  },
+  "finalVerdict": "RESEARCH INCOMPLETE",
+  "strategyCertificationVerdict": "NOT CERTIFIED (0/31 trials on 6-Year Bid/Ask XAUUSD Spot Archive)",
+  "v5BackupPath": "data/backups/pre_v5_blocker_resolution_2026-12-28/supreme_gold.db",
+  "v5BackupSha256": "0bb5e0634cf3035d537a7786f2ac23c722b6b77188f55a596c434af3cb0f427c",
+  "gate16Decision": "RETURNED",
+  "gate17Decision": "BLOCKED / NOT RUN",
+  "emp008FreeAlfredVintageVerified": true,
+  "emp008SeededNfpMismatchFound": true,
+  "scopeDenominatorSensitivity": {
+    "baselineEngineReported": {
+      "verified": 49,
+      "applicable": 208,
+      "pct": 23.6,
+      "note": "Matches Research Audit Center directly (49/208 = 23.6%)."
+    },
+    "ifEmp012E1RestoredAsApplicable": {
+      "verified": 49,
+      "applicable": 209,
+      "pct": 23.4,
+      "note": "Conservative denominator (+1 for EMP-012-E1): 49/209 = 23.4%."
+    },
+    "ifSpecAuto3ExcludedAsOptionalSync": {
+      "verified": 49,
+      "applicable": 207,
+      "pct": 23.7,
+      "note": "Excluding optional external PG sync SPEC-AUTO-3 only: 49/207 = 23.7%."
+    },
+    "ifBothApplied": {
+      "verified": 49,
+      "applicable": 208,
+      "pct": 23.6,
+      "note": "+1 (EMP-012-E1) -1 (SPEC-AUTO-3) = net 208 (49/208 = 23.6%)."
+    }
+  },
+  "auditCenterAfterPhase11": {
+    "finalClassification": "RESEARCH INCOMPLETE",
+    "overallCompleteness": {
+      "verifiedComplete": 49,
+      "partiallyComplete": 79,
+      "notComplete": 52,
+      "notTested": 25,
+      "blocked": 1,
+      "invalidEvidence": 2,
+      "notApplicable": 6,
+      "applicableTotal": 208,
+      "total": 214,
+      "percentage": 23.6,
+      "displayValue": "23.6%",
+      "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+    },
+    "managersCompleteness": {
+      "verifiedComplete": 8,
+      "partiallyComplete": 11,
+      "notComplete": 9,
+      "notTested": 0,
+      "blocked": 0,
+      "invalidEvidence": 0,
+      "notApplicable": 1,
+      "applicableTotal": 28,
+      "total": 29,
+      "percentage": 28.6,
+      "displayValue": "28.6%",
+      "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+    },
+    "employeesCompleteness": {
+      "verifiedComplete": 21,
+      "partiallyComplete": 41,
+      "notComplete": 40,
+      "notTested": 6,
+      "blocked": 0,
+      "invalidEvidence": 1,
+      "notApplicable": 4,
+      "applicableTotal": 109,
+      "total": 113,
+      "percentage": 19.3,
+      "displayValue": "19.3%",
+      "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+    },
+    "enginesCompleteness": {
+      "verifiedComplete": 18,
+      "partiallyComplete": 18,
+      "notComplete": 0,
+      "notTested": 18,
+      "blocked": 0,
+      "invalidEvidence": 0,
+      "notApplicable": 0,
+      "applicableTotal": 54,
+      "total": 54,
+      "percentage": 33.3,
+      "displayValue": "33.3%",
+      "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+    },
+    "evidenceStatusBuckets": {
+      "verified": 49,
+      "failedOrInvalid": 2,
+      "missingOrIncomplete": 131,
+      "untested": 25,
+      "blocked": 1,
+      "notApplicable": 6
+    }
+  },
+  "phase13Summary": {
+    "archiveId": "DUKASCOPY-XAUUSD-SPOT-M1-2020-2025",
+    "m1Bars": 2105124,
+    "rawTicks": 412698534,
+    "rangeUtc": {
+      "firstBar": "2020-01-01T23:00:00.000Z",
+      "lastBar": "2025-12-09T23:59:00.000Z"
+    },
+    "verdict": "ACCEPTED_WITH_DISCLOSED_WARNINGS",
+    "combinedM1Sha256": "9d6ac182ef086affb96a84f11eb4c80207c5451894406fba712cfaf11b22d8c5",
+    "dbCatalogIdsPrefix": "DUKA-SPOT-2020-2025-{M1,M5,M15,M30,H1,H4,D1}",
+    "quantExperimentsRerun": false
+  },
+  "finalClosureBackupPath": "data/backups/pre_final_closure_v7_2026-12-28/supreme_gold.db",
+  "finalClosureBackupSha256": "d2a8fdaceedcafe31e8b47e3b00e4336a7dace33183850b0468bb10607256cdd",
+  "finalClosureAuditId": "MGR4-AUD-FINAL-CLOSURE-V7-20261228",
+  "auditCenterAfterClosureV7": {
+    "finalClassification": "RESEARCH INCOMPLETE",
+    "overallCompleteness": {
+      "verifiedComplete": 49,
+      "partiallyComplete": 79,
+      "notComplete": 52,
+      "notTested": 25,
+      "blocked": 1,
+      "invalidEvidence": 2,
+      "notApplicable": 6,
+      "applicableTotal": 208,
+      "total": 214,
+      "percentage": 23.6,
+      "displayValue": "23.6%",
+      "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+    },
+    "managersCompleteness": {
+      "verifiedComplete": 8,
+      "partiallyComplete": 11,
+      "notComplete": 9,
+      "notTested": 0,
+      "blocked": 0,
+      "invalidEvidence": 0,
+      "notApplicable": 1,
+      "applicableTotal": 28,
+      "total": 29,
+      "percentage": 28.6,
+      "displayValue": "28.6%",
+      "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+    },
+    "employeesCompleteness": {
+      "verifiedComplete": 21,
+      "partiallyComplete": 41,
+      "notComplete": 40,
+      "notTested": 6,
+      "blocked": 0,
+      "invalidEvidence": 1,
+      "notApplicable": 4,
+      "applicableTotal": 109,
+      "total": 113,
+      "percentage": 19.3,
+      "displayValue": "19.3%",
+      "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+    },
+    "enginesCompleteness": {
+      "verifiedComplete": 18,
+      "partiallyComplete": 18,
+      "notComplete": 0,
+      "notTested": 18,
+      "blocked": 0,
+      "invalidEvidence": 0,
+      "notApplicable": 0,
+      "applicableTotal": 54,
+      "total": 54,
+      "percentage": 33.3,
+      "displayValue": "33.3%",
+      "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+    }
+  },
+  "unifiedRegisterCountsV7": {
+    "VERIFIED": 50,
+    "IMPLEMENTED": 130,
+    "NOT APPLICABLE": 5,
+    "NOT TESTED": 25,
+    "BLOCKED": 7,
+    "RETURNED": 1
+  },
+  "v8BackupPath": "data/backups/pre_v8_defect_closure_2026-12-28/supreme_gold.db",
+  "v8BackupSha256": "23f392df5624925af12160bca749b5a61a5de753ba4384c9550249977d85b649",
+  "v8AuditId": "MGR4-AUD-FINAL-CLOSURE-V8-20261228",
+  "separatedVerdictsV8": {
+    "decisionA_researchMethodologyCompletion": {
+      "verdict": "VERIFIED_WITH_EXTERNAL_DATA_EXCLUSIONS",
+      "summaryAr": "المنهجية البحثية الكمية والبرمجية مكتملة ومثبتة حسابياً وإحصائياً (مع عزل صريح لنواقص البيانات والمواصفات الخارجية غير المتوفرة مجاناً/بشرياً)."
+    },
+    "decisionB_strategyCertification": {
+      "verdict": "NOT CERTIFIED",
+      "summaryAr": "0/31 تجربة حققت الشروط الصارمة على بيانات 6 سنوات Bid/Ask (DSR>=0.95 & BH-FDR q<=0.05؛ PBO=7.96%)؛ نتيجة علمية سلبية صادقة."
+    },
+    "gate16": "RETURNED",
+    "gate17": "BLOCKED / NOT RUN",
+    "overallInstitutionalVerdict": "RESEARCH INCOMPLETE"
+  },
+  "auditCenterAfterClosureV8": {
+    "finalClassification": "RESEARCH INCOMPLETE",
+    "overallCompleteness": {
+      "verifiedComplete": 58,
+      "partiallyComplete": 103,
+      "notComplete": 44,
+      "notTested": 1,
+      "blocked": 2,
+      "invalidEvidence": 2,
+      "notApplicable": 5,
+      "applicableTotal": 210,
+      "total": 215,
+      "percentage": 27.6,
+      "displayValue": "27.6%",
+      "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+    },
+    "managersCompleteness": {
+      "verifiedComplete": 8,
+      "partiallyComplete": 13,
+      "notComplete": 7,
+      "notTested": 0,
+      "blocked": 0,
+      "invalidEvidence": 0,
+      "notApplicable": 1,
+      "applicableTotal": 28,
+      "total": 29,
+      "percentage": 28.6,
+      "displayValue": "28.6%",
+      "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+    },
+    "employeesCompleteness": {
+      "verifiedComplete": 26,
+      "partiallyComplete": 49,
+      "notComplete": 34,
+      "notTested": 1,
+      "blocked": 0,
+      "invalidEvidence": 1,
+      "notApplicable": 3,
+      "applicableTotal": 111,
+      "total": 114,
+      "percentage": 23.4,
+      "displayValue": "23.4%",
+      "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+    },
+    "enginesCompleteness": {
+      "verifiedComplete": 22,
+      "partiallyComplete": 31,
+      "notComplete": 0,
+      "notTested": 0,
+      "blocked": 1,
+      "invalidEvidence": 0,
+      "notApplicable": 0,
+      "applicableTotal": 54,
+      "total": 54,
+      "percentage": 40.7,
+      "displayValue": "40.7%",
+      "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+    },
+    "notTestedIds": [
+      "EMP-010-D1"
+    ]
+  },
+  "unifiedRegisterCountsV8": {
+    "VERIFIED": 59,
+    "IMPLEMENTED": 146,
+    "NOT APPLICABLE": 5,
+    "FAILED": 4,
+    "BLOCKED": 5,
+    "NOT TESTED": 1,
+    "RETURNED": 1
+  }
+}

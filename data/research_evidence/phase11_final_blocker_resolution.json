@@ -1,0 +1,492 @@
+{
+  "generatedAt": "2026-12-28T11:21:25.190Z",
+  "directive": "SUPREME FINAL RESEARCH BLOCKER RESOLUTION — V5",
+  "startingCheckpoint": "CHK-FINAL-GAP-CLOSURE-20261228-V4",
+  "targetCheckpoint": "CHK-FINAL-RESEARCH-RESOLUTION-20261228-V5",
+  "backupPath": "data/backups/pre_v5_blocker_resolution_2026-12-28/supreme_gold.db",
+  "backupSha256": "0bb5e0634cf3035d537a7786f2ac23c722b6b77188f55a596c434af3cb0f427c",
+  "mandatoryExclusions": {
+    "multiYearXauusdCsvs": {
+      "status": "NOT APPLICABLE (EXCLUDED PER DIRECTIVE)",
+      "action": "UNTOUCHED — zero downloads, zero imports, zero edits",
+      "csvHashes": {
+        "XAUUSD_M15_LAST_500_20bd6d8f.csv": "20bd6d8fd7a9d5be0a8a436979e11394a0ad1e4f737b9393081347b70fc26b43",
+        "XAUUSD_M1_LAST_500_dcd0ab8d.csv": "dcd0ab8d7db124cba19d9759e5d412ce8c42c422fe909dd83733ac07d0c57ecb",
+        "xauusd-d1-bid-2025-12-10-2026-12-10_364475df.csv": "364475df786ccd9f978b95ec94d7a9c15711c715ce63864f0cacfcea5e2bcdfa",
+        "xauusd-h1-bid-2025-12-10-2026-12-10_9e732eb9.csv": "9e732eb985bb6baafcb3eed6964f3dcbad3f34a82d01da5605d5d76666477134",
+        "xauusd-h4-bid-2025-12-10-2026-12-10_b5d13f80.csv": "b5d13f80ff56f3431d04d9104ef35e40fe9bce76ba4ff135a79ecab3f66e7654",
+        "xauusd-m15-bid-2025-12-10-2026-12-10_213ea498.csv": "213ea4985c9d5792f4eecbeeb97266ae79906c8cb1e629b7f662bb37f88d0ebd",
+        "xauusd-m30-bid-2025-12-10-2026-12-10_7b3c8619.csv": "7b3c8619212ef08a63867632c1419efcdbcf451b0017692569a5d64933c30a7d"
+      }
+    }
+  },
+  "emp009Resolution": {
+    "classification": "BLOCKED",
+    "exhaustiveSearchSummary": {
+      "filesystemSearch": "Scanned entire workspace (EMP_009/, docs/, documentation/, server/, src/, root) — 0 original definitions found.",
+      "sqliteSearch": "Scanned all 5 SQLite DBs (live + 4 backups in data/backups/) outside registry/audit placeholders — 0 hits.",
+      "gitHistory": "HAS_GIT = false (no git history present).",
+      "disambiguation": [
+        "docs/testing/T01_T35_ACCEPTANCE_PLAN.md = EMP-003 (T01..T35 Supply/Demand zones)",
+        "documentation/testing/VERIFICATION_PLAN.md = EMP-004 (TEST-001..055 Indicators & formulas)",
+        "server/emp002/testSuiteModule.ts = EMP-002 (TEST-001..055 Candle geometry & patterns)",
+        "NONE of the above define EMP-009 ORIGINAL_AUDIT TEST-001..025 or FOUNDATION_SPEC EMP009-TEST-001..015."
+      ],
+      "registryBreakdown": [
+        {
+          "suite_group": "FOUNDATION_SPEC",
+          "original_definition_status": "UNAVAILABLE",
+          "status": "BLOCKED",
+          "c": 15
+        },
+        {
+          "suite_group": "ORIGINAL_AUDIT",
+          "original_definition_status": "UNAVAILABLE",
+          "status": "BLOCKED",
+          "c": 25
+        },
+        {
+          "suite_group": "REPAIR_CORE",
+          "original_definition_status": "DEFINED",
+          "status": "PASS",
+          "c": 5
+        }
+      ],
+      "macroObservationsSplit": [
+        {
+          "is_demo": 0,
+          "c": 19
+        },
+        {
+          "is_demo": 1,
+          "c": 29
+        }
+      ],
+      "sourcesStatus": [
+        {
+          "source_id": "SRC-BEA",
+          "connection_status": "NOT_CONNECTED",
+          "is_optional": 0,
+          "requires_credentials": 1,
+          "last_http_status": null
+        },
+        {
+          "source_id": "SRC-BLS",
+          "connection_status": "NOT_CONNECTED",
+          "is_optional": 0,
+          "requires_credentials": 1,
+          "last_http_status": null
+        },
+        {
+          "source_id": "SRC-CFTC",
+          "connection_status": "CONNECTED",
+          "is_optional": 0,
+          "requires_credentials": 0,
+          "last_http_status": 200
+        },
+        {
+          "source_id": "SRC-ETF",
+          "connection_status": "CONNECTED",
+          "is_optional": 0,
+          "requires_credentials": 0,
+          "last_http_status": 200
+        },
+        {
+          "source_id": "SRC-FED",
+          "connection_status": "CONNECTED",
+          "is_optional": 0,
+          "requires_credentials": 0,
+          "last_http_status": 200
+        },
+        {
+          "source_id": "SRC-FRED",
+          "connection_status": "NOT_CONNECTED",
+          "is_optional": 0,
+          "requires_credentials": 1,
+          "last_http_status": null
+        },
+        {
+          "source_id": "SRC-GLOBAL-CB",
+          "connection_status": "CONNECTED",
+          "is_optional": 0,
+          "requires_credentials": 0,
+          "last_http_status": 200
+        },
+        {
+          "source_id": "SRC-IMF-IFS",
+          "connection_status": "CONNECTED",
+          "is_optional": 0,
+          "requires_credentials": 0,
+          "last_http_status": 200
+        },
+        {
+          "source_id": "SRC-MARKET",
+          "connection_status": "DEGRADED",
+          "is_optional": 0,
+          "requires_credentials": 1,
+          "last_http_status": 401
+        },
+        {
+          "source_id": "SRC-TREASURY",
+          "connection_status": "CONNECTED",
+          "is_optional": 0,
+          "requires_credentials": 0,
+          "last_http_status": 200
+        },
+        {
+          "source_id": "SRC-UST-GOLD",
+          "connection_status": "CONNECTED",
+          "is_optional": 0,
+          "requires_credentials": 0,
+          "last_http_status": 200
+        },
+        {
+          "source_id": "SRC-WGC",
+          "connection_status": "NOT_CONNECTED",
+          "is_optional": 1,
+          "requires_credentials": 0,
+          "last_http_status": null
+        }
+      ],
+      "vitestRerun": "8/8 test files, 36/36 tests PASS",
+      "auditChain": {
+        "valid": true,
+        "totalEntries": 81,
+        "brokenAtSeqId": null
+      },
+      "specNecessityAssessment": "LEGACY_AND_UNRECOVERABLE_BUT_UNWAIVED: IDs remain registered as BLOCKED inside emp009_test_registry without an authorized human waiver declaring them superseded/optional. Per strict rules, ZERO substitute specs were fabricated and they remain BLOCKED."
+    },
+    "currentVerifiedCoverage": "20/20 engines executed, REPAIR-001..005 (5/5 PASS), GATE-01..15 (15/15 PASS), Vitest 36/36 PASS, SHA-256 chain valid (81 entries)."
+  },
+  "gate16Mgr004Review": {
+    "gateId": "GATE-16",
+    "reviewer": "MGR-004",
+    "decision": "RETURNED",
+    "dbTableStatusPreserved": "NOT_RUN",
+    "reasonStatusPreserved": "submitIndependentReviewDecision() only maps APPROVED->PASS or else->FAIL (no RETURNED enum). Preserving NOT_RUN in emp009_acceptance_gates avoids both fake APPROVED and accidental FAIL, and preserves fullAcceptance.test.ts invariants; formal RETURNED decision is persisted in mgr4_audit_cycles.",
+    "reviewCriteria": {
+      "evidenceValidity": "PARTIAL (29/48 emp009_macro_observations are DEMO; 4/12 mandatory sources SRC-BEA/BLS/FRED/MARKET not connected or degraded)",
+      "testIntegrity": "PASS (REPAIR-001..005 & Vitest 36/36 PASS; zero fabricated PASS claims)",
+      "zeroFabricatedSpecs": "PASS (40 unavailable legacy IDs honestly kept BLOCKED)",
+      "noSelfApproval": "PASS (RBAC + owner_id !== actorId guard verified in acceptanceRunner.ts)",
+      "executionVsReviewSeparation": "PARTIAL (code enforces RBAC; runtime review executed in same container/session -> PARTIALLY INDEPENDENT)",
+      "dbAuditMatch": "PASS (emp009_audit_evidence SHA-256 chain valid=true, 81 entries)"
+    },
+    "rationale": "GATE-16 cannot be APPROVED until (1) authorized human owner formally waives or supplies the 40 unavailable legacy specs, (2) required live data sources (BEA/BLS/FRED/MARKET) are resolved or formally excluded, and (3) an independent human auditor signs off."
+  },
+  "gate17Ceo001Review": {
+    "gateId": "GATE-17",
+    "reviewer": "CEO-001",
+    "decision": "NOT RUN",
+    "dbTableStatus": "NOT_RUN",
+    "checkedStrictlyAfterGate16": true,
+    "prerequisitesMet": false,
+    "reasonsNotRun": [
+      "GATE-16 (MGR-004) returned decision RETURNED (not APPROVED); sequential approval governance prohibits CEO-001 override.",
+      "EMP-008 historical first-print consensus & intraday news archive remains BLOCKED.",
+      "EMP-009 40 legacy spec IDs remain BLOCKED and 4 mandatory sources unconnected/degraded.",
+      "No real external human CEO-001 authorization token/sign-off exists in this automated session; simulation refused."
+    ]
+  },
+  "emp008Resolution": {
+    "classification": "BLOCKED (PARTIALLY VERIFIED — TECHNICAL GUARDS & FREE VINTAGES CONFIRMED)",
+    "liveFreeSourceProbe20261228": [
+      {
+        "source": "FED_RSS",
+        "auth": "NONE",
+        "httpStatus": 200,
+        "vintageCapable": false,
+        "consensusCapable": false,
+        "note": "Live official RSS/XML press releases (no historical pre-release consensus)"
+      },
+      {
+        "source": "CFTC_COT",
+        "auth": "NONE",
+        "httpStatus": 200,
+        "vintageCapable": false,
+        "consensusCapable": false,
+        "note": "Live Socrata COT weekly positions; no pre-release consensus or intraday release second"
+      },
+      {
+        "source": "US_TREASURY",
+        "auth": "NONE",
+        "httpStatus": 200,
+        "vintageCapable": false,
+        "consensusCapable": false,
+        "note": "Live FiscalData API (latest record_date 2026-11-30)"
+      },
+      {
+        "source": "IMF_DATAMAPPER",
+        "auth": "NONE",
+        "httpStatus": 200,
+        "vintageCapable": false,
+        "consensusCapable": false,
+        "note": "Annual macro series (revised current snapshot, NOT intraday first-print)"
+      },
+      {
+        "source": "WORLD_BANK",
+        "auth": "NONE",
+        "httpStatus": 200,
+        "vintageCapable": false,
+        "consensusCapable": false,
+        "note": "Annual CPI series (lastupdated 2026-12-16, revised snapshot)"
+      },
+      {
+        "source": "BLS_V1_NOKEY",
+        "auth": "NONE",
+        "httpStatus": 200,
+        "vintageCapable": false,
+        "consensusCapable": false,
+        "note": "Real CPI latest (Nov 2026 = 337.196), capped daily quota, no vintage history or consensus"
+      },
+      {
+        "source": "FRED_CSV_NOKEY",
+        "auth": "NONE",
+        "httpStatus": 200,
+        "vintageCapable": false,
+        "consensusCapable": false,
+        "note": "Real daily DFII10 TIPS real yield CSV (2026-01-02..latest), current revised series"
+      },
+      {
+        "source": "ALFRED_CSV_VINTAGE_NOKEY",
+        "auth": "NONE",
+        "httpStatus": 200,
+        "vintageCapable": true,
+        "consensusCapable": false,
+        "note": "KEY FINDING: Returns real daily-resolution historical vintages with ZERO key! Verified PAYEMS 2026-03-06 (Jan=158558, Feb=158466) vs 2026-06-05 (Jan=158592, Feb=158436) and CPIAUCSL 2026-02-11 vs 2026-12-28. Still lacks intraday release second & pre-release market consensus."
+      },
+      {
+        "source": "OECD_SDMX",
+        "auth": "NONE",
+        "httpStatus": 500,
+        "vintageCapable": false,
+        "consensusCapable": false,
+        "note": "Returned HTTP 500 Internal server error during live probe"
+      },
+      {
+        "source": "FRED_API_NOKEY",
+        "auth": "API_KEY_REQUIRED",
+        "httpStatus": 400,
+        "vintageCapable": false,
+        "consensusCapable": false,
+        "note": "Returned HTTP 400 api_key is not set"
+      },
+      {
+        "source": "BEA_API_NOKEY",
+        "auth": "API_KEY_REQUIRED",
+        "httpStatus": 200,
+        "vintageCapable": false,
+        "consensusCapable": false,
+        "note": "Returned empty body (len=0) without UserID"
+      }
+    ],
+    "forensicMismatchDiscovery": {
+      "table": "emp008_first_print_archive",
+      "rowsTotal": 5,
+      "finding": "FP-EVT8-NFP-202602-V1 records actual_value=145 for US_NFP 2026-02 (published 2026-03-06), whereas live ALFRED PAYEMS_20260306 shows Feb 2026 = 158,466 minus Jan 2026 = 158,558 = -92k monthly change. This proves the 5 seeded rows in emp008_first_print_archive are DEMO/SEED fixtures, NOT verified BLS/ALFRED historical First-Print values. Retained untouched per non-deletion rule and honestly flagged.",
+      "marketBarsCols": [
+        "bar_id",
+        "dataset_version",
+        "instrument",
+        "timeframe",
+        "ts",
+        "iso_time",
+        "open",
+        "high",
+        "low",
+        "close",
+        "spread_price",
+        "dxy_close",
+        "us10y_nominal",
+        "us10y_real",
+        "price_source",
+        "price_type",
+        "is_demonstration"
+      ],
+      "marketBarsFinding": "emp008_market_bars contains 68/68 synthetic/demo rows (real=0).",
+      "sampleBar": {
+        "bar_id": "BAR8-1770816600000-0",
+        "dataset_version": "DEMO-XAUUSD-M15-V1",
+        "instrument": "XAUUSD",
+        "timeframe": "M15",
+        "ts": 1770813000000,
+        "iso_time": "2026-02-11T12:30:00.000Z",
+        "open": 2883.7,
+        "high": 2886.9,
+        "low": 2882.9,
+        "close": 2884.8,
+        "spread_price": 0.25,
+        "dxy_close": 108.1,
+        "us10y_nominal": 4.52,
+        "us10y_real": 2.12,
+        "price_source": "SYNTHETIC_DEMO_EVENT_SERIES",
+        "price_type": "SPOT_MID",
+        "is_demonstration": 1
+      }
+    },
+    "completedParts": [
+      "E14_TEMPORAL_INTEGRITY, E15_POINT_IN_TIME_RECONSTRUCTION (strict availableAt <= asOfIso), E16_TIMEZONE (DST guard)",
+      "SQLite immutability triggers on emp008_first_print_archive and emp008_audit_logs",
+      "emp008_validation_evidence: 38/38 PASS (including T05/T06/T07/T26/T27/T37)",
+      "EMP_008_NEWS/tests/ Vitest suite: 3/3 files, 8/8 tests PASS (SSRF, rate limit, timeout handling)",
+      "Zero-key ALFRED CSV endpoint empirically proven capable of free daily macro vintage retrieval (without intraday seconds or consensus)"
+    ],
+    "blockedParts": [
+      "Historical pre-release market consensus archive (Bloomberg/Reuters/Consensus Economics — commercial/paid)",
+      "Historical intraday wire-news archive with millisecond published_at/available_at timestamps",
+      "ISM commercial redistribution license",
+      "Verified real event-study OHLC bars (emp008_market_bars currently 68/68 demo)",
+      "Real API keys for FRED/ALFRED JSON, BEA, BLS v2, INSTITUTIONAL_API_KEY"
+    ],
+    "newsVsPriceResearchSeparation": "Pure price-action & technical research (EMP-001..003, H4, H8, EMP-005/007/015) does NOT depend on EMP-008 historical news/consensus. Macro-news reaction & surprise backtesting strictly requires EMP-008 real consensus + intraday PIT news."
+  },
+  "scopeReviewAndDenominatorAudit": {
+    "engineReportedFormula": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)",
+    "engineReportedTotals": {
+      "verifiedComplete": 49,
+      "partiallyComplete": 79,
+      "notComplete": 52,
+      "notTested": 25,
+      "blocked": 1,
+      "invalidEvidence": 2,
+      "notApplicable": 6,
+      "applicableTotal": 208,
+      "total": 214,
+      "percentage": 23.6,
+      "displayValue": "23.6%",
+      "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+    },
+    "reviewedItems": [
+      {
+        "id": "SPEC-AUTO-3",
+        "classification": "BLOCKED",
+        "mandatory": false,
+        "currency": "CURRENT",
+        "scopeVerdict": "OPTIONAL_EXTERNAL_SYNC",
+        "justification": "External Render PostgreSQL cloud mirror; SQLITE_ONLY holds full local authority (12 baseline weight rows). Does not block local scientific research."
+      },
+      {
+        "id": "EMP-008-B1",
+        "classification": "INVALID EVIDENCE",
+        "mandatory": true,
+        "currency": "CURRENT",
+        "scopeVerdict": "MANDATORY_FOR_NEWS_RESEARCH",
+        "justification": "emp008_market_bars is 68/68 synthetic/demo; emp008_first_print_archive seeded NFP mismatches live ALFRED."
+      },
+      {
+        "id": "SPEC-MACRO-2",
+        "classification": "INVALID EVIDENCE",
+        "mandatory": true,
+        "currency": "CURRENT",
+        "scopeVerdict": "MANDATORY_FOR_NEWS_RESEARCH",
+        "justification": "Same root cause as EMP-008-B1 (0 real news-event OHLC bars)."
+      },
+      {
+        "id": "CEO-001-E1",
+        "classification": "NOT APPLICABLE",
+        "mandatory": false,
+        "currency": "CURRENT",
+        "scopeVerdict": "VALID_EXCLUSION",
+        "justification": "Executive command role; trading statistical metrics (p-value/DSR/CI) do not apply."
+      },
+      {
+        "id": "MGR-004-E1",
+        "classification": "NOT APPLICABLE",
+        "mandatory": false,
+        "currency": "CURRENT",
+        "scopeVerdict": "VALID_EXCLUSION",
+        "justification": "Audit/governance director; trading statistical metrics do not apply."
+      },
+      {
+        "id": "EMP-010-E1",
+        "classification": "NOT APPLICABLE",
+        "mandatory": false,
+        "currency": "CURRENT",
+        "scopeVerdict": "VALID_EXCLUSION",
+        "justification": "Trading session clock monitor (Asia/London/NY); no predictive statistical edge claim."
+      },
+      {
+        "id": "EMP-011-E1",
+        "classification": "NOT APPLICABLE",
+        "mandatory": false,
+        "currency": "CURRENT",
+        "scopeVerdict": "VALID_EXCLUSION",
+        "justification": "Capital/sizing calculator unit; governed by deterministic risk math."
+      },
+      {
+        "id": "EMP-014-E1",
+        "classification": "NOT APPLICABLE",
+        "mandatory": false,
+        "currency": "CURRENT",
+        "scopeVerdict": "VALID_EXCLUSION",
+        "justification": "Independent compliance auditor; no predictive statistical edge claim."
+      },
+      {
+        "id": "EMP-012-E1",
+        "classification": "NOT APPLICABLE",
+        "mandatory": true,
+        "currency": "CURRENT",
+        "scopeVerdict": "FLAGGED_FOR_DENOMINATOR_INCLUSION",
+        "justification": "EMP-012 is Quantitative Risk & Probability Analyst (Drawdown & Risk Limits Unit). Excluding statistical evidence (Dim E) from a quantitative risk analyst warrants review; shown separately in sensitivity denominator below."
+      },
+      {
+        "id": "EMP-006-D1, EMP-010..014-D1",
+        "classification": "NOT TESTED",
+        "mandatory": true,
+        "currency": "CURRENT",
+        "scopeVerdict": "MANDATORY_UNCLOSED",
+        "justification": "6 mind-level D1 requirements lack registered main-DB official test suites."
+      },
+      {
+        "id": "ENGINE-*-D1 (18 engines)",
+        "classification": "NOT TESTED",
+        "mandatory": true,
+        "currency": "CURRENT",
+        "scopeVerdict": "MANDATORY_UNCLOSED",
+        "justification": "18 engine-level independent statistical validation records remain NOT TESTED inside Research Audit Center."
+      },
+      {
+        "id": "EMP-009 TEST-001..025 & EMP009-TEST-001..015",
+        "classification": "BLOCKED",
+        "mandatory": true,
+        "currency": "LEGACY_UNWAIVED",
+        "scopeVerdict": "BLOCKED_UNRECOVERABLE_UNWAIVED",
+        "justification": "0 definitions found across full workspace & 5 DBs; remains BLOCKED until authorized human waiver."
+      },
+      {
+        "id": "MULTI_YEAR_XAUUSD_CSVS",
+        "classification": "NOT APPLICABLE",
+        "mandatory": false,
+        "currency": "DEFERRED_BY_DIRECTIVE",
+        "scopeVerdict": "EXCLUDED_PER_USER_DIRECTIVE",
+        "justification": "Explicitly deferred to a separate future phase; untouched in V5."
+      }
+    ],
+    "denominatorSensitivity": {
+      "baselineEngineReported": {
+        "verified": 49,
+        "applicable": 208,
+        "pct": 23.6,
+        "note": "Matches Research Audit Center directly (49/208 = 23.6%)."
+      },
+      "ifEmp012E1RestoredAsApplicable": {
+        "verified": 49,
+        "applicable": 209,
+        "pct": 23.4,
+        "note": "Conservative denominator (+1 for EMP-012-E1): 49/209 = 23.4%."
+      },
+      "ifSpecAuto3ExcludedAsOptionalSync": {
+        "verified": 49,
+        "applicable": 207,
+        "pct": 23.7,
+        "note": "Excluding optional external PG sync SPEC-AUTO-3 only: 49/207 = 23.7%."
+      },
+      "ifBothApplied": {
+        "verified": 49,
+        "applicable": 208,
+        "pct": 23.6,
+        "note": "+1 (EMP-012-E1) -1 (SPEC-AUTO-3) = net 208 (49/208 = 23.6%)."
+      }
+    }
+  }
+}

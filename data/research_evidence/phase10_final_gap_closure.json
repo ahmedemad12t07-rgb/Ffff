@@ -1,0 +1,731 @@
+{
+  "generatedAt": "2026-12-28T10:56:17.390Z",
+  "directive": "SUPREME RESEARCH FINAL GAP CLOSURE — ONE-TIME EXECUTION",
+  "startingCheckpoint": "CHK-REPRO-AUDIT-20261228-V3",
+  "targetCheckpoint": "CHK-FINAL-GAP-CLOSURE-20261228-V4",
+  "backupPath": "data/backups/pre_final_gap_closure_2026-12-28/supreme_gold.db",
+  "backupSha256": "3597e3324bc7a2f88c1638ebf73a199d1f24bff9ae342b4b6176d909057e02a2",
+  "prior11EvidenceHashesMatchV3": true,
+  "mandatoryExclusion": {
+    "item": "Multi-year XAUUSD historical data",
+    "action": "UNTOUCHED_PER_DIRECTIVE",
+    "csvFilesUntouched": {
+      "XAUUSD_M15_LAST_500_20bd6d8f.csv": "20bd6d8fd7a9d5be0a8a436979e11394a0ad1e4f737b9393081347b70fc26b43",
+      "XAUUSD_M1_LAST_500_dcd0ab8d.csv": "dcd0ab8d7db124cba19d9759e5d412ce8c42c422fe909dd83733ac07d0c57ecb",
+      "xauusd-d1-bid-2025-12-10-2026-12-10_364475df.csv": "364475df786ccd9f978b95ec94d7a9c15711c715ce63864f0cacfcea5e2bcdfa",
+      "xauusd-h1-bid-2025-12-10-2026-12-10_9e732eb9.csv": "9e732eb985bb6baafcb3eed6964f3dcbad3f34a82d01da5605d5d76666477134",
+      "xauusd-h4-bid-2025-12-10-2026-12-10_b5d13f80.csv": "b5d13f80ff56f3431d04d9104ef35e40fe9bce76ba4ff135a79ecab3f66e7654",
+      "xauusd-m15-bid-2025-12-10-2026-12-10_213ea498.csv": "213ea4985c9d5792f4eecbeeb97266ae79906c8cb1e629b7f662bb37f88d0ebd",
+      "xauusd-m30-bid-2025-12-10-2026-12-10_7b3c8619.csv": "7b3c8619212ef08a63867632c1419efcdbcf451b0017692569a5d64933c30a7d"
+    },
+    "note": "No downloads, imports, or modifications performed on public/assets/aistudio/*.csv."
+  },
+  "items": {
+    "emp007MainDbExecution": {
+      "classification": "VERIFIED",
+      "fixApplied": [
+        "Created EMP_007_EXECUTION/tests/security/firestoreRulesStaticCheck.ts (pure runtime-safe check without vitest import)",
+        "Updated EMP_007_EXECUTION/tests/security/firestore.rules.test.ts (restored node:assert/strict import and re-exported helper)",
+        "Updated EMP_007_EXECUTION/tests/emp007TestRunner.ts line 63 to import from firestoreRulesStaticCheck.ts"
+      ],
+      "beforeMainDb": {
+        "total": 40,
+        "pass": 0,
+        "fail": 0,
+        "blocked": 0,
+        "notRun": 40
+      },
+      "afterMainDb": {
+        "emp007_validation_evidence": [
+          {
+            "status": "PASS",
+            "c": 40
+          }
+        ],
+        "total": 40,
+        "pass": 40,
+        "fail": 0,
+        "blocked": 0,
+        "notRun": 0
+      },
+      "auditChain": {
+        "valid": true,
+        "totalEntries": 10,
+        "brokenAtAuditId": null
+      },
+      "vitestReverification": {
+        "command": "npx vitest run EMP_007_EXECUTION/tests/emp007Suite.test.ts EMP_007_EXECUTION/tests/security/firestore.rules.test.ts",
+        "testFilesPassed": 2,
+        "testsPassed": 2,
+        "status": "PASS"
+      },
+      "sideEffectsCheck": {
+        "pg_mind_weight_versions": "12 -> 12 (unchanged)",
+        "pg_mind_shadow_comparisons": "84 -> 84 (unchanged)",
+        "positions": "2 -> 2 (unchanged)",
+        "orders": "2 -> 2 (unchanged)",
+        "backtest_trades": "43 -> 43 (unchanged)",
+        "emp005_orders_positions_trades": "3/3/3 -> 3/3/3 (unchanged)",
+        "institution_settings": "18 -> 18 (unchanged)",
+        "emp007_trade_cost_records": "0 -> 1 (COST-1798455257855-09dc created inside EMP-007 research table by T-series cost verification test)"
+      }
+    },
+    "emp009LegacySpecs": {
+      "classification": "BLOCKED",
+      "registryBreakdown": [
+        {
+          "suite_group": "FOUNDATION_SPEC",
+          "original_definition_status": "UNAVAILABLE",
+          "status": "BLOCKED",
+          "c": 15
+        },
+        {
+          "suite_group": "ORIGINAL_AUDIT",
+          "original_definition_status": "UNAVAILABLE",
+          "status": "BLOCKED",
+          "c": 25
+        },
+        {
+          "suite_group": "REPAIR_CORE",
+          "original_definition_status": "DEFINED",
+          "status": "PASS",
+          "c": 5
+        }
+      ],
+      "acceptanceGatesBreakdown": [
+        {
+          "status": "NOT_RUN",
+          "c": 2
+        },
+        {
+          "status": "PASS",
+          "c": 15
+        }
+      ],
+      "nonPassGates": [
+        "GATE-16 (Independent Audit Approval MGR-004)",
+        "GATE-17 (Final Operational Approval CEO-001)"
+      ],
+      "sourceAbsenceVerification": {
+        "searchedScope": [
+          "EMP_009/",
+          "docs/",
+          "server/",
+          "src/"
+        ],
+        "definitionsFound": 0,
+        "disambiguation": "EMP-002 (server/emp002/testSuiteModule.ts & emp002_test_executions) separately defines TEST-001..TEST-055 for candle geometry/patterns — completely unrelated to EMP-009 ORIGINAL_AUDIT TEST-001..025.",
+        "honestPolicy": "Retained TEST-001..025 (25) and EMP009-TEST-001..015 (15) as UNAVAILABLE / BLOCKED with ZERO fabricated specs or PASS claims. Current 20 EMP-009 engines remain verified via REPAIR-001..005 (5/5 PASS), GATE-01..15 (15/15 PASS), and 36/36 Vitest tests."
+      }
+    },
+    "emp008FirstPrintPitNews": {
+      "classification": "BLOCKED",
+      "scopeAssessment": "Mandatory for live/historical macro-news reaction backtesting & EMP-008 full research certification; NOT required for pure price-action/technical strategies (EMP-001..003, H4, H8).",
+      "technicalGuardsVerified": {
+        "engines": "E14_TEMPORAL_INTEGRITY, E15_POINT_IN_TIME_RECONSTRUCTION (strict availableAt <= asOfIso), E16_TIMEZONE (DST gap/overlap detection)",
+        "dbImmutabilityTriggers": [
+          "trg_emp008_first_print_no_update",
+          "trg_emp008_first_print_no_delete",
+          "trg_emp008_audit_no_update",
+          "trg_emp008_audit_no_delete"
+        ],
+        "pitValidationTests": [
+          {
+            "test_id": "T05",
+            "status": "PASS"
+          },
+          {
+            "test_id": "T06",
+            "status": "PASS"
+          },
+          {
+            "test_id": "T07",
+            "status": "PASS"
+          },
+          {
+            "test_id": "T26",
+            "status": "PASS"
+          },
+          {
+            "test_id": "T27",
+            "status": "PASS"
+          },
+          {
+            "test_id": "T37",
+            "status": "PASS"
+          }
+        ],
+        "existingSampleCounts": {
+          "first_print_archive": 5,
+          "consensus_snapshots": 6,
+          "economic_calendar": 6,
+          "verified_news_archive": 2
+        }
+      },
+      "sourcesBreakdown": [
+        {
+          "provider_id": "ALFRED",
+          "license_status": "API_KEY_REQUIRED",
+          "connection_status": "ACCESS_PENDING",
+          "last_http_status": null,
+          "subscription_requirement": "FRED_API_KEY + realtime_start/realtime_end params"
+        },
+        {
+          "provider_id": "BEA",
+          "license_status": "API_KEY_REQUIRED",
+          "connection_status": "ACCESS_PENDING",
+          "last_http_status": null,
+          "subscription_requirement": "BEA UserID required"
+        },
+        {
+          "provider_id": "BLS",
+          "license_status": "API_KEY_REQUIRED",
+          "connection_status": "API_DOCUMENTED",
+          "last_http_status": null,
+          "subscription_requirement": "Optional free v2 registration key (v1 unauthenticated capped)"
+        },
+        {
+          "provider_id": "FRED",
+          "license_status": "API_KEY_REQUIRED",
+          "connection_status": "DEGRADED",
+          "last_http_status": null,
+          "subscription_requirement": "FRED_API_KEY required"
+        },
+        {
+          "provider_id": "LICENSED_XAUUSD_PROVIDER",
+          "license_status": "API_KEY_REQUIRED",
+          "connection_status": "DEGRADED",
+          "last_http_status": 401,
+          "subscription_requirement": "INSTITUTIONAL_API_KEY (paused while OFFLINE_BUILD_MODE = true)"
+        },
+        {
+          "provider_id": "ISM",
+          "license_status": "COMMERCIAL_LICENSE_REQUIRED",
+          "connection_status": "LICENSE_RESTRICTED",
+          "last_http_status": null,
+          "subscription_requirement": "Commercial redistribution license for API redistributors"
+        },
+        {
+          "provider_id": "LICENSED_NEWS_PROVIDER",
+          "license_status": "COMMERCIAL_LICENSE_REQUIRED",
+          "connection_status": "ACCESS_PENDING",
+          "last_http_status": null,
+          "subscription_requirement": "EMP008_NEWS_API_URL + EMP008_NEWS_API_KEY required"
+        },
+        {
+          "provider_id": "CFTC",
+          "license_status": "PUBLIC_OPEN",
+          "connection_status": "CONNECTED",
+          "last_http_status": 200,
+          "subscription_requirement": "Public Socrata Open Data endpoint"
+        },
+        {
+          "provider_id": "FED",
+          "license_status": "PUBLIC_OPEN",
+          "connection_status": "CONNECTED",
+          "last_http_status": 200,
+          "subscription_requirement": "Free public official releases"
+        },
+        {
+          "provider_id": "IMF",
+          "license_status": "PUBLIC_OPEN",
+          "connection_status": "CONNECTED",
+          "last_http_status": 200,
+          "subscription_requirement": "Public SDMX-JSON API"
+        },
+        {
+          "provider_id": "OECD",
+          "license_status": "PUBLIC_OPEN",
+          "connection_status": "API_DOCUMENTED",
+          "last_http_status": null,
+          "subscription_requirement": "Public SDMX REST endpoint"
+        },
+        {
+          "provider_id": "US_TREASURY",
+          "license_status": "PUBLIC_OPEN",
+          "connection_status": "CONNECTED",
+          "last_http_status": 200,
+          "subscription_requirement": "Public open REST API (no key required)"
+        },
+        {
+          "provider_id": "WORLD_BANK",
+          "license_status": "PUBLIC_OPEN",
+          "connection_status": "CONNECTED",
+          "last_http_status": 200,
+          "subscription_requirement": "Public v2 JSON/XML API"
+        }
+      ],
+      "envKeysPresent": {
+        "FRED_API_KEY": false,
+        "BEA_API_KEY": false,
+        "BLS_API_KEY": false,
+        "INSTITUTIONAL_API_KEY": false,
+        "EMP008_NEWS_API_URL": false,
+        "EMP008_NEWS_API_KEY": false
+      },
+      "reasonBlocked": "No free primary API provides a complete historical pre-release consensus + intraday first-print news archive with redistribution rights. Paid/licensed commercial feeds (EMP008_NEWS_API_URL/KEY, ISM) and API keys (FRED/ALFRED, BEA, BLS v2, INSTITUTIONAL_API_KEY) are absent and cannot be added under zero-paid-infra rules."
+    },
+    "external167WeightsAndDatabaseUrl": {
+      "classification": "NOT APPLICABLE (EXTERNAL SYNC ONLY — DOES NOT BLOCK LOCAL RESEARCH EXECUTION)",
+      "envPresence": {
+        "DATABASE_URL": false,
+        "PG_URL": false,
+        "POSTGRES_URL": false,
+        "SQL_HOST": false
+      },
+      "localDbAuthority": "SQLITE_ONLY (data/supreme_gold.db)",
+      "localWeightsTotal": 12,
+      "localWeightsSummary": [
+        {
+          "status": "ACTIVE",
+          "evidence_provenance": "UNKNOWN",
+          "c": 6
+        },
+        {
+          "status": "SHADOW",
+          "evidence_provenance": "UNKNOWN",
+          "c": 6
+        }
+      ],
+      "roleVerification": "server/persistence/postgresStore.ts and mindLearningPostgres.ts use Render PostgreSQL purely as an optional cloud mirror/sync layer when DATABASE_URL is configured. Missing DATABASE_URL does NOT prevent local SQLite research execution, reproducibility, or unit/suite testing. The 167 external weights mentioned in prior production context are NOT present locally and remain unverified externally (local baseline holds 12 rows: 6 ACTIVE + 6 SHADOW, all evidence_provenance=UNKNOWN)."
+    }
+  },
+  "testCountsReconciliation": {
+    "mainDb16OfficialTablesBefore": {
+      "total": 476,
+      "pass": 396,
+      "fail": 0,
+      "blocked": 40,
+      "notRun": 40
+    },
+    "mainDb16OfficialTablesAfter": {
+      "total": 476,
+      "pass": 436,
+      "fail": 0,
+      "blocked": 40,
+      "notRun": 0
+    },
+    "breakdown": [
+      {
+        "table": "emp001_tests",
+        "total": 12,
+        "pass": 12,
+        "fail": 0,
+        "blocked": 0,
+        "notRun": 0
+      },
+      {
+        "table": "emp002_test_executions",
+        "total": 55,
+        "pass": 55,
+        "fail": 0,
+        "blocked": 0,
+        "notRun": 0
+      },
+      {
+        "table": "emp003_test_executions",
+        "total": 35,
+        "pass": 35,
+        "fail": 0,
+        "blocked": 0,
+        "notRun": 0
+      },
+      {
+        "table": "emp004_test_executions",
+        "total": 55,
+        "pass": 55,
+        "fail": 0,
+        "blocked": 0,
+        "notRun": 0
+      },
+      {
+        "table": "emp005_test_executions",
+        "total": 48,
+        "pass": 48,
+        "fail": 0,
+        "blocked": 0,
+        "notRun": 0
+      },
+      {
+        "table": "emp007_validation_evidence",
+        "total": 40,
+        "pass": 40,
+        "fail": 0,
+        "blocked": 0,
+        "notRun": 0,
+        "note": "Moved from 40 NOT RUN to 40 PASS inside main DB"
+      },
+      {
+        "table": "emp008_validation_evidence",
+        "total": 38,
+        "pass": 38,
+        "fail": 0,
+        "blocked": 0,
+        "notRun": 0
+      },
+      {
+        "table": "emp009_test_registry",
+        "total": 45,
+        "pass": 5,
+        "fail": 0,
+        "blocked": 40,
+        "notRun": 0
+      },
+      {
+        "table": "emp015_test_executions",
+        "total": 10,
+        "pass": 10,
+        "fail": 0,
+        "blocked": 0,
+        "notRun": 0
+      },
+      {
+        "table": "ceo_test_runs",
+        "total": 15,
+        "pass": 15,
+        "fail": 0,
+        "blocked": 0,
+        "notRun": 0
+      },
+      {
+        "table": "mgr1_test_runs",
+        "total": 15,
+        "pass": 15,
+        "fail": 0,
+        "blocked": 0,
+        "notRun": 0
+      },
+      {
+        "table": "mgr2_test_runs",
+        "total": 28,
+        "pass": 28,
+        "fail": 0,
+        "blocked": 0,
+        "notRun": 0
+      },
+      {
+        "table": "mgr3_test_runs",
+        "total": 30,
+        "pass": 30,
+        "fail": 0,
+        "blocked": 0,
+        "notRun": 0
+      },
+      {
+        "table": "mgr4_test_runs",
+        "total": 35,
+        "pass": 35,
+        "fail": 0,
+        "blocked": 0,
+        "notRun": 0
+      },
+      {
+        "table": "supreme_test_runs",
+        "total": 15,
+        "pass": 15,
+        "fail": 0,
+        "blocked": 0,
+        "notRun": 0
+      },
+      {
+        "table": "emp014_test_executions",
+        "total": 0,
+        "pass": 0,
+        "fail": 0,
+        "blocked": 0,
+        "notRun": 0
+      }
+    ],
+    "doubleCountingPrevention": "Isolated Vitest runs (264 tests in phase2_vitest_*, plus EMP-007 2/2 suite rerun) are reported strictly SEPARATELY from the 476 main DB official table rows."
+  },
+  "auditCenterComparison": {
+    "beforePhase8": {
+      "finalClassification": "RESEARCH INCOMPLETE",
+      "overallCompleteness": {
+        "verifiedComplete": 48,
+        "partiallyComplete": 78,
+        "notComplete": 53,
+        "notTested": 26,
+        "blocked": 1,
+        "invalidEvidence": 2,
+        "notApplicable": 6,
+        "applicableTotal": 208,
+        "total": 214,
+        "percentage": 23.1,
+        "displayValue": "23.1%",
+        "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+      },
+      "managersCompleteness": {
+        "verifiedComplete": 8,
+        "partiallyComplete": 11,
+        "notComplete": 9,
+        "notTested": 0,
+        "blocked": 0,
+        "invalidEvidence": 0,
+        "notApplicable": 1,
+        "applicableTotal": 28,
+        "total": 29,
+        "percentage": 28.6,
+        "displayValue": "28.6%",
+        "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+      },
+      "employeesCompleteness": {
+        "verifiedComplete": 20,
+        "partiallyComplete": 40,
+        "notComplete": 41,
+        "notTested": 7,
+        "blocked": 0,
+        "invalidEvidence": 1,
+        "notApplicable": 4,
+        "applicableTotal": 109,
+        "total": 113,
+        "percentage": 18.3,
+        "displayValue": "18.3%",
+        "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+      },
+      "enginesCompleteness": {
+        "verifiedComplete": 18,
+        "partiallyComplete": 18,
+        "notComplete": 0,
+        "notTested": 18,
+        "blocked": 0,
+        "invalidEvidence": 0,
+        "notApplicable": 0,
+        "applicableTotal": 54,
+        "total": 54,
+        "percentage": 33.3,
+        "displayValue": "33.3%",
+        "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+      }
+    },
+    "afterPhase10": {
+      "finalClassification": "RESEARCH INCOMPLETE",
+      "overallCompleteness": {
+        "verifiedComplete": 49,
+        "partiallyComplete": 79,
+        "notComplete": 52,
+        "notTested": 25,
+        "blocked": 1,
+        "invalidEvidence": 2,
+        "notApplicable": 6,
+        "applicableTotal": 208,
+        "total": 214,
+        "percentage": 23.6,
+        "displayValue": "23.6%",
+        "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+      },
+      "managersCompleteness": {
+        "verifiedComplete": 8,
+        "partiallyComplete": 11,
+        "notComplete": 9,
+        "notTested": 0,
+        "blocked": 0,
+        "invalidEvidence": 0,
+        "notApplicable": 1,
+        "applicableTotal": 28,
+        "total": 29,
+        "percentage": 28.6,
+        "displayValue": "28.6%",
+        "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+      },
+      "employeesCompleteness": {
+        "verifiedComplete": 21,
+        "partiallyComplete": 41,
+        "notComplete": 40,
+        "notTested": 6,
+        "blocked": 0,
+        "invalidEvidence": 1,
+        "notApplicable": 4,
+        "applicableTotal": 109,
+        "total": 113,
+        "percentage": 19.3,
+        "displayValue": "19.3%",
+        "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+      },
+      "enginesCompleteness": {
+        "verifiedComplete": 18,
+        "partiallyComplete": 18,
+        "notComplete": 0,
+        "notTested": 18,
+        "blocked": 0,
+        "invalidEvidence": 0,
+        "notApplicable": 0,
+        "applicableTotal": 54,
+        "total": 54,
+        "percentage": 33.3,
+        "displayValue": "33.3%",
+        "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+      },
+      "dimensionMatrix": [
+        {
+          "code": "A",
+          "labelAr": "الأسس البحثية",
+          "completeness": {
+            "verifiedComplete": 38,
+            "partiallyComplete": 1,
+            "notComplete": 0,
+            "notTested": 0,
+            "blocked": 0,
+            "invalidEvidence": 0,
+            "notApplicable": 0,
+            "applicableTotal": 39,
+            "total": 39,
+            "percentage": 97.4,
+            "displayValue": "97.4%",
+            "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+          }
+        },
+        {
+          "code": "B",
+          "labelAr": "سلامة البيانات",
+          "completeness": {
+            "verifiedComplete": 0,
+            "partiallyComplete": 33,
+            "notComplete": 6,
+            "notTested": 0,
+            "blocked": 0,
+            "invalidEvidence": 2,
+            "notApplicable": 0,
+            "applicableTotal": 41,
+            "total": 41,
+            "percentage": 0,
+            "displayValue": "0.0%",
+            "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+          }
+        },
+        {
+          "code": "C",
+          "labelAr": "صحة المنهجية",
+          "completeness": {
+            "verifiedComplete": 0,
+            "partiallyComplete": 18,
+            "notComplete": 3,
+            "notTested": 0,
+            "blocked": 0,
+            "invalidEvidence": 0,
+            "notApplicable": 0,
+            "applicableTotal": 21,
+            "total": 21,
+            "percentage": 0,
+            "displayValue": "0.0%",
+            "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+          }
+        },
+        {
+          "code": "D",
+          "labelAr": "التحقق التجريبي",
+          "completeness": {
+            "verifiedComplete": 11,
+            "partiallyComplete": 12,
+            "notComplete": 2,
+            "notTested": 25,
+            "blocked": 0,
+            "invalidEvidence": 0,
+            "notApplicable": 0,
+            "applicableTotal": 50,
+            "total": 50,
+            "percentage": 22,
+            "displayValue": "22.0%",
+            "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+          }
+        },
+        {
+          "code": "E",
+          "labelAr": "الأدلة الإحصائية",
+          "completeness": {
+            "verifiedComplete": 0,
+            "partiallyComplete": 1,
+            "notComplete": 15,
+            "notTested": 0,
+            "blocked": 0,
+            "invalidEvidence": 0,
+            "notApplicable": 6,
+            "applicableTotal": 16,
+            "total": 22,
+            "percentage": 0,
+            "displayValue": "0.0%",
+            "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+          }
+        },
+        {
+          "code": "F",
+          "labelAr": "الاستنتاجات البحثية",
+          "completeness": {
+            "verifiedComplete": 0,
+            "partiallyComplete": 0,
+            "notComplete": 20,
+            "notTested": 0,
+            "blocked": 0,
+            "invalidEvidence": 0,
+            "notApplicable": 0,
+            "applicableTotal": 20,
+            "total": 20,
+            "percentage": 0,
+            "displayValue": "0.0%",
+            "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+          }
+        },
+        {
+          "code": "G",
+          "labelAr": "النضج البحثي",
+          "completeness": {
+            "verifiedComplete": 0,
+            "partiallyComplete": 14,
+            "notComplete": 6,
+            "notTested": 0,
+            "blocked": 1,
+            "invalidEvidence": 0,
+            "notApplicable": 0,
+            "applicableTotal": 21,
+            "total": 21,
+            "percentage": 0,
+            "displayValue": "0.0%",
+            "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+          }
+        }
+      ],
+      "evidenceStatusBuckets": {
+        "verified": 49,
+        "failedOrInvalid": 2,
+        "missingOrIncomplete": 131,
+        "untested": 25,
+        "blocked": 1,
+        "notApplicable": 6
+      },
+      "emp007After": {
+        "verifiedComplete": 2,
+        "partiallyComplete": 4,
+        "notComplete": 2,
+        "notTested": 0,
+        "blocked": 0,
+        "invalidEvidence": 0,
+        "notApplicable": 0,
+        "applicableTotal": 8,
+        "total": 8,
+        "percentage": 25,
+        "displayValue": "25.0%",
+        "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+      }
+    }
+  },
+  "safetyInvariants": {
+    "brokerMode": "\"DISABLED_NO_LIVE_TRADING\"",
+    "liveTradingEnabled": false,
+    "spreadCapUsd": 0.6,
+    "prodWeightsModified": false,
+    "originalCsvsModified": false,
+    "priorEvidenceFilesModified": false,
+    "paidInfraAdded": false
+  },
+  "independenceDisclosure": {
+    "level": "PARTIALLY INDEPENDENT",
+    "technicallyFullyIndependentHumanTeam": false,
+    "note": "EMP-014, MGR-004, and Research Audit Center checks executed inside the same container and agent session via separate read-only verification logic. Not an external human sign-off."
+  },
+  "separationOfConcerns": {
+    "researchCompletenessVerdict": "RESEARCH INCOMPLETE",
+    "researchCompletenessReason": "EMP-007 main DB execution is now closed (40/40 PASS) and 167 external weights/DATABASE_URL are confirmed optional external sync only. However, mandatory research completeness requirements remain open: (1) EMP-009 40 legacy spec IDs (TEST-001..025, EMP009-TEST-001..015) remain UNAVAILABLE/BLOCKED and GATE-16/17 await independent approval; (2) EMP-008 historical first-print consensus & intraday PIT news archive remains BLOCKED without licensed APIs/keys; (3) Research Audit Center overall verified completeness is strictly measured directly from SQLite and remains well below 100%.",
+    "strategyCertificationVerdict": "NOT CERTIFIED (0/31 trials pass strict DSR>=0.95 / BH-FDR q<0.05 gate)",
+    "excludedByDirective": "Multi-year XAUUSD historical data (left untouched per mandatory user exclusion)."
+  }
+}

@@ -2977,7 +2977,7 @@ export function runMgr2AcceptanceSuite(actorId: string, actorRole: string) {
       { ts: nowTs - 60 * 60_000, open: 2652, high: 2658, low: 2649, close: 2655, volume: 100, spread: 0.35, data_source: 'CORRUPT_TEST', is_demo: 1 }, // duplicate ts
       { ts: nowTs - 120 * 60_000, open: 2655, high: 2660, low: 2651, close: 2658, volume: 100, spread: 0.35, data_source: 'CORRUPT_TEST', is_demo: 1 }, // out-of-order
     ];
-    const corruptAudit = auditStrategyDataIntegrity('M15', { customBars: corruptBars, minBars: 60 });
+    const corruptAudit = auditStrategyDataIntegrity('M15', { customBars: corruptBars, allowDemoData: true, minBars: 60 });
     let blockedErr = '';
     try {
       runAntiOverfittingRobustnessSuite(probeStratId, 'M15', true, actorId, actorRole, corruptBars);

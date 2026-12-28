@@ -1,0 +1,4679 @@
+{
+  "generatedAt": "2026-12-28T10:33:49.000Z",
+  "seed": 20261229,
+  "executionCostModel": {
+    "spreadUsd": 0.6,
+    "slippageUsd": 0.15,
+    "lotOz": 12,
+    "costPerRoundTripUsd": 9
+  },
+  "totalTrialsTested": 31,
+  "candidatesPassingStrictGate": 0,
+  "exploratoryWeakCount": 9,
+  "rejectedCount": 22,
+  "overallQuantConclusion": "NO_STATISTICALLY_SIGNIFICANT_REPRODUCIBLE_EDGE_AFTER_COSTS_AND_MULTIPLE_TESTING",
+  "h2Sl20Tp40LargeSampleRetest": [
+    {
+      "tf": "M15",
+      "oosTrades": 148,
+      "oosNetPnl": 467.55,
+      "oosPf": 1.026,
+      "oosExpectancy": 3.159,
+      "bootCiLow": -40.449,
+      "bootCiHigh": 49.844,
+      "wfPositiveFolds": "4/5",
+      "dsr": 0.0254,
+      "bhFdrQ": 0.987514,
+      "verdict": "EXPLORATORY_WEAK_NOT_CERTIFIED"
+    },
+    {
+      "tf": "M30",
+      "oosTrades": 74,
+      "oosNetPnl": 2152.69,
+      "oosPf": 1.179,
+      "oosExpectancy": 29.09,
+      "bootCiLow": -57.551,
+      "bootCiHigh": 115.52,
+      "wfPositiveFolds": "3/5",
+      "dsr": 0.0704,
+      "bhFdrQ": 0.910602,
+      "verdict": "EXPLORATORY_WEAK_NOT_CERTIFIED"
+    },
+    {
+      "tf": "H1",
+      "oosTrades": 36,
+      "oosNetPnl": 4400.12,
+      "oosPf": 1.576,
+      "oosExpectancy": 122.226,
+      "bootCiLow": -70.718,
+      "bootCiHigh": 320.693,
+      "wfPositiveFolds": "2/5",
+      "dsr": 0.1895,
+      "bhFdrQ": 0.910602,
+      "verdict": "REJECTED_INSUFFICIENT_EDGE"
+    },
+    {
+      "tf": "H4",
+      "oosTrades": 8,
+      "oosNetPnl": -2863.14,
+      "oosPf": 0.395,
+      "oosExpectancy": -357.892,
+      "bootCiLow": -817.213,
+      "bootCiHigh": 322.27,
+      "wfPositiveFolds": "1/5",
+      "dsr": 0,
+      "bhFdrQ": 0.910602,
+      "verdict": "REJECTED_INSUFFICIENT_EDGE"
+    }
+  ],
+  "topCandidateCostSweep": [
+    {
+      "spreadUsd": 0.3,
+      "slipUsd": 0.15,
+      "trades": 74,
+      "netPnl": 5143.12,
+      "pf": 1.393,
+      "expectancy": 69.502
+    },
+    {
+      "spreadUsd": 0.6,
+      "slipUsd": 0.15,
+      "trades": 74,
+      "netPnl": 4876.72,
+      "pf": 1.368,
+      "expectancy": 65.902
+    },
+    {
+      "spreadUsd": 1,
+      "slipUsd": 0.15,
+      "trades": 74,
+      "netPnl": 4521.52,
+      "pf": 1.336,
+      "expectancy": 61.102
+    },
+    {
+      "spreadUsd": 1.5,
+      "slipUsd": 0.15,
+      "trades": 74,
+      "netPnl": 4077.52,
+      "pf": 1.297,
+      "expectancy": 55.102
+    }
+  ],
+  "topCandidateMonteCarlo5000": {
+    "hypothesis": "H8_ASIA_RANGE_LONDON_BREAKOUT",
+    "timeframe": "H1",
+    "paths": 5000,
+    "p5Final": 8248.05,
+    "p50Final": 14742.03,
+    "p95Final": 21419.59,
+    "p95DdPct": 44.51,
+    "p99DdPct": 61.66,
+    "ruinProbPct": 0.74
+  },
+  "allTrials": [
+    {
+      "hypothesis": "H1_EMA20_50_SL15_TP30_BASELINE",
+      "timeframe": "M15",
+      "is": {
+        "trades": 234,
+        "wins": 75,
+        "winRatePct": 32.05,
+        "grossPnl": -5493.87,
+        "totalCost": 2106,
+        "netPnl": -7599.87,
+        "pf": 0.789,
+        "expectancy": -32.478,
+        "stdPnl": 329.886,
+        "sharpePerTrade": -0.0985,
+        "maxDdPct": 102.49,
+        "tStat": -1.506,
+        "pValue": 0.132059,
+        "skew": 0.775,
+        "kurt": 4.715,
+        "bootCiLow": -74.064,
+        "bootCiHigh": 10.382
+      },
+      "oos": {
+        "trades": 161,
+        "wins": 65,
+        "winRatePct": 40.37,
+        "grossPnl": 4330.14,
+        "totalCost": 1449,
+        "netPnl": 2881.14,
+        "pf": 1.195,
+        "expectancy": 17.895,
+        "stdPnl": 220.139,
+        "sharpePerTrade": 0.0813,
+        "maxDdPct": 16.15,
+        "tStat": 1.031,
+        "pValue": 0.302324,
+        "skew": 0.538,
+        "kurt": 1.884,
+        "bootCiLow": -14.404,
+        "bootCiHigh": 52.927
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 76,
+            "oosNet": -5190.39,
+            "oosPf": 0.655,
+            "oosExp": -68.295
+          },
+          {
+            "fold": 2,
+            "oosTrades": 61,
+            "oosNet": -251.54,
+            "oosPf": 0.962,
+            "oosExp": -4.124
+          },
+          {
+            "fold": 3,
+            "oosTrades": 61,
+            "oosNet": -512.43,
+            "oosPf": 0.92,
+            "oosExp": -8.4
+          },
+          {
+            "fold": 4,
+            "oosTrades": 72,
+            "oosNet": 2384.32,
+            "oosPf": 1.397,
+            "oosExp": 33.116
+          },
+          {
+            "fold": 5,
+            "oosTrades": 65,
+            "oosNet": 1768.57,
+            "oosPf": 1.301,
+            "oosExp": 27.209
+          }
+        ],
+        "positiveFolds": 2,
+        "totalFolds": 5,
+        "avgOosExp": -4.099
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 63,
+          "netPnl": 1062.06
+        },
+        "RANGING": {
+          "trades": 98,
+          "netPnl": 1819.07
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 83,
+          "netPnl": 1019.5
+        },
+        "LOW_VOL": {
+          "trades": 78,
+          "netPnl": 1861.64
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 56,
+          "netPnl": 2939.19
+        },
+        "LONDON": {
+          "trades": 34,
+          "netPnl": 2885.55
+        },
+        "OVERLAP": {
+          "trades": 26,
+          "netPnl": -403.22
+        },
+        "NY": {
+          "trades": 31,
+          "netPnl": -1944.09
+        },
+        "LATE": {
+          "trades": 14,
+          "netPnl": -596.3
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.302324,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.910602,
+        "deflatedSharpeDSR": 0.1397
+      },
+      "verdict": "REJECTED_INSUFFICIENT_EDGE"
+    },
+    {
+      "hypothesis": "H1_EMA20_50_SL15_TP30_BASELINE",
+      "timeframe": "M30",
+      "is": {
+        "trades": 125,
+        "wins": 50,
+        "winRatePct": 40,
+        "grossPnl": 7679.83,
+        "totalCost": 1125,
+        "netPnl": 6554.83,
+        "pf": 1.311,
+        "expectancy": 52.439,
+        "stdPnl": 496.624,
+        "sharpePerTrade": 0.1056,
+        "maxDdPct": 15.22,
+        "tStat": 1.181,
+        "pValue": 0.237788,
+        "skew": 1.785,
+        "kurt": 8.552,
+        "bootCiLow": -31.546,
+        "bootCiHigh": 144.342
+      },
+      "oos": {
+        "trades": 80,
+        "wins": 31,
+        "winRatePct": 38.75,
+        "grossPnl": 2786.54,
+        "totalCost": 720,
+        "netPnl": 2066.54,
+        "pf": 1.195,
+        "expectancy": 25.832,
+        "stdPnl": 318.601,
+        "sharpePerTrade": 0.0811,
+        "maxDdPct": 19.63,
+        "tStat": 0.725,
+        "pValue": 0.468336,
+        "skew": 0.526,
+        "kurt": 1.609,
+        "bootCiLow": -40.002,
+        "bootCiHigh": 93.576
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 34,
+            "oosNet": -360.52,
+            "oosPf": 0.954,
+            "oosExp": -10.603
+          },
+          {
+            "fold": 2,
+            "oosTrades": 39,
+            "oosNet": 41.31,
+            "oosPf": 1.007,
+            "oosExp": 1.059
+          },
+          {
+            "fold": 3,
+            "oosTrades": 33,
+            "oosNet": -231.75,
+            "oosPf": 0.952,
+            "oosExp": -7.023
+          },
+          {
+            "fold": 4,
+            "oosTrades": 39,
+            "oosNet": -631.78,
+            "oosPf": 0.894,
+            "oosExp": -16.199
+          },
+          {
+            "fold": 5,
+            "oosTrades": 31,
+            "oosNet": 2579.53,
+            "oosPf": 1.73,
+            "oosExp": 83.211
+          }
+        ],
+        "positiveFolds": 2,
+        "totalFolds": 5,
+        "avgOosExp": 10.089
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 31,
+          "netPnl": 1387.85
+        },
+        "RANGING": {
+          "trades": 49,
+          "netPnl": 678.69
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 36,
+          "netPnl": 1888.59
+        },
+        "LOW_VOL": {
+          "trades": 44,
+          "netPnl": 177.95
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 24,
+          "netPnl": -646.78
+        },
+        "LONDON": {
+          "trades": 22,
+          "netPnl": 1886.57
+        },
+        "OVERLAP": {
+          "trades": 10,
+          "netPnl": 212.67
+        },
+        "NY": {
+          "trades": 19,
+          "netPnl": -245.94
+        },
+        "LATE": {
+          "trades": 5,
+          "netPnl": 860.02
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.468336,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.910602,
+        "deflatedSharpeDSR": 0.0814
+      },
+      "verdict": "REJECTED_INSUFFICIENT_EDGE"
+    },
+    {
+      "hypothesis": "H1_EMA20_50_SL15_TP30_BASELINE",
+      "timeframe": "H1",
+      "is": {
+        "trades": 67,
+        "wins": 23,
+        "winRatePct": 34.33,
+        "grossPnl": 1932.67,
+        "totalCost": 603,
+        "netPnl": 1329.67,
+        "pf": 1.074,
+        "expectancy": 19.846,
+        "stdPnl": 701.299,
+        "sharpePerTrade": 0.0283,
+        "maxDdPct": 40.59,
+        "tStat": 0.232,
+        "pValue": 0.816822,
+        "skew": 1.554,
+        "kurt": 6.289,
+        "bootCiLow": -136.332,
+        "bootCiHigh": 196.535
+      },
+      "oos": {
+        "trades": 43,
+        "wins": 15,
+        "winRatePct": 34.88,
+        "grossPnl": -1093.77,
+        "totalCost": 387,
+        "netPnl": -1480.77,
+        "pf": 0.834,
+        "expectancy": -34.437,
+        "stdPnl": 411.931,
+        "sharpePerTrade": -0.0836,
+        "maxDdPct": 42.09,
+        "tStat": -0.548,
+        "pValue": 0.583563,
+        "skew": 0.754,
+        "kurt": 1.746,
+        "bootCiLow": -149.815,
+        "bootCiHigh": 86.657
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 15,
+            "oosNet": -3148.88,
+            "oosPf": 0.485,
+            "oosExp": -209.925
+          },
+          {
+            "fold": 2,
+            "oosTrades": 24,
+            "oosNet": -2842.56,
+            "oosPf": 0.542,
+            "oosExp": -118.44
+          },
+          {
+            "fold": 3,
+            "oosTrades": 19,
+            "oosNet": -1761.46,
+            "oosPf": 0.607,
+            "oosExp": -92.708
+          },
+          {
+            "fold": 4,
+            "oosTrades": 23,
+            "oosNet": -2486.63,
+            "oosPf": 0.535,
+            "oosExp": -108.114
+          },
+          {
+            "fold": 5,
+            "oosTrades": 14,
+            "oosNet": 2264.36,
+            "oosPf": 2.154,
+            "oosExp": 161.74
+          }
+        ],
+        "positiveFolds": 1,
+        "totalFolds": 5,
+        "avgOosExp": -73.489
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 16,
+          "netPnl": -669.06
+        },
+        "RANGING": {
+          "trades": 27,
+          "netPnl": -811.72
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 18,
+          "netPnl": -1955.6
+        },
+        "LOW_VOL": {
+          "trades": 25,
+          "netPnl": 474.83
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 15,
+          "netPnl": 1164.09
+        },
+        "LONDON": {
+          "trades": 6,
+          "netPnl": 1506.69
+        },
+        "OVERLAP": {
+          "trades": 6,
+          "netPnl": -190.84
+        },
+        "NY": {
+          "trades": 13,
+          "netPnl": -2867.25
+        },
+        "LATE": {
+          "trades": 3,
+          "netPnl": -1093.47
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.583563,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.910602,
+        "deflatedSharpeDSR": 0.0054
+      },
+      "verdict": "REJECTED_INSUFFICIENT_EDGE"
+    },
+    {
+      "hypothesis": "H1_EMA20_50_SL15_TP30_BASELINE",
+      "timeframe": "H4",
+      "is": {
+        "trades": 16,
+        "wins": 4,
+        "winRatePct": 25,
+        "grossPnl": -7971.45,
+        "totalCost": 144,
+        "netPnl": -8115.45,
+        "pf": 0.405,
+        "expectancy": -507.215,
+        "stdPnl": 1302.076,
+        "sharpePerTrade": -0.3895,
+        "maxDdPct": 81.94,
+        "tStat": -1.558,
+        "pValue": 0.119192,
+        "skew": 0.103,
+        "kurt": 2.486,
+        "bootCiLow": -1109.899,
+        "bootCiHigh": 134.162
+      },
+      "oos": {
+        "trades": 9,
+        "wins": 3,
+        "winRatePct": 33.33,
+        "grossPnl": 174.82,
+        "totalCost": 81,
+        "netPnl": 93.82,
+        "pf": 1.026,
+        "expectancy": 10.424,
+        "stdPnl": 920.043,
+        "sharpePerTrade": 0.0113,
+        "maxDdPct": 13.94,
+        "tStat": 0.034,
+        "pValue": 0.972884,
+        "skew": 0.609,
+        "kurt": 1.319,
+        "bootCiLow": -476.495,
+        "bootCiHigh": 577.705
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 5,
+            "oosNet": 1.23,
+            "oosPf": 1,
+            "oosExp": 0.246
+          },
+          {
+            "fold": 2,
+            "oosTrades": 2,
+            "oosNet": 653.04,
+            "oosPf": 1.937,
+            "oosExp": 326.521
+          },
+          {
+            "fold": 3,
+            "oosTrades": 8,
+            "oosNet": -3240.88,
+            "oosPf": 0.26,
+            "oosExp": -405.11
+          },
+          {
+            "fold": 4,
+            "oosTrades": 1,
+            "oosNet": 1497.42,
+            "oosPf": 99,
+            "oosExp": 1497.418
+          },
+          {
+            "fold": 5,
+            "oosTrades": 3,
+            "oosNet": -315.6,
+            "oosPf": 0.781,
+            "oosExp": -105.2
+          }
+        ],
+        "positiveFolds": 3,
+        "totalFolds": 5,
+        "avgOosExp": 262.775
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 3,
+          "netPnl": 396.6
+        },
+        "RANGING": {
+          "trades": 6,
+          "netPnl": -302.78
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 4,
+          "netPnl": -599.68
+        },
+        "LOW_VOL": {
+          "trades": 5,
+          "netPnl": 693.5
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 2,
+          "netPnl": 647.61
+        },
+        "LONDON": {
+          "trades": 3,
+          "netPnl": 396.6
+        },
+        "NY": {
+          "trades": 4,
+          "netPnl": -950.4
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.972884,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.987514,
+        "deflatedSharpeDSR": 0
+      },
+      "verdict": "EXPLORATORY_WEAK_NOT_CERTIFIED"
+    },
+    {
+      "hypothesis": "H2_EMA20_50_SL20_TP40_RETEST",
+      "timeframe": "M15",
+      "is": {
+        "trades": 210,
+        "wins": 77,
+        "winRatePct": 36.67,
+        "grossPnl": -6050.48,
+        "totalCost": 1890,
+        "netPnl": -7940.48,
+        "pf": 0.803,
+        "expectancy": -37.812,
+        "stdPnl": 411.9,
+        "sharpePerTrade": -0.0918,
+        "maxDdPct": 132.7,
+        "tStat": -1.33,
+        "pValue": 0.183424,
+        "skew": 0.271,
+        "kurt": 3.719,
+        "bootCiLow": -96.498,
+        "bootCiHigh": 17.238
+      },
+      "oos": {
+        "trades": 148,
+        "wins": 57,
+        "winRatePct": 38.51,
+        "grossPnl": 1799.55,
+        "totalCost": 1332,
+        "netPnl": 467.55,
+        "pf": 1.026,
+        "expectancy": 3.159,
+        "stdPnl": 272.642,
+        "sharpePerTrade": 0.0116,
+        "maxDdPct": 28.56,
+        "tStat": 0.141,
+        "pValue": 0.8879,
+        "skew": 0.562,
+        "kurt": 1.757,
+        "bootCiLow": -40.449,
+        "bootCiHigh": 49.844
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 65,
+            "oosNet": -5757.1,
+            "oosPf": 0.65,
+            "oosExp": -88.571
+          },
+          {
+            "fold": 2,
+            "oosTrades": 56,
+            "oosNet": 1603.56,
+            "oosPf": 1.226,
+            "oosExp": 28.635
+          },
+          {
+            "fold": 3,
+            "oosTrades": 57,
+            "oosNet": 502.71,
+            "oosPf": 1.069,
+            "oosExp": 8.819
+          },
+          {
+            "fold": 4,
+            "oosTrades": 66,
+            "oosNet": 879.32,
+            "oosPf": 1.112,
+            "oosExp": 13.323
+          },
+          {
+            "fold": 5,
+            "oosTrades": 59,
+            "oosNet": 554.48,
+            "oosPf": 1.08,
+            "oosExp": 9.398
+          }
+        ],
+        "positiveFolds": 4,
+        "totalFolds": 5,
+        "avgOosExp": -5.679
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 58,
+          "netPnl": -1113.97
+        },
+        "RANGING": {
+          "trades": 90,
+          "netPnl": 1581.51
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 79,
+          "netPnl": -940.32
+        },
+        "LOW_VOL": {
+          "trades": 69,
+          "netPnl": 1407.87
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 51,
+          "netPnl": 3170.42
+        },
+        "LONDON": {
+          "trades": 31,
+          "netPnl": 4075.31
+        },
+        "OVERLAP": {
+          "trades": 25,
+          "netPnl": -2055.25
+        },
+        "NY": {
+          "trades": 28,
+          "netPnl": -4104.6
+        },
+        "LATE": {
+          "trades": 13,
+          "netPnl": -618.34
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.8879,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.987514,
+        "deflatedSharpeDSR": 0.0254
+      },
+      "verdict": "EXPLORATORY_WEAK_NOT_CERTIFIED"
+    },
+    {
+      "hypothesis": "H2_EMA20_50_SL20_TP40_RETEST",
+      "timeframe": "M30",
+      "is": {
+        "trades": 108,
+        "wins": 42,
+        "winRatePct": 38.89,
+        "grossPnl": 8304.32,
+        "totalCost": 972,
+        "netPnl": 7332.32,
+        "pf": 1.303,
+        "expectancy": 67.892,
+        "stdPnl": 684.133,
+        "sharpePerTrade": 0.0992,
+        "maxDdPct": 24.66,
+        "tStat": 1.031,
+        "pValue": 0.302396,
+        "skew": 1.889,
+        "kurt": 8.702,
+        "bootCiLow": -46.315,
+        "bootCiHigh": 208.746
+      },
+      "oos": {
+        "trades": 74,
+        "wins": 30,
+        "winRatePct": 40.54,
+        "grossPnl": 2818.69,
+        "totalCost": 666,
+        "netPnl": 2152.69,
+        "pf": 1.179,
+        "expectancy": 29.09,
+        "stdPnl": 390.363,
+        "sharpePerTrade": 0.0745,
+        "maxDdPct": 18.05,
+        "tStat": 0.641,
+        "pValue": 0.521485,
+        "skew": 0.417,
+        "kurt": 1.455,
+        "bootCiLow": -57.551,
+        "bootCiHigh": 115.52
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 29,
+            "oosNet": 3460.97,
+            "oosPf": 1.473,
+            "oosExp": 119.344
+          },
+          {
+            "fold": 2,
+            "oosTrades": 33,
+            "oosNet": -3042.6,
+            "oosPf": 0.608,
+            "oosExp": -92.2
+          },
+          {
+            "fold": 3,
+            "oosTrades": 30,
+            "oosNet": -333.19,
+            "oosPf": 0.943,
+            "oosExp": -11.106
+          },
+          {
+            "fold": 4,
+            "oosTrades": 37,
+            "oosNet": 1014.49,
+            "oosPf": 1.155,
+            "oosExp": 27.419
+          },
+          {
+            "fold": 5,
+            "oosTrades": 28,
+            "oosNet": 707.61,
+            "oosPf": 1.17,
+            "oosExp": 25.272
+          }
+        ],
+        "positiveFolds": 3,
+        "totalFolds": 5,
+        "avgOosExp": 13.746
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 31,
+          "netPnl": 868.67
+        },
+        "RANGING": {
+          "trades": 43,
+          "netPnl": 1284.02
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 33,
+          "netPnl": 294.76
+        },
+        "LOW_VOL": {
+          "trades": 41,
+          "netPnl": 1857.93
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 22,
+          "netPnl": -1144.46
+        },
+        "LONDON": {
+          "trades": 19,
+          "netPnl": 2648.17
+        },
+        "OVERLAP": {
+          "trades": 10,
+          "netPnl": 1534.47
+        },
+        "NY": {
+          "trades": 18,
+          "netPnl": -2047.17
+        },
+        "LATE": {
+          "trades": 5,
+          "netPnl": 1161.69
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.521485,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.910602,
+        "deflatedSharpeDSR": 0.0704
+      },
+      "verdict": "EXPLORATORY_WEAK_NOT_CERTIFIED"
+    },
+    {
+      "hypothesis": "H2_EMA20_50_SL20_TP40_RETEST",
+      "timeframe": "H1",
+      "is": {
+        "trades": 60,
+        "wins": 22,
+        "winRatePct": 36.67,
+        "grossPnl": 721.51,
+        "totalCost": 540,
+        "netPnl": 181.51,
+        "pf": 1.008,
+        "expectancy": 3.025,
+        "stdPnl": 901.906,
+        "sharpePerTrade": 0.0034,
+        "maxDdPct": 48.36,
+        "tStat": 0.026,
+        "pValue": 0.979272,
+        "skew": 1.37,
+        "kurt": 6.579,
+        "bootCiLow": -197.246,
+        "bootCiHigh": 219.635
+      },
+      "oos": {
+        "trades": 36,
+        "wins": 17,
+        "winRatePct": 47.22,
+        "grossPnl": 4724.12,
+        "totalCost": 324,
+        "netPnl": 4400.12,
+        "pf": 1.576,
+        "expectancy": 122.226,
+        "stdPnl": 589.524,
+        "sharpePerTrade": 0.2073,
+        "maxDdPct": 13.37,
+        "tStat": 1.244,
+        "pValue": 0.213508,
+        "skew": 0.221,
+        "kurt": 1.225,
+        "bootCiLow": -70.718,
+        "bootCiHigh": 320.693
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 13,
+            "oosNet": -2942.83,
+            "oosPf": 0.562,
+            "oosExp": -226.371
+          },
+          {
+            "fold": 2,
+            "oosTrades": 21,
+            "oosNet": -1027.94,
+            "oosPf": 0.837,
+            "oosExp": -48.95
+          },
+          {
+            "fold": 3,
+            "oosTrades": 17,
+            "oosNet": -519.52,
+            "oosPf": 0.893,
+            "oosExp": -30.56
+          },
+          {
+            "fold": 4,
+            "oosTrades": 17,
+            "oosNet": 442.74,
+            "oosPf": 1.11,
+            "oosExp": 26.044
+          },
+          {
+            "fold": 5,
+            "oosTrades": 13,
+            "oosNet": 3466.73,
+            "oosPf": 2.525,
+            "oosExp": 266.672
+          }
+        ],
+        "positiveFolds": 2,
+        "totalFolds": 5,
+        "avgOosExp": -2.633
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 15,
+          "netPnl": 1623.87
+        },
+        "RANGING": {
+          "trades": 21,
+          "netPnl": 2776.25
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 17,
+          "netPnl": 1785.89
+        },
+        "LOW_VOL": {
+          "trades": 19,
+          "netPnl": 2614.23
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 11,
+          "netPnl": 2943.74
+        },
+        "LONDON": {
+          "trades": 6,
+          "netPnl": 1986.6
+        },
+        "OVERLAP": {
+          "trades": 6,
+          "netPnl": 2588.12
+        },
+        "NY": {
+          "trades": 10,
+          "netPnl": -1669.37
+        },
+        "LATE": {
+          "trades": 3,
+          "netPnl": -1448.97
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.213508,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.910602,
+        "deflatedSharpeDSR": 0.1895
+      },
+      "verdict": "REJECTED_INSUFFICIENT_EDGE"
+    },
+    {
+      "hypothesis": "H2_EMA20_50_SL20_TP40_RETEST",
+      "timeframe": "H4",
+      "is": {
+        "trades": 13,
+        "wins": 4,
+        "winRatePct": 30.77,
+        "grossPnl": -8711.45,
+        "totalCost": 117,
+        "netPnl": -8828.45,
+        "pf": 0.337,
+        "expectancy": -679.111,
+        "stdPnl": 1477.938,
+        "sharpePerTrade": -0.4595,
+        "maxDdPct": 91.84,
+        "tStat": -1.657,
+        "pValue": 0.09757,
+        "skew": 0.104,
+        "kurt": 2.354,
+        "bootCiLow": -1373.024,
+        "bootCiHigh": 95.153
+      },
+      "oos": {
+        "trades": 8,
+        "wins": 2,
+        "winRatePct": 25,
+        "grossPnl": -2791.14,
+        "totalCost": 72,
+        "netPnl": -2863.14,
+        "pf": 0.395,
+        "expectancy": -357.892,
+        "stdPnl": 865.231,
+        "sharpePerTrade": -0.4136,
+        "maxDdPct": 33.46,
+        "tStat": -1.17,
+        "pValue": 0.242024,
+        "skew": 1.184,
+        "kurt": 2.807,
+        "bootCiLow": -817.213,
+        "bootCiHigh": 322.27
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 4,
+            "oosNet": -2437.8,
+            "oosPf": 0.483,
+            "oosExp": -609.45
+          },
+          {
+            "fold": 2,
+            "oosTrades": 2,
+            "oosNet": -49.4,
+            "oosPf": 0.947,
+            "oosExp": -24.699
+          },
+          {
+            "fold": 3,
+            "oosTrades": 6,
+            "oosNet": -3404.11,
+            "oosPf": 0.158,
+            "oosExp": -567.351
+          },
+          {
+            "fold": 4,
+            "oosTrades": 1,
+            "oosNet": 367.56,
+            "oosPf": 99,
+            "oosExp": 367.56
+          },
+          {
+            "fold": 5,
+            "oosTrades": 3,
+            "oosNet": -411.8,
+            "oosPf": 0.785,
+            "oosExp": -137.266
+          }
+        ],
+        "positiveFolds": 1,
+        "totalFolds": 5,
+        "avgOosExp": -194.241
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 3,
+          "netPnl": -1094.08
+        },
+        "RANGING": {
+          "trades": 5,
+          "netPnl": -1769.06
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 4,
+          "netPnl": -2419.46
+        },
+        "LOW_VOL": {
+          "trades": 4,
+          "netPnl": -443.68
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 2,
+          "netPnl": 869.48
+        },
+        "LONDON": {
+          "trades": 3,
+          "netPnl": -1094.08
+        },
+        "NY": {
+          "trades": 3,
+          "netPnl": -2638.54
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.242024,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.910602,
+        "deflatedSharpeDSR": 0
+      },
+      "verdict": "REJECTED_INSUFFICIENT_EDGE"
+    },
+    {
+      "hypothesis": "H3_ZSCORE_MEAN_REV_VOL_GATED",
+      "timeframe": "M15",
+      "is": {
+        "trades": 624,
+        "wins": 267,
+        "winRatePct": 42.79,
+        "grossPnl": -1822.17,
+        "totalCost": 5616,
+        "netPnl": -7438.17,
+        "pf": 0.897,
+        "expectancy": -11.92,
+        "stdPnl": 264.935,
+        "sharpePerTrade": -0.045,
+        "maxDdPct": 91.32,
+        "tStat": -1.124,
+        "pValue": 0.261047,
+        "skew": 0.439,
+        "kurt": 7.309,
+        "bootCiLow": -32.366,
+        "bootCiHigh": 8.655
+      },
+      "oos": {
+        "trades": 454,
+        "wins": 208,
+        "winRatePct": 45.81,
+        "grossPnl": 4170.34,
+        "totalCost": 4086,
+        "netPnl": 84.34,
+        "pf": 1.002,
+        "expectancy": 0.186,
+        "stdPnl": 164.565,
+        "sharpePerTrade": 0.0011,
+        "maxDdPct": 29.91,
+        "tStat": 0.024,
+        "pValue": 0.980811,
+        "skew": 0.211,
+        "kurt": 1.426,
+        "bootCiLow": -15.904,
+        "bootCiHigh": 15.891
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 170,
+            "oosNet": 393.01,
+            "oosPf": 1.018,
+            "oosExp": 2.312
+          },
+          {
+            "fold": 2,
+            "oosTrades": 188,
+            "oosNet": -1865.16,
+            "oosPf": 0.894,
+            "oosExp": -9.921
+          },
+          {
+            "fold": 3,
+            "oosTrades": 187,
+            "oosNet": -102.42,
+            "oosPf": 0.993,
+            "oosExp": -0.548
+          },
+          {
+            "fold": 4,
+            "oosTrades": 190,
+            "oosNet": 2241,
+            "oosPf": 1.158,
+            "oosExp": 11.795
+          },
+          {
+            "fold": 5,
+            "oosTrades": 180,
+            "oosNet": -888.1,
+            "oosPf": 0.939,
+            "oosExp": -4.934
+          }
+        ],
+        "positiveFolds": 2,
+        "totalFolds": 5,
+        "avgOosExp": -0.259
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 164,
+          "netPnl": -2487.49
+        },
+        "RANGING": {
+          "trades": 290,
+          "netPnl": 2571.83
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 218,
+          "netPnl": 755.89
+        },
+        "LOW_VOL": {
+          "trades": 236,
+          "netPnl": -671.56
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 201,
+          "netPnl": -1117.1
+        },
+        "LONDON": {
+          "trades": 111,
+          "netPnl": -1063.68
+        },
+        "OVERLAP": {
+          "trades": 67,
+          "netPnl": 2510.3
+        },
+        "NY": {
+          "trades": 45,
+          "netPnl": -169.12
+        },
+        "LATE": {
+          "trades": 30,
+          "netPnl": -76.07
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.980811,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.987514,
+        "deflatedSharpeDSR": 0.0195
+      },
+      "verdict": "REJECTED_INSUFFICIENT_EDGE"
+    },
+    {
+      "hypothesis": "H3_ZSCORE_MEAN_REV_VOL_GATED",
+      "timeframe": "M30",
+      "is": {
+        "trades": 297,
+        "wins": 115,
+        "winRatePct": 38.72,
+        "grossPnl": -8049.67,
+        "totalCost": 2673,
+        "netPnl": -10722.67,
+        "pf": 0.798,
+        "expectancy": -36.103,
+        "stdPnl": 379.152,
+        "sharpePerTrade": -0.0952,
+        "maxDdPct": 111.43,
+        "tStat": -1.641,
+        "pValue": 0.100795,
+        "skew": 0.824,
+        "kurt": 7.711,
+        "bootCiLow": -80.806,
+        "bootCiHigh": 5.471
+      },
+      "oos": {
+        "trades": 215,
+        "wins": 85,
+        "winRatePct": 39.53,
+        "grossPnl": -4457.41,
+        "totalCost": 1935,
+        "netPnl": -6392.41,
+        "pf": 0.777,
+        "expectancy": -29.732,
+        "stdPnl": 244.27,
+        "sharpePerTrade": -0.1217,
+        "maxDdPct": 74.94,
+        "tStat": -1.785,
+        "pValue": 0.074304,
+        "skew": 0.429,
+        "kurt": 1.456,
+        "bootCiLow": -60.148,
+        "bootCiHigh": 2.659
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 85,
+            "oosNet": 1857.66,
+            "oosPf": 1.117,
+            "oosExp": 21.855
+          },
+          {
+            "fold": 2,
+            "oosTrades": 95,
+            "oosNet": -2416.83,
+            "oosPf": 0.822,
+            "oosExp": -25.44
+          },
+          {
+            "fold": 3,
+            "oosTrades": 84,
+            "oosNet": -1485.9,
+            "oosPf": 0.863,
+            "oosExp": -17.689
+          },
+          {
+            "fold": 4,
+            "oosTrades": 84,
+            "oosNet": -1578.82,
+            "oosPf": 0.852,
+            "oosExp": -18.795
+          },
+          {
+            "fold": 5,
+            "oosTrades": 87,
+            "oosNet": -5177.8,
+            "oosPf": 0.612,
+            "oosExp": -59.515
+          }
+        ],
+        "positiveFolds": 1,
+        "totalFolds": 5,
+        "avgOosExp": -19.917
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 79,
+          "netPnl": -2155.04
+        },
+        "RANGING": {
+          "trades": 136,
+          "netPnl": -4237.37
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 122,
+          "netPnl": -4359.96
+        },
+        "LOW_VOL": {
+          "trades": 93,
+          "netPnl": -2032.45
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 91,
+          "netPnl": -155.95
+        },
+        "LONDON": {
+          "trades": 46,
+          "netPnl": -3903.6
+        },
+        "OVERLAP": {
+          "trades": 36,
+          "netPnl": -428.72
+        },
+        "NY": {
+          "trades": 34,
+          "netPnl": -2060.61
+        },
+        "LATE": {
+          "trades": 8,
+          "netPnl": 156.48
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.074304,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.910602,
+        "deflatedSharpeDSR": 0.0001
+      },
+      "verdict": "REJECTED_INSUFFICIENT_EDGE"
+    },
+    {
+      "hypothesis": "H3_ZSCORE_MEAN_REV_VOL_GATED",
+      "timeframe": "H1",
+      "is": {
+        "trades": 162,
+        "wins": 66,
+        "winRatePct": 40.74,
+        "grossPnl": -4286.51,
+        "totalCost": 1458,
+        "netPnl": -5744.51,
+        "pf": 0.853,
+        "expectancy": -35.46,
+        "stdPnl": 503.787,
+        "sharpePerTrade": -0.0704,
+        "maxDdPct": 67.56,
+        "tStat": -0.896,
+        "pValue": 0.370318,
+        "skew": 0.427,
+        "kurt": 2.765,
+        "bootCiLow": -114.594,
+        "bootCiHigh": 40.237
+      },
+      "oos": {
+        "trades": 105,
+        "wins": 50,
+        "winRatePct": 47.62,
+        "grossPnl": 2888.46,
+        "totalCost": 945,
+        "netPnl": 1943.46,
+        "pf": 1.116,
+        "expectancy": 18.509,
+        "stdPnl": 349.618,
+        "sharpePerTrade": 0.0529,
+        "maxDdPct": 20.33,
+        "tStat": 0.542,
+        "pValue": 0.587485,
+        "skew": 0.175,
+        "kurt": 1.177,
+        "bootCiLow": -46.084,
+        "bootCiHigh": 86.323
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 41,
+            "oosNet": -2662.66,
+            "oosPf": 0.78,
+            "oosExp": -64.943
+          },
+          {
+            "fold": 2,
+            "oosTrades": 51,
+            "oosNet": -818.86,
+            "oosPf": 0.921,
+            "oosExp": -16.056
+          },
+          {
+            "fold": 3,
+            "oosTrades": 44,
+            "oosNet": -634.68,
+            "oosPf": 0.918,
+            "oosExp": -14.425
+          },
+          {
+            "fold": 4,
+            "oosTrades": 37,
+            "oosNet": 2203.31,
+            "oosPf": 1.416,
+            "oosExp": 59.549
+          },
+          {
+            "fold": 5,
+            "oosTrades": 40,
+            "oosNet": -212.36,
+            "oosPf": 0.971,
+            "oosExp": -5.309
+          }
+        ],
+        "positiveFolds": 1,
+        "totalFolds": 5,
+        "avgOosExp": -8.237
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 53,
+          "netPnl": 1159.49
+        },
+        "RANGING": {
+          "trades": 52,
+          "netPnl": 783.97
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 55,
+          "netPnl": 2880.47
+        },
+        "LOW_VOL": {
+          "trades": 50,
+          "netPnl": -937.01
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 25,
+          "netPnl": 1848.72
+        },
+        "LONDON": {
+          "trades": 31,
+          "netPnl": -1633.26
+        },
+        "OVERLAP": {
+          "trades": 24,
+          "netPnl": -14.14
+        },
+        "NY": {
+          "trades": 19,
+          "netPnl": 1424.63
+        },
+        "LATE": {
+          "trades": 6,
+          "netPnl": 317.51
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.587485,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.910602,
+        "deflatedSharpeDSR": 0.06
+      },
+      "verdict": "REJECTED_INSUFFICIENT_EDGE"
+    },
+    {
+      "hypothesis": "H3_ZSCORE_MEAN_REV_VOL_GATED",
+      "timeframe": "H4",
+      "is": {
+        "trades": 46,
+        "wins": 20,
+        "winRatePct": 43.48,
+        "grossPnl": 623.1,
+        "totalCost": 414,
+        "netPnl": 209.1,
+        "pf": 1.01,
+        "expectancy": 4.546,
+        "stdPnl": 931.064,
+        "sharpePerTrade": 0.0049,
+        "maxDdPct": 32.31,
+        "tStat": 0.033,
+        "pValue": 0.973585,
+        "skew": 0.292,
+        "kurt": 1.307,
+        "bootCiLow": -257.11,
+        "bootCiHigh": 284.266
+      },
+      "oos": {
+        "trades": 22,
+        "wins": 12,
+        "winRatePct": 54.55,
+        "grossPnl": 2990.13,
+        "totalCost": 198,
+        "netPnl": 2792.13,
+        "pf": 1.428,
+        "expectancy": 126.915,
+        "stdPnl": 733.26,
+        "sharpePerTrade": 0.1731,
+        "maxDdPct": 20.56,
+        "tStat": 0.812,
+        "pValue": 0.416887,
+        "skew": -0.148,
+        "kurt": 0.98,
+        "bootCiLow": -194.81,
+        "bootCiHigh": 439.669
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 8,
+            "oosNet": 481.73,
+            "oosPf": 1.116,
+            "oosExp": 60.216
+          },
+          {
+            "fold": 2,
+            "oosTrades": 11,
+            "oosNet": 354.79,
+            "oosPf": 1.086,
+            "oosExp": 32.253
+          },
+          {
+            "fold": 3,
+            "oosTrades": 11,
+            "oosNet": 195.96,
+            "oosPf": 1.051,
+            "oosExp": 17.815
+          },
+          {
+            "fold": 4,
+            "oosTrades": 8,
+            "oosNet": 15.09,
+            "oosPf": 1.006,
+            "oosExp": 1.887
+          },
+          {
+            "fold": 5,
+            "oosTrades": 9,
+            "oosNet": 553.38,
+            "oosPf": 1.191,
+            "oosExp": 61.487
+          }
+        ],
+        "positiveFolds": 5,
+        "totalFolds": 5,
+        "avgOosExp": 34.732
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 12,
+          "netPnl": 482.95
+        },
+        "RANGING": {
+          "trades": 10,
+          "netPnl": 2309.18
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 12,
+          "netPnl": -430.41
+        },
+        "LOW_VOL": {
+          "trades": 10,
+          "netPnl": 3222.55
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 11,
+          "netPnl": 1446.42
+        },
+        "LONDON": {
+          "trades": 7,
+          "netPnl": 2544.45
+        },
+        "NY": {
+          "trades": 4,
+          "netPnl": -1198.73
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.416887,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.910602,
+        "deflatedSharpeDSR": 0.1007
+      },
+      "verdict": "EXPLORATORY_WEAK_NOT_CERTIFIED"
+    },
+    {
+      "hypothesis": "H4_DONCHIAN20_EMA200_TREND",
+      "timeframe": "M15",
+      "is": {
+        "trades": 399,
+        "wins": 149,
+        "winRatePct": 37.34,
+        "grossPnl": 3206.27,
+        "totalCost": 3591,
+        "netPnl": -384.73,
+        "pf": 0.995,
+        "expectancy": -0.964,
+        "stdPnl": 470.805,
+        "sharpePerTrade": -0.002,
+        "maxDdPct": 83.63,
+        "tStat": -0.041,
+        "pValue": 0.967368,
+        "skew": 0.989,
+        "kurt": 6.437,
+        "bootCiLow": -49.258,
+        "bootCiHigh": 44.616
+      },
+      "oos": {
+        "trades": 277,
+        "wins": 94,
+        "winRatePct": 33.94,
+        "grossPnl": -1495.17,
+        "totalCost": 2493,
+        "netPnl": -3988.17,
+        "pf": 0.896,
+        "expectancy": -14.398,
+        "stdPnl": 290.205,
+        "sharpePerTrade": -0.0496,
+        "maxDdPct": 51.05,
+        "tStat": -0.826,
+        "pValue": 0.408968,
+        "skew": 0.826,
+        "kurt": 2.295,
+        "bootCiLow": -48.928,
+        "bootCiHigh": 16.771
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 109,
+            "oosNet": -5752.96,
+            "oosPf": 0.79,
+            "oosExp": -52.779
+          },
+          {
+            "fold": 2,
+            "oosTrades": 106,
+            "oosNet": 3966.13,
+            "oosPf": 1.276,
+            "oosExp": 37.416
+          },
+          {
+            "fold": 3,
+            "oosTrades": 114,
+            "oosNet": -823.84,
+            "oosPf": 0.948,
+            "oosExp": -7.227
+          },
+          {
+            "fold": 4,
+            "oosTrades": 105,
+            "oosNet": -82.51,
+            "oosPf": 0.994,
+            "oosExp": -0.786
+          },
+          {
+            "fold": 5,
+            "oosTrades": 117,
+            "oosNet": -3487.26,
+            "oosPf": 0.793,
+            "oosExp": -29.806
+          }
+        ],
+        "positiveFolds": 1,
+        "totalFolds": 5,
+        "avgOosExp": -10.636
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 149,
+          "netPnl": 1673.28
+        },
+        "RANGING": {
+          "trades": 128,
+          "netPnl": -5661.45
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 160,
+          "netPnl": -1884.2
+        },
+        "LOW_VOL": {
+          "trades": 117,
+          "netPnl": -2103.96
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 94,
+          "netPnl": -498.23
+        },
+        "LONDON": {
+          "trades": 66,
+          "netPnl": -193.34
+        },
+        "OVERLAP": {
+          "trades": 59,
+          "netPnl": -2015.18
+        },
+        "NY": {
+          "trades": 39,
+          "netPnl": -670.81
+        },
+        "LATE": {
+          "trades": 19,
+          "netPnl": -610.61
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.408968,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.910602,
+        "deflatedSharpeDSR": 0.0022
+      },
+      "verdict": "REJECTED_INSUFFICIENT_EDGE"
+    },
+    {
+      "hypothesis": "H4_DONCHIAN20_EMA200_TREND",
+      "timeframe": "M30",
+      "is": {
+        "trades": 191,
+        "wins": 74,
+        "winRatePct": 38.74,
+        "grossPnl": 6884.18,
+        "totalCost": 1719,
+        "netPnl": 5165.18,
+        "pf": 1.103,
+        "expectancy": 27.043,
+        "stdPnl": 667.602,
+        "sharpePerTrade": 0.0405,
+        "maxDdPct": 50.43,
+        "tStat": 0.56,
+        "pValue": 0.5756,
+        "skew": 0.772,
+        "kurt": 5.308,
+        "bootCiLow": -71.646,
+        "bootCiHigh": 130.95
+      },
+      "oos": {
+        "trades": 144,
+        "wins": 55,
+        "winRatePct": 38.19,
+        "grossPnl": 2412.27,
+        "totalCost": 1296,
+        "netPnl": 1116.27,
+        "pf": 1.041,
+        "expectancy": 7.752,
+        "stdPnl": 414.522,
+        "sharpePerTrade": 0.0187,
+        "maxDdPct": 23.78,
+        "tStat": 0.224,
+        "pValue": 0.822439,
+        "skew": 0.581,
+        "kurt": 1.594,
+        "bootCiLow": -57.221,
+        "bootCiHigh": 81.521
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 46,
+            "oosNet": -168.8,
+            "oosPf": 0.99,
+            "oosExp": -3.67
+          },
+          {
+            "fold": 2,
+            "oosTrades": 54,
+            "oosNet": 589.72,
+            "oosPf": 1.054,
+            "oosExp": 10.921
+          },
+          {
+            "fold": 3,
+            "oosTrades": 58,
+            "oosNet": -98.6,
+            "oosPf": 0.991,
+            "oosExp": -1.7
+          },
+          {
+            "fold": 4,
+            "oosTrades": 55,
+            "oosNet": -270.43,
+            "oosPf": 0.974,
+            "oosExp": -4.917
+          },
+          {
+            "fold": 5,
+            "oosTrades": 58,
+            "oosNet": 1412.4,
+            "oosPf": 1.128,
+            "oosExp": 24.352
+          }
+        ],
+        "positiveFolds": 2,
+        "totalFolds": 5,
+        "avgOosExp": 4.997
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 73,
+          "netPnl": -818.63
+        },
+        "RANGING": {
+          "trades": 71,
+          "netPnl": 1934.9
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 82,
+          "netPnl": -3842.08
+        },
+        "LOW_VOL": {
+          "trades": 62,
+          "netPnl": 4958.35
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 55,
+          "netPnl": 346.71
+        },
+        "LONDON": {
+          "trades": 30,
+          "netPnl": 6263.57
+        },
+        "OVERLAP": {
+          "trades": 37,
+          "netPnl": -2309.11
+        },
+        "NY": {
+          "trades": 15,
+          "netPnl": -1833.62
+        },
+        "LATE": {
+          "trades": 7,
+          "netPnl": -1351.29
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.822439,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.987514,
+        "deflatedSharpeDSR": 0.0305
+      },
+      "verdict": "REJECTED_INSUFFICIENT_EDGE"
+    },
+    {
+      "hypothesis": "H4_DONCHIAN20_EMA200_TREND",
+      "timeframe": "H1",
+      "is": {
+        "trades": 96,
+        "wins": 43,
+        "winRatePct": 44.79,
+        "grossPnl": 13817.16,
+        "totalCost": 864,
+        "netPnl": 12953.16,
+        "pf": 1.388,
+        "expectancy": 134.929,
+        "stdPnl": 1006.177,
+        "sharpePerTrade": 0.1341,
+        "maxDdPct": 35.15,
+        "tStat": 1.314,
+        "pValue": 0.188876,
+        "skew": 0.614,
+        "kurt": 5.16,
+        "bootCiLow": -69.1,
+        "bootCiHigh": 342.027
+      },
+      "oos": {
+        "trades": 57,
+        "wins": 24,
+        "winRatePct": 42.11,
+        "grossPnl": 4965.58,
+        "totalCost": 513,
+        "netPnl": 4452.58,
+        "pf": 1.301,
+        "expectancy": 78.115,
+        "stdPnl": 641.59,
+        "sharpePerTrade": 0.1218,
+        "maxDdPct": 18.88,
+        "tStat": 0.919,
+        "pValue": 0.357984,
+        "skew": 0.396,
+        "kurt": 1.298,
+        "bootCiLow": -85.454,
+        "bootCiHigh": 238.938
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 21,
+            "oosNet": 2446.47,
+            "oosPf": 1.282,
+            "oosExp": 116.498
+          },
+          {
+            "fold": 2,
+            "oosTrades": 26,
+            "oosNet": 1118.48,
+            "oosPf": 1.158,
+            "oosExp": 43.018
+          },
+          {
+            "fold": 3,
+            "oosTrades": 21,
+            "oosNet": 3155.04,
+            "oosPf": 1.707,
+            "oosExp": 150.24
+          },
+          {
+            "fold": 4,
+            "oosTrades": 16,
+            "oosNet": 848.54,
+            "oosPf": 1.2,
+            "oosExp": 53.034
+          },
+          {
+            "fold": 5,
+            "oosTrades": 27,
+            "oosNet": 1757.5,
+            "oosPf": 1.246,
+            "oosExp": 65.093
+          }
+        ],
+        "positiveFolds": 5,
+        "totalFolds": 5,
+        "avgOosExp": 85.577
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 37,
+          "netPnl": 4936.19
+        },
+        "RANGING": {
+          "trades": 20,
+          "netPnl": -483.61
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 40,
+          "netPnl": 3454.29
+        },
+        "LOW_VOL": {
+          "trades": 17,
+          "netPnl": 998.29
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 17,
+          "netPnl": 1401.37
+        },
+        "LONDON": {
+          "trades": 11,
+          "netPnl": 1080.35
+        },
+        "OVERLAP": {
+          "trades": 13,
+          "netPnl": 1586.32
+        },
+        "NY": {
+          "trades": 14,
+          "netPnl": 1106.36
+        },
+        "LATE": {
+          "trades": 2,
+          "netPnl": -721.82
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.357984,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.910602,
+        "deflatedSharpeDSR": 0.1143
+      },
+      "verdict": "EXPLORATORY_WEAK_NOT_CERTIFIED"
+    },
+    {
+      "hypothesis": "H4_DONCHIAN20_EMA200_TREND",
+      "timeframe": "H4",
+      "is": {
+        "trades": 24,
+        "wins": 8,
+        "winRatePct": 33.33,
+        "grossPnl": -1199.11,
+        "totalCost": 216,
+        "netPnl": -1415.11,
+        "pf": 0.931,
+        "expectancy": -58.963,
+        "stdPnl": 1921.266,
+        "sharpePerTrade": -0.0307,
+        "maxDdPct": 58.39,
+        "tStat": -0.15,
+        "pValue": 0.88049,
+        "skew": 0.311,
+        "kurt": 2.123,
+        "bootCiLow": -812.927,
+        "bootCiHigh": 673.94
+      },
+      "oos": {
+        "trades": 13,
+        "wins": 4,
+        "winRatePct": 30.77,
+        "grossPnl": -1922.46,
+        "totalCost": 117,
+        "netPnl": -2039.46,
+        "pf": 0.742,
+        "expectancy": -156.882,
+        "stdPnl": 1140.781,
+        "sharpePerTrade": -0.1375,
+        "maxDdPct": 36.99,
+        "tStat": -0.496,
+        "pValue": 0.620007,
+        "skew": 0.715,
+        "kurt": 1.479,
+        "bootCiLow": -712.333,
+        "bootCiHigh": 452.29
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 0,
+            "oosNet": 0,
+            "oosPf": 0,
+            "oosExp": 0
+          },
+          {
+            "fold": 2,
+            "oosTrades": 2,
+            "oosNet": 1026.43,
+            "oosPf": 2.331,
+            "oosExp": 513.216
+          },
+          {
+            "fold": 3,
+            "oosTrades": 3,
+            "oosNet": 1499.47,
+            "oosPf": 3.257,
+            "oosExp": 499.822
+          },
+          {
+            "fold": 4,
+            "oosTrades": 1,
+            "oosNet": 615,
+            "oosPf": 99,
+            "oosExp": 615
+          },
+          {
+            "fold": 5,
+            "oosTrades": 1,
+            "oosNet": -1052.22,
+            "oosPf": 0,
+            "oosExp": -1052.217
+          }
+        ],
+        "positiveFolds": 3,
+        "totalFolds": 5,
+        "avgOosExp": 115.164
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 6,
+          "netPnl": -607.77
+        },
+        "RANGING": {
+          "trades": 7,
+          "netPnl": -1431.69
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 7,
+          "netPnl": -6699.6
+        },
+        "LOW_VOL": {
+          "trades": 6,
+          "netPnl": 4660.14
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 5,
+          "netPnl": -17.05
+        },
+        "LONDON": {
+          "trades": 5,
+          "netPnl": -1653.09
+        },
+        "NY": {
+          "trades": 3,
+          "netPnl": -369.32
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.620007,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.915248,
+        "deflatedSharpeDSR": 0.0073
+      },
+      "verdict": "REJECTED_INSUFFICIENT_EDGE"
+    },
+    {
+      "hypothesis": "H5_RSI14_PULLBACK_EMA50_200",
+      "timeframe": "M15",
+      "is": {
+        "trades": 181,
+        "wins": 61,
+        "winRatePct": 33.7,
+        "grossPnl": -10546.8,
+        "totalCost": 1629,
+        "netPnl": -12175.8,
+        "pf": 0.642,
+        "expectancy": -67.27,
+        "stdPnl": 367.051,
+        "sharpePerTrade": -0.1833,
+        "maxDdPct": 123.41,
+        "tStat": -2.466,
+        "pValue": 0.013676,
+        "skew": -0.077,
+        "kurt": 3.932,
+        "bootCiLow": -118.758,
+        "bootCiHigh": -15.271
+      },
+      "oos": {
+        "trades": 130,
+        "wins": 47,
+        "winRatePct": 36.15,
+        "grossPnl": 1123.53,
+        "totalCost": 1170,
+        "netPnl": -46.47,
+        "pf": 0.997,
+        "expectancy": -0.357,
+        "stdPnl": 260.45,
+        "sharpePerTrade": -0.0014,
+        "maxDdPct": 23.57,
+        "tStat": -0.016,
+        "pValue": 0.987514,
+        "skew": 0.657,
+        "kurt": 2.042,
+        "bootCiLow": -48.176,
+        "bootCiHigh": 43.072
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 44,
+            "oosNet": -38.58,
+            "oosPf": 0.995,
+            "oosExp": -0.877
+          },
+          {
+            "fold": 2,
+            "oosTrades": 54,
+            "oosNet": -3137.4,
+            "oosPf": 0.599,
+            "oosExp": -58.1
+          },
+          {
+            "fold": 3,
+            "oosTrades": 55,
+            "oosNet": -132.24,
+            "oosPf": 0.979,
+            "oosExp": -2.404
+          },
+          {
+            "fold": 4,
+            "oosTrades": 59,
+            "oosNet": -220.48,
+            "oosPf": 0.967,
+            "oosExp": -3.737
+          },
+          {
+            "fold": 5,
+            "oosTrades": 41,
+            "oosNet": 564.85,
+            "oosPf": 1.106,
+            "oosExp": 13.777
+          }
+        ],
+        "positiveFolds": 1,
+        "totalFolds": 5,
+        "avgOosExp": -10.268
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 69,
+          "netPnl": -309.21
+        },
+        "RANGING": {
+          "trades": 61,
+          "netPnl": 262.74
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 65,
+          "netPnl": 2981.62
+        },
+        "LOW_VOL": {
+          "trades": 65,
+          "netPnl": -3028.1
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 46,
+          "netPnl": -177.67
+        },
+        "LONDON": {
+          "trades": 31,
+          "netPnl": -390.44
+        },
+        "OVERLAP": {
+          "trades": 26,
+          "netPnl": 448
+        },
+        "NY": {
+          "trades": 17,
+          "netPnl": 923.62
+        },
+        "LATE": {
+          "trades": 10,
+          "netPnl": -849.98
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.987514,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.987514,
+        "deflatedSharpeDSR": 0.0178
+      },
+      "verdict": "REJECTED_INSUFFICIENT_EDGE"
+    },
+    {
+      "hypothesis": "H5_RSI14_PULLBACK_EMA50_200",
+      "timeframe": "M30",
+      "is": {
+        "trades": 86,
+        "wins": 34,
+        "winRatePct": 39.53,
+        "grossPnl": -3176.51,
+        "totalCost": 774,
+        "netPnl": -3950.51,
+        "pf": 0.836,
+        "expectancy": -45.936,
+        "stdPnl": 613.991,
+        "sharpePerTrade": -0.0748,
+        "maxDdPct": 83.37,
+        "tStat": -0.694,
+        "pValue": 0.4878,
+        "skew": -0.034,
+        "kurt": 2.904,
+        "bootCiLow": -175.943,
+        "bootCiHigh": 83.675
+      },
+      "oos": {
+        "trades": 68,
+        "wins": 22,
+        "winRatePct": 32.35,
+        "grossPnl": -1177.65,
+        "totalCost": 612,
+        "netPnl": -1789.65,
+        "pf": 0.855,
+        "expectancy": -26.318,
+        "stdPnl": 373.254,
+        "sharpePerTrade": -0.0705,
+        "maxDdPct": 27.07,
+        "tStat": -0.581,
+        "pValue": 0.56094,
+        "skew": 0.865,
+        "kurt": 2.16,
+        "bootCiLow": -104.591,
+        "bootCiHigh": 67.612
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 23,
+            "oosNet": -1170.12,
+            "oosPf": 0.835,
+            "oosExp": -50.875
+          },
+          {
+            "fold": 2,
+            "oosTrades": 26,
+            "oosNet": 1052.38,
+            "oosPf": 1.256,
+            "oosExp": 40.476
+          },
+          {
+            "fold": 3,
+            "oosTrades": 24,
+            "oosNet": -499.92,
+            "oosPf": 0.884,
+            "oosExp": -20.83
+          },
+          {
+            "fold": 4,
+            "oosTrades": 34,
+            "oosNet": -719.44,
+            "oosPf": 0.881,
+            "oosExp": -21.16
+          },
+          {
+            "fold": 5,
+            "oosTrades": 19,
+            "oosNet": 484.95,
+            "oosPf": 1.151,
+            "oosExp": 25.524
+          }
+        ],
+        "positiveFolds": 2,
+        "totalFolds": 5,
+        "avgOosExp": -5.373
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 25,
+          "netPnl": -2720.96
+        },
+        "RANGING": {
+          "trades": 43,
+          "netPnl": 931.31
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 37,
+          "netPnl": 689.96
+        },
+        "LOW_VOL": {
+          "trades": 31,
+          "netPnl": -2479.61
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 15,
+          "netPnl": -169.64
+        },
+        "LONDON": {
+          "trades": 17,
+          "netPnl": -742.98
+        },
+        "OVERLAP": {
+          "trades": 20,
+          "netPnl": 752.06
+        },
+        "NY": {
+          "trades": 14,
+          "netPnl": -1513.76
+        },
+        "LATE": {
+          "trades": 2,
+          "netPnl": -115.34
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.56094,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.910602,
+        "deflatedSharpeDSR": 0.0049
+      },
+      "verdict": "REJECTED_INSUFFICIENT_EDGE"
+    },
+    {
+      "hypothesis": "H5_RSI14_PULLBACK_EMA50_200",
+      "timeframe": "H1",
+      "is": {
+        "trades": 51,
+        "wins": 17,
+        "winRatePct": 33.33,
+        "grossPnl": -9932.66,
+        "totalCost": 459,
+        "netPnl": -10391.66,
+        "pf": 0.569,
+        "expectancy": -203.758,
+        "stdPnl": 870.366,
+        "sharpePerTrade": -0.2341,
+        "maxDdPct": 131.58,
+        "tStat": -1.672,
+        "pValue": 0.094554,
+        "skew": 0.146,
+        "kurt": 3.25,
+        "bootCiLow": -433.44,
+        "bootCiHigh": 18.973
+      },
+      "oos": {
+        "trades": 26,
+        "wins": 12,
+        "winRatePct": 46.15,
+        "grossPnl": 4190.24,
+        "totalCost": 234,
+        "netPnl": 3956.24,
+        "pf": 1.81,
+        "expectancy": 152.163,
+        "stdPnl": 569.548,
+        "sharpePerTrade": 0.2672,
+        "maxDdPct": 11.26,
+        "tStat": 1.362,
+        "pValue": 0.17311,
+        "skew": 0.264,
+        "kurt": 1.183,
+        "bootCiLow": -46.66,
+        "bootCiHigh": 369.242
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 12,
+            "oosNet": -2453.06,
+            "oosPf": 0.568,
+            "oosExp": -204.422
+          },
+          {
+            "fold": 2,
+            "oosTrades": 12,
+            "oosNet": 2327,
+            "oosPf": 2.103,
+            "oosExp": 193.917
+          },
+          {
+            "fold": 3,
+            "oosTrades": 15,
+            "oosNet": 816.85,
+            "oosPf": 1.243,
+            "oosExp": 54.457
+          },
+          {
+            "fold": 4,
+            "oosTrades": 7,
+            "oosNet": 1498.81,
+            "oosPf": 2.34,
+            "oosExp": 214.115
+          },
+          {
+            "fold": 5,
+            "oosTrades": 9,
+            "oosNet": 1752.8,
+            "oosPf": 1.973,
+            "oosExp": 194.756
+          }
+        ],
+        "positiveFolds": 4,
+        "totalFolds": 5,
+        "avgOosExp": 90.565
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 12,
+          "netPnl": 2569.2
+        },
+        "RANGING": {
+          "trades": 14,
+          "netPnl": 1387.04
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 14,
+          "netPnl": 3891.67
+        },
+        "LOW_VOL": {
+          "trades": 12,
+          "netPnl": 64.57
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 6,
+          "netPnl": 1332.63
+        },
+        "LONDON": {
+          "trades": 4,
+          "netPnl": 889.93
+        },
+        "OVERLAP": {
+          "trades": 5,
+          "netPnl": 1158.46
+        },
+        "NY": {
+          "trades": 9,
+          "netPnl": 201.23
+        },
+        "LATE": {
+          "trades": 2,
+          "netPnl": 373.99
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.17311,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.910602,
+        "deflatedSharpeDSR": 0.2184
+      },
+      "verdict": "EXPLORATORY_WEAK_NOT_CERTIFIED"
+    },
+    {
+      "hypothesis": "H5_RSI14_PULLBACK_EMA50_200",
+      "timeframe": "H4",
+      "is": {
+        "trades": 8,
+        "wins": 5,
+        "winRatePct": 62.5,
+        "grossPnl": 6422.96,
+        "totalCost": 72,
+        "netPnl": 6350.96,
+        "pf": 2.825,
+        "expectancy": 793.87,
+        "stdPnl": 1890.713,
+        "sharpePerTrade": 0.4199,
+        "maxDdPct": 21.09,
+        "tStat": 1.188,
+        "pValue": 0.234992,
+        "skew": 0.081,
+        "kurt": 1.18,
+        "bootCiLow": -441.344,
+        "bootCiHigh": 2027.686
+      },
+      "oos": {
+        "trades": 5,
+        "wins": 1,
+        "winRatePct": 20,
+        "grossPnl": -1445.85,
+        "totalCost": 45,
+        "netPnl": -1490.85,
+        "pf": 0.518,
+        "expectancy": -298.17,
+        "stdPnl": 1100.344,
+        "sharpePerTrade": -0.271,
+        "maxDdPct": 18.34,
+        "tStat": -0.606,
+        "pValue": 0.544564,
+        "skew": 0.914,
+        "kurt": 1.856,
+        "bootCiLow": -943.181,
+        "bootCiHigh": 699.754
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 2,
+            "oosNet": -1210.78,
+            "oosPf": 0.221,
+            "oosExp": -605.39
+          },
+          {
+            "fold": 2,
+            "oosTrades": 0,
+            "oosNet": 0,
+            "oosPf": 0,
+            "oosExp": 0
+          },
+          {
+            "fold": 3,
+            "oosTrades": 0,
+            "oosNet": 0,
+            "oosPf": 0,
+            "oosExp": 0
+          },
+          {
+            "fold": 4,
+            "oosTrades": 0,
+            "oosNet": 0,
+            "oosPf": 0,
+            "oosExp": 0
+          },
+          {
+            "fold": 5,
+            "oosTrades": 2,
+            "oosNet": -1911.68,
+            "oosPf": 0,
+            "oosExp": -955.84
+          }
+        ],
+        "positiveFolds": 0,
+        "totalFolds": 5,
+        "avgOosExp": -312.246
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 3,
+          "netPnl": 420.83
+        },
+        "RANGING": {
+          "trades": 2,
+          "netPnl": -1911.68
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 5,
+          "netPnl": -1490.85
+        },
+        "LOW_VOL": {
+          "trades": 0,
+          "netPnl": 0
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 3,
+          "netPnl": -2203.04
+        },
+        "NY": {
+          "trades": 2,
+          "netPnl": 712.19
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.544564,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.910602,
+        "deflatedSharpeDSR": 0
+      },
+      "verdict": "REJECTED_INSUFFICIENT_EDGE"
+    },
+    {
+      "hypothesis": "H6_LIQUIDITY_SWEEP_RECLAIM_20",
+      "timeframe": "M15",
+      "is": {
+        "trades": 729,
+        "wins": 243,
+        "winRatePct": 33.33,
+        "grossPnl": -7541.99,
+        "totalCost": 6561,
+        "netPnl": -14102.99,
+        "pf": 0.865,
+        "expectancy": -19.346,
+        "stdPnl": 341.458,
+        "sharpePerTrade": -0.0567,
+        "maxDdPct": 134.2,
+        "tStat": -1.53,
+        "pValue": 0.126088,
+        "skew": 1.562,
+        "kurt": 9.538,
+        "bootCiLow": -45.815,
+        "bootCiHigh": 7.959
+      },
+      "oos": {
+        "trades": 529,
+        "wins": 183,
+        "winRatePct": 34.59,
+        "grossPnl": -1499.61,
+        "totalCost": 4761,
+        "netPnl": -6260.61,
+        "pf": 0.885,
+        "expectancy": -11.835,
+        "stdPnl": 213.603,
+        "sharpePerTrade": -0.0554,
+        "maxDdPct": 79.07,
+        "tStat": -1.274,
+        "pValue": 0.202546,
+        "skew": 0.794,
+        "kurt": 2.278,
+        "bootCiLow": -30.409,
+        "bootCiHigh": 6.542
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 183,
+            "oosNet": -1309.41,
+            "oosPf": 0.958,
+            "oosExp": -7.155
+          },
+          {
+            "fold": 2,
+            "oosTrades": 215,
+            "oosNet": -9112.47,
+            "oosPf": 0.652,
+            "oosExp": -42.384
+          },
+          {
+            "fold": 3,
+            "oosTrades": 208,
+            "oosNet": -4738.22,
+            "oosPf": 0.793,
+            "oosExp": -22.78
+          },
+          {
+            "fold": 4,
+            "oosTrades": 208,
+            "oosNet": 619.15,
+            "oosPf": 1.031,
+            "oosExp": 2.977
+          },
+          {
+            "fold": 5,
+            "oosTrades": 231,
+            "oosNet": -3696.46,
+            "oosPf": 0.851,
+            "oosExp": -16.002
+          }
+        ],
+        "positiveFolds": 1,
+        "totalFolds": 5,
+        "avgOosExp": -17.069
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 262,
+          "netPnl": -5201.79
+        },
+        "RANGING": {
+          "trades": 267,
+          "netPnl": -1058.82
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 283,
+          "netPnl": -3813.74
+        },
+        "LOW_VOL": {
+          "trades": 246,
+          "netPnl": -2446.87
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 204,
+          "netPnl": -2736.94
+        },
+        "LONDON": {
+          "trades": 134,
+          "netPnl": -4022.95
+        },
+        "OVERLAP": {
+          "trades": 89,
+          "netPnl": 1777.27
+        },
+        "NY": {
+          "trades": 72,
+          "netPnl": -58.68
+        },
+        "LATE": {
+          "trades": 30,
+          "netPnl": -1219.31
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.202546,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.910602,
+        "deflatedSharpeDSR": 0.0005
+      },
+      "verdict": "REJECTED_INSUFFICIENT_EDGE"
+    },
+    {
+      "hypothesis": "H6_LIQUIDITY_SWEEP_RECLAIM_20",
+      "timeframe": "M30",
+      "is": {
+        "trades": 362,
+        "wins": 118,
+        "winRatePct": 32.6,
+        "grossPnl": -8844.92,
+        "totalCost": 3258,
+        "netPnl": -12102.92,
+        "pf": 0.837,
+        "expectancy": -33.433,
+        "stdPnl": 478.557,
+        "sharpePerTrade": -0.0699,
+        "maxDdPct": 126.93,
+        "tStat": -1.329,
+        "pValue": 0.18377,
+        "skew": 1.462,
+        "kurt": 11.353,
+        "bootCiLow": -81.148,
+        "bootCiHigh": 19.97
+      },
+      "oos": {
+        "trades": 244,
+        "wins": 86,
+        "winRatePct": 35.25,
+        "grossPnl": -1124.08,
+        "totalCost": 2196,
+        "netPnl": -3320.08,
+        "pf": 0.906,
+        "expectancy": -13.607,
+        "stdPnl": 300.452,
+        "sharpePerTrade": -0.0453,
+        "maxDdPct": 48.27,
+        "tStat": -0.707,
+        "pValue": 0.479304,
+        "skew": 0.736,
+        "kurt": 1.962,
+        "bootCiLow": -49.333,
+        "bootCiHigh": 23.67
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 84,
+            "oosNet": 5126.65,
+            "oosPf": 1.273,
+            "oosExp": 61.031
+          },
+          {
+            "fold": 2,
+            "oosTrades": 116,
+            "oosNet": -6484.83,
+            "oosPf": 0.678,
+            "oosExp": -55.904
+          },
+          {
+            "fold": 3,
+            "oosTrades": 105,
+            "oosNet": -3867.32,
+            "oosPf": 0.76,
+            "oosExp": -36.832
+          },
+          {
+            "fold": 4,
+            "oosTrades": 99,
+            "oosNet": -314.19,
+            "oosPf": 0.978,
+            "oosExp": -3.174
+          },
+          {
+            "fold": 5,
+            "oosTrades": 98,
+            "oosNet": -1842.41,
+            "oosPf": 0.877,
+            "oosExp": -18.8
+          }
+        ],
+        "positiveFolds": 1,
+        "totalFolds": 5,
+        "avgOosExp": -10.736
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 122,
+          "netPnl": -5105.87
+        },
+        "RANGING": {
+          "trades": 122,
+          "netPnl": 1785.79
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 135,
+          "netPnl": -1889.15
+        },
+        "LOW_VOL": {
+          "trades": 109,
+          "netPnl": -1430.93
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 93,
+          "netPnl": 28.5
+        },
+        "LONDON": {
+          "trades": 57,
+          "netPnl": -2471.96
+        },
+        "OVERLAP": {
+          "trades": 44,
+          "netPnl": -313.3
+        },
+        "NY": {
+          "trades": 40,
+          "netPnl": -1458.03
+        },
+        "LATE": {
+          "trades": 10,
+          "netPnl": 894.7
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.479304,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.910602,
+        "deflatedSharpeDSR": 0.003
+      },
+      "verdict": "REJECTED_INSUFFICIENT_EDGE"
+    },
+    {
+      "hypothesis": "H6_LIQUIDITY_SWEEP_RECLAIM_20",
+      "timeframe": "H1",
+      "is": {
+        "trades": 187,
+        "wins": 70,
+        "winRatePct": 37.43,
+        "grossPnl": 8627.42,
+        "totalCost": 1683,
+        "netPnl": 6944.42,
+        "pf": 1.135,
+        "expectancy": 37.136,
+        "stdPnl": 763.92,
+        "sharpePerTrade": 0.0486,
+        "maxDdPct": 77.07,
+        "tStat": 0.665,
+        "pValue": 0.506201,
+        "skew": 1.42,
+        "kurt": 9.068,
+        "bootCiLow": -69.377,
+        "bootCiHigh": 149.461
+      },
+      "oos": {
+        "trades": 140,
+        "wins": 41,
+        "winRatePct": 29.29,
+        "grossPnl": -7563.74,
+        "totalCost": 1260,
+        "netPnl": -8823.74,
+        "pf": 0.717,
+        "expectancy": -63.027,
+        "stdPnl": 409.899,
+        "sharpePerTrade": -0.1538,
+        "maxDdPct": 114.36,
+        "tStat": -1.819,
+        "pValue": 0.068861,
+        "skew": 0.973,
+        "kurt": 2.206,
+        "bootCiLow": -127.526,
+        "bootCiHigh": 9.954
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 45,
+            "oosNet": 9374.96,
+            "oosPf": 1.759,
+            "oosExp": 208.332
+          },
+          {
+            "fold": 2,
+            "oosTrades": 58,
+            "oosNet": -888.96,
+            "oosPf": 0.933,
+            "oosExp": -15.327
+          },
+          {
+            "fold": 3,
+            "oosTrades": 53,
+            "oosNet": -2445.89,
+            "oosPf": 0.79,
+            "oosExp": -46.149
+          },
+          {
+            "fold": 4,
+            "oosTrades": 57,
+            "oosNet": -3038.91,
+            "oosPf": 0.754,
+            "oosExp": -53.314
+          },
+          {
+            "fold": 5,
+            "oosTrades": 58,
+            "oosNet": -3009.84,
+            "oosPf": 0.766,
+            "oosExp": -51.894
+          }
+        ],
+        "positiveFolds": 1,
+        "totalFolds": 5,
+        "avgOosExp": 8.33
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 71,
+          "netPnl": -5637.78
+        },
+        "RANGING": {
+          "trades": 69,
+          "netPnl": -3185.96
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 76,
+          "netPnl": -3655.55
+        },
+        "LOW_VOL": {
+          "trades": 64,
+          "netPnl": -5168.19
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 42,
+          "netPnl": 2487.44
+        },
+        "LONDON": {
+          "trades": 40,
+          "netPnl": -5324.79
+        },
+        "OVERLAP": {
+          "trades": 28,
+          "netPnl": 35.14
+        },
+        "NY": {
+          "trades": 25,
+          "netPnl": -5113.68
+        },
+        "LATE": {
+          "trades": 5,
+          "netPnl": -907.84
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.068861,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.910602,
+        "deflatedSharpeDSR": 0.0001
+      },
+      "verdict": "REJECTED_INSUFFICIENT_EDGE"
+    },
+    {
+      "hypothesis": "H6_LIQUIDITY_SWEEP_RECLAIM_20",
+      "timeframe": "H4",
+      "is": {
+        "trades": 46,
+        "wins": 15,
+        "winRatePct": 32.61,
+        "grossPnl": -1102.03,
+        "totalCost": 414,
+        "netPnl": -1516.03,
+        "pf": 0.94,
+        "expectancy": -32.957,
+        "stdPnl": 1373.45,
+        "sharpePerTrade": -0.024,
+        "maxDdPct": 71.36,
+        "tStat": -0.163,
+        "pValue": 0.870717,
+        "skew": 1.704,
+        "kurt": 7.293,
+        "bootCiLow": -384.718,
+        "bootCiHigh": 391.791
+      },
+      "oos": {
+        "trades": 27,
+        "wins": 9,
+        "winRatePct": 33.33,
+        "grossPnl": -1290.9,
+        "totalCost": 243,
+        "netPnl": -1533.9,
+        "pf": 0.872,
+        "expectancy": -56.811,
+        "stdPnl": 884.85,
+        "sharpePerTrade": -0.0642,
+        "maxDdPct": 33.69,
+        "tStat": -0.334,
+        "pValue": 0.738671,
+        "skew": 0.683,
+        "kurt": 1.5,
+        "bootCiLow": -357.306,
+        "bootCiHigh": 269.114
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 10,
+            "oosNet": -3113.82,
+            "oosPf": 0.599,
+            "oosExp": -311.382
+          },
+          {
+            "fold": 2,
+            "oosTrades": 13,
+            "oosNet": -289.39,
+            "oosPf": 0.948,
+            "oosExp": -22.261
+          },
+          {
+            "fold": 3,
+            "oosTrades": 9,
+            "oosNet": 2.05,
+            "oosPf": 1.001,
+            "oosExp": 0.228
+          },
+          {
+            "fold": 4,
+            "oosTrades": 10,
+            "oosNet": -1436.65,
+            "oosPf": 0.692,
+            "oosExp": -143.665
+          },
+          {
+            "fold": 5,
+            "oosTrades": 11,
+            "oosNet": -3564.52,
+            "oosPf": 0.398,
+            "oosExp": -324.047
+          }
+        ],
+        "positiveFolds": 1,
+        "totalFolds": 5,
+        "avgOosExp": -160.225
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 14,
+          "netPnl": 62.99
+        },
+        "RANGING": {
+          "trades": 13,
+          "netPnl": -1596.89
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 16,
+          "netPnl": -3241.47
+        },
+        "LOW_VOL": {
+          "trades": 11,
+          "netPnl": 1707.57
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 9,
+          "netPnl": -781.04
+        },
+        "LONDON": {
+          "trades": 6,
+          "netPnl": -377.68
+        },
+        "NY": {
+          "trades": 12,
+          "netPnl": -375.17
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.738671,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.987514,
+        "deflatedSharpeDSR": 0.0091
+      },
+      "verdict": "REJECTED_INSUFFICIENT_EDGE"
+    },
+    {
+      "hypothesis": "H7_BOLLINGER_SQUEEZE_BREAKOUT",
+      "timeframe": "M15",
+      "is": {
+        "trades": 340,
+        "wins": 116,
+        "winRatePct": 34.12,
+        "grossPnl": 1586.54,
+        "totalCost": 3060,
+        "netPnl": -1473.46,
+        "pf": 0.965,
+        "expectancy": -4.334,
+        "stdPnl": 308.635,
+        "sharpePerTrade": -0.014,
+        "maxDdPct": 41.41,
+        "tStat": -0.259,
+        "pValue": 0.795702,
+        "skew": 1.382,
+        "kurt": 8.123,
+        "bootCiLow": -34.353,
+        "bootCiHigh": 29.309
+      },
+      "oos": {
+        "trades": 236,
+        "wins": 79,
+        "winRatePct": 33.47,
+        "grossPnl": -59.49,
+        "totalCost": 2124,
+        "netPnl": -2183.49,
+        "pf": 0.901,
+        "expectancy": -9.252,
+        "stdPnl": 193.611,
+        "sharpePerTrade": -0.0478,
+        "maxDdPct": 32.96,
+        "tStat": -0.734,
+        "pValue": 0.462876,
+        "skew": 0.85,
+        "kurt": 2.275,
+        "bootCiLow": -31.754,
+        "bootCiHigh": 16.827
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 101,
+            "oosNet": -1623.18,
+            "oosPf": 0.898,
+            "oosExp": -16.071
+          },
+          {
+            "fold": 2,
+            "oosTrades": 97,
+            "oosNet": -1909.25,
+            "oosPf": 0.804,
+            "oosExp": -19.683
+          },
+          {
+            "fold": 3,
+            "oosTrades": 96,
+            "oosNet": 570.12,
+            "oosPf": 1.07,
+            "oosExp": 5.939
+          },
+          {
+            "fold": 4,
+            "oosTrades": 97,
+            "oosNet": -2449.52,
+            "oosPf": 0.745,
+            "oosExp": -25.253
+          },
+          {
+            "fold": 5,
+            "oosTrades": 99,
+            "oosNet": -678.83,
+            "oosPf": 0.928,
+            "oosExp": -6.857
+          }
+        ],
+        "positiveFolds": 1,
+        "totalFolds": 5,
+        "avgOosExp": -12.385
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 75,
+          "netPnl": 1825.21
+        },
+        "RANGING": {
+          "trades": 161,
+          "netPnl": -4008.71
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 88,
+          "netPnl": -667.31
+        },
+        "LOW_VOL": {
+          "trades": 148,
+          "netPnl": -1516.19
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 94,
+          "netPnl": 995.1
+        },
+        "LONDON": {
+          "trades": 61,
+          "netPnl": -2113.89
+        },
+        "OVERLAP": {
+          "trades": 36,
+          "netPnl": 89.17
+        },
+        "NY": {
+          "trades": 16,
+          "netPnl": -657.47
+        },
+        "LATE": {
+          "trades": 29,
+          "netPnl": -496.39
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.462876,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.910602,
+        "deflatedSharpeDSR": 0.0029
+      },
+      "verdict": "REJECTED_INSUFFICIENT_EDGE"
+    },
+    {
+      "hypothesis": "H7_BOLLINGER_SQUEEZE_BREAKOUT",
+      "timeframe": "M30",
+      "is": {
+        "trades": 159,
+        "wins": 62,
+        "winRatePct": 38.99,
+        "grossPnl": 8282.22,
+        "totalCost": 1431,
+        "netPnl": 6851.22,
+        "pf": 1.264,
+        "expectancy": 43.089,
+        "stdPnl": 447.737,
+        "sharpePerTrade": 0.0962,
+        "maxDdPct": 20.74,
+        "tStat": 1.214,
+        "pValue": 0.224932,
+        "skew": 1.23,
+        "kurt": 5.626,
+        "bootCiLow": -25.132,
+        "bootCiHigh": 108.597
+      },
+      "oos": {
+        "trades": 121,
+        "wins": 37,
+        "winRatePct": 30.58,
+        "grossPnl": -2043.54,
+        "totalCost": 1089,
+        "netPnl": -3132.54,
+        "pf": 0.818,
+        "expectancy": -25.889,
+        "stdPnl": 279.916,
+        "sharpePerTrade": -0.0925,
+        "maxDdPct": 55.95,
+        "tStat": -1.017,
+        "pValue": 0.30898,
+        "skew": 0.901,
+        "kurt": 2.049,
+        "bootCiLow": -71.443,
+        "bootCiHigh": 24.063
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 40,
+            "oosNet": 4799.38,
+            "oosPf": 1.616,
+            "oosExp": 119.984
+          },
+          {
+            "fold": 2,
+            "oosTrades": 48,
+            "oosNet": 1605.23,
+            "oosPf": 1.252,
+            "oosExp": 33.442
+          },
+          {
+            "fold": 3,
+            "oosTrades": 45,
+            "oosNet": -910.49,
+            "oosPf": 0.849,
+            "oosExp": -20.233
+          },
+          {
+            "fold": 4,
+            "oosTrades": 51,
+            "oosNet": -1631.91,
+            "oosPf": 0.777,
+            "oosExp": -31.998
+          },
+          {
+            "fold": 5,
+            "oosTrades": 44,
+            "oosNet": -318.18,
+            "oosPf": 0.949,
+            "oosExp": -7.231
+          }
+        ],
+        "positiveFolds": 2,
+        "totalFolds": 5,
+        "avgOosExp": 18.793
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 29,
+          "netPnl": -484.76
+        },
+        "RANGING": {
+          "trades": 92,
+          "netPnl": -2647.78
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 56,
+          "netPnl": -1146.23
+        },
+        "LOW_VOL": {
+          "trades": 65,
+          "netPnl": -1986.31
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 60,
+          "netPnl": -573.6
+        },
+        "LONDON": {
+          "trades": 19,
+          "netPnl": 150.32
+        },
+        "OVERLAP": {
+          "trades": 26,
+          "netPnl": -1974.22
+        },
+        "NY": {
+          "trades": 12,
+          "netPnl": 47.15
+        },
+        "LATE": {
+          "trades": 4,
+          "netPnl": -782.19
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.30898,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.910602,
+        "deflatedSharpeDSR": 0.0015
+      },
+      "verdict": "REJECTED_INSUFFICIENT_EDGE"
+    },
+    {
+      "hypothesis": "H7_BOLLINGER_SQUEEZE_BREAKOUT",
+      "timeframe": "H1",
+      "is": {
+        "trades": 87,
+        "wins": 35,
+        "winRatePct": 40.23,
+        "grossPnl": 2056.96,
+        "totalCost": 783,
+        "netPnl": 1273.96,
+        "pf": 1.059,
+        "expectancy": 14.643,
+        "stdPnl": 579.798,
+        "sharpePerTrade": 0.0253,
+        "maxDdPct": 51.84,
+        "tStat": 0.236,
+        "pValue": 0.813767,
+        "skew": 0.312,
+        "kurt": 2.065,
+        "bootCiLow": -97.73,
+        "bootCiHigh": 140.917
+      },
+      "oos": {
+        "trades": 56,
+        "wins": 18,
+        "winRatePct": 32.14,
+        "grossPnl": -683.83,
+        "totalCost": 504,
+        "netPnl": -1187.83,
+        "pf": 0.897,
+        "expectancy": -21.211,
+        "stdPnl": 426.719,
+        "sharpePerTrade": -0.0497,
+        "maxDdPct": 34.32,
+        "tStat": -0.372,
+        "pValue": 0.709909,
+        "skew": 0.841,
+        "kurt": 1.917,
+        "bootCiLow": -126.722,
+        "bootCiHigh": 97.109
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 19,
+            "oosNet": 2062.8,
+            "oosPf": 1.436,
+            "oosExp": 108.568
+          },
+          {
+            "fold": 2,
+            "oosTrades": 23,
+            "oosNet": -483.08,
+            "oosPf": 0.904,
+            "oosExp": -21.003
+          },
+          {
+            "fold": 3,
+            "oosTrades": 20,
+            "oosNet": 2442.18,
+            "oosPf": 1.803,
+            "oosExp": 122.109
+          },
+          {
+            "fold": 4,
+            "oosTrades": 21,
+            "oosNet": -1499.51,
+            "oosPf": 0.692,
+            "oosExp": -71.405
+          },
+          {
+            "fold": 5,
+            "oosTrades": 22,
+            "oosNet": -229.82,
+            "oosPf": 0.95,
+            "oosExp": -10.447
+          }
+        ],
+        "positiveFolds": 2,
+        "totalFolds": 5,
+        "avgOosExp": 25.564
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 19,
+          "netPnl": -392.09
+        },
+        "RANGING": {
+          "trades": 37,
+          "netPnl": -795.73
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 26,
+          "netPnl": -547.98
+        },
+        "LOW_VOL": {
+          "trades": 30,
+          "netPnl": -639.84
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 20,
+          "netPnl": -1828.86
+        },
+        "LONDON": {
+          "trades": 15,
+          "netPnl": 1054.6
+        },
+        "OVERLAP": {
+          "trades": 13,
+          "netPnl": -1104.63
+        },
+        "NY": {
+          "trades": 5,
+          "netPnl": 1734.49
+        },
+        "LATE": {
+          "trades": 3,
+          "netPnl": -1043.42
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.709909,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.987514,
+        "deflatedSharpeDSR": 0.0081
+      },
+      "verdict": "REJECTED_INSUFFICIENT_EDGE"
+    },
+    {
+      "hypothesis": "H7_BOLLINGER_SQUEEZE_BREAKOUT",
+      "timeframe": "H4",
+      "is": {
+        "trades": 21,
+        "wins": 7,
+        "winRatePct": 33.33,
+        "grossPnl": -829.37,
+        "totalCost": 189,
+        "netPnl": -1018.37,
+        "pf": 0.912,
+        "expectancy": -48.494,
+        "stdPnl": 1142.084,
+        "sharpePerTrade": -0.0425,
+        "maxDdPct": 33.02,
+        "tStat": -0.195,
+        "pValue": 0.845722,
+        "skew": 0.632,
+        "kurt": 1.477,
+        "bootCiLow": -531.915,
+        "bootCiHigh": 476.701
+      },
+      "oos": {
+        "trades": 13,
+        "wins": 4,
+        "winRatePct": 30.77,
+        "grossPnl": -448.09,
+        "totalCost": 117,
+        "netPnl": -565.09,
+        "pf": 0.9,
+        "expectancy": -43.469,
+        "stdPnl": 917.375,
+        "sharpePerTrade": -0.0474,
+        "maxDdPct": 21.55,
+        "tStat": -0.171,
+        "pValue": 0.864346,
+        "skew": 0.718,
+        "kurt": 1.453,
+        "bootCiLow": -495.275,
+        "bootCiHigh": 454.189
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 4,
+            "oosNet": 1415.7,
+            "oosPf": 1.668,
+            "oosExp": 353.926
+          },
+          {
+            "fold": 2,
+            "oosTrades": 2,
+            "oosNet": -1324.25,
+            "oosPf": 0,
+            "oosExp": -662.125
+          },
+          {
+            "fold": 3,
+            "oosTrades": 4,
+            "oosNet": 2784.37,
+            "oosPf": 5.593,
+            "oosExp": 696.093
+          },
+          {
+            "fold": 4,
+            "oosTrades": 5,
+            "oosNet": -1328.65,
+            "oosPf": 0.478,
+            "oosExp": -265.729
+          },
+          {
+            "fold": 5,
+            "oosTrades": 3,
+            "oosNet": -244.52,
+            "oosPf": 0.829,
+            "oosExp": -81.506
+          }
+        ],
+        "positiveFolds": 2,
+        "totalFolds": 5,
+        "avgOosExp": 8.132
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 3,
+          "netPnl": 2122.57
+        },
+        "RANGING": {
+          "trades": 10,
+          "netPnl": -2687.66
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 9,
+          "netPnl": -257.44
+        },
+        "LOW_VOL": {
+          "trades": 4,
+          "netPnl": -307.65
+        }
+      },
+      "oosBySession": {
+        "ASIA": {
+          "trades": 3,
+          "netPnl": -145.64
+        },
+        "LONDON": {
+          "trades": 2,
+          "netPnl": -1171.42
+        },
+        "NY": {
+          "trades": 8,
+          "netPnl": 751.98
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.864346,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.987514,
+        "deflatedSharpeDSR": 0.0134
+      },
+      "verdict": "REJECTED_INSUFFICIENT_EDGE"
+    },
+    {
+      "hypothesis": "H8_ASIA_RANGE_LONDON_BREAKOUT",
+      "timeframe": "M15",
+      "is": {
+        "trades": 130,
+        "wins": 45,
+        "winRatePct": 34.62,
+        "grossPnl": 3231.7,
+        "totalCost": 1170,
+        "netPnl": 2061.7,
+        "pf": 1.124,
+        "expectancy": 15.859,
+        "stdPnl": 340.597,
+        "sharpePerTrade": 0.0466,
+        "maxDdPct": 22.26,
+        "tStat": 0.531,
+        "pValue": 0.595488,
+        "skew": 1.569,
+        "kurt": 6.794,
+        "bootCiLow": -37.751,
+        "bootCiHigh": 75.013
+      },
+      "oos": {
+        "trades": 86,
+        "wins": 34,
+        "winRatePct": 39.53,
+        "grossPnl": 1083.99,
+        "totalCost": 774,
+        "netPnl": 309.99,
+        "pf": 1.036,
+        "expectancy": 3.605,
+        "stdPnl": 212.556,
+        "sharpePerTrade": 0.017,
+        "maxDdPct": 16.06,
+        "tStat": 0.157,
+        "pValue": 0.875039,
+        "skew": 0.44,
+        "kurt": 1.355,
+        "bootCiLow": -40.721,
+        "bootCiHigh": 53.461
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 34,
+            "oosNet": -1232.05,
+            "oosPf": 0.803,
+            "oosExp": -36.237
+          },
+          {
+            "fold": 2,
+            "oosTrades": 39,
+            "oosNet": 811.35,
+            "oosPf": 1.201,
+            "oosExp": 20.804
+          },
+          {
+            "fold": 3,
+            "oosTrades": 37,
+            "oosNet": 97.04,
+            "oosPf": 1.025,
+            "oosExp": 2.623
+          },
+          {
+            "fold": 4,
+            "oosTrades": 37,
+            "oosNet": 181.12,
+            "oosPf": 1.048,
+            "oosExp": 4.895
+          },
+          {
+            "fold": 5,
+            "oosTrades": 34,
+            "oosNet": -671.94,
+            "oosPf": 0.811,
+            "oosExp": -19.763
+          }
+        ],
+        "positiveFolds": 3,
+        "totalFolds": 5,
+        "avgOosExp": -5.536
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 54,
+          "netPnl": -884.89
+        },
+        "RANGING": {
+          "trades": 32,
+          "netPnl": 1194.88
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 48,
+          "netPnl": -1240.14
+        },
+        "LOW_VOL": {
+          "trades": 38,
+          "netPnl": 1550.13
+        }
+      },
+      "oosBySession": {
+        "LONDON": {
+          "trades": 68,
+          "netPnl": 1268.24
+        },
+        "OVERLAP": {
+          "trades": 18,
+          "netPnl": -958.25
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.875039,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.987514,
+        "deflatedSharpeDSR": 0.0263
+      },
+      "verdict": "EXPLORATORY_WEAK_NOT_CERTIFIED"
+    },
+    {
+      "hypothesis": "H8_ASIA_RANGE_LONDON_BREAKOUT",
+      "timeframe": "M30",
+      "is": {
+        "trades": 123,
+        "wins": 43,
+        "winRatePct": 34.96,
+        "grossPnl": -329.46,
+        "totalCost": 1107,
+        "netPnl": -1436.46,
+        "pf": 0.94,
+        "expectancy": -11.679,
+        "stdPnl": 441.606,
+        "sharpePerTrade": -0.0264,
+        "maxDdPct": 64.84,
+        "tStat": -0.293,
+        "pValue": 0.769296,
+        "skew": 0.49,
+        "kurt": 3.303,
+        "bootCiLow": -87.631,
+        "bootCiHigh": 66.5
+      },
+      "oos": {
+        "trades": 84,
+        "wins": 31,
+        "winRatePct": 36.9,
+        "grossPnl": 838.91,
+        "totalCost": 756,
+        "netPnl": 82.91,
+        "pf": 1.007,
+        "expectancy": 0.987,
+        "stdPnl": 300.538,
+        "sharpePerTrade": 0.0033,
+        "maxDdPct": 19.43,
+        "tStat": 0.03,
+        "pValue": 0.975988,
+        "skew": 0.548,
+        "kurt": 1.465,
+        "bootCiLow": -65.479,
+        "bootCiHigh": 67.326
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 32,
+            "oosNet": -2816,
+            "oosPf": 0.671,
+            "oosExp": -88
+          },
+          {
+            "fold": 2,
+            "oosTrades": 37,
+            "oosNet": 3608.08,
+            "oosPf": 1.84,
+            "oosExp": 97.516
+          },
+          {
+            "fold": 3,
+            "oosTrades": 36,
+            "oosNet": 821.96,
+            "oosPf": 1.167,
+            "oosExp": 22.832
+          },
+          {
+            "fold": 4,
+            "oosTrades": 37,
+            "oosNet": 204.63,
+            "oosPf": 1.04,
+            "oosExp": 5.531
+          },
+          {
+            "fold": 5,
+            "oosTrades": 33,
+            "oosNet": -541.75,
+            "oosPf": 0.889,
+            "oosExp": -16.417
+          }
+        ],
+        "positiveFolds": 3,
+        "totalFolds": 5,
+        "avgOosExp": 4.292
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 40,
+          "netPnl": 126.59
+        },
+        "RANGING": {
+          "trades": 44,
+          "netPnl": -43.68
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 42,
+          "netPnl": -937.14
+        },
+        "LOW_VOL": {
+          "trades": 42,
+          "netPnl": 1020.04
+        }
+      },
+      "oosBySession": {
+        "LONDON": {
+          "trades": 62,
+          "netPnl": 2427.66
+        },
+        "OVERLAP": {
+          "trades": 21,
+          "netPnl": -2042.15
+        },
+        "NY": {
+          "trades": 1,
+          "netPnl": -302.6
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.975988,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.987514,
+        "deflatedSharpeDSR": 0.0198
+      },
+      "verdict": "EXPLORATORY_WEAK_NOT_CERTIFIED"
+    },
+    {
+      "hypothesis": "H8_ASIA_RANGE_LONDON_BREAKOUT",
+      "timeframe": "H1",
+      "is": {
+        "trades": 104,
+        "wins": 39,
+        "winRatePct": 37.5,
+        "grossPnl": 4798.74,
+        "totalCost": 936,
+        "netPnl": 3862.74,
+        "pf": 1.148,
+        "expectancy": 37.142,
+        "stdPnl": 672.158,
+        "sharpePerTrade": 0.0553,
+        "maxDdPct": 40.93,
+        "tStat": 0.564,
+        "pValue": 0.573083,
+        "skew": 1.371,
+        "kurt": 6.931,
+        "bootCiLow": -84.881,
+        "bootCiHigh": 169.654
+      },
+      "oos": {
+        "trades": 74,
+        "wins": 31,
+        "winRatePct": 41.89,
+        "grossPnl": 5542.72,
+        "totalCost": 666,
+        "netPnl": 4876.72,
+        "pf": 1.368,
+        "expectancy": 65.902,
+        "stdPnl": 455.882,
+        "sharpePerTrade": 0.1446,
+        "maxDdPct": 16.81,
+        "tStat": 1.244,
+        "pValue": 0.213669,
+        "skew": 0.414,
+        "kurt": 1.327,
+        "bootCiLow": -39.692,
+        "bootCiHigh": 171.815
+      },
+      "walkForward5Fold": {
+        "folds": [
+          {
+            "fold": 1,
+            "oosTrades": 25,
+            "oosNet": -2226.39,
+            "oosPf": 0.756,
+            "oosExp": -89.056
+          },
+          {
+            "fold": 2,
+            "oosTrades": 33,
+            "oosNet": 4504.68,
+            "oosPf": 1.767,
+            "oosExp": 136.505
+          },
+          {
+            "fold": 3,
+            "oosTrades": 32,
+            "oosNet": 1102.54,
+            "oosPf": 1.181,
+            "oosExp": 34.454
+          },
+          {
+            "fold": 4,
+            "oosTrades": 32,
+            "oosNet": 763.89,
+            "oosPf": 1.121,
+            "oosExp": 23.872
+          },
+          {
+            "fold": 5,
+            "oosTrades": 28,
+            "oosNet": 2595.65,
+            "oosPf": 1.548,
+            "oosExp": 92.702
+          }
+        ],
+        "positiveFolds": 4,
+        "totalFolds": 5,
+        "avgOosExp": 39.695
+      },
+      "oosByRegime": {
+        "TRENDING": {
+          "trades": 26,
+          "netPnl": 844.54
+        },
+        "RANGING": {
+          "trades": 48,
+          "netPnl": 4032.18
+        }
+      },
+      "oosByVol": {
+        "HIGH_VOL": {
+          "trades": 34,
+          "netPnl": 4941.92
+        },
+        "LOW_VOL": {
+          "trades": 40,
+          "netPnl": -65.2
+        }
+      },
+      "oosBySession": {
+        "LONDON": {
+          "trades": 48,
+          "netPnl": 6575.69
+        },
+        "OVERLAP": {
+          "trades": 20,
+          "netPnl": -3005.01
+        },
+        "NY": {
+          "trades": 6,
+          "netPnl": 1306.03
+        }
+      },
+      "multipleTesting": {
+        "totalTrialsN": 31,
+        "rawP": 0.213669,
+        "bonferroniP": 1,
+        "bhFdrQ": 0.910602,
+        "deflatedSharpeDSR": 0.1902
+      },
+      "verdict": "EXPLORATORY_WEAK_NOT_CERTIFIED"
+    }
+  ],
+  "emp001MultiTimeframe": [
+    {
+      "tf": "M15",
+      "oosBars": 9744,
+      "swings": 1706,
+      "events": 897,
+      "cutEvents": 539,
+      "fullEventsUpToCut": 539,
+      "exactCausalMatch": true,
+      "sampleEventKeys": [
+        "event_id",
+        "run_id",
+        "dataset_id",
+        "instrument",
+        "timeframe",
+        "event_type",
+        "direction",
+        "reference_structure",
+        "swing_ids",
+        "candle_ids",
+        "event_time",
+        "detection_time",
+        "confirmation_time",
+        "availability_time",
+        "algorithm_version",
+        "confirmation_rule",
+        "invalidation_rule",
+        "evidence_quality",
+        "confidence_category",
+        "break_price"
+      ],
+      "continuation8Bar": {
+        "rate": 50.61,
+        "low": 47.35,
+        "high": 53.88
+      }
+    },
+    {
+      "tf": "H1",
+      "oosBars": 2459,
+      "swings": 426,
+      "events": 240,
+      "cutEvents": 154,
+      "fullEventsUpToCut": 154,
+      "exactCausalMatch": true,
+      "sampleEventKeys": [
+        "event_id",
+        "run_id",
+        "dataset_id",
+        "instrument",
+        "timeframe",
+        "event_type",
+        "direction",
+        "reference_structure",
+        "swing_ids",
+        "candle_ids",
+        "event_time",
+        "detection_time",
+        "confirmation_time",
+        "availability_time",
+        "algorithm_version",
+        "confirmation_rule",
+        "invalidation_rule",
+        "evidence_quality",
+        "confidence_category",
+        "break_price"
+      ],
+      "continuation8Bar": {
+        "rate": 47.68,
+        "low": 41.41,
+        "high": 54.02
+      }
+    },
+    {
+      "tf": "H4",
+      "oosBars": 644,
+      "swings": 116,
+      "events": 68,
+      "cutEvents": 45,
+      "fullEventsUpToCut": 45,
+      "exactCausalMatch": true,
+      "sampleEventKeys": [
+        "event_id",
+        "run_id",
+        "dataset_id",
+        "instrument",
+        "timeframe",
+        "event_type",
+        "direction",
+        "reference_structure",
+        "swing_ids",
+        "candle_ids",
+        "event_time",
+        "detection_time",
+        "confirmation_time",
+        "availability_time",
+        "algorithm_version",
+        "confirmation_rule",
+        "invalidation_rule",
+        "evidence_quality",
+        "confidence_category",
+        "break_price"
+      ],
+      "continuation8Bar": {
+        "rate": 55.22,
+        "low": 43.36,
+        "high": 66.52
+      }
+    },
+    {
+      "tf": "D1",
+      "oosBars": 123,
+      "swings": 23,
+      "events": 12,
+      "cutEvents": 3,
+      "fullEventsUpToCut": 3,
+      "exactCausalMatch": true,
+      "sampleEventKeys": [
+        "event_id",
+        "run_id",
+        "dataset_id",
+        "instrument",
+        "timeframe",
+        "event_type",
+        "direction",
+        "reference_structure",
+        "swing_ids",
+        "candle_ids",
+        "event_time",
+        "detection_time",
+        "confirmation_time",
+        "availability_time",
+        "algorithm_version",
+        "confirmation_rule",
+        "invalidation_rule",
+        "evidence_quality",
+        "confidence_category",
+        "break_price"
+      ],
+      "continuation8Bar": {
+        "rate": 70,
+        "low": 39.68,
+        "high": 89.22
+      }
+    }
+  ],
+  "emp002ExpandedPatterns": {
+    "H1": {
+      "BULL_ENGULFING": {
+        "hits": 71,
+        "total": 158,
+        "ci95": {
+          "rate": 44.94,
+          "low": 37.39,
+          "high": 52.72
+        }
+      },
+      "BEAR_ENGULFING": {
+        "hits": 86,
+        "total": 181,
+        "ci95": {
+          "rate": 47.51,
+          "low": 40.37,
+          "high": 54.76
+        }
+      },
+      "HAMMER_PIN_BULL": {
+        "hits": 126,
+        "total": 264,
+        "ci95": {
+          "rate": 47.73,
+          "low": 41.78,
+          "high": 53.74
+        }
+      },
+      "SHOOTING_STAR_BEAR": {
+        "hits": 153,
+        "total": 309,
+        "ci95": {
+          "rate": 49.51,
+          "low": 43.98,
+          "high": 55.06
+        }
+      },
+      "INSIDE_BAR_EXP": {
+        "hits": 244,
+        "total": 405,
+        "ci95": {
+          "rate": 60.25,
+          "low": 55.41,
+          "high": 64.9
+        }
+      },
+      "DOJI_REVERSAL": {
+        "hits": 161,
+        "total": 314,
+        "ci95": {
+          "rate": 51.27,
+          "low": 45.76,
+          "high": 56.75
+        }
+      }
+    },
+    "M15": {
+      "BULL_ENGULFING": {
+        "hits": 305,
+        "total": 643,
+        "ci95": {
+          "rate": 47.43,
+          "low": 43.6,
+          "high": 51.3
+        }
+      },
+      "BEAR_ENGULFING": {
+        "hits": 372,
+        "total": 727,
+        "ci95": {
+          "rate": 51.17,
+          "low": 47.54,
+          "high": 54.79
+        }
+      },
+      "HAMMER_PIN_BULL": {
+        "hits": 538,
+        "total": 1109,
+        "ci95": {
+          "rate": 48.51,
+          "low": 45.58,
+          "high": 51.45
+        }
+      },
+      "SHOOTING_STAR_BEAR": {
+        "hits": 545,
+        "total": 1173,
+        "ci95": {
+          "rate": 46.46,
+          "low": 43.62,
+          "high": 49.32
+        }
+      },
+      "INSIDE_BAR_EXP": {
+        "hits": 720,
+        "total": 1309,
+        "ci95": {
+          "rate": 55,
+          "low": 52.3,
+          "high": 57.68
+        }
+      },
+      "DOJI_REVERSAL": {
+        "hits": 591,
+        "total": 1196,
+        "ci95": {
+          "rate": 49.41,
+          "low": 46.59,
+          "high": 52.25
+        }
+      }
+    }
+  },
+  "emp003CostAdjustedZoneBacktest": {
+    "zonesDiscovered": 680,
+    "nonOverlappingTrades": 139,
+    "wins": 65,
+    "winRatePct": 46.76,
+    "grossPnl": 4086.48,
+    "totalCost": 1251,
+    "netPnl": 2835.48,
+    "expectancy": 20.399,
+    "pf": 1.199,
+    "costModel": "$0.60 spread + $0.15 slip, 12 oz (0.12 lot), SL=0.5w beyond zone, TP=2.5w, maxHold=40h"
+  },
+  "emp004Full19Indicators": {
+    "count": 19,
+    "leakFree": {
+      "ema20": true,
+      "rsi14": true,
+      "atr14": true,
+      "stoch14": true,
+      "zeroNanOrOob": true
+    },
+    "indicators": [
+      {
+        "indicator": "EMA20",
+        "valid": 6148,
+        "warmupNulls": 19,
+        "nanOrInf": 0,
+        "outOfBounds": 0
+      },
+      {
+        "indicator": "EMA50",
+        "valid": 6118,
+        "warmupNulls": 49,
+        "nanOrInf": 0,
+        "outOfBounds": 0
+      },
+      {
+        "indicator": "EMA200",
+        "valid": 5968,
+        "warmupNulls": 199,
+        "nanOrInf": 0,
+        "outOfBounds": 0
+      },
+      {
+        "indicator": "SMA20",
+        "valid": 6148,
+        "warmupNulls": 19,
+        "nanOrInf": 0,
+        "outOfBounds": 0
+      },
+      {
+        "indicator": "SMA50",
+        "valid": 6118,
+        "warmupNulls": 49,
+        "nanOrInf": 0,
+        "outOfBounds": 0
+      },
+      {
+        "indicator": "WMA20",
+        "valid": 6148,
+        "warmupNulls": 19,
+        "nanOrInf": 0,
+        "outOfBounds": 0
+      },
+      {
+        "indicator": "ATR14",
+        "valid": 6153,
+        "warmupNulls": 14,
+        "nanOrInf": 0,
+        "outOfBounds": 0
+      },
+      {
+        "indicator": "RSI14",
+        "valid": 6153,
+        "warmupNulls": 14,
+        "nanOrInf": 0,
+        "outOfBounds": 0
+      },
+      {
+        "indicator": "MACD_12_26",
+        "valid": 6142,
+        "warmupNulls": 25,
+        "nanOrInf": 0,
+        "outOfBounds": 0
+      },
+      {
+        "indicator": "BB_UPPER_20_2",
+        "valid": 6148,
+        "warmupNulls": 19,
+        "nanOrInf": 0,
+        "outOfBounds": 0
+      },
+      {
+        "indicator": "BB_LOWER_20_2",
+        "valid": 6148,
+        "warmupNulls": 19,
+        "nanOrInf": 0,
+        "outOfBounds": 0
+      },
+      {
+        "indicator": "STOCH_K_14",
+        "valid": 6154,
+        "warmupNulls": 13,
+        "nanOrInf": 0,
+        "outOfBounds": 0
+      },
+      {
+        "indicator": "WILLIAMS_R_14",
+        "valid": 6154,
+        "warmupNulls": 13,
+        "nanOrInf": 0,
+        "outOfBounds": 0
+      },
+      {
+        "indicator": "CCI_20",
+        "valid": 6148,
+        "warmupNulls": 19,
+        "nanOrInf": 0,
+        "outOfBounds": 0
+      },
+      {
+        "indicator": "ROC_12",
+        "valid": 6155,
+        "warmupNulls": 12,
+        "nanOrInf": 0,
+        "outOfBounds": 0
+      },
+      {
+        "indicator": "ZSCORE_20",
+        "valid": 6141,
+        "warmupNulls": 26,
+        "nanOrInf": 0,
+        "outOfBounds": 0
+      },
+      {
+        "indicator": "REALIZED_VOL_20",
+        "valid": 6147,
+        "warmupNulls": 20,
+        "nanOrInf": 0,
+        "outOfBounds": 0
+      },
+      {
+        "indicator": "PARKINSON_VOL_20",
+        "valid": 6148,
+        "warmupNulls": 19,
+        "nanOrInf": 0,
+        "outOfBounds": 0
+      },
+      {
+        "indicator": "DONCHIAN_WIDTH_20",
+        "valid": 6148,
+        "warmupNulls": 19,
+        "nanOrInf": 0,
+        "outOfBounds": 0
+      }
+    ]
+  },
+  "freeOfficialFeedProbes": {
+    "FF_WEEKLY_THIRD_PARTY": {
+      "url": "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+      "httpStatus": 200,
+      "bytes": 4819,
+      "sha256": "1020f5eec381ef83650914426bc98a15816bf0941ad0ed43ab42d215d8b39d48",
+      "preview": "[{\"title\":\"Bank Holiday\",\"country\":\"NZD\",\"date\":\"2026-12-27T15:00:00-05:00\",\"impact\":\"Holiday\",\"forecast\":\"\",\"previous\":\"\"},{\"title\":\"Bank Holiday\",\"country\":\"AUD\",\"date\":\"2026-12-27T16:00:00-05:00\",\"impact\":\"Holiday\",\"f",
+      "eventCount": 37,
+      "usdHighImpact": 1,
+      "provenanceNote": "THIRD_PARTY_WEEKLY_ONLY — NO HISTORICAL FIRST-PRINT CONSENSUS ARCHIVE; NOT SUBSTITUTED FOR OFFICIAL PIT FEED"
+    },
+    "FED_FOMC_CALENDAR": {
+      "url": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
+      "httpStatus": 200,
+      "bytes": 167165,
+      "sha256": "7e942956d719f01561e5b0c5918c11b35dd17c49a94cf120b3f8498ce5fe27bb",
+      "preview": "<!doctype html> <html lang=\"en\" class=\"no-js\"> <head> <meta charset=\"utf-8\"> <meta http-equiv=\"X-UA-Compatible\" content=\"IE=edge\"/> <meta name=\"viewport\" content=\"width=device-width, init"
+    },
+    "BLS_V1_CPI": {
+      "url": "https://api.bls.gov/publicAPI/v1/timeseries/data/CUSR0000SA0?startyear=2025&endyear=2026",
+      "httpStatus": 200,
+      "bytes": 3293,
+      "sha256": "d666ba188a9fd56e2000c106b75f9124ddbabc9e28da59fd5cd58996c6f0f106",
+      "preview": "{\"status\":\"REQUEST_SUCCEEDED\",\"responseTime\":19,\"message\":[],\"Results\":{ \"series\": [{\"seriesID\":\"CUSR0000SA0\",\"data\":[{\"year\":\"2026\",\"period\":\"M11\",\"periodName\":\"November\",\"latest\":\"true\",\"value\":\"337.196\",\"footnotes\":[{",
+      "status": "REQUEST_SUCCEEDED",
+      "latestObs": [
+        {
+          "year": "2026",
+          "period": "M11",
+          "periodName": "November",
+          "latest": "true",
+          "value": "337.196",
+          "footnotes": [
+            {}
+          ]
+        },
+        {
+          "year": "2026",
+          "period": "M10",
+          "periodName": "October",
+          "value": "337.476",
+          "footnotes": [
+            {}
+          ]
+        },
+        {
+          "year": "2026",
+          "period": "M09",
+          "periodName": "September",
+          "value": "336.298",
+          "footnotes": [
+            {}
+          ]
+        }
+      ]
+    },
+    "BLS_V1_NFP": {
+      "url": "https://api.bls.gov/publicAPI/v1/timeseries/data/CES0000000001?startyear=2025&endyear=2026",
+      "httpStatus": 200,
+      "bytes": 3252,
+      "sha256": "43a861ff94ab64d4993a0d6e74d2a4eae138cac483f6aa8fc9836694b772ca0a",
+      "preview": "{\"status\":\"REQUEST_SUCCEEDED\",\"responseTime\":22,\"message\":[],\"Results\":{ \"series\": [{\"seriesID\":\"CES0000000001\",\"data\":[{\"year\":\"2026\",\"period\":\"M11\",\"periodName\":\"November\",\"latest\":\"true\",\"value\":\"159209\",\"footnotes\":["
+    },
+    "UST_GOLD_RESERVE": {
+      "url": "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v2/accounting/od/gold_reserve?page[size]=2&sort=-record_date",
+      "httpStatus": 200,
+      "bytes": 2327,
+      "sha256": "5f4520277f4885928ae32cd250b211eb995b7b55206be2ee12e7de53848f4377",
+      "preview": "{\"data\":[{\"record_date\":\"2026-11-30\",\"facility_desc\":\"Mint Held Gold - Deep Storage\",\"form_desc\":\"Gold Bullion\",\"location_desc\":\"Denver, CO\",\"fine_troy_ounce_qty\":\"43853707.279\",\"book_value_amt\":\"1851599995.81\",\"src_line"
+    },
+    "CFTC_GOLD_COT": {
+      "url": "https://publicreporting.cftc.gov/resource/6dca-aqww.json?$limit=2&$where=cftc_contract_market_code=%27088691%27&$order=report_date_as_yyyy_mm_dd%20DESC",
+      "httpStatus": 200,
+      "bytes": 9308,
+      "sha256": "1c4fac1961604a02eb95dac9cacb7e9b912a72a678ca19219d1689a12da3e675",
+      "preview": "[{\"id\":\"261221088691F\",\"market_and_exchange_names\":\"GOLD - COMMODITY EXCHANGE INC.\",\"report_date_as_yyyy_mm_dd\":\"2026-12-21T00:00:00.000\",\"yyyy_report_week_ww\":\"2026 Report Week 52\",\"contract_market_name\":\"GOLD\",\"cftc_co",
+      "latestReportDate": "2026-12-21T00:00:00.000",
+      "openInterest": "370718"
+    }
+  }
+}

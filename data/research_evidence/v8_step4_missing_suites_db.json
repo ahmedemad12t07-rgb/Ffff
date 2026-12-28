@@ -1,0 +1,115 @@
+{
+  "executedAt": "2026-12-28T13:04:59.567Z",
+  "emp006": {
+    "runId": "VAL-EMP006-SUITE58-V8-20261228",
+    "total": 58,
+    "passed": 58,
+    "failed": 0,
+    "blocked": 0,
+    "dbValidationRunsCount": 12
+  },
+  "emp011": {
+    "batchId": "BATCH-V8-20261228",
+    "total": 82,
+    "passed": 82,
+    "failed": 0,
+    "blocked": 0,
+    "dbTestExecutionsCount": 82
+  },
+  "emp012": {
+    "specId": "SPEC_XAUUSD_USD_100OZ_RESEARCH_V8",
+    "datasetsPersisted": 3,
+    "reportsPersisted": 3,
+    "gateDecisionsPersisted": 0,
+    "runs": [
+      {
+        "datasetId": "DS_6Y_OOS_H4_DONCHIAN20_EMA200_TREND_H4",
+        "reportId": "RPT12_V8_H4_DONCHIAN20_EMA200_TREND_H4",
+        "tradeCount": 85,
+        "enginesExecuted": 30,
+        "discrepancies": 0,
+        "deflatedSharpeProbability": 0.391487,
+        "pendingHumanGates": 16
+      },
+      {
+        "datasetId": "DS_6Y_OOS_H7_BOLLINGER_SQUEEZE_BREAKOUT_H4",
+        "reportId": "RPT12_V8_H7_BOLLINGER_SQUEEZE_BREAKOUT_H4",
+        "tradeCount": 68,
+        "enginesExecuted": 30,
+        "discrepancies": 0,
+        "deflatedSharpeProbability": 0.161393,
+        "pendingHumanGates": 16
+      },
+      {
+        "datasetId": "DS_6Y_OOS_H8_ASIA_RANGE_LONDON_BREAKOUT_H1",
+        "reportId": "RPT12_V8_H8_ASIA_RANGE_LONDON_BREAKOUT_H1",
+        "tradeCount": 386,
+        "enginesExecuted": 30,
+        "discrepancies": 0,
+        "deflatedSharpeProbability": 0.009464,
+        "pendingHumanGates": 16
+      }
+    ]
+  },
+  "emp013": {
+    "runId": "TRUN13_1798463102313_87C6",
+    "totalTests": 35,
+    "passedCount": 35,
+    "failedCount": 0,
+    "passRatePct": 100,
+    "dbTestRunsCount": 1,
+    "dbTestResultsCount": 35
+  },
+  "emp014": {
+    "totalTests": 18,
+    "passedCount": 18,
+    "passRatePct": 100,
+    "dbTestCasesCount": 18,
+    "dbTestExecutionsCount": 18
+  },
+  "auditChainsIntegrity": {
+    "core": {
+      "valid": true,
+      "checked": 342,
+      "brokenAtId": null,
+      "reason": null
+    },
+    "emp006": {
+      "valid": true,
+      "totalRecords": 55,
+      "brokenAtAuditId": null
+    },
+    "emp008": {
+      "valid": true,
+      "totalEntries": 14,
+      "brokenAtAuditId": null
+    },
+    "emp009": {
+      "valid": true,
+      "totalEntries": 126,
+      "brokenAtSeqId": null
+    },
+    "emp011": {
+      "valid": true,
+      "totalEntries": 4,
+      "brokenAtSeqId": null
+    },
+    "emp012": {
+      "valid": true,
+      "totalEvents": 0,
+      "brokenAtSequence": null
+    },
+    "emp013Audit": {
+      "valid": true,
+      "totalEvents": 0
+    },
+    "emp013Evidence": {
+      "valid": true,
+      "totalRecords": 1
+    },
+    "emp014": {
+      "valid": true,
+      "totalEvents": 0
+    }
+  }
+}

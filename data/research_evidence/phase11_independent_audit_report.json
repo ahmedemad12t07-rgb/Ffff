@@ -1,0 +1,171 @@
+{
+  "generatedAt": "2026-12-28T11:21:25.190Z",
+  "auditScope": "V4 -> V5 FINAL BLOCKER RESOLUTION AUDIT",
+  "startingCheckpoint": "CHK-FINAL-GAP-CLOSURE-20261228-V4",
+  "targetCheckpoint": "CHK-FINAL-RESEARCH-RESOLUTION-20261228-V5",
+  "prior13EvidenceHashesMatchV4": true,
+  "priorHashAudit": {
+    "phase1CsvQuality": {
+      "expected": "3ec6b1ad0b41bbd64d313f75669ac0c3181fcb49bd9dc36c4bc8f6d6a253de85",
+      "actual": "3ec6b1ad0b41bbd64d313f75669ac0c3181fcb49bd9dc36c4bc8f6d6a253de85",
+      "match": true
+    },
+    "phase1ArchiveLineage": {
+      "expected": "a501870bc1ab7db3578e6e0e6ca899e2fcc81c68af99de2585a01bae1231e7f1",
+      "actual": "a501870bc1ab7db3578e6e0e6ca899e2fcc81c68af99de2585a01bae1231e7f1",
+      "match": true
+    },
+    "phase2VitestMinds": {
+      "expected": "fb975a5cf14be63f365a10015e692e4f3eb675098f28edd59d4f65a0ff80fbe2",
+      "actual": "fb975a5cf14be63f365a10015e692e4f3eb675098f28edd59d4f65a0ff80fbe2",
+      "match": true
+    },
+    "phase2VitestEngines": {
+      "expected": "94e9794a37fdfa0faf01e130d6303df82673160a8f8fe98e7946e8a2780819c4",
+      "actual": "94e9794a37fdfa0faf01e130d6303df82673160a8f8fe98e7946e8a2780819c4",
+      "match": true
+    },
+    "phase3Experiments": {
+      "expected": "902c2ad5a7b8f8d4a04e080e544dead95cbe73685160e4b535f28b877fdc4b91",
+      "actual": "902c2ad5a7b8f8d4a04e080e544dead95cbe73685160e4b535f28b877fdc4b91",
+      "match": true
+    },
+    "phase4ShadowWeights": {
+      "expected": "a365d46f6aec9c83912db808583ccbeb2edc2feffda2150976c0e34158179e2d",
+      "actual": "a365d46f6aec9c83912db808583ccbeb2edc2feffda2150976c0e34158179e2d",
+      "match": true
+    },
+    "phase5AuditReport": {
+      "expected": "cff1225edb6fb18953398252b4b18a6d0bb8a519109b5a1cbb176a9c41462dc3",
+      "actual": "cff1225edb6fb18953398252b4b18a6d0bb8a519109b5a1cbb176a9c41462dc3",
+      "match": true
+    },
+    "phase6OfficialBuiltInSuites": {
+      "expected": "8b6f36dce9630e582d60ce41abb5ba9ba59b1841f20aceb716bd69286e7dfd39",
+      "actual": "8b6f36dce9630e582d60ce41abb5ba9ba59b1841f20aceb716bd69286e7dfd39",
+      "match": true
+    },
+    "phase7ContinuousResearch": {
+      "expected": "8dc531fe9fd4a16149f66a579cf86db6279be1cb27e18749c9c2b4e1c02dc947",
+      "actual": "8dc531fe9fd4a16149f66a579cf86db6279be1cb27e18749c9c2b4e1c02dc947",
+      "match": true
+    },
+    "phase8AuditReport": {
+      "expected": "5a769aa6b515ecd56ddacb926567891b5a5a146a79b0a988b732624362138dc0",
+      "actual": "5a769aa6b515ecd56ddacb926567891b5a5a146a79b0a988b732624362138dc0",
+      "match": true
+    },
+    "phase9ReproducibilityAudit": {
+      "expected": "074432db3137946ed54380d91cfc5c0a58787c9dea749d480fec137a69d89f3e",
+      "actual": "074432db3137946ed54380d91cfc5c0a58787c9dea749d480fec137a69d89f3e",
+      "match": true
+    },
+    "phase10FinalGapClosure": {
+      "expected": "d3c6e656ce65f1f3fe7bb15158394ddbd4e48f566a47df9a1b9a027774fc0e38",
+      "actual": "d3c6e656ce65f1f3fe7bb15158394ddbd4e48f566a47df9a1b9a027774fc0e38",
+      "match": true
+    },
+    "phase10AuditReport": {
+      "expected": "20e3f62607803e74296f3173dd60a4b7496580c744677d1c696d067cb25cb4f4",
+      "actual": "20e3f62607803e74296f3173dd60a4b7496580c744677d1c696d067cb25cb4f4",
+      "match": true
+    }
+  },
+  "backupVerification": {
+    "path": "data/backups/pre_v5_blocker_resolution_2026-12-28/supreme_gold.db",
+    "sha256": "0bb5e0634cf3035d537a7786f2ac23c722b6b77188f55a596c434af3cb0f427c",
+    "verified": true
+  },
+  "csvIntegrityVerification": {
+    "untouched": true,
+    "filesCount": 7,
+    "hashes": {
+      "XAUUSD_M15_LAST_500_20bd6d8f.csv": "20bd6d8fd7a9d5be0a8a436979e11394a0ad1e4f737b9393081347b70fc26b43",
+      "XAUUSD_M1_LAST_500_dcd0ab8d.csv": "dcd0ab8d7db124cba19d9759e5d412ce8c42c422fe909dd83733ac07d0c57ecb",
+      "xauusd-d1-bid-2025-12-10-2026-12-10_364475df.csv": "364475df786ccd9f978b95ec94d7a9c15711c715ce63864f0cacfcea5e2bcdfa",
+      "xauusd-h1-bid-2025-12-10-2026-12-10_9e732eb9.csv": "9e732eb985bb6baafcb3eed6964f3dcbad3f34a82d01da5605d5d76666477134",
+      "xauusd-h4-bid-2025-12-10-2026-12-10_b5d13f80.csv": "b5d13f80ff56f3431d04d9104ef35e40fe9bce76ba4ff135a79ecab3f66e7654",
+      "xauusd-m15-bid-2025-12-10-2026-12-10_213ea498.csv": "213ea4985c9d5792f4eecbeeb97266ae79906c8cb1e629b7f662bb37f88d0ebd",
+      "xauusd-m30-bid-2025-12-10-2026-12-10_7b3c8619.csv": "7b3c8619212ef08a63867632c1419efcdbcf451b0017692569a5d64933c30a7d"
+    }
+  },
+  "testsRerunInV5": {
+    "emp009Vitest": {
+      "testFilesPassed": 8,
+      "testsPassed": 36,
+      "status": "PASS"
+    },
+    "emp008Vitest": {
+      "testFilesPassed": 3,
+      "testsPassed": 8,
+      "status": "PASS"
+    },
+    "emp007MainDbUnchanged": [
+      {
+        "status": "PASS",
+        "c": 40
+      }
+    ],
+    "emp008MainDbUnchanged": [
+      {
+        "status": "PASS",
+        "c": 38
+      }
+    ],
+    "mainDb16OfficialTables": {
+      "total": 476,
+      "pass": 436,
+      "fail": 0,
+      "blocked": 40,
+      "notRun": 0
+    },
+    "doubleCountingNote": "Isolated Vitest runs (EMP-009 36/36, EMP-008 8/8) are NOT added to the 476 main DB official table rows."
+  },
+  "sideEffectsCheck": {
+    "brokerMode": "\"DISABLED_NO_LIVE_TRADING\"",
+    "liveTradingEnabled": false,
+    "spreadCapUsd": 0.6,
+    "weightsTotal": 12,
+    "positions": 2,
+    "orders": 2,
+    "backtestTrades": 43,
+    "shadowTotalCurrent": 114,
+    "shadowNote": "Natural autonomous 5m loop growth (84 -> 114 comparisons); zero manual edits to weights/trades/risk limits.",
+    "paidInfraAdded": false,
+    "originalEnginesModified": false
+  },
+  "approvalsChainVerification": {
+    "gate16Mgr004": "RETURNED (recorded in mgr4_audit_cycles; emp009_acceptance_gates kept NOT_RUN honestly)",
+    "gate17Ceo001": "NOT RUN (blocked behind GATE-16 RETURNED & lack of real human executive sign-off)",
+    "emp007AuditChain": {
+      "valid": true,
+      "totalEntries": 10,
+      "brokenAtAuditId": null
+    },
+    "emp009AuditChain": {
+      "valid": true,
+      "totalEntries": 81,
+      "brokenAtSeqId": null
+    },
+    "selfApprovalDetected": false
+  },
+  "reproducibilityCheck": {
+    "phase9ReproHashesIntact": true,
+    "phase10AuditHashesIntact": true,
+    "liveAlfredVintageProofCaptured": true,
+    "auditEngineReexecuted": {
+      "path": "data/research_evidence/phase11_research_audit_report.json",
+      "sha256": "9c881a86c8d728bf14e60cc5a2ab4462701ded3b9bb64869bf992611a1730d5e"
+    }
+  },
+  "independenceDisclosure": {
+    "level": "PARTIALLY INDEPENDENT",
+    "technicallyFullyIndependentHumanTeam": false,
+    "note": "EMP-014, MGR-004, and Research Audit Center checks executed inside the same container and agent session using separate read-only verification logic. Not an external human sign-off."
+  },
+  "separationOfConcerns": {
+    "researchCompletenessVerdict": "RESEARCH INCOMPLETE",
+    "strategyCertificationVerdict": "NOT CERTIFIED (0/31 trials pass strict DSR>=0.95 & BH-FDR q<0.05 gate)",
+    "reasonSeparated": "Lack of a profitable strategy does NOT block scientific Research Completeness; Research Completeness is RESEARCH INCOMPLETE specifically because mandatory requirements remain unclosed (EMP-009 40 legacy specs & GATE-16/17, EMP-008 real consensus/intraday PIT news & demo market bars mismatch, plus 25 NOT TESTED and 131 partial/incomplete audit requirements -> 23.6% verified)."
+  }
+}

@@ -1,0 +1,886 @@
+{
+  "reportId": "V8-TRACKS1-TO-3-AUDIT-20261228",
+  "generatedAt": "2026-12-28T13:00:30.025Z",
+  "track1Gate16Analysis": {
+    "v7AuditId": "MGR4-AUD-FINAL-CLOSURE-V7-20261228",
+    "v7PersistedDecision": "GATE_16_RETURNED_RESEARCH_INCOMPLETE",
+    "v7AuditRecordHash": "f02e5d8d00619c629aede9c89c6ec58770a6a38f4495caee9e7996d17f7dd37b",
+    "preservedUnmodified": true,
+    "originalEmp009Gate16Spec": [
+      {
+        "gate_id": "GATE-16",
+        "gate_number": 16,
+        "title": "Independent Audit Approval (MGR-004)",
+        "status": "NOT_RUN",
+        "evidence_summary": "BLOCKED: Must be reviewed & signed by independent MGR-004 auditor (no self-approval).",
+        "requires_independent_auditor": 1,
+        "approved_by": null,
+        "updated_at": "2026-12-28T09:17:54.156Z"
+      },
+      {
+        "gate_id": "GATE-17",
+        "gate_number": 17,
+        "title": "Final Operational Approval (CEO-001)",
+        "status": "NOT_RUN",
+        "evidence_summary": "BLOCKED: External live sources NOT_CONNECTED in OFFLINE_BUILD_MODE and independent audit pending.",
+        "requires_independent_auditor": 1,
+        "approved_by": null,
+        "updated_at": "2026-12-28T09:17:54.156Z"
+      }
+    ],
+    "reasonSeparation": [
+      {
+        "reason": "0/31 strategies passed strict 6-year Bid/Ask DSR >= 0.95 & BH-FDR q <= 0.05 (PBO = 7.96%)",
+        "belongsToLayer": "STRATEGY_CERTIFICATION",
+        "methodologyImplication": "Methodology worked accurately by rejecting zero-alpha strategies cleanly (valid negative scientific finding).",
+        "addressableInV8": false,
+        "disposition": "Keep strictly separated under Decision B (Strategy Certification = NOT CERTIFIED); do NOT force statistical PASS."
+      },
+      {
+        "reason": "EMP-009 40 legacy spec IDs remain UNAVAILABLE/BLOCKED (no fabricated specs)",
+        "belongsToLayer": "DATA_AND_SPEC_GOVERNANCE",
+        "methodologyImplication": "External requirement gap; cannot certify EMP-009 specs without original spec text or formal human waiver.",
+        "addressableInV8": "PARTIAL_WAIVER_PROPOSAL_ONLY",
+        "disposition": "Prepare formal human-authorization Waiver Proposal; keep all 40 specs BLOCKED until authorized."
+      },
+      {
+        "reason": "EMP-008 historical pre-release consensus & intraday wire news remain BLOCKED; emp008_market_bars 68/68 DEMO",
+        "belongsToLayer": "DATA_AND_SPEC_GOVERNANCE",
+        "methodologyImplication": "Historical pre-release consensus and intraday wire news do not exist in free legal sources; DEMO bars isolated.",
+        "addressableInV8": "FORENSIC_SEPARATION_ONLY",
+        "disposition": "Enforce 3-track split (Price VERIFIED, Macro PARTIAL_MIXED, News/Consensus BLOCKED); never substitute Actual for Consensus."
+      },
+      {
+        "reason": "4 legacy V3/V4 Vitest regression assertions fail against V6 drift status semantics",
+        "belongsToLayer": "SOFTWARE_VERIFICATION_SUITE",
+        "methodologyImplication": "Legacy test fixtures lacked V5/V6 provenance fields and canonical INSUFFICIENT_HISTORY constant.",
+        "addressableInV8": true,
+        "disposition": "Resolved cleanly in Track 4 without relaxing any V5/V6 provenance or security guard."
+      },
+      {
+        "reason": "GATE-16 (MGR-004): RETURNED; GATE-17 (CEO-001): BLOCKED / NOT RUN (zero self-approval)",
+        "belongsToLayer": "INDEPENDENT_GOVERNANCE_SIGNOFF",
+        "methodologyImplication": "Same-container automated agent cannot provide external human independent certification.",
+        "addressableInV8": "NEW_POST_V8_CYCLE_ONLY",
+        "disposition": "Preserve MGR4-AUD-FINAL-CLOSURE-V7-20261228 untouched; add separated post-V8 assessment cycle."
+      }
+    ],
+    "rootDiagnosticConclusion": "V7 MGR4-AUD-FINAL-CLOSURE-V7-20261228 conflated negative strategy test results (0/31 alpha trials passing 6Y DSR/FDR) with methodology/process completion, alongside genuine V7 blockers (40 missing EMP-009 specs, blocked EMP-008 consensus/news, 4 failing V3/V4 tests, and lack of external human auditor). V8 separates Decision A vs Decision B cleanly and preserves V7 history."
+  },
+  "track2Emp009Reverification": {
+    "exhaustiveSearchResults": {
+      "registryTotal": 45,
+      "unavailableBlockedSpecsCount": 40,
+      "backupDatabasesScanned": [
+        {
+          "backupPath": "data/backups/pre_final_closure_v7_2026-12-28/supreme_gold.db",
+          "hasTable": true,
+          "definedLegacyCount": 0
+        },
+        {
+          "backupPath": "data/backups/pre_final_gap_closure_2026-12-28/supreme_gold.db",
+          "hasTable": true,
+          "definedLegacyCount": 0
+        },
+        {
+          "backupPath": "data/backups/pre_phase13_ingestion_2026-12-28/supreme_gold.db",
+          "hasTable": true,
+          "definedLegacyCount": 0
+        },
+        {
+          "backupPath": "data/backups/pre_repro_audit_2026-12-28/supreme_gold.db",
+          "hasTable": true,
+          "definedLegacyCount": 0
+        },
+        {
+          "backupPath": "data/backups/pre_research_completion_2026-12-28/supreme_gold.db",
+          "hasTable": true,
+          "definedLegacyCount": 0
+        },
+        {
+          "backupPath": "data/backups/pre_v5_blocker_resolution_2026-12-28/supreme_gold.db",
+          "hasTable": true,
+          "definedLegacyCount": 0
+        },
+        {
+          "backupPath": "data/backups/pre_v8_defect_closure_2026-12-28/supreme_gold.db",
+          "hasTable": true,
+          "definedLegacyCount": 0
+        }
+      ],
+      "anyLegacyDefinitionsRecovered": false
+    },
+    "waiverProposal": {
+      "proposalId": "WAIVER-PROP-EMP009-40SPECS-20261228",
+      "targetUnit": "EMP-009",
+      "targetIds": [
+        "TEST-001",
+        "TEST-002",
+        "TEST-003",
+        "TEST-004",
+        "TEST-005",
+        "TEST-006",
+        "TEST-007",
+        "TEST-008",
+        "TEST-009",
+        "TEST-010",
+        "TEST-011",
+        "TEST-012",
+        "TEST-013",
+        "TEST-014",
+        "TEST-015",
+        "TEST-016",
+        "TEST-017",
+        "TEST-018",
+        "TEST-019",
+        "TEST-020",
+        "TEST-021",
+        "TEST-022",
+        "TEST-023",
+        "TEST-024",
+        "TEST-025",
+        "EMP009-TEST-001",
+        "EMP009-TEST-002",
+        "EMP009-TEST-003",
+        "EMP009-TEST-004",
+        "EMP009-TEST-005",
+        "EMP009-TEST-006",
+        "EMP009-TEST-007",
+        "EMP009-TEST-008",
+        "EMP009-TEST-009",
+        "EMP009-TEST-010",
+        "EMP009-TEST-011",
+        "EMP009-TEST-012",
+        "EMP009-TEST-013",
+        "EMP009-TEST-014",
+        "EMP009-TEST-015"
+      ],
+      "totalMissingSpecs": 40,
+      "exhaustivelySearchedLocations": [
+        "Entire workspace source tree (excluding node_modules/dist/.git)",
+        "EMP_009/src/database/db.ts seed registry",
+        "data/backups/pre_final_closure_v7_2026-12-28/supreme_gold.db",
+        "data/backups/pre_final_gap_closure_2026-12-28/supreme_gold.db",
+        "data/backups/pre_phase13_ingestion_2026-12-28/supreme_gold.db",
+        "data/backups/pre_repro_audit_2026-12-28/supreme_gold.db",
+        "data/backups/pre_research_completion_2026-12-28/supreme_gold.db",
+        "data/backups/pre_v5_blocker_resolution_2026-12-28/supreme_gold.db",
+        "data/backups/pre_v8_defect_closure_2026-12-28/supreme_gold.db"
+      ],
+      "coverageComparison": {
+        "missingIds": "TEST-001..025 + EMP009-TEST-001..015 (40 abstract legacy matrix labels)",
+        "activeVerifiedReplacements": "REPAIR-001..005 (5 DB repair proofs) + 36 EMP-009 Vitest specs + 20 deterministic macro engines + GATE-01..15",
+        "whyAutoWaiverForbidden": "EMP_009 acceptanceRunner.ts enforces RBAC + external human sign-off; governance rule prohibits self-waiver or guessing unprovided spec assertions."
+      },
+      "requiredHumanAuthority": "CEO-001 + Independent MGR-004 (Human Governance Board)",
+      "currentAuthorizationStatus": "PENDING_HUMAN_AUTHORIZATION",
+      "resultingRequirementClassification": "BLOCKED"
+    },
+    "repairSuiteExecution": {
+      "executedAt": "2026-12-28T13:00:28.349Z",
+      "all5RepairsPass": true,
+      "repairTests": [
+        {
+          "testId": "REPAIR-001",
+          "status": "PASS",
+          "assertionsPassed": 3,
+          "assertionsTotal": 3,
+          "evidenceHash": "0af8b84b5c9436a0d86282d56bed76288717586efadd83d53a142c6f0614e154"
+        },
+        {
+          "testId": "REPAIR-002",
+          "status": "PASS",
+          "assertionsPassed": 3,
+          "assertionsTotal": 3,
+          "evidenceHash": "abb8b6b62c335a3db94eec73d530406ff5cae0be516bf7ef41356bd1512f9510"
+        },
+        {
+          "testId": "REPAIR-003",
+          "status": "PASS",
+          "assertionsPassed": 3,
+          "assertionsTotal": 3,
+          "evidenceHash": "4b56a34a5b36db4335dbb420fb6458adebaca25219c83f5edf72526775e455a8"
+        },
+        {
+          "testId": "REPAIR-004",
+          "status": "PASS",
+          "assertionsPassed": 4,
+          "assertionsTotal": 4,
+          "evidenceHash": "c4d5e8eb7a524a37c557eaeed46badc8b253052ed214aff628b1bc5aa0a7e994"
+        },
+        {
+          "testId": "REPAIR-005",
+          "status": "PASS",
+          "assertionsPassed": 7,
+          "assertionsTotal": 7,
+          "evidenceHash": "2767c031fef05f0238fa65b43fd717912d5718208d624d6d2cc85a157aeca6cf"
+        }
+      ],
+      "enginesExecutedCount": 20,
+      "gates01To15PassCount": 15,
+      "gate16StatusInEmp009Table": "NOT_RUN",
+      "gate17StatusInEmp009Table": "NOT_RUN",
+      "auditChain": {
+        "valid": true,
+        "totalEntries": 124,
+        "brokenAtSeqId": null
+      }
+    },
+    "dataProvenanceAndFreshnessCheck": {
+      "sourcesRegistry": [
+        {
+          "source_id": "SRC-BEA",
+          "provider_name": "U.S. Bureau of Economic Analysis (BEA)",
+          "adapter_category": "NATIONAL_ACCOUNTS_PCE",
+          "endpoint_template": "https://apps.bea.gov/api/data",
+          "connection_status": "NOT_CONNECTED",
+          "requires_credentials": 1,
+          "is_optional": 0,
+          "last_http_status": null,
+          "last_retrieval_at": null,
+          "last_outcome": null
+        },
+        {
+          "source_id": "SRC-BLS",
+          "provider_name": "U.S. Bureau of Labor Statistics (BLS)",
+          "adapter_category": "INFLATION_LABOR",
+          "endpoint_template": "https://api.bls.gov/publicAPI/v2/timeseries/data/",
+          "connection_status": "NOT_CONNECTED",
+          "requires_credentials": 1,
+          "is_optional": 0,
+          "last_http_status": null,
+          "last_retrieval_at": null,
+          "last_outcome": null
+        },
+        {
+          "source_id": "SRC-CFTC",
+          "provider_name": "CFTC Commitments of Traders (COT)",
+          "adapter_category": "POSITIONING",
+          "endpoint_template": "https://publicreporting.cftc.gov/resource/6dca-aqww.json",
+          "connection_status": "CONNECTED",
+          "requires_credentials": 0,
+          "is_optional": 0,
+          "last_http_status": 200,
+          "last_retrieval_at": "2026-12-28T12:54:45.113Z",
+          "last_outcome": "SUCCESS"
+        },
+        {
+          "source_id": "SRC-ETF",
+          "provider_name": "Official Gold ETF Providers (SPDR Gold Shares — GLD)",
+          "adapter_category": "INVESTMENT_FLOWS",
+          "endpoint_template": "https://api.spdrgoldshares.com/api/v1/data?product=gld&exchange=NYSE&lang=en",
+          "connection_status": "CONNECTED",
+          "requires_credentials": 0,
+          "is_optional": 0,
+          "last_http_status": 200,
+          "last_retrieval_at": "2026-12-28T12:54:45.637Z",
+          "last_outcome": "SUCCESS"
+        },
+        {
+          "source_id": "SRC-FED",
+          "provider_name": "Federal Reserve Official Releases (FOMC / H.15)",
+          "adapter_category": "CENTRAL_BANK_POLICY",
+          "endpoint_template": "https://www.federalreserve.gov/feeds/h15.xml",
+          "connection_status": "CONNECTED",
+          "requires_credentials": 0,
+          "is_optional": 0,
+          "last_http_status": 200,
+          "last_retrieval_at": "2026-12-28T12:54:44.566Z",
+          "last_outcome": "SUCCESS"
+        },
+        {
+          "source_id": "SRC-FRED",
+          "provider_name": "FRED / ALFRED (Federal Reserve Bank of St. Louis)",
+          "adapter_category": "MACRO_VINTAGE_SERIES",
+          "endpoint_template": "https://api.stlouisfed.org/fred/series/observations",
+          "connection_status": "NOT_CONNECTED",
+          "requires_credentials": 1,
+          "is_optional": 0,
+          "last_http_status": null,
+          "last_retrieval_at": null,
+          "last_outcome": null
+        },
+        {
+          "source_id": "SRC-GLOBAL-CB",
+          "provider_name": "Official Global Central Banks (ECB / BoE / BoJ / PBoC)",
+          "adapter_category": "GLOBAL_MONETARY_POLICY",
+          "endpoint_template": "https://data-api.ecb.europa.eu/service/data/FM",
+          "connection_status": "CONNECTED",
+          "requires_credentials": 0,
+          "is_optional": 0,
+          "last_http_status": 200,
+          "last_retrieval_at": "2026-12-28T12:54:45.797Z",
+          "last_outcome": "SUCCESS"
+        },
+        {
+          "source_id": "SRC-IMF-IFS",
+          "provider_name": "IMF International Financial Statistics / International Liquidity (Gold Reserves)",
+          "adapter_category": "OFFICIAL_GOLD_HOLDINGS",
+          "endpoint_template": "https://api.imf.org/external/sdmx/2.1/data/IMF.STA,IL/USA+DEU+ITA+FRA+CHN+IND+POL+TUR+JPN+CHE+SGP.RGV_REVS.FTO.M?lastNObservations=3",
+          "connection_status": "CONNECTED",
+          "requires_credentials": 0,
+          "is_optional": 0,
+          "last_http_status": 200,
+          "last_retrieval_at": "2026-12-28T12:54:51.438Z",
+          "last_outcome": "SUCCESS"
+        },
+        {
+          "source_id": "SRC-MARKET",
+          "provider_name": "Licensed Cross-Asset Market Data Providers",
+          "adapter_category": "CROSS_ASSET_QUOTES",
+          "endpoint_template": "https://api.twelvedata.com/time_series",
+          "connection_status": "DEGRADED",
+          "requires_credentials": 1,
+          "is_optional": 0,
+          "last_http_status": 401,
+          "last_retrieval_at": "2026-12-28T12:54:45.538Z",
+          "last_outcome": "HTTP_ERROR"
+        },
+        {
+          "source_id": "SRC-TREASURY",
+          "provider_name": "U.S. Treasury Fiscal Data",
+          "adapter_category": "RATES_FISCAL",
+          "endpoint_template": "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v2/accounting/od/avg_interest_rates",
+          "connection_status": "CONNECTED",
+          "requires_credentials": 0,
+          "is_optional": 0,
+          "last_http_status": 200,
+          "last_retrieval_at": "2026-12-28T12:54:44.825Z",
+          "last_outcome": "SUCCESS"
+        },
+        {
+          "source_id": "SRC-UST-GOLD",
+          "provider_name": "U.S. Treasury Status Report of Government Gold Reserve",
+          "adapter_category": "OFFICIAL_GOLD_HOLDINGS",
+          "endpoint_template": "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v2/accounting/od/gold_reserve?sort=-record_date&page%5Bsize%5D=50",
+          "connection_status": "CONNECTED",
+          "requires_credentials": 0,
+          "is_optional": 0,
+          "last_http_status": 200,
+          "last_retrieval_at": "2026-12-28T12:54:52.145Z",
+          "last_outcome": "SUCCESS"
+        },
+        {
+          "source_id": "SRC-WGC",
+          "provider_name": "World Gold Council Published Data (OPTIONAL)",
+          "adapter_category": "GOLD_STRUCTURAL_DEMAND",
+          "endpoint_template": "https://www.gold.org/goldhub/data",
+          "connection_status": "NOT_CONNECTED",
+          "requires_credentials": 0,
+          "is_optional": 1,
+          "last_http_status": null,
+          "last_retrieval_at": null,
+          "last_outcome": null
+        }
+      ],
+      "macroObservationsBySourceAndDemoFlag": [
+        {
+          "source_id": "SRC-CFTC",
+          "is_demo": 0,
+          "c": 1,
+          "earliest_release": "2026-12-21T19:30:00Z",
+          "latest_release": "2026-12-21T19:30:00Z",
+          "latest_retrieval": "2026-12-28T09:18:38.877Z"
+        },
+        {
+          "source_id": "SRC-ETF",
+          "is_demo": 0,
+          "c": 1,
+          "earliest_release": "2026-12-24T21:30:00.000Z",
+          "latest_release": "2026-12-24T21:30:00.000Z",
+          "latest_retrieval": "2026-12-28T09:18:39.134Z"
+        },
+        {
+          "source_id": "SRC-FED",
+          "is_demo": 0,
+          "c": 2,
+          "earliest_release": "2026-12-22T21:15:00Z",
+          "latest_release": "2026-12-22T21:15:00Z",
+          "latest_retrieval": "2026-12-28T09:18:38.095Z"
+        },
+        {
+          "source_id": "SRC-GLOBAL-CB",
+          "is_demo": 0,
+          "c": 1,
+          "earliest_release": "2026-12-23T13:15:00Z",
+          "latest_release": "2026-12-23T13:15:00Z",
+          "latest_retrieval": "2026-12-28T09:23:53.410Z"
+        },
+        {
+          "source_id": "SRC-IMF-IFS",
+          "is_demo": 0,
+          "c": 12,
+          "earliest_release": "2026-10-31T00:00:00.000Z",
+          "latest_release": "2026-11-30T00:00:00.000Z",
+          "latest_retrieval": "2026-12-28T09:18:45.790Z"
+        },
+        {
+          "source_id": "SRC-TREASURY",
+          "is_demo": 0,
+          "c": 1,
+          "earliest_release": "2026-11-30T20:30:00Z",
+          "latest_release": "2026-11-30T20:30:00Z",
+          "latest_retrieval": "2026-12-28T09:18:38.367Z"
+        },
+        {
+          "source_id": "SRC-UST-GOLD",
+          "is_demo": 0,
+          "c": 1,
+          "earliest_release": "2026-11-30T21:00:00.000Z",
+          "latest_release": "2026-11-30T21:00:00.000Z",
+          "latest_retrieval": "2026-12-28T09:18:46.087Z"
+        },
+        {
+          "source_id": "SRC-BEA",
+          "is_demo": 1,
+          "c": 2,
+          "earliest_release": "2026-03-26T12:30:00Z",
+          "latest_release": "2026-03-27T12:30:00Z",
+          "latest_retrieval": "2026-12-28T09:17:54.156Z"
+        },
+        {
+          "source_id": "SRC-BLS",
+          "is_demo": 1,
+          "c": 5,
+          "earliest_release": "2026-02-06T13:30:00Z",
+          "latest_release": "2026-03-11T12:30:00Z",
+          "latest_retrieval": "2026-12-28T09:17:54.156Z"
+        },
+        {
+          "source_id": "SRC-CFTC",
+          "is_demo": 1,
+          "c": 1,
+          "earliest_release": "2026-03-17T00:00:00Z",
+          "latest_release": "2026-03-17T00:00:00Z",
+          "latest_retrieval": "2026-12-28T09:17:54.156Z"
+        },
+        {
+          "source_id": "SRC-ETF",
+          "is_demo": 1,
+          "c": 1,
+          "earliest_release": "2026-03-25T21:30:00Z",
+          "latest_release": "2026-03-25T21:30:00Z",
+          "latest_retrieval": "2026-12-28T09:17:54.156Z"
+        },
+        {
+          "source_id": "SRC-FED",
+          "is_demo": 1,
+          "c": 3,
+          "earliest_release": "2026-01-28T19:00:00Z",
+          "latest_release": "2026-03-25T16:00:00Z",
+          "latest_retrieval": "2026-12-28T09:17:54.156Z"
+        },
+        {
+          "source_id": "SRC-FRED",
+          "is_demo": 1,
+          "c": 6,
+          "earliest_release": "2026-02-14T21:00:00Z",
+          "latest_release": "2026-03-26T12:30:00Z",
+          "latest_retrieval": "2026-12-28T09:17:54.156Z"
+        },
+        {
+          "source_id": "SRC-GLOBAL-CB",
+          "is_demo": 1,
+          "c": 1,
+          "earliest_release": "2026-03-05T13:15:00Z",
+          "latest_release": "2026-03-05T13:15:00Z",
+          "latest_retrieval": "2026-12-28T09:17:54.156Z"
+        },
+        {
+          "source_id": "SRC-MARKET",
+          "is_demo": 1,
+          "c": 5,
+          "earliest_release": "2026-02-14T21:00:00Z",
+          "latest_release": "2026-03-25T21:00:00Z",
+          "latest_retrieval": "2026-12-28T09:17:54.156Z"
+        },
+        {
+          "source_id": "SRC-TREASURY",
+          "is_demo": 1,
+          "c": 3,
+          "earliest_release": "2026-02-14T20:30:00Z",
+          "latest_release": "2026-03-25T20:30:00Z",
+          "latest_retrieval": "2026-12-28T09:17:54.156Z"
+        },
+        {
+          "source_id": "SRC-WGC",
+          "is_demo": 1,
+          "c": 2,
+          "earliest_release": "2026-02-05T08:00:00Z",
+          "latest_release": "2026-02-05T08:00:00Z",
+          "latest_retrieval": "2026-12-28T09:17:54.156Z"
+        }
+      ],
+      "vintagesByDemoFlag": [
+        {
+          "is_demo": 0,
+          "c": 19,
+          "earliest_vintage": "2026-11-30",
+          "latest_vintage": "2026-12-27"
+        },
+        {
+          "is_demo": 1,
+          "c": 31,
+          "earliest_vintage": "2026-01-28",
+          "latest_vintage": "2026-03-27"
+        }
+      ],
+      "http200VsStoredDataFinding": "Sources with HTTP 200 (SRC-CFTC, SRC-ETF, SRC-FED, SRC-GLOBAL-CB, SRC-IMF-IFS, SRC-TREASURY, SRC-UST-GOLD) populated 19 real macro rows (is_demo=0), while 29 rows remain is_demo=1 seeds and keyed sources (SRC-FRED, SRC-BLS, SRC-BEA, SRC-MARKET=401) remain disconnected. HTTP 200 alone never proves historical PIT coverage."
+    }
+  },
+  "track3Emp008MacroAndNewsAudit": {
+    "auditChain": {
+      "valid": true,
+      "totalEntries": 14,
+      "brokenAtAuditId": null
+    },
+    "tableForensics": {
+      "firstPrintArchiveCount": 5,
+      "firstPrintRows": [
+        {
+          "first_print_id": "FP-EVT8-CPI-202601-V1",
+          "indicator_id": "US_CPI_MOM",
+          "reference_period": "2026-01",
+          "actual_value": 0.4,
+          "previous_value": 0.2,
+          "consensus_value": 0.3,
+          "published_at": "2026-02-11T13:30:00.000Z",
+          "available_at": "2026-02-11T13:30:04.000Z",
+          "source_id": "BLS"
+        },
+        {
+          "first_print_id": "FP-EVT8-NFP-202602-V1",
+          "indicator_id": "US_NFP",
+          "reference_period": "2026-02",
+          "actual_value": 145,
+          "previous_value": 210,
+          "consensus_value": 185,
+          "published_at": "2026-03-06T13:30:00.000Z",
+          "available_at": "2026-03-06T13:30:05.000Z",
+          "source_id": "BLS"
+        },
+        {
+          "first_print_id": "FP-EVT8-UNEMP-202602-V1",
+          "indicator_id": "US_UNEMP",
+          "reference_period": "2026-02",
+          "actual_value": 4.3,
+          "previous_value": 4.1,
+          "consensus_value": 4.1,
+          "published_at": "2026-03-06T13:30:00.000Z",
+          "available_at": "2026-03-06T13:30:05.000Z",
+          "source_id": "BLS"
+        },
+        {
+          "first_print_id": "FP-EVT8-FOMC-202603-V1",
+          "indicator_id": "FED_RATE",
+          "reference_period": "2026-03",
+          "actual_value": 4.25,
+          "previous_value": 4.5,
+          "consensus_value": 4.25,
+          "published_at": "2026-03-18T18:00:00.000Z",
+          "available_at": "2026-03-18T18:00:02.000Z",
+          "source_id": "FED"
+        },
+        {
+          "first_print_id": "FP-EVT8-PCE-202602-V1",
+          "indicator_id": "US_CORE_PCE_MOM",
+          "reference_period": "2026-02",
+          "actual_value": 0.2,
+          "previous_value": 0.3,
+          "consensus_value": 0.3,
+          "published_at": "2026-03-27T12:30:00.000Z",
+          "available_at": "2026-03-27T12:30:04.000Z",
+          "source_id": "BEA"
+        }
+      ],
+      "firstPrintForensicInvalidation": "Seeded FP-EVT8-NFP-202602-V1 states US_NFP actual=145 vs ALFRED PAYEMS 2026-03-06 official nonfarm payroll change (-92K, Jan=126K->126K/Feb drop). Treated strictly as seeded demonstration/tainted fixture, not valid historical ground truth.",
+      "revisedDataArchiveCount": 1,
+      "revisedDataRows": [
+        {
+          "revision_id": "REV8-NFP-202602",
+          "indicator_id": "US_NFP",
+          "reference_period": "2026-02",
+          "original_previous": 210,
+          "revised_previous": 228,
+          "revision_amount": 18,
+          "revision_published_at": "2026-03-06T13:30:05.000Z",
+          "revision_available_at": "2026-03-06T13:30:05.000Z",
+          "source_id": "BLS"
+        }
+      ],
+      "consensusSnapshotsCount": 6,
+      "consensusProvenanceDefect": "All 6 rows in emp008_consensus_snapshots reference LICENSED_NEWS_PROVIDER while emp008_news_sources shows LICENSED_NEWS_PROVIDER=ACCESS_PENDING (last_successful_retrieval=null). Therefore consensus has zero verified real historical provenance and remains BLOCKED without Actual substitution.",
+      "economicCalendarCount": 6,
+      "allCalendarRowsDemoClass": true,
+      "marketBarsBreakdown": [
+        {
+          "is_demonstration": 1,
+          "price_source": "SYNTHETIC_DEMO_EVENT_SERIES",
+          "c": 68
+        }
+      ],
+      "newsIdentityRows": [
+        {
+          "news_id": "NEWS8-NFP-202602-V1",
+          "publisher": "Bureau of Labor Statistics",
+          "verification_status": "VERIFIED",
+          "is_demonstration_data": 1,
+          "publication_timestamp": "2026-03-06T13:30:02.000Z",
+          "availability_timestamp": "2026-03-06T13:30:05.000Z"
+        },
+        {
+          "news_id": "NEWS8-1798453863452-454",
+          "publisher": "BLS",
+          "verification_status": "CORRECTED",
+          "is_demonstration_data": 0,
+          "publication_timestamp": "2026-02-11T13:30:02.000Z",
+          "availability_timestamp": "2026-12-28T10:31:03.451Z"
+        },
+        {
+          "news_id": "NEWS8-1798453863482-351",
+          "publisher": "Untrusted External Wire",
+          "verification_status": "REPORTED",
+          "is_demonstration_data": 0,
+          "publication_timestamp": "2026-02-11T13:31:00Z",
+          "availability_timestamp": "2026-12-28T10:31:03.481Z"
+        }
+      ],
+      "newsSourcesRegistry": [
+        {
+          "provider_id": "ALFRED",
+          "connection_status": "ACCESS_PENDING",
+          "last_http_status": null,
+          "last_successful_retrieval": null,
+          "last_failed_retrieval": null,
+          "access_method": "REST_JSON"
+        },
+        {
+          "provider_id": "BEA",
+          "connection_status": "ACCESS_PENDING",
+          "last_http_status": null,
+          "last_successful_retrieval": null,
+          "last_failed_retrieval": null,
+          "access_method": "REST_JSON"
+        },
+        {
+          "provider_id": "BLS",
+          "connection_status": "API_DOCUMENTED",
+          "last_http_status": null,
+          "last_successful_retrieval": null,
+          "last_failed_retrieval": null,
+          "access_method": "REST_JSON"
+        },
+        {
+          "provider_id": "CFTC",
+          "connection_status": "CONNECTED",
+          "last_http_status": 200,
+          "last_successful_retrieval": "2026-12-28T12:54:44.563Z",
+          "last_failed_retrieval": null,
+          "access_method": "REST_JSON"
+        },
+        {
+          "provider_id": "FED",
+          "connection_status": "CONNECTED",
+          "last_http_status": 200,
+          "last_successful_retrieval": "2026-12-28T12:54:43.829Z",
+          "last_failed_retrieval": null,
+          "access_method": "REST_JSON"
+        },
+        {
+          "provider_id": "FRED",
+          "connection_status": "DEGRADED",
+          "last_http_status": null,
+          "last_successful_retrieval": null,
+          "last_failed_retrieval": "2026-12-28T10:31:03.484Z",
+          "access_method": "REST_JSON"
+        },
+        {
+          "provider_id": "IMF",
+          "connection_status": "CONNECTED",
+          "last_http_status": 200,
+          "last_successful_retrieval": "2026-12-28T12:54:44.244Z",
+          "last_failed_retrieval": null,
+          "access_method": "REST_JSON"
+        },
+        {
+          "provider_id": "ISM",
+          "connection_status": "LICENSE_RESTRICTED",
+          "last_http_status": null,
+          "last_successful_retrieval": null,
+          "last_failed_retrieval": null,
+          "access_method": "FILE_UPLOAD"
+        },
+        {
+          "provider_id": "LICENSED_NEWS_PROVIDER",
+          "connection_status": "ACCESS_PENDING",
+          "last_http_status": null,
+          "last_successful_retrieval": null,
+          "last_failed_retrieval": null,
+          "access_method": "REST_JSON"
+        },
+        {
+          "provider_id": "LICENSED_XAUUSD_PROVIDER",
+          "connection_status": "DEGRADED",
+          "last_http_status": 401,
+          "last_successful_retrieval": null,
+          "last_failed_retrieval": "2026-12-28T12:54:43.909Z",
+          "access_method": "REST_JSON"
+        },
+        {
+          "provider_id": "OECD",
+          "connection_status": "API_DOCUMENTED",
+          "last_http_status": null,
+          "last_successful_retrieval": null,
+          "last_failed_retrieval": null,
+          "access_method": "REST_JSON"
+        },
+        {
+          "provider_id": "US_TREASURY",
+          "connection_status": "CONNECTED",
+          "last_http_status": 200,
+          "last_successful_retrieval": "2026-12-28T12:54:44.087Z",
+          "last_failed_retrieval": null,
+          "access_method": "REST_JSON"
+        },
+        {
+          "provider_id": "WORLD_BANK",
+          "connection_status": "CONNECTED",
+          "last_http_status": 200,
+          "last_successful_retrieval": "2026-12-28T12:54:43.847Z",
+          "last_failed_retrieval": null,
+          "access_method": "REST_JSON"
+        }
+      ]
+    },
+    "legalFreeSourceLiveProbes": {
+      "alfredVintage20260306": {
+        "ok": true,
+        "httpStatus": 200,
+        "bytes": 18288,
+        "tailObservations": [
+          {
+            "observation_date": "2025-11-01",
+            "PAYEMS_20260306": "158449"
+          },
+          {
+            "observation_date": "2025-12-01",
+            "PAYEMS_20260306": "158432"
+          },
+          {
+            "observation_date": "2026-01-01",
+            "PAYEMS_20260306": "158558"
+          },
+          {
+            "observation_date": "2026-02-01",
+            "PAYEMS_20260306": "158466"
+          }
+        ],
+        "validFor": "US daily macro point-in-time vintages ONLY (NOT pre-release consensus, NOT intraday news)"
+      },
+      "alfredVintage20261228": {
+        "ok": true,
+        "httpStatus": 200,
+        "bytes": 18450,
+        "tailObservations": [
+          {
+            "observation_date": "2026-08-01",
+            "PAYEMS_20261227": "159068"
+          },
+          {
+            "observation_date": "2026-09-01",
+            "PAYEMS_20261227": "159071"
+          },
+          {
+            "observation_date": "2026-10-01",
+            "PAYEMS_20261227": "159215"
+          },
+          {
+            "observation_date": "2026-11-01",
+            "PAYEMS_20261227": "159209"
+          }
+        ]
+      },
+      "fredNoKeyDfii10Csv": {
+        "ok": true,
+        "httpStatus": 200,
+        "bytes": 100015,
+        "tailObservations": [
+          {
+            "observation_date": "2026-12-17",
+            "DFII10": "2.86"
+          },
+          {
+            "observation_date": "2026-12-18",
+            "DFII10": "2.84"
+          },
+          {
+            "observation_date": "2026-12-21",
+            "DFII10": "2.87"
+          },
+          {
+            "observation_date": "2026-12-22",
+            "DFII10": "2.86"
+          }
+        ]
+      },
+      "fedOfficialRss": {
+        "ok": true,
+        "httpStatus": 200,
+        "bytes": 14860,
+        "parsedItemsSample": [
+          {
+            "source": "FED_RSS_PRESS_ALL",
+            "title": "Federal Reserve Board announces that its additional capital requirement for the largest and most complex banks will be maintained at 2026 levels through December 31, 2027, until its final rule revising the requirement takes effect",
+            "link": "https://www.federalreserve.gov/newsevents/pressreleases/bcreg20261221a.htm",
+            "category": "Banking and Consumer Regulatory Policy",
+            "publishedAt": "2026-12-21T21:00:00.000Z",
+            "availabilityTs": "2026-12-21T21:00:00.000Z",
+            "eventType": "Banking and Consumer Regulatory Policy"
+          },
+          {
+            "source": "FED_RSS_PRESS_ALL",
+            "title": "Federal Reserve Board invites comment on proposal to update more than 20 fixed-dollar thresholds across its banking regulations to reflect changes in the economy",
+            "link": "https://www.federalreserve.gov/newsevents/pressreleases/bcreg20261217a.htm",
+            "category": "Banking and Consumer Regulatory Policy",
+            "publishedAt": "2026-12-17T20:30:00.000Z",
+            "availabilityTs": "2026-12-17T20:30:00.000Z",
+            "eventType": "Banking and Consumer Regulatory Policy"
+          },
+          {
+            "source": "FED_RSS_PRESS_ALL",
+            "title": "Federal Reserve Board issues enforcement action with former employee of Heritage State Bank",
+            "link": "https://www.federalreserve.gov/newsevents/pressreleases/enforcement20261217a.htm",
+            "category": "Enforcement Actions",
+            "publishedAt": "2026-12-17T16:00:00.000Z",
+            "availabilityTs": "2026-12-17T16:00:00.000Z",
+            "eventType": "Enforcement Actions"
+          },
+          {
+            "source": "FED_RSS_PRESS_ALL",
+            "title": "Federal Reserve Board announces termination of enforcement action with Peoples-Marion Bancorp, Inc. and The Peoples Bank",
+            "link": "https://www.federalreserve.gov/newsevents/pressreleases/enforcement20261217b.htm",
+            "category": "Enforcement Actions",
+            "publishedAt": "2026-12-17T16:00:00.000Z",
+            "availabilityTs": "2026-12-17T16:00:00.000Z",
+            "eventType": "Enforcement Actions"
+          },
+          {
+            "source": "FED_RSS_PRESS_ALL",
+            "title": "Federal Reserve Board issues enforcement actions with former employee of BancFirst, former employee of Bank of Hawaii, and former employee of Frost Bank",
+            "link": "https://www.federalreserve.gov/newsevents/pressreleases/enforcement20261211a.htm",
+            "category": "Enforcement Actions",
+            "publishedAt": "2026-12-11T16:00:00.000Z",
+            "availabilityTs": "2026-12-11T16:00:00.000Z",
+            "eventType": "Enforcement Actions"
+          }
+        ],
+        "validFor": "Official Federal Reserve press release feed (title/link/pubDate->availabilityTs); NOT full commercial intraday gold wire news"
+      }
+    },
+    "threeTrackStatusSeparation": {
+      "priceTrack": "VERIFIED (Dukascopy 6-Year XAUUSD Spot Bid/Ask M1..D1)",
+      "macroTrack": "PARTIAL_MIXED (ALFRED daily US macro vintages & EMP-009 19 real rows verified; 29 EMP-009 demo rows + seeded EMP-008 first-print rows isolated)",
+      "newsAndConsensusTrack": "BLOCKED (Historical pre-release consensus & intraday millisecond news wire unavailable in free legal sources; Actual NEVER substituted for Consensus)"
+    }
+  }
+}

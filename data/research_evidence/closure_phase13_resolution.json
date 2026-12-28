@@ -1,0 +1,375 @@
+{
+  "reportId": "CLOSURE-PHASE13-RESOLUTION-20261228",
+  "generatedAt": "2026-12-28T12:38:40.915Z",
+  "preProgramBackup": {
+    "path": "data/backups/pre_final_closure_v7_2026-12-28/supreme_gold.db",
+    "sha256": "d2a8fdaceedcafe31e8b47e3b00e4336a7dace33183850b0468bb10607256cdd"
+  },
+  "archiveSha256Reverification": {
+    "combinedM1": {
+      "file": "xauusd_m1_bid_ask_2020-01-01_2025-12-09.csv.gz",
+      "expectedSha256": "9d6ac182ef086affb96a84f11eb4c80207c5451894406fba712cfaf11b22d8c5",
+      "actualSha256": "9d6ac182ef086affb96a84f11eb4c80207c5451894406fba712cfaf11b22d8c5",
+      "bytes": 85082208,
+      "match": true
+    },
+    "derived": {
+      "M5": {
+        "file": "derived/xauusd_m5_bid_ask_2020-01-01_2025-12-09.csv.gz",
+        "expectedSha256": "737ae2d892a17ce1b8dc2c46bccf8931469f8ad6f486ffba6026ea8ed706259b",
+        "actualSha256": "737ae2d892a17ce1b8dc2c46bccf8931469f8ad6f486ffba6026ea8ed706259b",
+        "bytes": 18962979,
+        "match": true
+      },
+      "M15": {
+        "file": "derived/xauusd_m15_bid_ask_2020-01-01_2025-12-09.csv.gz",
+        "expectedSha256": "b41472ffe62fe557a34f87cac2beaee70b73b83a7e6e40db9c1a401ee9ddb84d",
+        "actualSha256": "b41472ffe62fe557a34f87cac2beaee70b73b83a7e6e40db9c1a401ee9ddb84d",
+        "bytes": 6680630,
+        "match": true
+      },
+      "M30": {
+        "file": "derived/xauusd_m30_bid_ask_2020-01-01_2025-12-09.csv.gz",
+        "expectedSha256": "1ba3e3e0cc68d204b12966a222063bc55a64919edd4f4ee9dcef849745762fbc",
+        "actualSha256": "1ba3e3e0cc68d204b12966a222063bc55a64919edd4f4ee9dcef849745762fbc",
+        "bytes": 3443421,
+        "match": true
+      },
+      "H1": {
+        "file": "derived/xauusd_h1_bid_ask_2020-01-01_2025-12-09.csv.gz",
+        "expectedSha256": "ffdbede5731b4d02ff2a6ccd029a6623afbdd6f92f2bca4a835b624c1a067ed9",
+        "actualSha256": "ffdbede5731b4d02ff2a6ccd029a6623afbdd6f92f2bca4a835b624c1a067ed9",
+        "bytes": 1775157,
+        "match": true
+      },
+      "H4": {
+        "file": "derived/xauusd_h4_bid_ask_2020-01-01_2025-12-09.csv.gz",
+        "expectedSha256": "0d47dd8e490f763176c121d7500727f27597551cf51432712f3dd42946addaa8",
+        "actualSha256": "0d47dd8e490f763176c121d7500727f27597551cf51432712f3dd42946addaa8",
+        "bytes": 513113,
+        "match": true
+      },
+      "D1": {
+        "file": "derived/xauusd_d1_bid_ask_2020-01-01_2025-12-09.csv.gz",
+        "expectedSha256": "215969599ac8964d67b1364893d0f6d326ff6cefaded2ea126b43b783854e2b6",
+        "actualSha256": "215969599ac8964d67b1364893d0f6d326ff6cefaded2ea126b43b783854e2b6",
+        "bytes": 108409,
+        "match": true
+      }
+    }
+  },
+  "allArchiveHashesMatchManifest": true,
+  "d1SessionResolution": {
+    "totalD1Bars": 1845,
+    "ohlcInvariantsValid": 1845,
+    "countsByClass": {
+      "HOLIDAY_OR_PARTIAL": 81,
+      "FULL_SESSION_TRADING_DAY": 1170,
+      "FRIDAY_FULL_SESSION": 292,
+      "SUNDAY_ROLLOVER_OPEN_ONLY": 302
+    },
+    "rootCauseOfPreviousPartialLabel": "Naive 1,440-minute threshold treated standard 23h FX/Spot trading days (with the 1-hour daily NY rollover break at 22:00 UTC) and 2h Sunday rollover opens as PARTIAL.",
+    "classifiedArtifact": {
+      "file": "data/research_historical/dukascopy_xauusd_m1/derived/xauusd_d1_session_classified_2020-01-01_2025-12-09.csv.gz",
+      "sha256": "8f2674b48be8bc39e5acf9652083f1d9de008ae573f620c643069b011d4ff1c0",
+      "bytes": 80730
+    }
+  },
+  "h4PolicyResolution": {
+    "totalH4Bars": 9505,
+    "ohlcInvariantsValid": 9505,
+    "countsByClass": {
+      "HOLIDAY_OR_PARTIAL": 187,
+      "COMPLETE_240M": 7539,
+      "ROLLOVER_EXPECTED_180M": 1182,
+      "WEEKEND_BOUNDARY_PARTIAL": 597
+    },
+    "policyDefinition": {
+      "strictStrategiesRequiringFull4hBar": "Include ONLY COMPLETE_240M (7539 bars). Exclude ROLLOVER_EXPECTED_180M, WEEKEND_BOUNDARY_PARTIAL, HOLIDAY_OR_PARTIAL.",
+      "rolloverAwareStrategies": "Permit COMPLETE_240M + ROLLOVER_EXPECTED_180M (8721 bars, zero feed outage — expected 1h FX rollover break). Exclude WEEKEND_BOUNDARY_PARTIAL and HOLIDAY_OR_PARTIAL."
+    },
+    "classifiedArtifact": {
+      "file": "data/research_historical/dukascopy_xauusd_m1/derived/xauusd_h4_policy_classified_2020-01-01_2025-12-09.csv.gz",
+      "sha256": "2400338b752cfd4668b3e10fb3474eaabef52f80f62ea1d179471bf2108b39be",
+      "bytes": 385963
+    }
+  },
+  "spreadAudit": {
+    "operationalCapUsd": 0.6,
+    "operationalCapModified": false,
+    "note": "Historical spread widened in bps during COVID March-May 2020 (2.90 bps mean in 2020), while 2025 nominal USD spread exceedance (41.88% > $0.60) is driven by gold doubling ($2,614 -> $4,381/oz) with normal relative spread (1.823 bps). Research simulations use actual historical per-bar Bid/Ask costs without changing the operational live $0.60 spread cap.",
+    "bySession": {
+      "ASIA_00_07": {
+        "bars": 643360,
+        "meanUsd": 0.4346,
+        "p50Usd": 0.3842,
+        "p95Usd": 0.7135,
+        "p99Usd": 1.1674,
+        "meanBps": 2.063,
+        "gt060Pct": 11.13
+      },
+      "LONDON_07_13": {
+        "bars": 551916,
+        "meanUsd": 0.4102,
+        "p50Usd": 0.3627,
+        "p95Usd": 0.6484,
+        "p99Usd": 0.999,
+        "meanBps": 1.944,
+        "gt060Pct": 7.58
+      },
+      "OVERLAP_13_16": {
+        "bars": 275741,
+        "meanUsd": 0.4132,
+        "p50Usd": 0.3632,
+        "p95Usd": 0.6708,
+        "p99Usd": 1.0142,
+        "meanBps": 1.956,
+        "gt060Pct": 8.59
+      },
+      "NY_16_21": {
+        "bars": 452202,
+        "meanUsd": 0.4074,
+        "p50Usd": 0.3582,
+        "p95Usd": 0.6437,
+        "p99Usd": 1.0505,
+        "meanBps": 1.939,
+        "gt060Pct": 7.35
+      },
+      "LATE_ROLLOVER_21_24": {
+        "bars": 181905,
+        "meanUsd": 0.5151,
+        "p50Usd": 0.432,
+        "p95Usd": 0.9673,
+        "p99Usd": 1.7897,
+        "meanBps": 2.452,
+        "gt060Pct": 19.4
+      }
+    },
+    "byYear": {
+      "2020": {
+        "bars": 355498,
+        "meanUsd": 0.5069,
+        "meanBps": 2.904,
+        "gt060Pct": 16.54,
+        "minMidUsd": 1452.09,
+        "maxMidUsd": 2075.18
+      },
+      "2021": {
+        "bars": 354348,
+        "meanUsd": 0.3581,
+        "meanBps": 1.991,
+        "gt060Pct": 0.27,
+        "minMidUsd": 1673.1,
+        "maxMidUsd": 1958.87
+      },
+      "2022": {
+        "bars": 354641,
+        "meanUsd": 0.3743,
+        "meanBps": 2.083,
+        "gt060Pct": 0.51,
+        "minMidUsd": 1615.05,
+        "maxMidUsd": 2069.58
+      },
+      "2023": {
+        "bars": 352969,
+        "meanUsd": 0.3353,
+        "meanBps": 1.727,
+        "gt060Pct": 0.28,
+        "minMidUsd": 1806.77,
+        "maxMidUsd": 2145.56
+      },
+      "2024": {
+        "bars": 354873,
+        "meanUsd": 0.3832,
+        "meanBps": 1.605,
+        "gt060Pct": 1.05,
+        "minMidUsd": 1985.12,
+        "maxMidUsd": 2789.92
+      },
+      "2025": {
+        "bars": 332795,
+        "meanUsd": 0.6121,
+        "meanBps": 1.823,
+        "gt060Pct": 41.88,
+        "minMidUsd": 2617,
+        "maxMidUsd": 4380.78
+      }
+    },
+    "top10WidestMonthsByBps": [
+      {
+        "month": "2020-04",
+        "bars": 28976,
+        "meanUsd": 1.07,
+        "meanBps": 6.39,
+        "gt060Pct": 84.86,
+        "maxSpreadUsd": 9.9909
+      },
+      {
+        "month": "2020-03",
+        "bars": 30444,
+        "meanUsd": 0.8838,
+        "meanBps": 5.532,
+        "gt060Pct": 32.76,
+        "maxSpreadUsd": 14.6437
+      },
+      {
+        "month": "2020-05",
+        "bars": 28738,
+        "meanUsd": 0.586,
+        "meanBps": 3.413,
+        "gt060Pct": 40.45,
+        "maxSpreadUsd": 3.4226
+      },
+      {
+        "month": "2020-06",
+        "bars": 30357,
+        "meanUsd": 0.4656,
+        "meanBps": 2.683,
+        "gt060Pct": 12.88,
+        "maxSpreadUsd": 1.6044
+      },
+      {
+        "month": "2020-08",
+        "bars": 29100,
+        "meanUsd": 0.4975,
+        "meanBps": 2.527,
+        "gt060Pct": 13.84,
+        "maxSpreadUsd": 2.0394
+      },
+      {
+        "month": "2022-11",
+        "bars": 29935,
+        "meanUsd": 0.4281,
+        "meanBps": 2.483,
+        "gt060Pct": 0.84,
+        "maxSpreadUsd": 2.1407
+      },
+      {
+        "month": "2020-07",
+        "bars": 31372,
+        "meanUsd": 0.4516,
+        "meanBps": 2.454,
+        "gt060Pct": 10.76,
+        "maxSpreadUsd": 2.474
+      },
+      {
+        "month": "2022-10",
+        "bars": 29089,
+        "meanUsd": 0.3944,
+        "meanBps": 2.371,
+        "gt060Pct": 0.22,
+        "maxSpreadUsd": 0.966
+      },
+      {
+        "month": "2021-02",
+        "bars": 27359,
+        "meanUsd": 0.4184,
+        "meanBps": 2.31,
+        "gt060Pct": 0.99,
+        "maxSpreadUsd": 1.2151
+      },
+      {
+        "month": "2025-05",
+        "bars": 29907,
+        "meanUsd": 0.7225,
+        "meanBps": 2.2,
+        "gt060Pct": 86.23,
+        "maxSpreadUsd": 5.3935
+      }
+    ]
+  },
+  "licenseVerification": {
+    "henrik404DukascopyTicks": {
+      "status": 200,
+      "declaredLicense": "unknown",
+      "tags": [
+        "license:unknown"
+      ],
+      "commercialClearance": "UNKNOWN — internal research verification only; no external redistribution clearance."
+    },
+    "junsoo1XauusdTicks": {
+      "status": 200,
+      "declaredLicense": "cc-by-4.0",
+      "tags": [
+        "license:cc-by-4.0"
+      ],
+      "commercialClearance": "CC-BY-4.0 (attribution required)."
+    },
+    "dukascopyOfficialPage": {
+      "status": 200,
+      "bytes": 308115,
+      "redistributionTerms": "Dukascopy terms restrict redistribution without commercial license."
+    }
+  },
+  "m15Dec2025DiscrepancyResolution": {
+    "targetTimestampsChecked": [
+      "2025-12-17T23:00:00.000Z",
+      "2025-12-25T23:00:00.000Z"
+    ],
+    "csvBarValues": {
+      "2025-12-17T23:00:00.000Z": {
+        "o": 4337.335,
+        "h": 4340.248,
+        "l": 4335.415,
+        "c": 4335.815
+      },
+      "2025-12-25T23:00:00.000Z": {
+        "o": 4486.765,
+        "h": 4490.635,
+        "l": 4482.655,
+        "c": 4488.835
+      }
+    },
+    "forensicExplanation": "Both timestamps match to $0.000 on High, Low, and Close across M15 CSV and derived M1 data; ONLY the bar Open differs ($2.195 on 2025-12-17T23:00Z, $3.280 on 2025-12-25T23:00Z) because Dukascopy post-rollover/post-Christmas reopening first traded tick occurred at 23:01Z / 23:04Z whereas Dukascopy official pre-built M15 export carried over the prior pre-break close as the synthetic opening price of the reopening bar."
+  },
+  "coverageGapDisclosure": {
+    "archive6YrBidAsk": {
+      "start": "2020-01-01T23:00:00.000Z",
+      "end": "2025-12-09T23:59:00.000Z",
+      "bidAndAsk": true
+    },
+    "original1YrBidCsv": {
+      "start": "2025-12-10T00:00:00.000Z",
+      "end": "2026-12-09T23:59:00.000Z",
+      "bidOnly": true
+    },
+    "uncoveredHistoricalGap": {
+      "start": "2026-12-10T00:00:00.000Z",
+      "end": "2026-12-23T23:59:00.000Z",
+      "approxDays": 14,
+      "note": "Explicitly disclosed interval between 1-year Bid CSV end and live DB market_data start."
+    },
+    "liveMarketData": [
+      {
+        "timeframe": "D1",
+        "rows": 117,
+        "earliestUtc": "2026-08-28T09:18:32.000Z",
+        "latestUtc": "2026-12-24T00:00:00.000Z"
+      },
+      {
+        "timeframe": "H1",
+        "rows": 359,
+        "earliestUtc": "2026-12-18T01:18:13.000Z",
+        "latestUtc": "2026-12-28T11:00:00.000Z"
+      },
+      {
+        "timeframe": "H4",
+        "rows": 399,
+        "earliestUtc": "2026-11-18T09:18:32.000Z",
+        "latestUtc": "2026-12-28T08:00:00.000Z"
+      },
+      {
+        "timeframe": "M15",
+        "rows": 225,
+        "earliestUtc": "2026-12-24T00:00:11.000Z",
+        "latestUtc": "2026-12-28T12:15:00.000Z"
+      },
+      {
+        "timeframe": "M5",
+        "rows": 151,
+        "earliestUtc": "2026-12-28T00:00:00.000Z",
+        "latestUtc": "2026-12-28T12:30:00.000Z"
+      }
+    ]
+  }
+}

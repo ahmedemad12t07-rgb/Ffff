@@ -1,0 +1,225 @@
+{
+  "reportId": "CLOSURE-STEP4-METHODOLOGY-VERIFICATION-20261228",
+  "generatedAt": "2026-12-28T12:43:22.703Z",
+  "sourceArchive": {
+    "m15": {
+      "file": "xauusd_m15_bid_ask_2020-01-01_2025-12-09.csv.gz",
+      "sha256": "b41472ffe62fe557a34f87cac2beaee70b73b83a7e6e40db9c1a401ee9ddb84d",
+      "bars": 140386
+    },
+    "h1": {
+      "file": "xauusd_h1_bid_ask_2020-01-01_2025-12-09.csv.gz",
+      "sha256": "ffdbede5731b4d02ff2a6ccd029a6623afbdd6f92f2bca4a835b624c1a067ed9",
+      "bars": 35112
+    },
+    "h4PolicyFiltered": {
+      "file": "xauusd_h4_policy_classified_2020-01-01_2025-12-09.csv.gz",
+      "sha256": "2400338b752cfd4668b3e10fb3474eaabef52f80f62ea1d179471bf2108b39be",
+      "bars": 8721
+    },
+    "d1TradingDays": {
+      "file": "xauusd_d1_session_classified_2020-01-01_2025-12-09.csv.gz",
+      "sha256": "8f2674b48be8bc39e5acf9652083f1d9de008ae573f620c643069b011d4ff1c0",
+      "bars": 1462
+    }
+  },
+  "checklist13Items": [
+    {
+      "id": "METH-01",
+      "item": "Look-Ahead Bias Prevention (Prefix Invariance & Causal Audit Guard)",
+      "status": "VERIFIED",
+      "evidence": {
+        "prefixProof": {
+          "checkedIndex": 500,
+          "ema20PrefixDelta": 0,
+          "atr14PrefixDelta": 0,
+          "zeroFutureLeakage": true
+        },
+        "leakCheckClean": true,
+        "futureBarDetected": true,
+        "overlapRejectsTrap": true,
+        "mixedSourceRejected": true
+      }
+    },
+    {
+      "id": "METH-02",
+      "item": "Availability Time vs Event Time & Arrival Delay",
+      "status": "VERIFIED_WITH_EXCLUSIONS",
+      "note": "Market OHLC availability strictly ts + barDuration; Macro/News PIT verified strictly in code (E15 availableAt <= asOfIso) while external live news archive remains BLOCKED."
+    },
+    {
+      "id": "METH-03",
+      "item": "Indicator Warmup NULL Handling & NaN/Inf Zero Tolerance (35,112 6Y H1 bars)",
+      "status": "VERIFIED",
+      "evidence": {
+        "warmupChecks": [
+          {
+            "indicator": "EMA_20",
+            "totalBars": 35112,
+            "warmupNulls": 19,
+            "expectedWarmupNulls": 19,
+            "exactWarmupMatch": true,
+            "nanOrInf": 0,
+            "invalidValues": 0
+          },
+          {
+            "indicator": "EMA_50",
+            "totalBars": 35112,
+            "warmupNulls": 49,
+            "expectedWarmupNulls": 49,
+            "exactWarmupMatch": true,
+            "nanOrInf": 0,
+            "invalidValues": 0
+          },
+          {
+            "indicator": "EMA_200",
+            "totalBars": 35112,
+            "warmupNulls": 199,
+            "expectedWarmupNulls": 199,
+            "exactWarmupMatch": true,
+            "nanOrInf": 0,
+            "invalidValues": 0
+          },
+          {
+            "indicator": "ATR_14",
+            "totalBars": 35112,
+            "warmupNulls": 14,
+            "expectedWarmupNulls": 14,
+            "exactWarmupMatch": true,
+            "nanOrInf": 0,
+            "invalidValues": 0
+          }
+        ],
+        "guardedAtr14At14Bars": "INSUFFICIENT_DATA",
+        "guardedAtr14At15Bars": 2.21
+      }
+    },
+    {
+      "id": "METH-04",
+      "item": "EMP-001 HH/HL/LH/LL & BOS/CHOCH Causal Confirmation Lag",
+      "status": "VERIFIED",
+      "evidence": {
+        "M15": {
+          "totalBars": 140386,
+          "confirmedSwingHighs": 13553,
+          "confirmedSwingLows": 13612,
+          "hhCount": 4505,
+          "lhCount": 9047,
+          "hlCount": 9318,
+          "llCount": 4293,
+          "bosCount": 17461,
+          "chochCount": 5064,
+          "minLagBars": 4,
+          "futureLeakCount": 0,
+          "causalProofPrefixMatch": true
+        },
+        "H1": {
+          "totalBars": 35112,
+          "confirmedSwingHighs": 3406,
+          "confirmedSwingLows": 3437,
+          "hhCount": 1116,
+          "lhCount": 2289,
+          "hlCount": 2401,
+          "llCount": 1035,
+          "bosCount": 4271,
+          "chochCount": 1196,
+          "minLagBars": 4,
+          "futureLeakCount": 0,
+          "causalProofPrefixMatch": true
+        },
+        "H4": {
+          "totalBars": 8721,
+          "confirmedSwingHighs": 870,
+          "confirmedSwingLows": 897,
+          "hhCount": 294,
+          "lhCount": 575,
+          "hlCount": 613,
+          "llCount": 283,
+          "bosCount": 1131,
+          "chochCount": 294,
+          "minLagBars": 4,
+          "futureLeakCount": 0,
+          "causalProofPrefixMatch": true
+        },
+        "D1": {
+          "totalBars": 1462,
+          "confirmedSwingHighs": 136,
+          "confirmedSwingLows": 123,
+          "hhCount": 52,
+          "lhCount": 83,
+          "hlCount": 94,
+          "llCount": 28,
+          "bosCount": 215,
+          "chochCount": 48,
+          "minLagBars": 4,
+          "futureLeakCount": 0,
+          "causalProofPrefixMatch": true
+        }
+      }
+    },
+    {
+      "id": "METH-05",
+      "item": "Market Regime Classification (ADX/Vol regimes across 2020-2025)",
+      "status": "VERIFIED",
+      "evidence": "Verified causally in Step 3 6-year revalidation (TRENDING vs RANGING, HIGH_VOL vs LOW_VOL)"
+    },
+    {
+      "id": "METH-06",
+      "item": "Multi-Timeframe Alignment & Closed-Bar Conflict Resolution (M15->H1->H4)",
+      "status": "VERIFIED",
+      "evidence": {
+        "m15BarsChecked": 20000,
+        "strictClosedBarRule": "HTF_BAR_OPEN_TS + HTF_DURATION <= LTF_EVAL_CLOSE_TS",
+        "futureHtfBarLeaks": 0,
+        "initialWarmupMissingH1": 3,
+        "initialWarmupMissingH4": 51,
+        "verified": true
+      }
+    },
+    {
+      "id": "METH-07",
+      "item": "Temporal IS / Embargo / OOS Separation Integrity",
+      "status": "VERIFIED",
+      "evidence": {
+        "old1YrSplitNonOverlapping": true,
+        "new6YrSplit": "IS 2020-2023 | 7d Embargo | OOS 2024-2025 (0 overlap)"
+      }
+    },
+    {
+      "id": "METH-08",
+      "item": "Walk-Forward & Bailey-Lopez de Prado CSCV PBO (S=16 blocks, 12,870 splits)",
+      "status": "VERIFIED",
+      "evidence": "Executed across all 31 trials in Step 3: PBO = 7.96% (1,024/12,870 inversions)"
+    },
+    {
+      "id": "METH-09",
+      "item": "Multiple Testing Corrections (DSR & BH-FDR across N=31 trials)",
+      "status": "VERIFIED",
+      "evidence": "Executed in Step 3: 0/31 pass DSR >= 0.95 or positive-edge BH-FDR q <= 0.05"
+    },
+    {
+      "id": "METH-10",
+      "item": "Real Bid/Ask Spread & Slippage Transaction Cost Modeling",
+      "status": "VERIFIED",
+      "evidence": "Executed in Step 3 with actual per-bar Bid/Ask OHLC + $0.15/oz slippage at 12 oz"
+    },
+    {
+      "id": "METH-11",
+      "item": "Independent Execution Simulation & Conservative SL-First Intrabar Rule",
+      "status": "VERIFIED",
+      "evidence": "Verified identical in server/engines/backtestEngine.ts & Step 3 simulator"
+    },
+    {
+      "id": "METH-12",
+      "item": "EMP-012 30 Statistical/VaR/Probability Engines & Risk Metrics",
+      "status": "VERIFIED_IN_TESTS_PENDING_AUDIT",
+      "note": "Verified via EMP_012 test suites (Step 4 Phase 7 audit next)"
+    },
+    {
+      "id": "METH-13",
+      "item": "EMP-015 Quality Assurance, Bootstrap 95% CI & 5,000-Path Monte Carlo",
+      "status": "VERIFIED",
+      "evidence": "Executed cleanly with deterministic seeds 20261229/20261243/20262006"
+    }
+  ]
+}

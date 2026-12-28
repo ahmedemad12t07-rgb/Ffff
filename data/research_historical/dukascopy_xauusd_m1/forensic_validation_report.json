@@ -1,0 +1,602 @@
+{
+  "generatedAt": "2026-12-28T12:12:25.475Z",
+  "instrument": "XAUUSD",
+  "instrumentType": "SPOT_XAUUSD",
+  "isFuturesProxy": false,
+  "sourceType": "DUKASCOPY_SPOT_TICK_MIRROR_HF",
+  "sourceRepo": "Henrik404/dukascopy-ticks",
+  "sourceCommitSha": "5b39dfc0a8f0eb7196bf092807aba9a15912d54a",
+  "sourceLicenseTag": "unknown",
+  "directDukascopyStatus": {
+    "sampleFetched": "https://datafeed.dukascopy.com/datafeed/XAUUSD/2025/11/09/BID_candles_min_1.bi5 (HTTP 200, 17,058 bytes, 1,440 M1 rows)",
+    "bulkStatus": "BLOCKED_HTTP_503_AND_TIMEOUT_FROM_SANDBOX_PROXY",
+    "jettaStatus": "BLOCKED_HTTP_403",
+    "freeservStatus": "BLOCKED_HTTP_403"
+  },
+  "requestedRangeUtc": {
+    "start": "2020-01-01T00:00:00.000Z",
+    "end": "2025-12-09T23:59:59.999Z"
+  },
+  "actualRangeUtc": {
+    "firstBar": "2020-01-01T23:00:00.000Z",
+    "lastBar": "2025-12-09T23:59:00.000Z"
+  },
+  "monthsExpected": 72,
+  "monthsDownloadedAndVerified": 72,
+  "missingMonths": [],
+  "totals": {
+    "rawParquetBytes": 2527083351,
+    "rawParquetGb": 2.527,
+    "monthlyExtractedBytes": 85869464,
+    "rawTicksAll72Months": 412698534,
+    "m1BarsInTargetRange": 2105124,
+    "m1BarsDec10To31Overlap": 19059,
+    "combinedM1File": "xauusd_m1_bid_ask_2020-01-01_2025-12-09.csv.gz",
+    "combinedM1Bytes": 85082208,
+    "combinedM1Sha256": "9d6ac182ef086affb96a84f11eb4c80207c5451894406fba712cfaf11b22d8c5"
+  },
+  "integrityChecks": {
+    "duplicateTicksRemoved": 0,
+    "outOfOrderTicks": 0,
+    "invalidPriceTicks": 0,
+    "negSpreadTicks": 0,
+    "badOhlcMonthly": 0,
+    "duplicateM1Ts": 0,
+    "outOfOrderM1": 0,
+    "nonFiniteM1": 0,
+    "badOhlcM1": 0,
+    "crossedCloseM1": 0,
+    "zeroTickM1": 0
+  },
+  "directDukascopyBi5CrossProof": {
+    "bi5_2025_12_09_00_00": {
+      "expected": [
+        4194.435,
+        4194.875,
+        4193.795,
+        4194.025
+      ],
+      "mirror": [
+        4194.435,
+        4194.875,
+        4193.795,
+        4194.025
+      ],
+      "exactMatch": true
+    },
+    "bi5_2025_12_09_23_59": {
+      "expected": [
+        4210.548,
+        4210.885,
+        4210.275,
+        4210.448
+      ],
+      "mirror": [
+        4210.548,
+        4210.885,
+        4210.275,
+        4210.448
+      ],
+      "exactMatch": true
+    },
+    "csv_2025_12_10_00_00_open": {
+      "expected": 4210.448,
+      "mirror": 4210.448,
+      "exactMatch": true
+    }
+  },
+  "existingCsvCrossChecksDec10To31": {
+    "M15": {
+      "csvPath": "public/assets/aistudio/xauusd-m15-bid-2025-12-10-2026-12-10_213ea498.csv",
+      "compared": 1271,
+      "exactMatchWithin0001": 1269,
+      "diffCount": 2,
+      "flatSkippedInCsv": 500,
+      "maxDiff": 3.28,
+      "diffSamples": [
+        {
+          "iso": "2025-12-17T23:00:00.000Z",
+          "csv": [
+            4337.335,
+            4340.248,
+            4335.415,
+            4335.815
+          ],
+          "mirror": [
+            4339.53,
+            4340.248,
+            4335.415,
+            4335.815
+          ],
+          "mins": 14,
+          "maxDiff": 2.195
+        },
+        {
+          "iso": "2025-12-25T23:00:00.000Z",
+          "csv": [
+            4486.765,
+            4490.635,
+            4482.655,
+            4488.835
+          ],
+          "mirror": [
+            4490.045,
+            4490.635,
+            4482.655,
+            4488.835
+          ],
+          "mins": 11,
+          "maxDiff": 3.28
+        }
+      ]
+    },
+    "H1": {
+      "csvPath": "public/assets/aistudio/xauusd-h1-bid-2025-12-10-2026-12-10_9e732eb9.csv",
+      "compared": 318,
+      "exactMatchWithin0001": 318,
+      "diffCount": 0,
+      "flatSkippedInCsv": 208,
+      "maxDiff": 0,
+      "diffSamples": []
+    },
+    "D1": {
+      "csvPath": "public/assets/aistudio/xauusd-d1-bid-2025-12-10-2026-12-10_364475df.csv",
+      "compared": 17,
+      "exactMatchWithin0001": 17,
+      "diffCount": 0,
+      "flatSkippedInCsv": 5,
+      "maxDiff": 0,
+      "diffSamples": []
+    }
+  },
+  "spreadDistributionTargetRange": {
+    "p50": 0.373,
+    "p95": 0.6976,
+    "p99": 1.1719,
+    "barsGt060": 205654,
+    "barsGt060Pct": 9.77,
+    "barsGt100": 30924,
+    "barsGt200": 5065,
+    "barsGt500": 615,
+    "barsGt1000": 47,
+    "maxSpreadBar": {
+      "iso": "2020-03-24T12:13:00.000Z",
+      "spMax": 17.481,
+      "spMean": 14.6172,
+      "bc": 1597.305,
+      "ac": 1598.382,
+      "ticks": 114
+    }
+  },
+  "extremeIntraSessionJumpsGt1_5Pct": {
+    "count": 1,
+    "samples": [
+      {
+        "iso": "2021-08-08T22:57:00.000Z",
+        "prevIso": "2021-08-08T22:56:00.000Z",
+        "gapMin": 1,
+        "prevClose": 1715.958,
+        "close": 1670.488,
+        "pctJump": 2.65
+      }
+    ]
+  },
+  "gapAnalysis": {
+    "totalMissingMinutes": 1018296,
+    "weekendGaps": 301,
+    "dailyRolloverGaps": 1187,
+    "holidayOrLongClosures": 11,
+    "unexpectedIntraweekGapsCount": 62,
+    "unexpectedIntraweekGapsTop25": [
+      {
+        "fromUtc": "2021-11-25T17:58:00.000Z",
+        "toUtc": "2021-11-25T23:18:00.000Z",
+        "gapMinutes": 319,
+        "gapHours": 5.33,
+        "fromDow": "Thu",
+        "toDow": "Thu"
+      },
+      {
+        "fromUtc": "2022-01-17T17:58:00.000Z",
+        "toUtc": "2022-01-17T23:00:00.000Z",
+        "gapMinutes": 301,
+        "gapHours": 5.03,
+        "fromDow": "Mon",
+        "toDow": "Mon"
+      },
+      {
+        "fromUtc": "2023-01-16T17:58:00.000Z",
+        "toUtc": "2023-01-16T23:00:00.000Z",
+        "gapMinutes": 301,
+        "gapHours": 5.03,
+        "fromDow": "Mon",
+        "toDow": "Mon"
+      },
+      {
+        "fromUtc": "2020-01-20T17:59:00.000Z",
+        "toUtc": "2020-01-20T23:00:00.000Z",
+        "gapMinutes": 300,
+        "gapHours": 5.02,
+        "fromDow": "Mon",
+        "toDow": "Mon"
+      },
+      {
+        "fromUtc": "2020-02-17T17:59:00.000Z",
+        "toUtc": "2020-02-17T23:00:00.000Z",
+        "gapMinutes": 300,
+        "gapHours": 5.02,
+        "fromDow": "Mon",
+        "toDow": "Mon"
+      },
+      {
+        "fromUtc": "2020-05-25T16:59:00.000Z",
+        "toUtc": "2020-05-25T22:00:00.000Z",
+        "gapMinutes": 300,
+        "gapHours": 5.02,
+        "fromDow": "Mon",
+        "toDow": "Mon"
+      },
+      {
+        "fromUtc": "2020-09-07T16:59:00.000Z",
+        "toUtc": "2020-09-07T22:00:00.000Z",
+        "gapMinutes": 300,
+        "gapHours": 5.02,
+        "fromDow": "Mon",
+        "toDow": "Mon"
+      },
+      {
+        "fromUtc": "2020-11-26T17:59:00.000Z",
+        "toUtc": "2020-11-26T23:00:00.000Z",
+        "gapMinutes": 300,
+        "gapHours": 5.02,
+        "fromDow": "Thu",
+        "toDow": "Thu"
+      },
+      {
+        "fromUtc": "2021-01-18T17:59:00.000Z",
+        "toUtc": "2021-01-18T23:00:00.000Z",
+        "gapMinutes": 300,
+        "gapHours": 5.02,
+        "fromDow": "Mon",
+        "toDow": "Mon"
+      },
+      {
+        "fromUtc": "2021-02-15T17:59:00.000Z",
+        "toUtc": "2021-02-15T23:00:00.000Z",
+        "gapMinutes": 300,
+        "gapHours": 5.02,
+        "fromDow": "Mon",
+        "toDow": "Mon"
+      },
+      {
+        "fromUtc": "2021-05-31T16:59:00.000Z",
+        "toUtc": "2021-05-31T22:00:00.000Z",
+        "gapMinutes": 300,
+        "gapHours": 5.02,
+        "fromDow": "Mon",
+        "toDow": "Mon"
+      },
+      {
+        "fromUtc": "2021-07-05T16:59:00.000Z",
+        "toUtc": "2021-07-05T22:00:00.000Z",
+        "gapMinutes": 300,
+        "gapHours": 5.02,
+        "fromDow": "Mon",
+        "toDow": "Mon"
+      },
+      {
+        "fromUtc": "2021-09-06T16:59:00.000Z",
+        "toUtc": "2021-09-06T22:00:00.000Z",
+        "gapMinutes": 300,
+        "gapHours": 5.02,
+        "fromDow": "Mon",
+        "toDow": "Mon"
+      },
+      {
+        "fromUtc": "2023-11-23T18:28:00.000Z",
+        "toUtc": "2023-11-23T23:00:00.000Z",
+        "gapMinutes": 271,
+        "gapHours": 4.53,
+        "fromDow": "Thu",
+        "toDow": "Thu"
+      },
+      {
+        "fromUtc": "2022-02-21T19:28:00.000Z",
+        "toUtc": "2022-02-21T23:00:00.000Z",
+        "gapMinutes": 211,
+        "gapHours": 3.53,
+        "fromDow": "Mon",
+        "toDow": "Mon"
+      },
+      {
+        "fromUtc": "2022-05-30T18:28:00.000Z",
+        "toUtc": "2022-05-30T22:00:00.000Z",
+        "gapMinutes": 211,
+        "gapHours": 3.53,
+        "fromDow": "Mon",
+        "toDow": "Mon"
+      },
+      {
+        "fromUtc": "2022-06-20T18:28:00.000Z",
+        "toUtc": "2022-06-20T22:00:00.000Z",
+        "gapMinutes": 211,
+        "gapHours": 3.53,
+        "fromDow": "Mon",
+        "toDow": "Mon"
+      },
+      {
+        "fromUtc": "2022-07-04T18:28:00.000Z",
+        "toUtc": "2022-07-04T22:00:00.000Z",
+        "gapMinutes": 211,
+        "gapHours": 3.53,
+        "fromDow": "Mon",
+        "toDow": "Mon"
+      },
+      {
+        "fromUtc": "2022-09-05T18:28:00.000Z",
+        "toUtc": "2022-09-05T22:00:00.000Z",
+        "gapMinutes": 211,
+        "gapHours": 3.53,
+        "fromDow": "Mon",
+        "toDow": "Mon"
+      },
+      {
+        "fromUtc": "2022-11-24T19:28:00.000Z",
+        "toUtc": "2022-11-24T23:00:00.000Z",
+        "gapMinutes": 211,
+        "gapHours": 3.53,
+        "fromDow": "Thu",
+        "toDow": "Thu"
+      },
+      {
+        "fromUtc": "2023-05-29T18:28:00.000Z",
+        "toUtc": "2023-05-29T22:00:00.000Z",
+        "gapMinutes": 211,
+        "gapHours": 3.53,
+        "fromDow": "Mon",
+        "toDow": "Mon"
+      },
+      {
+        "fromUtc": "2023-06-19T18:28:00.000Z",
+        "toUtc": "2023-06-19T22:00:00.000Z",
+        "gapMinutes": 211,
+        "gapHours": 3.53,
+        "fromDow": "Mon",
+        "toDow": "Mon"
+      },
+      {
+        "fromUtc": "2023-07-04T18:28:00.000Z",
+        "toUtc": "2023-07-04T22:00:00.000Z",
+        "gapMinutes": 211,
+        "gapHours": 3.53,
+        "fromDow": "Tue",
+        "toDow": "Tue"
+      },
+      {
+        "fromUtc": "2023-09-04T18:28:00.000Z",
+        "toUtc": "2023-09-04T22:00:00.000Z",
+        "gapMinutes": 211,
+        "gapHours": 3.53,
+        "fromDow": "Mon",
+        "toDow": "Mon"
+      },
+      {
+        "fromUtc": "2024-05-27T18:28:00.000Z",
+        "toUtc": "2024-05-27T22:00:00.000Z",
+        "gapMinutes": 211,
+        "gapHours": 3.53,
+        "fromDow": "Mon",
+        "toDow": "Mon"
+      }
+    ],
+    "octNov2025UnexpectedGaps": [
+      {
+        "fromUtc": "2025-10-08T01:59:00.000Z",
+        "toUtc": "2025-10-08T03:00:00.000Z",
+        "gapMinutes": 60,
+        "gapHours": 1.02,
+        "fromDow": "Wed",
+        "toDow": "Wed"
+      },
+      {
+        "fromUtc": "2025-10-08T03:59:00.000Z",
+        "toUtc": "2025-10-08T06:00:00.000Z",
+        "gapMinutes": 120,
+        "gapHours": 2.02,
+        "fromDow": "Wed",
+        "toDow": "Wed"
+      },
+      {
+        "fromUtc": "2025-11-27T19:28:00.000Z",
+        "toUtc": "2025-11-27T23:00:00.000Z",
+        "gapMinutes": 211,
+        "gapHours": 3.53,
+        "fromDow": "Thu",
+        "toDow": "Thu"
+      },
+      {
+        "fromUtc": "2025-11-28T03:59:00.000Z",
+        "toUtc": "2025-11-28T05:00:00.000Z",
+        "gapMinutes": 60,
+        "gapHours": 1.02,
+        "fromDow": "Fri",
+        "toDow": "Fri"
+      },
+      {
+        "fromUtc": "2025-11-28T09:59:00.000Z",
+        "toUtc": "2025-11-28T11:00:00.000Z",
+        "gapMinutes": 60,
+        "gapHours": 1.02,
+        "fromDow": "Fri",
+        "toDow": "Fri"
+      }
+    ]
+  },
+  "yearSummary": {
+    "2020": {
+      "m1Bars": 355498,
+      "totalTicks": 55827363,
+      "minBid": 1451.148,
+      "maxBid": 2074.798,
+      "firstUtc": "2020-01-01T23:00:00.000Z",
+      "lastUtc": "2020-12-31T21:59:00.000Z",
+      "negSpreadBars": 0,
+      "spreadP50": 0.3993,
+      "spreadP95": 1.1478,
+      "spreadP99": 2.2419,
+      "spreadGt060Pct": 16.54
+    },
+    "2021": {
+      "m1Bars": 354348,
+      "totalTicks": 53099869,
+      "minBid": 1670.488,
+      "maxBid": 1959.225,
+      "firstUtc": "2021-01-03T23:00:00.000Z",
+      "lastUtc": "2021-12-31T21:59:00.000Z",
+      "negSpreadBars": 0,
+      "spreadP50": 0.3526,
+      "spreadP95": 0.4445,
+      "spreadP99": 0.5025,
+      "spreadGt060Pct": 0.27
+    },
+    "2022": {
+      "m1Bars": 354641,
+      "totalTicks": 97376162,
+      "minBid": 1614.71,
+      "maxBid": 2070.358,
+      "firstUtc": "2022-01-02T23:00:00.000Z",
+      "lastUtc": "2022-12-30T21:58:00.000Z",
+      "negSpreadBars": 0,
+      "spreadP50": 0.3655,
+      "spreadP95": 0.4787,
+      "spreadP99": 0.5595,
+      "spreadGt060Pct": 0.51
+    },
+    "2023": {
+      "m1Bars": 352969,
+      "totalTicks": 67549941,
+      "minBid": 1804.594,
+      "maxBid": 2145.135,
+      "firstUtc": "2023-01-02T23:00:00.000Z",
+      "lastUtc": "2023-12-29T21:58:00.000Z",
+      "negSpreadBars": 0,
+      "spreadP50": 0.3297,
+      "spreadP95": 0.4011,
+      "spreadP99": 0.5137,
+      "spreadGt060Pct": 0.28
+    },
+    "2024": {
+      "m1Bars": 354873,
+      "totalTicks": 68113024,
+      "minBid": 1984.088,
+      "maxBid": 2790.005,
+      "firstUtc": "2024-01-01T23:00:00.000Z",
+      "lastUtc": "2024-12-31T21:58:00.000Z",
+      "negSpreadBars": 0,
+      "spreadP50": 0.3787,
+      "spreadP95": 0.4828,
+      "spreadP99": 0.6018,
+      "spreadGt060Pct": 1.05
+    },
+    "2025": {
+      "m1Bars": 332795,
+      "totalTicks": 65527558,
+      "minBid": 2614.365,
+      "maxBid": 4381.298,
+      "firstUtc": "2025-01-01T23:00:00.000Z",
+      "lastUtc": "2025-12-09T23:59:00.000Z",
+      "negSpreadBars": 0,
+      "spreadP50": 0.5794,
+      "spreadP95": 0.8438,
+      "spreadP99": 1.172,
+      "spreadGt060Pct": 41.88
+    }
+  },
+  "quoteLotVolumeNotes": {
+    "warning": "Mirror bid_volume/ask_volume are 0.0 on many ticks starting 2022-01 (and 100% on 2024-07, 2025-02..07, 2025-11). True tick_count (exact Bid/Ask tick arrivals per minute) is 100% populated on every single bar.",
+    "monthsZeroLotGt50Pct": 18,
+    "monthsZeroLot100Pct": [
+      "2024-07",
+      "2025-02",
+      "2025-03",
+      "2025-04",
+      "2025-05",
+      "2025-06",
+      "2025-07",
+      "2025-11"
+    ]
+  },
+  "derivedTimeframes": {
+    "M5": {
+      "file": "derived/xauusd_m5_bid_ask_2020-01-01_2025-12-09.csv.gz",
+      "bytes": 18962979,
+      "sha256": "737ae2d892a17ce1b8dc2c46bccf8931469f8ad6f486ffba6026ea8ed706259b",
+      "totalBuckets": 421144,
+      "fullBuckets": 420658,
+      "partialBucketsFlaggedNotHidden": 486,
+      "firstUtc": "2020-01-01T23:00:00.000Z",
+      "lastUtc": "2025-12-09T23:55:00.000Z"
+    },
+    "M15": {
+      "file": "derived/xauusd_m15_bid_ask_2020-01-01_2025-12-09.csv.gz",
+      "bytes": 6680630,
+      "sha256": "b41472ffe62fe557a34f87cac2beaee70b73b83a7e6e40db9c1a401ee9ddb84d",
+      "totalBuckets": 140386,
+      "fullBuckets": 139948,
+      "partialBucketsFlaggedNotHidden": 438,
+      "firstUtc": "2020-01-01T23:00:00.000Z",
+      "lastUtc": "2025-12-09T23:45:00.000Z"
+    },
+    "M30": {
+      "file": "derived/xauusd_m30_bid_ask_2020-01-01_2025-12-09.csv.gz",
+      "bytes": 3443421,
+      "sha256": "1ba3e3e0cc68d204b12966a222063bc55a64919edd4f4ee9dcef849745762fbc",
+      "totalBuckets": 70198,
+      "fullBuckets": 69789,
+      "partialBucketsFlaggedNotHidden": 409,
+      "firstUtc": "2020-01-01T23:00:00.000Z",
+      "lastUtc": "2025-12-09T23:30:00.000Z"
+    },
+    "H1": {
+      "file": "derived/xauusd_h1_bid_ask_2020-01-01_2025-12-09.csv.gz",
+      "bytes": 1775157,
+      "sha256": "ffdbede5731b4d02ff2a6ccd029a6623afbdd6f92f2bca4a835b624c1a067ed9",
+      "totalBuckets": 35112,
+      "fullBuckets": 34737,
+      "partialBucketsFlaggedNotHidden": 375,
+      "firstUtc": "2020-01-01T23:00:00.000Z",
+      "lastUtc": "2025-12-09T23:00:00.000Z"
+    },
+    "H4": {
+      "file": "derived/xauusd_h4_bid_ask_2020-01-01_2025-12-09.csv.gz",
+      "bytes": 513113,
+      "sha256": "0d47dd8e490f763176c121d7500727f27597551cf51432712f3dd42946addaa8",
+      "totalBuckets": 9505,
+      "fullBuckets": 7539,
+      "partialBucketsFlaggedNotHidden": 1966,
+      "firstUtc": "2020-01-01T20:00:00.000Z",
+      "lastUtc": "2025-12-09T20:00:00.000Z"
+    },
+    "D1": {
+      "file": "derived/xauusd_d1_bid_ask_2020-01-01_2025-12-09.csv.gz",
+      "bytes": 108409,
+      "sha256": "215969599ac8964d67b1364893d0f6d326ff6cefaded2ea126b43b783854e2b6",
+      "totalBuckets": 1845,
+      "fullBuckets": 0,
+      "partialBucketsFlaggedNotHidden": 1845,
+      "firstUtc": "2020-01-01T00:00:00.000Z",
+      "lastUtc": "2025-12-09T00:00:00.000Z"
+    }
+  },
+  "acceptanceGate": {
+    "criticalDefects": [],
+    "warnings": [
+      "UNEXPECTED_INTRAWEEK_GAPS:62",
+      "QUOTE_LOT_VOLUME_ZEROS_POST_2022_PRESENT_TRUE_TICK_COUNT_PRESERVED",
+      "MIRROR_LICENSE_UNKNOWN_HENRIK404_DUKASCOPY_TICKS",
+      "SPREAD_EXCEEDS_060_CAP_ON_9.77%_OF_M1_BARS"
+    ],
+    "verdict": "ACCEPTED_WITH_DISCLOSED_WARNINGS",
+    "readyForResearchIngestion": true
+  }
+}

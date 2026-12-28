@@ -1320,10 +1320,14 @@ export function evaluateOpportunityCycle(input: OpportunityRiskInput, actorId: s
       ? `HIGH_IMPACT_EVENT (${highImpactEvents[0].title})`
       : 'UNVERIFIED_NO_LIVE_CALENDAR';
 
-  const extremeVolatility = volatilityRatio !== null && volatilityRatio >= 1.85;
-  const volatilityRisk =
-    atr14 === null
-      ? 'UNVERIFIED_INSUFFICIENT_BARS'
+  const guardedSpikeOrGap =
+    guardedAtr.status === 'ABNORMAL_VOLATILITY_SPIKE' || guardedAtr.status === 'ABNORMAL_PRICE_GAP';
+  const extremeVolatility =
+    guardedSpikeOrGap || (volatilityRatio !== null && volatilityRatio >= 1.85);
+  const volatilityRisk = guardedSpikeOrGap
+    ? `EXTREME_VOLATILITY_GUARD (${guardedAtr.status})`
+    : atr14 === null
+      ? `UNVERIFIED_INSUFFICIENT_BARS (${guardedAtr.status})`
       : extremeVolatility
         ? `EXTREME_VOLATILITY (ATR14=${atr14}, Ratio=${volatilityRatio}x)`
         : `NORMAL (ATR14=${atr14}, Ratio=${volatilityRatio}x)`;

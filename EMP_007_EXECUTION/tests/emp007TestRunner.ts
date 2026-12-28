@@ -60,7 +60,7 @@ import {
   simulateOverBars,
 } from '../backend/labAndValidationEngine.ts';
 import type { Emp007TestExecutionRecord, MarketBar } from '../backend/types.ts';
-import { verifyEmp007FirestoreRulesStatic } from './security/firestore.rules.test.ts';
+import { verifyEmp007FirestoreRulesStatic } from './security/firestoreRulesStaticCheck.ts';
 
 function makeBar(ts: number, o: number, h: number, l: number, c: number, spread = 0.25, vol = 200): MarketBar {
   return {

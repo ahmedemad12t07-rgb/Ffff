@@ -1,0 +1,1471 @@
+{
+  "generatedAt": "2026-12-28T11:35:57.628Z",
+  "auditType": "PHASE_1_READ_ONLY_CSV_FORENSIC_AUDIT",
+  "startingCheckpoint": "CHK-FINAL-RESEARCH-RESOLUTION-20261228-V5",
+  "totalFilesAudited": 7,
+  "allCsvHashesUnchangedDuringAudit": true,
+  "files": [
+    {
+      "fileName": "XAUUSD_M15_LAST_500_20bd6d8f.csv",
+      "bytes": 45527,
+      "sha256": "20bd6d8fd7a9d5be0a8a436979e11394a0ad1e4f737b9393081347b70fc26b43",
+      "declaredTimeframe": "M15",
+      "expectedIntervalMs": 900000,
+      "modeIntervalMs": 900000,
+      "headers": [
+        "timestamp",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume"
+      ],
+      "columnTypes": {
+        "timestamp": [
+          "ISO_DATETIME"
+        ],
+        "open": [
+          "FLOAT"
+        ],
+        "high": [
+          "FLOAT"
+        ],
+        "low": [
+          "FLOAT"
+        ],
+        "close": [
+          "FLOAT"
+        ],
+        "volume": [
+          "INTEGER"
+        ]
+      },
+      "sampleFirstRows": [
+        "timestamp,open,high,low,close,volume",
+        "2026-12-16 21:30:00+00:00,3679.39990234375,3680.300048828125,3677.60009765625,3679.300048828125,432",
+        "2026-12-16 21:45:00+00:00,3679.10009765625,3680.0,3676.199951171875,3676.5,357"
+      ],
+      "sampleLastRows": [
+        "2026-12-24 17:30:00+00:00,3646.10009765625,3648.5,3644.800048828125,3648.0,650",
+        "2026-12-24 17:45:00+00:00,3648.0,3648.0,3640.199951171875,3644.800048828125,919"
+      ],
+      "dataRows": 500,
+      "parsedValidBars": 500,
+      "firstIso": "2026-12-16T21:30:00.000Z",
+      "lastIso": "2026-12-24T17:45:00.000Z",
+      "spanDays": 7.84,
+      "spanMonths": 0.26,
+      "spanYears": 0.021,
+      "distinctUtcDays": 8,
+      "activeNonFlatUtcDays": 8,
+      "tzStatuses": [
+        "EXPLICIT_OFFSET"
+      ],
+      "priceRange": {
+        "minLow": 3581.6,
+        "maxHigh": 3739.1
+      },
+      "integrity": {
+        "duplicateTimestamps": 0,
+        "outOfOrderTimestamps": 0,
+        "nullOrEmptyRows": 0,
+        "invalidTsRows": 0,
+        "nonNumericOhlc": 0,
+        "nonPositiveOhlc": 0,
+        "highViolations": 0,
+        "lowViolations": 0,
+        "badSamples": []
+      },
+      "flatBars": {
+        "total": 0,
+        "pctOfRows": 0,
+        "weekendOrLateFri": 0,
+        "weekday": 0
+      },
+      "gaps": {
+        "intervalDeviationTransitions": 7,
+        "topIntervalsMs": [
+          {
+            "ms": 900000,
+            "minutes": 15,
+            "count": 492
+          },
+          {
+            "ms": 4500000,
+            "minutes": 75,
+            "count": 5
+          },
+          {
+            "ms": 177300000,
+            "minutes": 2955,
+            "count": 1
+          },
+          {
+            "ms": 35100000,
+            "minutes": 585,
+            "count": 1
+          }
+        ],
+        "weekendClosures": 1,
+        "dailyRollovers": 5,
+        "holidayGaps": 1,
+        "unexplainedGapsCount": 0,
+        "unexplainedGapsSample": []
+      },
+      "outliersAndJumps": {
+        "jumpThresholdUsd": 30,
+        "bigJumpsCount": 0,
+        "topBigJumps": [],
+        "medianBarRangeUsd": 6.3,
+        "p99BarRangeUsd": 18.2,
+        "maxBarRangeUsd": 21.1,
+        "p99ClosePctMove": 0.34,
+        "maxClosePctMove": 0.401
+      },
+      "volume": {
+        "present": true,
+        "count": 500,
+        "min": 173,
+        "median": 748,
+        "max": 6361,
+        "zeroCount": 0,
+        "negativeCount": 0,
+        "nonIntegerCount": 0
+      },
+      "float32PrecisionSignatureRows": 498,
+      "float32PrecisionPct": 99.6
+    },
+    {
+      "fileName": "XAUUSD_M1_LAST_500_dcd0ab8d.csv",
+      "bytes": 31989,
+      "sha256": "dcd0ab8d7db124cba19d9759e5d412ce8c42c422fe909dd83733ac07d0c57ecb",
+      "declaredTimeframe": "M1",
+      "expectedIntervalMs": 60000,
+      "modeIntervalMs": 60000,
+      "headers": [
+        "timestamp",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume"
+      ],
+      "columnTypes": {
+        "timestamp": [
+          "ISO_DATETIME"
+        ],
+        "open": [
+          "FLOAT"
+        ],
+        "high": [
+          "FLOAT"
+        ],
+        "low": [
+          "FLOAT"
+        ],
+        "close": [
+          "FLOAT"
+        ],
+        "volume": [
+          "FLOAT"
+        ]
+      },
+      "sampleFirstRows": [
+        "timestamp,open,high,low,close,volume",
+        "2026-09-25 12:25:00+00:00,4303.36,4307.18,4302.93,4307.11,1073.0",
+        "2026-09-25 12:26:00+00:00,4307.11,4308.03,4306.92,4307.23,815.0"
+      ],
+      "sampleLastRows": [
+        "2026-09-25 20:43:00+00:00,4284.73,4285.3,4284.73,4285.16,68.0",
+        "2026-09-25 20:44:00+00:00,4285.16,4285.2,4284.52,4284.76,71.0"
+      ],
+      "dataRows": 500,
+      "parsedValidBars": 500,
+      "firstIso": "2026-09-25T12:25:00.000Z",
+      "lastIso": "2026-09-25T20:44:00.000Z",
+      "spanDays": 0.35,
+      "spanMonths": 0.01,
+      "spanYears": 0.001,
+      "distinctUtcDays": 1,
+      "activeNonFlatUtcDays": 1,
+      "tzStatuses": [
+        "EXPLICIT_OFFSET"
+      ],
+      "priceRange": {
+        "minLow": 4254.61,
+        "maxHigh": 4309.37
+      },
+      "integrity": {
+        "duplicateTimestamps": 0,
+        "outOfOrderTimestamps": 0,
+        "nullOrEmptyRows": 0,
+        "invalidTsRows": 0,
+        "nonNumericOhlc": 0,
+        "nonPositiveOhlc": 0,
+        "highViolations": 0,
+        "lowViolations": 0,
+        "badSamples": []
+      },
+      "flatBars": {
+        "total": 0,
+        "pctOfRows": 0,
+        "weekendOrLateFri": 0,
+        "weekday": 0
+      },
+      "gaps": {
+        "intervalDeviationTransitions": 0,
+        "topIntervalsMs": [
+          {
+            "ms": 60000,
+            "minutes": 1,
+            "count": 499
+          }
+        ],
+        "weekendClosures": 0,
+        "dailyRollovers": 0,
+        "holidayGaps": 0,
+        "unexplainedGapsCount": 0,
+        "unexplainedGapsSample": []
+      },
+      "outliersAndJumps": {
+        "jumpThresholdUsd": 15,
+        "bigJumpsCount": 0,
+        "topBigJumps": [],
+        "medianBarRangeUsd": 1.79,
+        "p99BarRangeUsd": 7.36,
+        "maxBarRangeUsd": 8.91,
+        "p99ClosePctMove": 0.119,
+        "maxClosePctMove": 0.17
+      },
+      "volume": {
+        "present": true,
+        "count": 500,
+        "min": 68,
+        "median": 822,
+        "max": 4395,
+        "zeroCount": 0,
+        "negativeCount": 0,
+        "nonIntegerCount": 0
+      },
+      "float32PrecisionSignatureRows": 0,
+      "float32PrecisionPct": 0
+    },
+    {
+      "fileName": "xauusd-d1-bid-2025-12-10-2026-12-10_364475df.csv",
+      "bytes": 18246,
+      "sha256": "364475df786ccd9f978b95ec94d7a9c15711c715ce63864f0cacfcea5e2bcdfa",
+      "declaredTimeframe": "D1",
+      "expectedIntervalMs": 86400000,
+      "modeIntervalMs": 86400000,
+      "headers": [
+        "timestamp",
+        "open",
+        "high",
+        "low",
+        "close"
+      ],
+      "columnTypes": {
+        "timestamp": [
+          "EPOCH_MS_INT"
+        ],
+        "open": [
+          "FLOAT"
+        ],
+        "high": [
+          "FLOAT"
+        ],
+        "low": [
+          "FLOAT",
+          "INTEGER"
+        ],
+        "close": [
+          "FLOAT"
+        ]
+      },
+      "sampleFirstRows": [
+        "timestamp,open,high,low,close",
+        "1765324800000,4210.448,4238.445,4181.565,4232.225",
+        "1765411200000,4232.235,4285.705,4203.905,4275.905"
+      ],
+      "sampleLastRows": [
+        "1796688000000,3777.66,3801.175,3751.008,3752.46",
+        "1796774400000,3752.46,3854.095,3717.695,3823.05"
+      ],
+      "dataRows": 365,
+      "parsedValidBars": 365,
+      "firstIso": "2025-12-10T00:00:00.000Z",
+      "lastIso": "2026-12-09T00:00:00.000Z",
+      "spanDays": 364,
+      "spanMonths": 11.96,
+      "spanYears": 0.997,
+      "distinctUtcDays": 365,
+      "activeNonFlatUtcDays": 312,
+      "tzStatuses": [
+        "EPOCH_MS_UTC"
+      ],
+      "priceRange": {
+        "minLow": 3426.405,
+        "maxHigh": 5596.805
+      },
+      "integrity": {
+        "duplicateTimestamps": 0,
+        "outOfOrderTimestamps": 0,
+        "nullOrEmptyRows": 0,
+        "invalidTsRows": 0,
+        "nonNumericOhlc": 0,
+        "nonPositiveOhlc": 0,
+        "highViolations": 0,
+        "lowViolations": 0,
+        "badSamples": []
+      },
+      "flatBars": {
+        "total": 53,
+        "pctOfRows": 14.52,
+        "weekendOrLateFri": 52,
+        "weekday": 1
+      },
+      "gaps": {
+        "intervalDeviationTransitions": 0,
+        "topIntervalsMs": [
+          {
+            "ms": 86400000,
+            "minutes": 1440,
+            "count": 364
+          }
+        ],
+        "weekendClosures": 0,
+        "dailyRollovers": 0,
+        "holidayGaps": 0,
+        "unexplainedGapsCount": 0,
+        "unexplainedGapsSample": []
+      },
+      "outliersAndJumps": {
+        "jumpThresholdUsd": 150,
+        "bigJumpsCount": 18,
+        "topBigJumps": [
+          {
+            "fromIso": "2026-01-29T00:00:00.000Z",
+            "toIso": "2026-01-30T00:00:00.000Z",
+            "fromClose": 5437.99,
+            "toClose": 4895.12,
+            "deltaUsd": -542.88,
+            "pct": 9.983,
+            "gapHours": 24
+          },
+          {
+            "fromIso": "2026-01-27T00:00:00.000Z",
+            "toIso": "2026-01-28T00:00:00.000Z",
+            "fromClose": 5171.9,
+            "toClose": 5512.26,
+            "deltaUsd": 340.36,
+            "pct": 6.581,
+            "gapHours": 24
+          },
+          {
+            "fromIso": "2026-02-04T00:00:00.000Z",
+            "toIso": "2026-02-05T00:00:00.000Z",
+            "fromClose": 5011.9,
+            "toClose": 4703.27,
+            "deltaUsd": -308.62,
+            "pct": 6.158,
+            "gapHours": 24
+          },
+          {
+            "fromIso": "2026-02-05T00:00:00.000Z",
+            "toIso": "2026-02-06T00:00:00.000Z",
+            "fromClose": 4703.27,
+            "toClose": 4964.3,
+            "deltaUsd": 261.02,
+            "pct": 5.55,
+            "gapHours": 24
+          },
+          {
+            "fromIso": "2026-03-02T00:00:00.000Z",
+            "toIso": "2026-03-03T00:00:00.000Z",
+            "fromClose": 5345.69,
+            "toClose": 5125.03,
+            "deltaUsd": -220.66,
+            "pct": 4.128,
+            "gapHours": 24
+          },
+          {
+            "fromIso": "2026-08-04T00:00:00.000Z",
+            "toIso": "2026-08-05T00:00:00.000Z",
+            "fromClose": 4072.22,
+            "toClose": 4277.98,
+            "deltaUsd": 205.77,
+            "pct": 5.053,
+            "gapHours": 24
+          }
+        ],
+        "medianBarRangeUsd": 77.53,
+        "p99BarRangeUsd": 439.69,
+        "maxBarRangeUsd": 771.02,
+        "p99ClosePctMove": 5.55,
+        "maxClosePctMove": 9.983
+      },
+      "volume": {
+        "present": false,
+        "count": 0,
+        "min": null,
+        "median": null,
+        "max": null,
+        "zeroCount": 0,
+        "negativeCount": 0,
+        "nonIntegerCount": 0
+      },
+      "float32PrecisionSignatureRows": 0,
+      "float32PrecisionPct": 0
+    },
+    {
+      "fileName": "xauusd-h1-bid-2025-12-10-2026-12-10_9e732eb9.csv",
+      "bytes": 433463,
+      "sha256": "9e732eb985bb6baafcb3eed6964f3dcbad3f34a82d01da5605d5d76666477134",
+      "declaredTimeframe": "H1",
+      "expectedIntervalMs": 3600000,
+      "modeIntervalMs": 3600000,
+      "headers": [
+        "timestamp",
+        "open",
+        "high",
+        "low",
+        "close"
+      ],
+      "columnTypes": {
+        "timestamp": [
+          "EPOCH_MS_INT"
+        ],
+        "open": [
+          "FLOAT"
+        ],
+        "high": [
+          "FLOAT"
+        ],
+        "low": [
+          "FLOAT",
+          "INTEGER"
+        ],
+        "close": [
+          "FLOAT",
+          "INTEGER"
+        ]
+      },
+      "sampleFirstRows": [
+        "timestamp,open,high,low,close",
+        "1765324800000,4210.448,4212.365,4206.698,4207.985",
+        "1765328400000,4207.999,4217.855,4206.648,4213.535"
+      ],
+      "sampleLastRows": [
+        "1796853600000,3831.725,3831.725,3831.725,3831.725",
+        "1796857200000,3832.305,3842.645,3815.51,3823.05"
+      ],
+      "dataRows": 8676,
+      "parsedValidBars": 8676,
+      "firstIso": "2025-12-10T00:00:00.000Z",
+      "lastIso": "2026-12-09T23:00:00.000Z",
+      "spanDays": 364.96,
+      "spanMonths": 11.99,
+      "spanYears": 0.999,
+      "distinctUtcDays": 362,
+      "activeNonFlatUtcDays": 312,
+      "tzStatuses": [
+        "EPOCH_MS_UTC"
+      ],
+      "priceRange": {
+        "minLow": 3426.405,
+        "maxHigh": 5596.805
+      },
+      "integrity": {
+        "duplicateTimestamps": 0,
+        "outOfOrderTimestamps": 0,
+        "nullOrEmptyRows": 0,
+        "invalidTsRows": 0,
+        "nonNumericOhlc": 0,
+        "nonPositiveOhlc": 0,
+        "highViolations": 0,
+        "lowViolations": 0,
+        "badSamples": []
+      },
+      "flatBars": {
+        "total": 2765,
+        "pctOfRows": 31.87,
+        "weekendOrLateFri": 2434,
+        "weekday": 331
+      },
+      "gaps": {
+        "intervalDeviationTransitions": 5,
+        "topIntervalsMs": [
+          {
+            "ms": 3600000,
+            "minutes": 60,
+            "count": 8670
+          },
+          {
+            "ms": 97200000,
+            "minutes": 1620,
+            "count": 2
+          },
+          {
+            "ms": 10800000,
+            "minutes": 180,
+            "count": 1
+          },
+          {
+            "ms": 14400000,
+            "minutes": 240,
+            "count": 1
+          },
+          {
+            "ms": 100800000,
+            "minutes": 1680,
+            "count": 1
+          }
+        ],
+        "weekendClosures": 0,
+        "dailyRollovers": 0,
+        "holidayGaps": 1,
+        "unexplainedGapsCount": 4,
+        "unexplainedGapsSample": [
+          {
+            "fromIso": "2026-01-30T21:00:00.000Z",
+            "toIso": "2026-02-01T00:00:00.000Z",
+            "hours": 27,
+            "missingBars": 26
+          },
+          {
+            "fromIso": "2026-02-27T21:00:00.000Z",
+            "toIso": "2026-03-01T00:00:00.000Z",
+            "hours": 27,
+            "missingBars": 26
+          },
+          {
+            "fromIso": "2026-07-31T20:00:00.000Z",
+            "toIso": "2026-08-01T00:00:00.000Z",
+            "hours": 4,
+            "missingBars": 3
+          },
+          {
+            "fromIso": "2026-10-30T20:00:00.000Z",
+            "toIso": "2026-11-01T00:00:00.000Z",
+            "hours": 28,
+            "missingBars": 27
+          }
+        ]
+      },
+      "outliersAndJumps": {
+        "jumpThresholdUsd": 50,
+        "bigJumpsCount": 120,
+        "topBigJumps": [
+          {
+            "fromIso": "2026-01-29T14:00:00.000Z",
+            "toIso": "2026-01-29T15:00:00.000Z",
+            "fromClose": 5496.05,
+            "toClose": 5181.85,
+            "deltaUsd": -314.2,
+            "pct": 5.717,
+            "gapHours": 1
+          },
+          {
+            "fromIso": "2026-01-30T21:00:00.000Z",
+            "toIso": "2026-02-01T00:00:00.000Z",
+            "fromClose": 4895.12,
+            "toClose": 4741.74,
+            "deltaUsd": -153.37,
+            "pct": 3.133,
+            "gapHours": 27
+          },
+          {
+            "fromIso": "2026-02-05T01:00:00.000Z",
+            "toIso": "2026-02-05T02:00:00.000Z",
+            "fromClose": 4958.28,
+            "toClose": 4810.65,
+            "deltaUsd": -147.64,
+            "pct": 2.978,
+            "gapHours": 1
+          },
+          {
+            "fromIso": "2026-01-30T16:00:00.000Z",
+            "toIso": "2026-01-30T17:00:00.000Z",
+            "fromClose": 4984.47,
+            "toClose": 4848.9,
+            "deltaUsd": -135.57,
+            "pct": 2.72,
+            "gapHours": 1
+          },
+          {
+            "fromIso": "2026-02-02T04:00:00.000Z",
+            "toIso": "2026-02-02T05:00:00.000Z",
+            "fromClose": 4678.56,
+            "toClose": 4547.99,
+            "deltaUsd": -130.58,
+            "pct": 2.791,
+            "gapHours": 1
+          },
+          {
+            "fromIso": "2026-03-03T13:00:00.000Z",
+            "toIso": "2026-03-03T14:00:00.000Z",
+            "fromClose": 5156.44,
+            "toClose": 5037.82,
+            "deltaUsd": -118.62,
+            "pct": 2.3,
+            "gapHours": 1
+          }
+        ],
+        "medianBarRangeUsd": 12.16,
+        "p99BarRangeUsd": 86.34,
+        "maxBarRangeUsd": 397.29,
+        "p99ClosePctMove": 1.273,
+        "maxClosePctMove": 5.717
+      },
+      "volume": {
+        "present": false,
+        "count": 0,
+        "min": null,
+        "median": null,
+        "max": null,
+        "zeroCount": 0,
+        "negativeCount": 0,
+        "nonIntegerCount": 0
+      },
+      "float32PrecisionSignatureRows": 0,
+      "float32PrecisionPct": 0
+    },
+    {
+      "fileName": "xauusd-h4-bid-2025-12-10-2026-12-10_b5d13f80.csv",
+      "bytes": 108534,
+      "sha256": "b5d13f80ff56f3431d04d9104ef35e40fe9bce76ba4ff135a79ecab3f66e7654",
+      "declaredTimeframe": "H4",
+      "expectedIntervalMs": 14400000,
+      "modeIntervalMs": 14400000,
+      "headers": [
+        "timestamp",
+        "open",
+        "high",
+        "low",
+        "close"
+      ],
+      "columnTypes": {
+        "timestamp": [
+          "EPOCH_MS_INT"
+        ],
+        "open": [
+          "FLOAT"
+        ],
+        "high": [
+          "FLOAT"
+        ],
+        "low": [
+          "FLOAT",
+          "INTEGER"
+        ],
+        "close": [
+          "FLOAT"
+        ]
+      },
+      "sampleFirstRows": [
+        "timestamp,open,high,low,close",
+        "1765324800000,4210.448,4218.615,4203.365,4206.095",
+        "1765339200000,4206.025,4214.225,4201.525,4203.145"
+      ],
+      "sampleLastRows": [
+        "1796832000000,3798.825,3800.255,3717.695,3790.581",
+        "1796846400000,3790.645,3854.095,3741.91,3823.05"
+      ],
+      "dataRows": 2172,
+      "parsedValidBars": 2172,
+      "firstIso": "2025-12-10T00:00:00.000Z",
+      "lastIso": "2026-12-09T20:00:00.000Z",
+      "spanDays": 364.83,
+      "spanMonths": 11.99,
+      "spanYears": 0.999,
+      "distinctUtcDays": 362,
+      "activeNonFlatUtcDays": 312,
+      "tzStatuses": [
+        "EPOCH_MS_UTC"
+      ],
+      "priceRange": {
+        "minLow": 3426.405,
+        "maxHigh": 5596.805
+      },
+      "integrity": {
+        "duplicateTimestamps": 0,
+        "outOfOrderTimestamps": 0,
+        "nullOrEmptyRows": 0,
+        "invalidTsRows": 0,
+        "nonNumericOhlc": 0,
+        "nonPositiveOhlc": 0,
+        "highViolations": 0,
+        "lowViolations": 0,
+        "badSamples": []
+      },
+      "flatBars": {
+        "total": 574,
+        "pctOfRows": 26.43,
+        "weekendOrLateFri": 554,
+        "weekday": 20
+      },
+      "gaps": {
+        "intervalDeviationTransitions": 3,
+        "topIntervalsMs": [
+          {
+            "ms": 14400000,
+            "minutes": 240,
+            "count": 2168
+          },
+          {
+            "ms": 100800000,
+            "minutes": 1680,
+            "count": 3
+          }
+        ],
+        "weekendClosures": 0,
+        "dailyRollovers": 0,
+        "holidayGaps": 0,
+        "unexplainedGapsCount": 3,
+        "unexplainedGapsSample": [
+          {
+            "fromIso": "2026-01-30T20:00:00.000Z",
+            "toIso": "2026-02-01T00:00:00.000Z",
+            "hours": 28,
+            "missingBars": 6
+          },
+          {
+            "fromIso": "2026-02-27T20:00:00.000Z",
+            "toIso": "2026-03-01T00:00:00.000Z",
+            "hours": 28,
+            "missingBars": 6
+          },
+          {
+            "fromIso": "2026-10-30T20:00:00.000Z",
+            "toIso": "2026-11-01T00:00:00.000Z",
+            "hours": 28,
+            "missingBars": 6
+          }
+        ]
+      },
+      "outliersAndJumps": {
+        "jumpThresholdUsd": 80,
+        "bigJumpsCount": 43,
+        "topBigJumps": [
+          {
+            "fromIso": "2026-01-29T08:00:00.000Z",
+            "toIso": "2026-01-29T12:00:00.000Z",
+            "fromClose": 5522.44,
+            "toClose": 5181.85,
+            "deltaUsd": -340.6,
+            "pct": 6.168,
+            "gapHours": 4
+          },
+          {
+            "fromIso": "2026-01-29T20:00:00.000Z",
+            "toIso": "2026-01-30T00:00:00.000Z",
+            "fromClose": 5437.99,
+            "toClose": 5195.41,
+            "deltaUsd": -242.58,
+            "pct": 4.461,
+            "gapHours": 4
+          },
+          {
+            "fromIso": "2026-01-28T16:00:00.000Z",
+            "toIso": "2026-01-28T20:00:00.000Z",
+            "fromClose": 5325.1,
+            "toClose": 5512.26,
+            "deltaUsd": 187.15,
+            "pct": 3.514,
+            "gapHours": 4
+          },
+          {
+            "fromIso": "2026-03-03T04:00:00.000Z",
+            "toIso": "2026-03-03T08:00:00.000Z",
+            "fromClose": 5327.44,
+            "toClose": 5144.32,
+            "deltaUsd": -183.12,
+            "pct": 3.437,
+            "gapHours": 4
+          },
+          {
+            "fromIso": "2026-02-02T04:00:00.000Z",
+            "toIso": "2026-02-02T08:00:00.000Z",
+            "fromClose": 4586.15,
+            "toClose": 4765.24,
+            "deltaUsd": 179.09,
+            "pct": 3.905,
+            "gapHours": 4
+          },
+          {
+            "fromIso": "2026-03-23T04:00:00.000Z",
+            "toIso": "2026-03-23T08:00:00.000Z",
+            "fromClose": 4203.97,
+            "toClose": 4378.8,
+            "deltaUsd": 174.83,
+            "pct": 4.159,
+            "gapHours": 4
+          }
+        ],
+        "medianBarRangeUsd": 26.693,
+        "p99BarRangeUsd": 165.314,
+        "maxBarRangeUsd": 450.57,
+        "p99ClosePctMove": 2.534,
+        "maxClosePctMove": 6.168
+      },
+      "volume": {
+        "present": false,
+        "count": 0,
+        "min": null,
+        "median": null,
+        "max": null,
+        "zeroCount": 0,
+        "negativeCount": 0,
+        "nonIntegerCount": 0
+      },
+      "float32PrecisionSignatureRows": 0,
+      "float32PrecisionPct": 0
+    },
+    {
+      "fileName": "xauusd-m15-bid-2025-12-10-2026-12-10_213ea498.csv",
+      "bytes": 1465098,
+      "sha256": "213ea4985c9d5792f4eecbeeb97266ae79906c8cb1e629b7f662bb37f88d0ebd",
+      "declaredTimeframe": "M15",
+      "expectedIntervalMs": 900000,
+      "modeIntervalMs": 900000,
+      "headers": [
+        "timestamp",
+        "open",
+        "high",
+        "low",
+        "close"
+      ],
+      "columnTypes": {
+        "timestamp": [
+          "EPOCH_MS_INT"
+        ],
+        "open": [
+          "FLOAT",
+          "INTEGER"
+        ],
+        "high": [
+          "FLOAT",
+          "INTEGER"
+        ],
+        "low": [
+          "FLOAT",
+          "INTEGER"
+        ],
+        "close": [
+          "FLOAT",
+          "INTEGER"
+        ]
+      },
+      "sampleFirstRows": [
+        "timestamp,open,high,low,close",
+        "1765324800000,4210.448,4212.365,4207.245,4208.775",
+        "1765325700000,4208.695,4209.545,4206.778,4208.805"
+      ],
+      "sampleLastRows": [
+        "1796859000000,3826.51,3842.645,3824.115,3836.58",
+        "1796859900000,3836.485,3841.125,3824.287,3825.02"
+      ],
+      "dataRows": 29330,
+      "parsedValidBars": 29330,
+      "firstIso": "2025-12-10T00:00:00.000Z",
+      "lastIso": "2026-12-09T23:45:00.000Z",
+      "spanDays": 364.99,
+      "spanMonths": 11.99,
+      "spanYears": 0.999,
+      "distinctUtcDays": 312,
+      "activeNonFlatUtcDays": 312,
+      "tzStatuses": [
+        "EPOCH_MS_UTC"
+      ],
+      "priceRange": {
+        "minLow": 3426.405,
+        "maxHigh": 5596.805
+      },
+      "integrity": {
+        "duplicateTimestamps": 0,
+        "outOfOrderTimestamps": 0,
+        "nullOrEmptyRows": 0,
+        "invalidTsRows": 0,
+        "nonNumericOhlc": 0,
+        "nonPositiveOhlc": 0,
+        "highViolations": 0,
+        "lowViolations": 0,
+        "badSamples": []
+      },
+      "flatBars": {
+        "total": 5698,
+        "pctOfRows": 19.43,
+        "weekendOrLateFri": 4648,
+        "weekday": 1050
+      },
+      "gaps": {
+        "intervalDeviationTransitions": 54,
+        "topIntervalsMs": [
+          {
+            "ms": 900000,
+            "minutes": 15,
+            "count": 29275
+          },
+          {
+            "ms": 98100000,
+            "minutes": 1635,
+            "count": 31
+          },
+          {
+            "ms": 94500000,
+            "minutes": 1575,
+            "count": 17
+          },
+          {
+            "ms": 112500000,
+            "minutes": 1875,
+            "count": 2
+          },
+          {
+            "ms": 19800000,
+            "minutes": 330,
+            "count": 1
+          },
+          {
+            "ms": 8100000,
+            "minutes": 135,
+            "count": 1
+          }
+        ],
+        "weekendClosures": 0,
+        "dailyRollovers": 0,
+        "holidayGaps": 5,
+        "unexplainedGapsCount": 49,
+        "unexplainedGapsSample": [
+          {
+            "fromIso": "2025-12-12T21:45:00.000Z",
+            "toIso": "2025-12-14T00:00:00.000Z",
+            "hours": 26.25,
+            "missingBars": 104
+          },
+          {
+            "fromIso": "2025-12-19T21:45:00.000Z",
+            "toIso": "2025-12-21T00:00:00.000Z",
+            "hours": 26.25,
+            "missingBars": 104
+          },
+          {
+            "fromIso": "2026-01-09T21:45:00.000Z",
+            "toIso": "2026-01-11T00:00:00.000Z",
+            "hours": 26.25,
+            "missingBars": 104
+          },
+          {
+            "fromIso": "2026-01-16T21:45:00.000Z",
+            "toIso": "2026-01-18T00:00:00.000Z",
+            "hours": 26.25,
+            "missingBars": 104
+          },
+          {
+            "fromIso": "2026-01-23T21:45:00.000Z",
+            "toIso": "2026-01-25T00:00:00.000Z",
+            "hours": 26.25,
+            "missingBars": 104
+          },
+          {
+            "fromIso": "2026-01-30T21:45:00.000Z",
+            "toIso": "2026-02-01T00:00:00.000Z",
+            "hours": 26.25,
+            "missingBars": 104
+          },
+          {
+            "fromIso": "2026-02-06T21:45:00.000Z",
+            "toIso": "2026-02-08T00:00:00.000Z",
+            "hours": 26.25,
+            "missingBars": 104
+          },
+          {
+            "fromIso": "2026-02-13T21:45:00.000Z",
+            "toIso": "2026-02-15T00:00:00.000Z",
+            "hours": 26.25,
+            "missingBars": 104
+          },
+          {
+            "fromIso": "2026-02-20T21:45:00.000Z",
+            "toIso": "2026-02-22T00:00:00.000Z",
+            "hours": 26.25,
+            "missingBars": 104
+          },
+          {
+            "fromIso": "2026-02-27T21:45:00.000Z",
+            "toIso": "2026-03-01T00:00:00.000Z",
+            "hours": 26.25,
+            "missingBars": 104
+          },
+          {
+            "fromIso": "2026-03-06T21:45:00.000Z",
+            "toIso": "2026-03-08T00:00:00.000Z",
+            "hours": 26.25,
+            "missingBars": 104
+          },
+          {
+            "fromIso": "2026-03-13T20:45:00.000Z",
+            "toIso": "2026-03-15T00:00:00.000Z",
+            "hours": 27.25,
+            "missingBars": 108
+          }
+        ]
+      },
+      "outliersAndJumps": {
+        "jumpThresholdUsd": 30,
+        "bigJumpsCount": 285,
+        "topBigJumps": [
+          {
+            "fromIso": "2026-01-29T15:00:00.000Z",
+            "toIso": "2026-01-29T15:15:00.000Z",
+            "fromClose": 5383.41,
+            "toClose": 5188.8,
+            "deltaUsd": -194.62,
+            "pct": 3.615,
+            "gapHours": 0.25
+          },
+          {
+            "fromIso": "2026-03-23T10:45:00.000Z",
+            "toIso": "2026-03-23T11:00:00.000Z",
+            "fromClose": 4268.72,
+            "toClose": 4455.94,
+            "deltaUsd": 187.22,
+            "pct": 4.386,
+            "gapHours": 0.25
+          },
+          {
+            "fromIso": "2026-02-02T00:45:00.000Z",
+            "toIso": "2026-02-02T01:00:00.000Z",
+            "fromClose": 4765.85,
+            "toClose": 4641.79,
+            "deltaUsd": -124.06,
+            "pct": 2.603,
+            "gapHours": 0.25
+          },
+          {
+            "fromIso": "2026-01-29T14:45:00.000Z",
+            "toIso": "2026-01-29T15:00:00.000Z",
+            "fromClose": 5496.05,
+            "toClose": 5383.41,
+            "deltaUsd": -112.63,
+            "pct": 2.049,
+            "gapHours": 0.25
+          },
+          {
+            "fromIso": "2026-02-12T15:45:00.000Z",
+            "toIso": "2026-02-12T16:00:00.000Z",
+            "fromClose": 5060.25,
+            "toClose": 4950.98,
+            "deltaUsd": -109.27,
+            "pct": 2.159,
+            "gapHours": 0.25
+          },
+          {
+            "fromIso": "2026-02-01T23:45:00.000Z",
+            "toIso": "2026-02-02T00:00:00.000Z",
+            "fromClose": 4741.74,
+            "toClose": 4844.65,
+            "deltaUsd": 102.91,
+            "pct": 2.17,
+            "gapHours": 0.25
+          }
+        ],
+        "medianBarRangeUsd": 6.87,
+        "p99BarRangeUsd": 45.31,
+        "maxBarRangeUsd": 286.883,
+        "p99ClosePctMove": 0.646,
+        "maxClosePctMove": 4.386
+      },
+      "volume": {
+        "present": false,
+        "count": 0,
+        "min": null,
+        "median": null,
+        "max": null,
+        "zeroCount": 0,
+        "negativeCount": 0,
+        "nonIntegerCount": 0
+      },
+      "float32PrecisionSignatureRows": 0,
+      "float32PrecisionPct": 0
+    },
+    {
+      "fileName": "xauusd-m30-bid-2025-12-10-2026-12-10_7b3c8619.csv",
+      "bytes": 732575,
+      "sha256": "7b3c8619212ef08a63867632c1419efcdbcf451b0017692569a5d64933c30a7d",
+      "declaredTimeframe": "M30",
+      "expectedIntervalMs": 1800000,
+      "modeIntervalMs": 1800000,
+      "headers": [
+        "timestamp",
+        "open",
+        "high",
+        "low",
+        "close"
+      ],
+      "columnTypes": {
+        "timestamp": [
+          "EPOCH_MS_INT"
+        ],
+        "open": [
+          "FLOAT",
+          "INTEGER"
+        ],
+        "high": [
+          "FLOAT"
+        ],
+        "low": [
+          "FLOAT",
+          "INTEGER"
+        ],
+        "close": [
+          "FLOAT",
+          "INTEGER"
+        ]
+      },
+      "sampleFirstRows": [
+        "timestamp,open,high,low,close",
+        "1765324800000,4210.448,4212.365,4206.778,4208.805",
+        "1765326600000,4208.855,4209.535,4206.698,4207.985"
+      ],
+      "sampleLastRows": [
+        "1796857200000,3832.305,3837.605,3815.51,3826.415",
+        "1796859000000,3826.51,3842.645,3824.115,3825.02"
+      ],
+      "dataRows": 14666,
+      "parsedValidBars": 14666,
+      "firstIso": "2025-12-10T00:00:00.000Z",
+      "lastIso": "2026-12-09T23:30:00.000Z",
+      "spanDays": 364.98,
+      "spanMonths": 11.99,
+      "spanYears": 0.999,
+      "distinctUtcDays": 312,
+      "activeNonFlatUtcDays": 312,
+      "tzStatuses": [
+        "EPOCH_MS_UTC"
+      ],
+      "priceRange": {
+        "minLow": 3426.405,
+        "maxHigh": 5596.805
+      },
+      "integrity": {
+        "duplicateTimestamps": 0,
+        "outOfOrderTimestamps": 0,
+        "nullOrEmptyRows": 0,
+        "invalidTsRows": 0,
+        "nonNumericOhlc": 0,
+        "nonPositiveOhlc": 0,
+        "highViolations": 0,
+        "lowViolations": 0,
+        "badSamples": []
+      },
+      "flatBars": {
+        "total": 2849,
+        "pctOfRows": 19.43,
+        "weekendOrLateFri": 2324,
+        "weekday": 525
+      },
+      "gaps": {
+        "intervalDeviationTransitions": 54,
+        "topIntervalsMs": [
+          {
+            "ms": 1800000,
+            "minutes": 30,
+            "count": 14611
+          },
+          {
+            "ms": 99000000,
+            "minutes": 1650,
+            "count": 31
+          },
+          {
+            "ms": 95400000,
+            "minutes": 1590,
+            "count": 17
+          },
+          {
+            "ms": 113400000,
+            "minutes": 1890,
+            "count": 2
+          },
+          {
+            "ms": 19800000,
+            "minutes": 330,
+            "count": 1
+          },
+          {
+            "ms": 9000000,
+            "minutes": 150,
+            "count": 1
+          }
+        ],
+        "weekendClosures": 0,
+        "dailyRollovers": 0,
+        "holidayGaps": 5,
+        "unexplainedGapsCount": 49,
+        "unexplainedGapsSample": [
+          {
+            "fromIso": "2025-12-12T21:30:00.000Z",
+            "toIso": "2025-12-14T00:00:00.000Z",
+            "hours": 26.5,
+            "missingBars": 52
+          },
+          {
+            "fromIso": "2025-12-19T21:30:00.000Z",
+            "toIso": "2025-12-21T00:00:00.000Z",
+            "hours": 26.5,
+            "missingBars": 52
+          },
+          {
+            "fromIso": "2026-01-09T21:30:00.000Z",
+            "toIso": "2026-01-11T00:00:00.000Z",
+            "hours": 26.5,
+            "missingBars": 52
+          },
+          {
+            "fromIso": "2026-01-16T21:30:00.000Z",
+            "toIso": "2026-01-18T00:00:00.000Z",
+            "hours": 26.5,
+            "missingBars": 52
+          },
+          {
+            "fromIso": "2026-01-23T21:30:00.000Z",
+            "toIso": "2026-01-25T00:00:00.000Z",
+            "hours": 26.5,
+            "missingBars": 52
+          },
+          {
+            "fromIso": "2026-01-30T21:30:00.000Z",
+            "toIso": "2026-02-01T00:00:00.000Z",
+            "hours": 26.5,
+            "missingBars": 52
+          },
+          {
+            "fromIso": "2026-02-06T21:30:00.000Z",
+            "toIso": "2026-02-08T00:00:00.000Z",
+            "hours": 26.5,
+            "missingBars": 52
+          },
+          {
+            "fromIso": "2026-02-13T21:30:00.000Z",
+            "toIso": "2026-02-15T00:00:00.000Z",
+            "hours": 26.5,
+            "missingBars": 52
+          },
+          {
+            "fromIso": "2026-02-20T21:30:00.000Z",
+            "toIso": "2026-02-22T00:00:00.000Z",
+            "hours": 26.5,
+            "missingBars": 52
+          },
+          {
+            "fromIso": "2026-02-27T21:30:00.000Z",
+            "toIso": "2026-03-01T00:00:00.000Z",
+            "hours": 26.5,
+            "missingBars": 52
+          },
+          {
+            "fromIso": "2026-03-06T21:30:00.000Z",
+            "toIso": "2026-03-08T00:00:00.000Z",
+            "hours": 26.5,
+            "missingBars": 52
+          },
+          {
+            "fromIso": "2026-03-13T20:30:00.000Z",
+            "toIso": "2026-03-15T00:00:00.000Z",
+            "hours": 27.5,
+            "missingBars": 54
+          }
+        ]
+      },
+      "outliersAndJumps": {
+        "jumpThresholdUsd": 40,
+        "bigJumpsCount": 160,
+        "topBigJumps": [
+          {
+            "fromIso": "2026-01-29T14:30:00.000Z",
+            "toIso": "2026-01-29T15:00:00.000Z",
+            "fromClose": 5496.05,
+            "toClose": 5188.8,
+            "deltaUsd": -307.25,
+            "pct": 5.59,
+            "gapHours": 0.5
+          },
+          {
+            "fromIso": "2026-02-12T15:30:00.000Z",
+            "toIso": "2026-02-12T16:00:00.000Z",
+            "fromClose": 5060.25,
+            "toClose": 4896.43,
+            "deltaUsd": -163.82,
+            "pct": 3.237,
+            "gapHours": 0.5
+          },
+          {
+            "fromIso": "2026-01-30T18:00:00.000Z",
+            "toIso": "2026-01-30T18:30:00.000Z",
+            "fromClose": 4741.4,
+            "toClose": 4877.5,
+            "deltaUsd": 136.1,
+            "pct": 2.87,
+            "gapHours": 0.5
+          },
+          {
+            "fromIso": "2026-03-23T10:30:00.000Z",
+            "toIso": "2026-03-23T11:00:00.000Z",
+            "fromClose": 4268.72,
+            "toClose": 4398.17,
+            "deltaUsd": 129.45,
+            "pct": 3.033,
+            "gapHours": 0.5
+          },
+          {
+            "fromIso": "2026-01-30T01:30:00.000Z",
+            "toIso": "2026-01-30T02:00:00.000Z",
+            "fromClose": 5300.13,
+            "toClose": 5171.01,
+            "deltaUsd": -129.12,
+            "pct": 2.436,
+            "gapHours": 0.5
+          },
+          {
+            "fromIso": "2026-02-05T02:00:00.000Z",
+            "toIso": "2026-02-05T02:30:00.000Z",
+            "fromClose": 4936.39,
+            "toClose": 4810.65,
+            "deltaUsd": -125.74,
+            "pct": 2.547,
+            "gapHours": 0.5
+          }
+        ],
+        "medianBarRangeUsd": 9.814,
+        "p99BarRangeUsd": 64.727,
+        "maxBarRangeUsd": 397.29,
+        "p99ClosePctMove": 0.912,
+        "maxClosePctMove": 5.59
+      },
+      "volume": {
+        "present": false,
+        "count": 0,
+        "min": null,
+        "median": null,
+        "max": null,
+        "zeroCount": 0,
+        "negativeCount": 0,
+        "nonIntegerCount": 0
+      },
+      "float32PrecisionSignatureRows": 0,
+      "float32PrecisionPct": 0
+    }
+  ],
+  "crossTimeframeChecks": [
+    {
+      "pair": "M15->M30",
+      "resampledBuckets": 14666,
+      "targetBars": 14666,
+      "matched": 14666,
+      "exactMatch": 14666,
+      "diffCount": 0,
+      "missingInTarget": 0,
+      "extraInTarget": 0,
+      "maxAbsDiffUsd": 0
+    },
+    {
+      "pair": "M15->H1",
+      "resampledBuckets": 7333,
+      "targetBars": 8676,
+      "matched": 7333,
+      "exactMatch": 6117,
+      "diffCount": 1216,
+      "missingInTarget": 0,
+      "extraInTarget": 1343,
+      "maxAbsDiffUsd": 76.8
+    },
+    {
+      "pair": "M15->H4",
+      "resampledBuckets": 1868,
+      "targetBars": 2172,
+      "matched": 1868,
+      "exactMatch": 1540,
+      "diffCount": 328,
+      "missingInTarget": 0,
+      "extraInTarget": 304,
+      "maxAbsDiffUsd": 76.8
+    },
+    {
+      "pair": "M15->D1",
+      "resampledBuckets": 312,
+      "targetBars": 365,
+      "matched": 312,
+      "exactMatch": 255,
+      "diffCount": 57,
+      "missingInTarget": 0,
+      "extraInTarget": 53,
+      "maxAbsDiffUsd": 54.96
+    },
+    {
+      "pair": "M1_SAMPLE->M15_BID",
+      "m1Buckets": 34,
+      "matched": 34,
+      "full15BarBuckets": 33,
+      "meanAbsCloseDiffUsd": 0.2335,
+      "maxAbsCloseDiffUsd": 1.005
+    }
+  ],
+  "futuresProxyLiveBasisCheck": {
+    "mdCols": [
+      "id",
+      "symbol",
+      "timeframe",
+      "ts",
+      "open",
+      "high",
+      "low",
+      "close",
+      "volume",
+      "spread",
+      "data_source",
+      "is_demo"
+    ],
+    "liveM15Rows": 132,
+    "overlapCount": 14,
+    "minBasisUsd": 14.07,
+    "maxBasisUsd": 15.18,
+    "pairs": [
+      {
+        "iso": "2026-12-24T14:30:00.000Z",
+        "csvClose": 3645.5,
+        "liveClose": 3631.43,
+        "basisUsd": 14.07,
+        "liveSource": "Deriv WebSocket (frxXAUUSD)"
+      },
+      {
+        "iso": "2026-12-24T14:45:00.000Z",
+        "csvClose": 3654.9,
+        "liveClose": 3640.68,
+        "basisUsd": 14.22,
+        "liveSource": "Deriv WebSocket (frxXAUUSD)"
+      },
+      {
+        "iso": "2026-12-24T15:00:00.000Z",
+        "csvClose": 3661.8,
+        "liveClose": 3647.03,
+        "basisUsd": 14.77,
+        "liveSource": "Deriv WebSocket (frxXAUUSD)"
+      },
+      {
+        "iso": "2026-12-24T15:15:00.000Z",
+        "csvClose": 3657.6,
+        "liveClose": 3642.79,
+        "basisUsd": 14.81,
+        "liveSource": "Deriv WebSocket (frxXAUUSD)"
+      },
+      {
+        "iso": "2026-12-24T15:30:00.000Z",
+        "csvClose": 3654.6,
+        "liveClose": 3639.42,
+        "basisUsd": 15.18,
+        "liveSource": "Deriv WebSocket (frxXAUUSD)"
+      }
+    ]
+  }
+}

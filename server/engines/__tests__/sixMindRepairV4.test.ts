@@ -53,6 +53,10 @@ describe('Six Minds Learning Repair V4 — Drift, Deduplication, Persistent Mirr
         regimeLabel: 'TRENDING_UP',
         reason: 'small loss',
         metrics: { rewardConfigVersion: 'REWARD_V3_SPECIALIZED' },
+        evidenceProvenance: 'REAL_HISTORICAL_VERIFIED',
+        datasetId: 'DS-V4-DEDUP',
+        candleSource: 'Deriv WebSocket (frxXAUUSD)',
+        evidenceHash: `hash-v4-loss-${i}`,
         createdAt: new Date(baseMs + i * 1000).toISOString(),
       });
     }
@@ -72,6 +76,10 @@ describe('Six Minds Learning Repair V4 — Drift, Deduplication, Persistent Mirr
         regimeLabel: 'TRENDING_UP',
         reason: i < 2 ? 'small win' : 'unique shadow win',
         metrics: { rewardConfigVersion: 'REWARD_V3_SPECIALIZED' },
+        evidenceProvenance: 'REAL_HISTORICAL_VERIFIED',
+        datasetId: 'DS-V4-DEDUP',
+        candleSource: 'Deriv WebSocket (frxXAUUSD)',
+        evidenceHash: `hash-v4-win-${i}`,
         createdAt: new Date(baseMs + (10 + i) * 1000).toISOString(),
       });
     }
@@ -91,12 +99,16 @@ describe('Six Minds Learning Repair V4 — Drift, Deduplication, Persistent Mirr
       regimeLabel: 'TRENDING_UP',
       reason: 'duplicate shadow copy',
       metrics: { rewardConfigVersion: 'REWARD_V3_SPECIALIZED' },
+      evidenceProvenance: 'REAL_HISTORICAL_VERIFIED',
+      datasetId: 'DS-V4-DEDUP',
+      candleSource: 'Deriv WebSocket (frxXAUUSD)',
+      evidenceHash: 'hash-v4-win-dup',
       createdAt: new Date(baseMs + 15_000).toISOString(),
     });
 
     const drift = evaluateMindDriftState('CEO-001');
     expect(drift.driftState).toBe('NORMAL');
-    expect(drift.details.driftCause).toBe('INSUFFICIENT_SAMPLE');
+    expect(drift.details.driftCause).toBe('INSUFFICIENT_HISTORY');
     expect(drift.details.duplicatesRemovedCount).toBe(1);
     expect(drift.details.uniqueEvaluationsCount).toBe(6);
   });
@@ -122,6 +134,10 @@ describe('Six Minds Learning Repair V4 — Drift, Deduplication, Persistent Mirr
         regimeLabel: 'TRENDING_UP',
         reason: isWin ? 'win' : 'loss',
         metrics: { rewardConfigVersion: 'REWARD_V3_SPECIALIZED' },
+        evidenceProvenance: 'REAL_HISTORICAL_VERIFIED',
+        datasetId: 'DS-V4-POS-SHIFT',
+        candleSource: 'Deriv WebSocket (frxXAUUSD)',
+        evidenceHash: `hash-v4-pos-${i}`,
         createdAt: new Date(baseMs + i * 1000).toISOString(),
       });
     }
@@ -151,6 +167,10 @@ describe('Six Minds Learning Repair V4 — Drift, Deduplication, Persistent Mirr
         regimeLabel: 'VOLATILE',
         reason: isWin ? 'win' : 'loss',
         metrics: { rewardConfigVersion: 'REWARD_V3_SPECIALIZED' },
+        evidenceProvenance: 'REAL_HISTORICAL_VERIFIED',
+        datasetId: 'DS-V4-NEG-SHIFT',
+        candleSource: 'Deriv WebSocket (frxXAUUSD)',
+        evidenceHash: `hash-v4-neg-${i}`,
         createdAt: new Date(baseMs + i * 1000).toISOString(),
       });
     }

@@ -1,0 +1,377 @@
+{
+  "reportId": "PHASE13-HIST-DATA-PIPELINE-20261228",
+  "checkpointBefore": "CHK-FINAL-RESEARCH-RESOLUTION-20261228-V5",
+  "checkpointAfter": "CHK-PHASE13-HIST-PIPELINE-20261228-V6",
+  "generatedAt": "2026-12-28T12:13:12.478Z",
+  "preIngestionBackupPath": "data/backups/pre_phase13_ingestion_2026-12-28/supreme_gold.db",
+  "preIngestionBackupSha256": "8193dad7be66db108e397089957204ccb49fcf8b0643ab7536050b1eb104ad78",
+  "classifications": {
+    "directDukascopySampleIdentityProof": "VERIFIED",
+    "directDukascopyBulkDownload": "BLOCKED (HTTP 503 & timeouts via sandbox egress proxy; jetta & freeserv HTTP 403)",
+    "hfMirrorDukascopySpotDownload2020_2025": "VERIFIED (72/72 months, 412,698,534 ticks, exact $0.000 bi5 & CSV cross-proof)",
+    "missingWeek2025_10_12_to_19Recovery": "VERIFIED (Junsoo1/xauusd-ticks CC-BY-4.0, 2,279,070 ticks / 7,020 M1 bars, exact $0.000 & 249/249 tick match)",
+    "forensicValidation": "VERIFIED (ACCEPTED_WITH_DISCLOSED_WARNINGS; 0 critical defects)",
+    "derivedTimeframesM5ToD1": "IMPLEMENTED & VERIFIED (separate Bid/Ask, is_full_bucket flagged strictly)",
+    "researchDbCatalogIngestion": "IMPLEMENTED & VERIFIED (emp005_datasets, emp005_dataset_manifests, emp006_datasets, emp007_datasets; idempotent LOCAL_GZIP_ARCHIVE pointer mode)",
+    "quoteLotVolumeCompleteness": "PARTIALLY_AVAILABLE (true tick_count 100% present; quote lot bid_volume/ask_volume 0% missing 2020-2021, partial 2022-2025, 100% zero on 8 months)",
+    "mirrorLicenseClearance": "UNKNOWN (Henrik404/dukascopy-ticks tagged license:unknown; Junsoo1/xauusd-ticks cc-by-4.0)",
+    "quantExperimentsRerun": "NOT_RUN (awaiting explicit user approval per Phase 13 directive)"
+  },
+  "safetyVerification": {
+    "all7OriginalCsvsUntouched": true,
+    "all16PriorEvidenceHashesUntouched": true,
+    "phase12HashMatches": true,
+    "brokerMode": "\"DISABLED_NO_LIVE_TRADING\"",
+    "positionsCount": 2,
+    "ordersCount": 2,
+    "weightsByStatus": [
+      {
+        "status": "ACTIVE",
+        "c": 6
+      },
+      {
+        "status": "REJECTED",
+        "c": 6
+      },
+      {
+        "status": "SHADOW",
+        "c": 6
+      }
+    ],
+    "liveTradingEnabled": false,
+    "spreadCapModified": false,
+    "calculationEnginesModified": false,
+    "futuresProxyMixed": false
+  },
+  "dbCatalogCountsAfterIngestion": {
+    "emp005_datasets": 9,
+    "emp005_dataset_manifests": 8,
+    "emp006_datasets": 8,
+    "emp007_datasets": 12
+  },
+  "archiveSummary": {
+    "rootDir": "data/research_historical/dukascopy_xauusd_m1",
+    "combinedM1File": "xauusd_m1_bid_ask_2020-01-01_2025-12-09.csv.gz",
+    "combinedM1Sha256": "9d6ac182ef086affb96a84f11eb4c80207c5451894406fba712cfaf11b22d8c5",
+    "combinedM1Bytes": 85082208,
+    "forensicReportSha256": "d225e89447637329fa7503cea33285c57802a67681013c812af9733db3a67bc8",
+    "manifestSha256": "4995fc67fd945a8b00dc29d999fb247446d8d5762d962a356042b3985421fc7e",
+    "m1BarsInTargetRange": 2105124,
+    "rawTicksAll72Months": 412698534,
+    "actualRangeUtc": {
+      "firstBar": "2020-01-01T23:00:00.000Z",
+      "lastBar": "2025-12-09T23:59:00.000Z"
+    },
+    "integrityChecks": {
+      "duplicateTicksRemoved": 0,
+      "outOfOrderTicks": 0,
+      "invalidPriceTicks": 0,
+      "negSpreadTicks": 0,
+      "badOhlcMonthly": 0,
+      "duplicateM1Ts": 0,
+      "outOfOrderM1": 0,
+      "nonFiniteM1": 0,
+      "badOhlcM1": 0,
+      "crossedCloseM1": 0,
+      "zeroTickM1": 0
+    },
+    "directDukascopyBi5CrossProof": {
+      "bi5_2025_12_09_00_00": {
+        "expected": [
+          4194.435,
+          4194.875,
+          4193.795,
+          4194.025
+        ],
+        "mirror": [
+          4194.435,
+          4194.875,
+          4193.795,
+          4194.025
+        ],
+        "exactMatch": true
+      },
+      "bi5_2025_12_09_23_59": {
+        "expected": [
+          4210.548,
+          4210.885,
+          4210.275,
+          4210.448
+        ],
+        "mirror": [
+          4210.548,
+          4210.885,
+          4210.275,
+          4210.448
+        ],
+        "exactMatch": true
+      },
+      "csv_2025_12_10_00_00_open": {
+        "expected": 4210.448,
+        "mirror": 4210.448,
+        "exactMatch": true
+      }
+    },
+    "existingCsvCrossChecksDec10To31": {
+      "M15": {
+        "csvPath": "public/assets/aistudio/xauusd-m15-bid-2025-12-10-2026-12-10_213ea498.csv",
+        "compared": 1271,
+        "exactMatchWithin0001": 1269,
+        "diffCount": 2,
+        "flatSkippedInCsv": 500,
+        "maxDiff": 3.28,
+        "diffSamples": [
+          {
+            "iso": "2025-12-17T23:00:00.000Z",
+            "csv": [
+              4337.335,
+              4340.248,
+              4335.415,
+              4335.815
+            ],
+            "mirror": [
+              4339.53,
+              4340.248,
+              4335.415,
+              4335.815
+            ],
+            "mins": 14,
+            "maxDiff": 2.195
+          },
+          {
+            "iso": "2025-12-25T23:00:00.000Z",
+            "csv": [
+              4486.765,
+              4490.635,
+              4482.655,
+              4488.835
+            ],
+            "mirror": [
+              4490.045,
+              4490.635,
+              4482.655,
+              4488.835
+            ],
+            "mins": 11,
+            "maxDiff": 3.28
+          }
+        ]
+      },
+      "H1": {
+        "csvPath": "public/assets/aistudio/xauusd-h1-bid-2025-12-10-2026-12-10_9e732eb9.csv",
+        "compared": 318,
+        "exactMatchWithin0001": 318,
+        "diffCount": 0,
+        "flatSkippedInCsv": 208,
+        "maxDiff": 0,
+        "diffSamples": []
+      },
+      "D1": {
+        "csvPath": "public/assets/aistudio/xauusd-d1-bid-2025-12-10-2026-12-10_364475df.csv",
+        "compared": 17,
+        "exactMatchWithin0001": 17,
+        "diffCount": 0,
+        "flatSkippedInCsv": 5,
+        "maxDiff": 0,
+        "diffSamples": []
+      }
+    },
+    "oct2025BackfillProvenance": {
+      "sourceRepo": "Junsoo1/xauusd-ticks",
+      "license": "cc-by-4.0",
+      "fileUrl": "https://huggingface.co/datasets/Junsoo1/xauusd-ticks/resolve/main/year=2025/month=10/XAUUSD-2025-10-part0002.parquet",
+      "rawSha256": "56592378916d6cb01757a35f1d101790a4b761447dcbc300b4eccca7cc35a3f1",
+      "windowUtc": "2025-10-10T21:00:00.000Z..2025-10-19T23:59:59.999Z",
+      "crossVerifiedBarUtc": "2025-10-10T18:00:00.000Z",
+      "crossVerifiedDiffUsd": 0,
+      "crossVerifiedTickCountMatch": "249/249",
+      "ticksRecovered": 2279070,
+      "m1BarsAdded": 7020,
+      "negSpreadTicks": 0,
+      "outOfOrderTicks": 0
+    },
+    "spreadDistributionTargetRange": {
+      "p50": 0.373,
+      "p95": 0.6976,
+      "p99": 1.1719,
+      "barsGt060": 205654,
+      "barsGt060Pct": 9.77,
+      "barsGt100": 30924,
+      "barsGt200": 5065,
+      "barsGt500": 615,
+      "barsGt1000": 47,
+      "maxSpreadBar": {
+        "iso": "2020-03-24T12:13:00.000Z",
+        "spMax": 17.481,
+        "spMean": 14.6172,
+        "bc": 1597.305,
+        "ac": 1598.382,
+        "ticks": 114
+      }
+    },
+    "gapAnalysisSummary": {
+      "totalMissingMinutes": 1018296,
+      "weekendGaps": 301,
+      "dailyRolloverGaps": 1187,
+      "holidayOrLongClosures": 11,
+      "unexpectedIntraweekGapsCount": 62,
+      "note": "All remaining 5h gaps in top 10 are US federal holiday early closes (MLK, Presidents, Memorial, Labor, Thanksgiving)."
+    },
+    "yearSummary": {
+      "2020": {
+        "m1Bars": 355498,
+        "totalTicks": 55827363,
+        "minBid": 1451.148,
+        "maxBid": 2074.798,
+        "firstUtc": "2020-01-01T23:00:00.000Z",
+        "lastUtc": "2020-12-31T21:59:00.000Z",
+        "negSpreadBars": 0,
+        "spreadP50": 0.3993,
+        "spreadP95": 1.1478,
+        "spreadP99": 2.2419,
+        "spreadGt060Pct": 16.54
+      },
+      "2021": {
+        "m1Bars": 354348,
+        "totalTicks": 53099869,
+        "minBid": 1670.488,
+        "maxBid": 1959.225,
+        "firstUtc": "2021-01-03T23:00:00.000Z",
+        "lastUtc": "2021-12-31T21:59:00.000Z",
+        "negSpreadBars": 0,
+        "spreadP50": 0.3526,
+        "spreadP95": 0.4445,
+        "spreadP99": 0.5025,
+        "spreadGt060Pct": 0.27
+      },
+      "2022": {
+        "m1Bars": 354641,
+        "totalTicks": 97376162,
+        "minBid": 1614.71,
+        "maxBid": 2070.358,
+        "firstUtc": "2022-01-02T23:00:00.000Z",
+        "lastUtc": "2022-12-30T21:58:00.000Z",
+        "negSpreadBars": 0,
+        "spreadP50": 0.3655,
+        "spreadP95": 0.4787,
+        "spreadP99": 0.5595,
+        "spreadGt060Pct": 0.51
+      },
+      "2023": {
+        "m1Bars": 352969,
+        "totalTicks": 67549941,
+        "minBid": 1804.594,
+        "maxBid": 2145.135,
+        "firstUtc": "2023-01-02T23:00:00.000Z",
+        "lastUtc": "2023-12-29T21:58:00.000Z",
+        "negSpreadBars": 0,
+        "spreadP50": 0.3297,
+        "spreadP95": 0.4011,
+        "spreadP99": 0.5137,
+        "spreadGt060Pct": 0.28
+      },
+      "2024": {
+        "m1Bars": 354873,
+        "totalTicks": 68113024,
+        "minBid": 1984.088,
+        "maxBid": 2790.005,
+        "firstUtc": "2024-01-01T23:00:00.000Z",
+        "lastUtc": "2024-12-31T21:58:00.000Z",
+        "negSpreadBars": 0,
+        "spreadP50": 0.3787,
+        "spreadP95": 0.4828,
+        "spreadP99": 0.6018,
+        "spreadGt060Pct": 1.05
+      },
+      "2025": {
+        "m1Bars": 332795,
+        "totalTicks": 65527558,
+        "minBid": 2614.365,
+        "maxBid": 4381.298,
+        "firstUtc": "2025-01-01T23:00:00.000Z",
+        "lastUtc": "2025-12-09T23:59:00.000Z",
+        "negSpreadBars": 0,
+        "spreadP50": 0.5794,
+        "spreadP95": 0.8438,
+        "spreadP99": 1.172,
+        "spreadGt060Pct": 41.88
+      }
+    },
+    "quoteLotVolumeNotes": {
+      "warning": "Mirror bid_volume/ask_volume are 0.0 on many ticks starting 2022-01 (and 100% on 2024-07, 2025-02..07, 2025-11). True tick_count (exact Bid/Ask tick arrivals per minute) is 100% populated on every single bar.",
+      "monthsZeroLotGt50Pct": 18,
+      "monthsZeroLot100Pct": [
+        "2024-07",
+        "2025-02",
+        "2025-03",
+        "2025-04",
+        "2025-05",
+        "2025-06",
+        "2025-07",
+        "2025-11"
+      ]
+    },
+    "derivedTimeframes": {
+      "M5": {
+        "file": "derived/xauusd_m5_bid_ask_2020-01-01_2025-12-09.csv.gz",
+        "bytes": 18962979,
+        "sha256": "737ae2d892a17ce1b8dc2c46bccf8931469f8ad6f486ffba6026ea8ed706259b",
+        "totalBuckets": 421144,
+        "fullBuckets": 420658,
+        "partialBucketsFlaggedNotHidden": 486,
+        "firstUtc": "2020-01-01T23:00:00.000Z",
+        "lastUtc": "2025-12-09T23:55:00.000Z"
+      },
+      "M15": {
+        "file": "derived/xauusd_m15_bid_ask_2020-01-01_2025-12-09.csv.gz",
+        "bytes": 6680630,
+        "sha256": "b41472ffe62fe557a34f87cac2beaee70b73b83a7e6e40db9c1a401ee9ddb84d",
+        "totalBuckets": 140386,
+        "fullBuckets": 139948,
+        "partialBucketsFlaggedNotHidden": 438,
+        "firstUtc": "2020-01-01T23:00:00.000Z",
+        "lastUtc": "2025-12-09T23:45:00.000Z"
+      },
+      "M30": {
+        "file": "derived/xauusd_m30_bid_ask_2020-01-01_2025-12-09.csv.gz",
+        "bytes": 3443421,
+        "sha256": "1ba3e3e0cc68d204b12966a222063bc55a64919edd4f4ee9dcef849745762fbc",
+        "totalBuckets": 70198,
+        "fullBuckets": 69789,
+        "partialBucketsFlaggedNotHidden": 409,
+        "firstUtc": "2020-01-01T23:00:00.000Z",
+        "lastUtc": "2025-12-09T23:30:00.000Z"
+      },
+      "H1": {
+        "file": "derived/xauusd_h1_bid_ask_2020-01-01_2025-12-09.csv.gz",
+        "bytes": 1775157,
+        "sha256": "ffdbede5731b4d02ff2a6ccd029a6623afbdd6f92f2bca4a835b624c1a067ed9",
+        "totalBuckets": 35112,
+        "fullBuckets": 34737,
+        "partialBucketsFlaggedNotHidden": 375,
+        "firstUtc": "2020-01-01T23:00:00.000Z",
+        "lastUtc": "2025-12-09T23:00:00.000Z"
+      },
+      "H4": {
+        "file": "derived/xauusd_h4_bid_ask_2020-01-01_2025-12-09.csv.gz",
+        "bytes": 513113,
+        "sha256": "0d47dd8e490f763176c121d7500727f27597551cf51432712f3dd42946addaa8",
+        "totalBuckets": 9505,
+        "fullBuckets": 7539,
+        "partialBucketsFlaggedNotHidden": 1966,
+        "firstUtc": "2020-01-01T20:00:00.000Z",
+        "lastUtc": "2025-12-09T20:00:00.000Z"
+      },
+      "D1": {
+        "file": "derived/xauusd_d1_bid_ask_2020-01-01_2025-12-09.csv.gz",
+        "bytes": 108409,
+        "sha256": "215969599ac8964d67b1364893d0f6d326ff6cefaded2ea126b43b783854e2b6",
+        "totalBuckets": 1845,
+        "fullBuckets": 0,
+        "partialBucketsFlaggedNotHidden": 1845,
+        "firstUtc": "2020-01-01T00:00:00.000Z",
+        "lastUtc": "2025-12-09T00:00:00.000Z"
+      }
+    }
+  }
+}

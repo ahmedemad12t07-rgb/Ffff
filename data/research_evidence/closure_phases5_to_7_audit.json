@@ -1,0 +1,2269 @@
+{
+  "reportId": "CLOSURE-PHASES-5-TO-7-AUDIT-20261228",
+  "generatedAt": "2026-12-28T12:47:31.747Z",
+  "phase5Emp009": {
+    "liveFreeEndpointProbes": [
+      {
+        "source": "FED_RSS",
+        "url": "https://www.federalreserve.gov/feeds/press_all.xml",
+        "reachable": true,
+        "httpStatus": 200,
+        "bodyBytes": 14855
+      },
+      {
+        "source": "CFTC_COT_API",
+        "url": "https://publicreporting.cftc.gov/resource/6dca-aqww.json?$limit=2",
+        "reachable": true,
+        "httpStatus": 200,
+        "bodyBytes": 9396
+      },
+      {
+        "source": "US_TREASURY_FISCALDATA",
+        "url": "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v2/accounting/od/gold_reserve?page[size]=2",
+        "reachable": true,
+        "httpStatus": 200,
+        "bodyBytes": 2327
+      },
+      {
+        "source": "IMF_DATAMAPPER",
+        "url": "https://www.imf.org/external/datamapper/api/v1/PCPIPCH/USA",
+        "reachable": true,
+        "httpStatus": 200,
+        "bodyBytes": 121340
+      },
+      {
+        "source": "WORLD_BANK_CPI",
+        "url": "https://api.worldbank.org/v2/country/USA/indicator/FP.CPI.TOTL.ZG?format=json&per_page=2",
+        "reachable": true,
+        "httpStatus": 200,
+        "bodyBytes": 545
+      },
+      {
+        "source": "FRED_CSV_NOKEY_DFII10",
+        "url": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DFII10",
+        "reachable": true,
+        "httpStatus": 200,
+        "bodyBytes": 100015
+      },
+      {
+        "source": "ALFRED_CSV_VINTAGE_NOKEY_PAYEMS",
+        "url": "https://alfred.stlouisfed.org/graph/alfredgraph.csv?id=PAYEMS&vintage_date=2026-03-06",
+        "reachable": true,
+        "httpStatus": 200,
+        "bodyBytes": 18288
+      }
+    ],
+    "sourcesTable": [
+      {
+        "source_id": "SRC-BEA",
+        "connection_status": "NOT_CONNECTED",
+        "is_optional": 0,
+        "requires_credentials": 1,
+        "last_http_status": null
+      },
+      {
+        "source_id": "SRC-BLS",
+        "connection_status": "NOT_CONNECTED",
+        "is_optional": 0,
+        "requires_credentials": 1,
+        "last_http_status": null
+      },
+      {
+        "source_id": "SRC-CFTC",
+        "connection_status": "CONNECTED",
+        "is_optional": 0,
+        "requires_credentials": 0,
+        "last_http_status": 200
+      },
+      {
+        "source_id": "SRC-ETF",
+        "connection_status": "CONNECTED",
+        "is_optional": 0,
+        "requires_credentials": 0,
+        "last_http_status": 200
+      },
+      {
+        "source_id": "SRC-FED",
+        "connection_status": "CONNECTED",
+        "is_optional": 0,
+        "requires_credentials": 0,
+        "last_http_status": 200
+      },
+      {
+        "source_id": "SRC-FRED",
+        "connection_status": "NOT_CONNECTED",
+        "is_optional": 0,
+        "requires_credentials": 1,
+        "last_http_status": null
+      },
+      {
+        "source_id": "SRC-GLOBAL-CB",
+        "connection_status": "CONNECTED",
+        "is_optional": 0,
+        "requires_credentials": 0,
+        "last_http_status": 200
+      },
+      {
+        "source_id": "SRC-IMF-IFS",
+        "connection_status": "CONNECTED",
+        "is_optional": 0,
+        "requires_credentials": 0,
+        "last_http_status": 200
+      },
+      {
+        "source_id": "SRC-MARKET",
+        "connection_status": "DEGRADED",
+        "is_optional": 0,
+        "requires_credentials": 1,
+        "last_http_status": 401
+      },
+      {
+        "source_id": "SRC-TREASURY",
+        "connection_status": "CONNECTED",
+        "is_optional": 0,
+        "requires_credentials": 0,
+        "last_http_status": 200
+      },
+      {
+        "source_id": "SRC-UST-GOLD",
+        "connection_status": "CONNECTED",
+        "is_optional": 0,
+        "requires_credentials": 0,
+        "last_http_status": 200
+      },
+      {
+        "source_id": "SRC-WGC",
+        "connection_status": "NOT_CONNECTED",
+        "is_optional": 1,
+        "requires_credentials": 0,
+        "last_http_status": null
+      }
+    ],
+    "macroObservationsSplit": [
+      {
+        "is_demo": 0,
+        "c": 19
+      },
+      {
+        "is_demo": 1,
+        "c": 29
+      }
+    ],
+    "registryBreakdown": [
+      {
+        "suite_group": "FOUNDATION_SPEC",
+        "original_definition_status": "UNAVAILABLE",
+        "status": "BLOCKED",
+        "c": 15
+      },
+      {
+        "suite_group": "ORIGINAL_AUDIT",
+        "original_definition_status": "UNAVAILABLE",
+        "status": "BLOCKED",
+        "c": 25
+      },
+      {
+        "suite_group": "REPAIR_CORE",
+        "original_definition_status": "DEFINED",
+        "status": "PASS",
+        "c": 5
+      }
+    ],
+    "acceptanceGates": [
+      {
+        "gate_id": "GATE-01",
+        "status": "PASS"
+      },
+      {
+        "gate_id": "GATE-02",
+        "status": "PASS"
+      },
+      {
+        "gate_id": "GATE-03",
+        "status": "PASS"
+      },
+      {
+        "gate_id": "GATE-04",
+        "status": "PASS"
+      },
+      {
+        "gate_id": "GATE-05",
+        "status": "PASS"
+      },
+      {
+        "gate_id": "GATE-06",
+        "status": "PASS"
+      },
+      {
+        "gate_id": "GATE-07",
+        "status": "PASS"
+      },
+      {
+        "gate_id": "GATE-08",
+        "status": "PASS"
+      },
+      {
+        "gate_id": "GATE-09",
+        "status": "PASS"
+      },
+      {
+        "gate_id": "GATE-10",
+        "status": "PASS"
+      },
+      {
+        "gate_id": "GATE-11",
+        "status": "PASS"
+      },
+      {
+        "gate_id": "GATE-12",
+        "status": "PASS"
+      },
+      {
+        "gate_id": "GATE-13",
+        "status": "PASS"
+      },
+      {
+        "gate_id": "GATE-14",
+        "status": "PASS"
+      },
+      {
+        "gate_id": "GATE-15",
+        "status": "PASS"
+      },
+      {
+        "gate_id": "GATE-16",
+        "status": "NOT_RUN"
+      },
+      {
+        "gate_id": "GATE-17",
+        "status": "NOT_RUN"
+      }
+    ],
+    "auditChain": {
+      "valid": true,
+      "totalEntries": 109,
+      "brokenAtSeqId": null
+    },
+    "verdict": "BLOCKED (20/20 engines, 5/5 REPAIR, 15/15 GATE-01..15 & 36/36 Vitest verified; 40 unavailable legacy specs remain honestly BLOCKED)"
+  },
+  "phase6Emp008": {
+    "auditChain": {
+      "valid": true,
+      "totalEntries": 14,
+      "brokenAtAuditId": null
+    },
+    "validationEvidence": [
+      {
+        "status": "PASS",
+        "c": 38
+      }
+    ],
+    "marketBarsProvenance": [
+      {
+        "is_demonstration": 1,
+        "price_source": "SYNTHETIC_DEMO_EVENT_SERIES",
+        "c": 68
+      }
+    ],
+    "firstPrintArchiveRows": [
+      {
+        "first_print_id": "FP-EVT8-CPI-202601-V1",
+        "indicator_id": "US_CPI_MOM",
+        "reference_period": "2026-01",
+        "actual_value": 0.4,
+        "consensus_value": 0.3,
+        "previous_value": 0.2,
+        "published_at": "2026-02-11T13:30:00.000Z",
+        "available_at": "2026-02-11T13:30:04.000Z"
+      },
+      {
+        "first_print_id": "FP-EVT8-NFP-202602-V1",
+        "indicator_id": "US_NFP",
+        "reference_period": "2026-02",
+        "actual_value": 145,
+        "consensus_value": 185,
+        "previous_value": 210,
+        "published_at": "2026-03-06T13:30:00.000Z",
+        "available_at": "2026-03-06T13:30:05.000Z"
+      },
+      {
+        "first_print_id": "FP-EVT8-UNEMP-202602-V1",
+        "indicator_id": "US_UNEMP",
+        "reference_period": "2026-02",
+        "actual_value": 4.3,
+        "consensus_value": 4.1,
+        "previous_value": 4.1,
+        "published_at": "2026-03-06T13:30:00.000Z",
+        "available_at": "2026-03-06T13:30:05.000Z"
+      },
+      {
+        "first_print_id": "FP-EVT8-FOMC-202603-V1",
+        "indicator_id": "FED_RATE",
+        "reference_period": "2026-03",
+        "actual_value": 4.25,
+        "consensus_value": 4.25,
+        "previous_value": 4.5,
+        "published_at": "2026-03-18T18:00:00.000Z",
+        "available_at": "2026-03-18T18:00:02.000Z"
+      },
+      {
+        "first_print_id": "FP-EVT8-PCE-202602-V1",
+        "indicator_id": "US_CORE_PCE_MOM",
+        "reference_period": "2026-02",
+        "actual_value": 0.2,
+        "consensus_value": 0.3,
+        "previous_value": 0.3,
+        "published_at": "2026-03-27T12:30:00.000Z",
+        "available_at": "2026-03-27T12:30:04.000Z"
+      }
+    ],
+    "forensicDiscrepancy": "FP-EVT8-NFP-202602-V1 records 145 vs ALFRED PAYEMS 2026-03-06 (-92k); 68/68 emp008_market_bars are SYNTHETIC_DEMO_EVENT_SERIES",
+    "threeTrackCompletenessSeparation": {
+      "priceDataCompleteness": "VERIFIED (Dukascopy 6Y M1/M15/M30/H1/H4/D1 Bid/Ask)",
+      "macroDataCompleteness": "PARTIAL_MIXED (19 real / 29 demo in DB; zero-key daily ALFRED vintages accessible without API key)",
+      "newsAndConsensusCompleteness": "BLOCKED (historical pre-release consensus & intraday millisecond news feed unavailable)"
+    }
+  },
+  "phase7Emp012AndRemainingUnits": {
+    "emp012RevalidationOn6YrOosStreams": [
+      {
+        "strategyId": "H4_DONCHIAN20_EMA200_TREND_H4",
+        "tradeCount": 85,
+        "enginesExecuted": 30,
+        "gatesEvaluated": 16,
+        "keyMetrics": {
+          "expectancyUsd": 145.482047,
+          "profitFactor": 1.718985,
+          "sharpePerTrade": 0.231181,
+          "sortinoPerTrade": 0.491451,
+          "maxDrawdownPct": 32.092195,
+          "maxLosingStreak": 8,
+          "mcP95DrawdownPct": 58.319,
+          "ruin50PctProb": 0.057,
+          "cvar95LossUsd": 712.841,
+          "overfittingRiskScore": 25,
+          "deflatedSharpeProb": 0.391487,
+          "bootstrap95Ci": {
+            "lower": 12.121329,
+            "upper": 278.985415
+          },
+          "robustnessScore": 100,
+          "robustnessGrade": "ROBUST",
+          "independentRecalcVerdict": "PASS",
+          "independentRecalcDiscrepancies": 0
+        },
+        "gatesSummary": [
+          {
+            "gateId": "GATE-01",
+            "status": "PASS",
+            "measured": "Duplicates=0, LeakageViolations=0"
+          },
+          {
+            "gateId": "GATE-02",
+            "status": "BLOCKED",
+            "measured": "STANDARD/USD/Verified=false"
+          },
+          {
+            "gateId": "GATE-03",
+            "status": "WARN",
+            "measured": "N=85, Power=0.568053"
+          },
+          {
+            "gateId": "GATE-04",
+            "status": "PASS",
+            "measured": "Net E=145.482047"
+          },
+          {
+            "gateId": "GATE-05",
+            "status": "PASS",
+            "measured": "1.5x Cost NetPnL=11578.64"
+          },
+          {
+            "gateId": "GATE-06",
+            "status": "FAIL",
+            "measured": "HistDD=32.092195%, MC_P95_DD=58.319%"
+          },
+          {
+            "gateId": "GATE-07",
+            "status": "FAIL",
+            "measured": "P(Ruin 50%)=5.70%"
+          },
+          {
+            "gateId": "GATE-08",
+            "status": "PASS",
+            "measured": "CVaR95=712.841 (7.13% Cap)"
+          },
+          {
+            "gateId": "GATE-09",
+            "status": "PASS",
+            "measured": "MaxLossStreak=8"
+          },
+          {
+            "gateId": "GATE-10",
+            "status": "PASS",
+            "measured": "OOS E=279.373281, Decay=-223.05%"
+          },
+          {
+            "gateId": "GATE-11",
+            "status": "PASS",
+            "measured": "Positive Folds=80%"
+          },
+          {
+            "gateId": "GATE-12",
+            "status": "WARN",
+            "measured": "OverfitScore=25, DSR=0.391487"
+          },
+          {
+            "gateId": "GATE-13",
+            "status": "PASS",
+            "measured": "Robustness=100/100 (ROBUST)"
+          },
+          {
+            "gateId": "GATE-14",
+            "status": "PASS",
+            "measured": "Verdict=PASS, Discrepancies=0"
+          },
+          {
+            "gateId": "GATE-15",
+            "status": "BLOCKED",
+            "measured": "Verdict=BLOCKED_UNVERIFIED, DriftZ=2.0122"
+          },
+          {
+            "gateId": "GATE-16",
+            "status": "WARN",
+            "measured": "PENDING_EXTERNAL_APPROVAL"
+          }
+        ]
+      },
+      {
+        "strategyId": "H7_BOLLINGER_SQUEEZE_BREAKOUT_H4",
+        "tradeCount": 68,
+        "enginesExecuted": 30,
+        "gatesEvaluated": 16,
+        "keyMetrics": {
+          "expectancyUsd": 84.132756,
+          "profitFactor": 1.513295,
+          "sharpePerTrade": 0.176329,
+          "sortinoPerTrade": 0.372441,
+          "maxDrawdownPct": 11.322161,
+          "maxLosingStreak": 5,
+          "mcP95DrawdownPct": 30.0003,
+          "ruin50PctProb": 0.002,
+          "cvar95LossUsd": 484.3782,
+          "overfittingRiskScore": 25,
+          "deflatedSharpeProb": 0.161393,
+          "bootstrap95Ci": {
+            "lower": -35.870443,
+            "upper": 200.141653
+          },
+          "robustnessScore": 100,
+          "robustnessGrade": "ROBUST",
+          "independentRecalcVerdict": "PASS",
+          "independentRecalcDiscrepancies": 0
+        },
+        "gatesSummary": [
+          {
+            "gateId": "GATE-01",
+            "status": "PASS",
+            "measured": "Duplicates=0, LeakageViolations=0"
+          },
+          {
+            "gateId": "GATE-02",
+            "status": "BLOCKED",
+            "measured": "STANDARD/USD/Verified=false"
+          },
+          {
+            "gateId": "GATE-03",
+            "status": "WARN",
+            "measured": "N=68, Power=0.306457"
+          },
+          {
+            "gateId": "GATE-04",
+            "status": "PASS",
+            "measured": "Net E=84.132756"
+          },
+          {
+            "gateId": "GATE-05",
+            "status": "PASS",
+            "measured": "1.5x Cost NetPnL=5091.15"
+          },
+          {
+            "gateId": "GATE-06",
+            "status": "PASS",
+            "measured": "HistDD=11.322161%, MC_P95_DD=30.0003%"
+          },
+          {
+            "gateId": "GATE-07",
+            "status": "PASS",
+            "measured": "P(Ruin 50%)=0.20%"
+          },
+          {
+            "gateId": "GATE-08",
+            "status": "PASS",
+            "measured": "CVaR95=484.3782 (4.84% Cap)"
+          },
+          {
+            "gateId": "GATE-09",
+            "status": "PASS",
+            "measured": "MaxLossStreak=5"
+          },
+          {
+            "gateId": "GATE-10",
+            "status": "PASS",
+            "measured": "OOS E=185.314671, Decay=-376.1%"
+          },
+          {
+            "gateId": "GATE-11",
+            "status": "PASS",
+            "measured": "Positive Folds=80%"
+          },
+          {
+            "gateId": "GATE-12",
+            "status": "WARN",
+            "measured": "OverfitScore=25, DSR=0.161393"
+          },
+          {
+            "gateId": "GATE-13",
+            "status": "PASS",
+            "measured": "Robustness=100/100 (ROBUST)"
+          },
+          {
+            "gateId": "GATE-14",
+            "status": "PASS",
+            "measured": "Verdict=PASS, Discrepancies=0"
+          },
+          {
+            "gateId": "GATE-15",
+            "status": "BLOCKED",
+            "measured": "Verdict=BLOCKED_UNVERIFIED, DriftZ=1.296"
+          },
+          {
+            "gateId": "GATE-16",
+            "status": "WARN",
+            "measured": "PENDING_EXTERNAL_APPROVAL"
+          }
+        ]
+      },
+      {
+        "strategyId": "H8_ASIA_RANGE_LONDON_BREAKOUT_H1",
+        "tradeCount": 386,
+        "enginesExecuted": 30,
+        "gatesEvaluated": 16,
+        "keyMetrics": {
+          "expectancyUsd": 0.695759,
+          "profitFactor": 1.005327,
+          "sharpePerTrade": 0.002196,
+          "sortinoPerTrade": 0.003719,
+          "maxDrawdownPct": 36.523988,
+          "maxLosingStreak": 10,
+          "mcP95DrawdownPct": 100,
+          "ruin50PctProb": 0.34,
+          "cvar95LossUsd": 506.4369,
+          "overfittingRiskScore": 55,
+          "deflatedSharpeProb": 0.009464,
+          "bootstrap95Ci": {
+            "lower": -31.334469,
+            "upper": 32.380978
+          },
+          "robustnessScore": 60,
+          "robustnessGrade": "MODERATE",
+          "independentRecalcVerdict": "PASS",
+          "independentRecalcDiscrepancies": 0
+        },
+        "gatesSummary": [
+          {
+            "gateId": "GATE-01",
+            "status": "PASS",
+            "measured": "Duplicates=0, LeakageViolations=0"
+          },
+          {
+            "gateId": "GATE-02",
+            "status": "BLOCKED",
+            "measured": "STANDARD/USD/Verified=false"
+          },
+          {
+            "gateId": "GATE-03",
+            "status": "WARN",
+            "measured": "N=386, Power=0.027631"
+          },
+          {
+            "gateId": "GATE-04",
+            "status": "PASS",
+            "measured": "Net E=0.695759"
+          },
+          {
+            "gateId": "GATE-05",
+            "status": "FAIL",
+            "measured": "1.5x Cost NetPnL=-3478.1"
+          },
+          {
+            "gateId": "GATE-06",
+            "status": "FAIL",
+            "measured": "HistDD=36.523988%, MC_P95_DD=100%"
+          },
+          {
+            "gateId": "GATE-07",
+            "status": "FAIL",
+            "measured": "P(Ruin 50%)=34.00%"
+          },
+          {
+            "gateId": "GATE-08",
+            "status": "PASS",
+            "measured": "CVaR95=506.4369 (5.06% Cap)"
+          },
+          {
+            "gateId": "GATE-09",
+            "status": "PASS",
+            "measured": "MaxLossStreak=10"
+          },
+          {
+            "gateId": "GATE-10",
+            "status": "FAIL",
+            "measured": "OOS E=-23.474276, Decay=311.86%"
+          },
+          {
+            "gateId": "GATE-11",
+            "status": "FAIL",
+            "measured": "Positive Folds=40%"
+          },
+          {
+            "gateId": "GATE-12",
+            "status": "WARN",
+            "measured": "OverfitScore=55, DSR=0.009464"
+          },
+          {
+            "gateId": "GATE-13",
+            "status": "PASS",
+            "measured": "Robustness=60/100 (MODERATE)"
+          },
+          {
+            "gateId": "GATE-14",
+            "status": "PASS",
+            "measured": "Verdict=PASS, Discrepancies=0"
+          },
+          {
+            "gateId": "GATE-15",
+            "status": "BLOCKED",
+            "measured": "Verdict=BLOCKED_UNVERIFIED, DriftZ=-0.4137"
+          },
+          {
+            "gateId": "GATE-16",
+            "status": "WARN",
+            "measured": "PENDING_EXTERNAL_APPROVAL"
+          }
+        ]
+      }
+    ],
+    "meth12UpdatedVerdict": "VERIFIED",
+    "coreAuditLogChain": {
+      "valid": true,
+      "checked": 306,
+      "brokenAtId": null,
+      "reason": null
+    },
+    "vitestAndPythonSuites": {
+      "g2AndStandalone": {
+        "label": "Group 2 & Standalone Modules (EMP-006/011/012/013/014/015 + secondTenMindsGroup2)",
+        "numTotalTestSuites": 17,
+        "numPassedTestSuites": 17,
+        "numFailedTestSuites": 0,
+        "numTotalTests": 123,
+        "numPassedTests": 123,
+        "numFailedTests": 0,
+        "failedSuites": []
+      },
+      "coreAndEmp008Emp009": {
+        "label": "Core Engines + EMP-008 + EMP-009",
+        "numTotalTestSuites": 74,
+        "numPassedTestSuites": 70,
+        "numFailedTestSuites": 4,
+        "numTotalTests": 212,
+        "numPassedTests": 208,
+        "numFailedTests": 4,
+        "failedSuites": [
+          {
+            "file": "server/engines/__tests__/sixMindRepairV3.test.ts",
+            "failures": [
+              "classifies legacy shared WAIT contamination in drift checks and enforces strict recovery eligibility",
+              "idempotently evaluates missing closed paper trades without fabricating missing fields"
+            ]
+          },
+          {
+            "file": "server/engines/__tests__/sixMindRepairV4.test.ts",
+            "failures": [
+              "deduplicates (sourceType, sourceRefId) and blocks false DEGRADED_PAUSE_LEARNING on small clean samples (<12)",
+              "distinguishes POSITIVE_PERFORMANCE_SHIFT (NORMAL) from real negative drift (DEGRADED_PAUSE_LEARNING)"
+            ]
+          }
+        ]
+      },
+      "pythonEmp006": {
+        "label": "EMP_006_LIQUIDITY Python backend unittest",
+        "totalTests": 3,
+        "passedTests": 3,
+        "failedTests": 0
+      },
+      "auditCenterTests": {
+        "label": "research-audit-center/tests/researchAuditCenter.test.ts",
+        "totalTests": 5,
+        "passedTests": 5,
+        "failedTests": 0
+      },
+      "combinedTotals": {
+        "totalSuites": 93,
+        "passedSuites": 89,
+        "failedSuites": 4,
+        "totalTests": 343,
+        "passedTests": 339,
+        "failedTests": 4
+      }
+    },
+    "researchAuditCenterBaseline": {
+      "finalClassification": "RESEARCH INCOMPLETE",
+      "overallCompleteness": {
+        "verifiedComplete": 49,
+        "partiallyComplete": 79,
+        "notComplete": 52,
+        "notTested": 25,
+        "blocked": 1,
+        "invalidEvidence": 2,
+        "notApplicable": 6,
+        "applicableTotal": 208,
+        "total": 214,
+        "percentage": 23.6,
+        "displayValue": "23.6%",
+        "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+      },
+      "managersCompleteness": {
+        "verifiedComplete": 8,
+        "partiallyComplete": 11,
+        "notComplete": 9,
+        "notTested": 0,
+        "blocked": 0,
+        "invalidEvidence": 0,
+        "notApplicable": 1,
+        "applicableTotal": 28,
+        "total": 29,
+        "percentage": 28.6,
+        "displayValue": "28.6%",
+        "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+      },
+      "employeesCompleteness": {
+        "verifiedComplete": 21,
+        "partiallyComplete": 41,
+        "notComplete": 40,
+        "notTested": 6,
+        "blocked": 0,
+        "invalidEvidence": 1,
+        "notApplicable": 4,
+        "applicableTotal": 109,
+        "total": 113,
+        "percentage": 19.3,
+        "displayValue": "19.3%",
+        "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+      },
+      "enginesCompleteness": {
+        "verifiedComplete": 18,
+        "partiallyComplete": 18,
+        "notComplete": 0,
+        "notTested": 18,
+        "blocked": 0,
+        "invalidEvidence": 0,
+        "notApplicable": 0,
+        "applicableTotal": 54,
+        "total": 54,
+        "percentage": 33.3,
+        "displayValue": "33.3%",
+        "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+      },
+      "dimensionMatrix": [
+        {
+          "code": "A",
+          "labelAr": "الأسس البحثية",
+          "completeness": {
+            "verifiedComplete": 38,
+            "partiallyComplete": 1,
+            "notComplete": 0,
+            "notTested": 0,
+            "blocked": 0,
+            "invalidEvidence": 0,
+            "notApplicable": 0,
+            "applicableTotal": 39,
+            "total": 39,
+            "percentage": 97.4,
+            "displayValue": "97.4%",
+            "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+          }
+        },
+        {
+          "code": "B",
+          "labelAr": "سلامة البيانات",
+          "completeness": {
+            "verifiedComplete": 0,
+            "partiallyComplete": 33,
+            "notComplete": 6,
+            "notTested": 0,
+            "blocked": 0,
+            "invalidEvidence": 2,
+            "notApplicable": 0,
+            "applicableTotal": 41,
+            "total": 41,
+            "percentage": 0,
+            "displayValue": "0.0%",
+            "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+          }
+        },
+        {
+          "code": "C",
+          "labelAr": "صحة المنهجية",
+          "completeness": {
+            "verifiedComplete": 0,
+            "partiallyComplete": 18,
+            "notComplete": 3,
+            "notTested": 0,
+            "blocked": 0,
+            "invalidEvidence": 0,
+            "notApplicable": 0,
+            "applicableTotal": 21,
+            "total": 21,
+            "percentage": 0,
+            "displayValue": "0.0%",
+            "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+          }
+        },
+        {
+          "code": "D",
+          "labelAr": "التحقق التجريبي",
+          "completeness": {
+            "verifiedComplete": 11,
+            "partiallyComplete": 12,
+            "notComplete": 2,
+            "notTested": 25,
+            "blocked": 0,
+            "invalidEvidence": 0,
+            "notApplicable": 0,
+            "applicableTotal": 50,
+            "total": 50,
+            "percentage": 22,
+            "displayValue": "22.0%",
+            "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+          }
+        },
+        {
+          "code": "E",
+          "labelAr": "الأدلة الإحصائية",
+          "completeness": {
+            "verifiedComplete": 0,
+            "partiallyComplete": 1,
+            "notComplete": 15,
+            "notTested": 0,
+            "blocked": 0,
+            "invalidEvidence": 0,
+            "notApplicable": 6,
+            "applicableTotal": 16,
+            "total": 22,
+            "percentage": 0,
+            "displayValue": "0.0%",
+            "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+          }
+        },
+        {
+          "code": "F",
+          "labelAr": "الاستنتاجات البحثية",
+          "completeness": {
+            "verifiedComplete": 0,
+            "partiallyComplete": 0,
+            "notComplete": 20,
+            "notTested": 0,
+            "blocked": 0,
+            "invalidEvidence": 0,
+            "notApplicable": 0,
+            "applicableTotal": 20,
+            "total": 20,
+            "percentage": 0,
+            "displayValue": "0.0%",
+            "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+          }
+        },
+        {
+          "code": "G",
+          "labelAr": "النضج البحثي",
+          "completeness": {
+            "verifiedComplete": 0,
+            "partiallyComplete": 14,
+            "notComplete": 6,
+            "notTested": 0,
+            "blocked": 1,
+            "invalidEvidence": 0,
+            "notApplicable": 0,
+            "applicableTotal": 21,
+            "total": 21,
+            "percentage": 0,
+            "displayValue": "0.0%",
+            "formulaNote": "Verified Applicable Requirements / Total Applicable Requirements × 100 (NOT APPLICABLE excluded)."
+          }
+        }
+      ],
+      "denominatorWithEmp012E1": {
+        "verified": 49,
+        "applicable": 209,
+        "pct": 23.4
+      }
+    },
+    "unifiedRequirementRegisterCounts": {
+      "VERIFIED": 50,
+      "IMPLEMENTED": 130,
+      "NOT APPLICABLE": 5,
+      "NOT TESTED": 25,
+      "BLOCKED": 7,
+      "RETURNED": 1
+    },
+    "unifiedRequirementRegisterTotal": 218,
+    "unifiedRequirementRegisterSampleAndNonVerified": [
+      {
+        "id": "CEO-001-B1",
+        "ownerUnit": "CEO-001",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: decisions(34)، autonomous_cycles(34)، supreme_test_runs(15)."
+      },
+      {
+        "id": "CEO-001-C1",
+        "ownerUnit": "CEO-001",
+        "dimension": "C",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "الهيكل المنهجي موجود برمجياً، لكن لم تُقدَّم أدلة مراجعة منهجية مستقلة أو إثبات منع فرط التخصيص."
+      },
+      {
+        "id": "CEO-001-E1",
+        "ownerUnit": "CEO-001",
+        "dimension": "E",
+        "auditCenterRawStatus": "NOT APPLICABLE",
+        "unifiedStatus": "NOT APPLICABLE",
+        "note": "غير منطبق على هذه الوظيفة."
+      },
+      {
+        "id": "CEO-001-F1",
+        "ownerUnit": "CEO-001",
+        "dimension": "F",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "test_status=TESTED | approval_status=NOT_APPROVED."
+      },
+      {
+        "id": "CEO-001-G1",
+        "ownerUnit": "CEO-001",
+        "dimension": "G",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "مُنفَّذ=نعم · مُختبَر=نعم · تحقّق مستقل=لا · برهان علمي=لا."
+      },
+      {
+        "id": "EMP-001-B1",
+        "ownerUnit": "EMP-001",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: emp001_config_versions(1)، emp001_gates(16)."
+      },
+      {
+        "id": "EMP-001-C1",
+        "ownerUnit": "EMP-001",
+        "dimension": "C",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "الهيكل المنهجي موجود برمجياً، لكن لم تُقدَّم أدلة مراجعة منهجية مستقلة أو إثبات منع فرط التخصيص."
+      },
+      {
+        "id": "EMP-001-D2",
+        "ownerUnit": "EMP-001",
+        "dimension": "D",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "توجد 1 تجربة مسجلة."
+      },
+      {
+        "id": "EMP-001-E1",
+        "ownerUnit": "EMP-001",
+        "dimension": "E",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "توجد أدلة إحصائية أولية تحتاج مراجعة خارجية مستقلة."
+      },
+      {
+        "id": "EMP-001-F1",
+        "ownerUnit": "EMP-001",
+        "dimension": "F",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "test_status=TESTED | approval_status=NOT_APPROVED."
+      },
+      {
+        "id": "EMP-001-G1",
+        "ownerUnit": "EMP-001",
+        "dimension": "G",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "مُنفَّذ=نعم · مُختبَر=نعم · تحقّق مستقل=لا · برهان علمي=لا."
+      },
+      {
+        "id": "EMP-002-B1",
+        "ownerUnit": "EMP-002",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: emp002_capabilities(25)، emp002_sources(5)."
+      },
+      {
+        "id": "EMP-002-C1",
+        "ownerUnit": "EMP-002",
+        "dimension": "C",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "الهيكل المنهجي موجود برمجياً، لكن لم تُقدَّم أدلة مراجعة منهجية مستقلة أو إثبات منع فرط التخصيص."
+      },
+      {
+        "id": "EMP-002-D1",
+        "ownerUnit": "EMP-002",
+        "dimension": "D",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "الإجمالي=55 | ناجح=55 | فاشل=0 | محجوب=0 | غير منفذ=0."
+      },
+      {
+        "id": "EMP-002-D2",
+        "ownerUnit": "EMP-002",
+        "dimension": "D",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جميع جداول التجارب (emp002_experiments) فارغة (0 سجل)."
+      },
+      {
+        "id": "EMP-002-E1",
+        "ownerUnit": "EMP-002",
+        "dimension": "E",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "لا توجد نتائج دلالة إحصائية أو فترات ثقة أو حساسية تكاليف مبرهنة في قاعدة البيانات الحالية."
+      },
+      {
+        "id": "EMP-002-F1",
+        "ownerUnit": "EMP-002",
+        "dimension": "F",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "test_status=TESTED | approval_status=NOT_APPROVED."
+      },
+      {
+        "id": "EMP-002-G1",
+        "ownerUnit": "EMP-002",
+        "dimension": "G",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "مُنفَّذ=نعم · مُختبَر=نعم · تحقّق مستقل=لا · برهان علمي=لا."
+      },
+      {
+        "id": "EMP-003-B1",
+        "ownerUnit": "EMP-003",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: emp003_capability_ledger(18)، emp003_market_sources(4)."
+      },
+      {
+        "id": "EMP-003-C1",
+        "ownerUnit": "EMP-003",
+        "dimension": "C",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "الهيكل المنهجي موجود برمجياً، لكن لم تُقدَّم أدلة مراجعة منهجية مستقلة أو إثبات منع فرط التخصيص."
+      },
+      {
+        "id": "EMP-003-D2",
+        "ownerUnit": "EMP-003",
+        "dimension": "D",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "توجد 1 تجربة مسجلة."
+      },
+      {
+        "id": "EMP-003-E1",
+        "ownerUnit": "EMP-003",
+        "dimension": "E",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "توجد أدلة إحصائية أولية تحتاج مراجعة خارجية مستقلة."
+      },
+      {
+        "id": "EMP-003-F1",
+        "ownerUnit": "EMP-003",
+        "dimension": "F",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "test_status=NOT_TESTED | approval_status=NOT_APPROVED."
+      },
+      {
+        "id": "EMP-003-G1",
+        "ownerUnit": "EMP-003",
+        "dimension": "G",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "مُنفَّذ=نعم · مُختبَر=نعم · تحقّق مستقل=لا · برهان علمي=لا."
+      },
+      {
+        "id": "EMP-004-B1",
+        "ownerUnit": "EMP-004",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: emp004_formula_registry(20)، emp004_gates(20)، emp004_indicators(20)، emp004_sources(6)."
+      },
+      {
+        "id": "EMP-004-C1",
+        "ownerUnit": "EMP-004",
+        "dimension": "C",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "الهيكل المنهجي موجود برمجياً، لكن لم تُقدَّم أدلة مراجعة منهجية مستقلة أو إثبات منع فرط التخصيص."
+      },
+      {
+        "id": "EMP-004-D1",
+        "ownerUnit": "EMP-004",
+        "dimension": "D",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "الإجمالي=55 | ناجح=55 | فاشل=0 | محجوب=0 | غير منفذ=0."
+      },
+      {
+        "id": "EMP-004-D2",
+        "ownerUnit": "EMP-004",
+        "dimension": "D",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جميع جداول التجارب (emp004_research_experiments) فارغة (0 سجل)."
+      },
+      {
+        "id": "EMP-004-E1",
+        "ownerUnit": "EMP-004",
+        "dimension": "E",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "لا توجد نتائج دلالة إحصائية أو فترات ثقة أو حساسية تكاليف مبرهنة في قاعدة البيانات الحالية."
+      },
+      {
+        "id": "EMP-004-F1",
+        "ownerUnit": "EMP-004",
+        "dimension": "F",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "test_status=TESTED | approval_status=NOT_APPROVED."
+      },
+      {
+        "id": "EMP-004-G1",
+        "ownerUnit": "EMP-004",
+        "dimension": "G",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "مُنفَّذ=نعم · مُختبَر=نعم · تحقّق مستقل=لا · برهان علمي=لا."
+      },
+      {
+        "id": "EMP-005-B1",
+        "ownerUnit": "EMP-005",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: emp005_engine_status(25)، emp005_hypotheses(3)، emp005_research_projects(1)، emp005_strategies(2)."
+      },
+      {
+        "id": "EMP-005-C1",
+        "ownerUnit": "EMP-005",
+        "dimension": "C",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "الهيكل المنهجي موجود برمجياً، لكن لم تُقدَّم أدلة مراجعة منهجية مستقلة أو إثبات منع فرط التخصيص."
+      },
+      {
+        "id": "EMP-005-D2",
+        "ownerUnit": "EMP-005",
+        "dimension": "D",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "توجد 18 تجربة مسجلة."
+      },
+      {
+        "id": "EMP-005-E1",
+        "ownerUnit": "EMP-005",
+        "dimension": "E",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "توجد أدلة إحصائية أولية تحتاج مراجعة خارجية مستقلة."
+      },
+      {
+        "id": "EMP-005-F1",
+        "ownerUnit": "EMP-005",
+        "dimension": "F",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "test_status=TESTED | approval_status=NOT_APPROVED."
+      },
+      {
+        "id": "EMP-005-G1",
+        "ownerUnit": "EMP-005",
+        "dimension": "G",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "مُنفَّذ=نعم · مُختبَر=نعم · تحقّق مستقل=لا · برهان علمي=لا."
+      },
+      {
+        "id": "EMP-006-B1",
+        "ownerUnit": "EMP-006",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: emp006_model_versions(1)."
+      },
+      {
+        "id": "EMP-006-C1",
+        "ownerUnit": "EMP-006",
+        "dimension": "C",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "الهيكل المنهجي موجود برمجياً، لكن لم تُقدَّم أدلة مراجعة منهجية مستقلة أو إثبات منع فرط التخصيص."
+      },
+      {
+        "id": "EMP-006-D1",
+        "ownerUnit": "EMP-006",
+        "dimension": "D",
+        "auditCenterRawStatus": "NOT TESTED",
+        "unifiedStatus": "NOT TESTED",
+        "note": "سجلات تحقق=1، سجلات تجارب=1."
+      },
+      {
+        "id": "EMP-006-D2",
+        "ownerUnit": "EMP-006",
+        "dimension": "D",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "توجد 1 تجربة مسجلة."
+      },
+      {
+        "id": "EMP-006-E1",
+        "ownerUnit": "EMP-006",
+        "dimension": "E",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "لا توجد نتائج دلالة إحصائية أو فترات ثقة أو حساسية تكاليف مبرهنة في قاعدة البيانات الحالية."
+      },
+      {
+        "id": "EMP-006-F1",
+        "ownerUnit": "EMP-006",
+        "dimension": "F",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "test_status=NOT_TESTED | approval_status=NOT_APPROVED."
+      },
+      {
+        "id": "EMP-006-G1",
+        "ownerUnit": "EMP-006",
+        "dimension": "G",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "مُنفَّذ=نعم · مُختبَر=لا · تحقّق مستقل=لا · برهان علمي=لا."
+      },
+      {
+        "id": "EMP-007-B1",
+        "ownerUnit": "EMP-007",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: emp007_model_versions(1)."
+      },
+      {
+        "id": "EMP-007-C1",
+        "ownerUnit": "EMP-007",
+        "dimension": "C",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "الهيكل المنهجي موجود برمجياً، لكن لم تُقدَّم أدلة مراجعة منهجية مستقلة أو إثبات منع فرط التخصيص."
+      },
+      {
+        "id": "EMP-007-D2",
+        "ownerUnit": "EMP-007",
+        "dimension": "D",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "توجد 2 تجربة مسجلة."
+      },
+      {
+        "id": "EMP-007-E1",
+        "ownerUnit": "EMP-007",
+        "dimension": "E",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "توجد أدلة إحصائية أولية تحتاج مراجعة خارجية مستقلة."
+      },
+      {
+        "id": "EMP-007-F1",
+        "ownerUnit": "EMP-007",
+        "dimension": "F",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "test_status=NOT_TESTED | approval_status=NOT_APPROVED."
+      },
+      {
+        "id": "EMP-007-G1",
+        "ownerUnit": "EMP-007",
+        "dimension": "G",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "مُنفَّذ=نعم · مُختبَر=نعم · تحقّق مستقل=لا · برهان علمي=لا."
+      },
+      {
+        "id": "EMP-008-B1",
+        "ownerUnit": "EMP-008",
+        "dimension": "B",
+        "auditCenterRawStatus": "INVALID EVIDENCE",
+        "unifiedStatus": "BLOCKED",
+        "note": "emp008_market_bars (68/68 DEMO) وemp008_first_print_archive (تباين NFP) معزولة كأدلة غير صالحة؛ وأرشيف الإجماع والأخبار اللحظية مسدود."
+      },
+      {
+        "id": "EMP-008-C1",
+        "ownerUnit": "EMP-008",
+        "dimension": "C",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "الهيكل المنهجي موجود برمجياً، لكن لم تُقدَّم أدلة مراجعة منهجية مستقلة أو إثبات منع فرط التخصيص."
+      },
+      {
+        "id": "EMP-008-E1",
+        "ownerUnit": "EMP-008",
+        "dimension": "E",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "لا توجد نتائج دلالة إحصائية أو فترات ثقة أو حساسية تكاليف مبرهنة في قاعدة البيانات الحالية."
+      },
+      {
+        "id": "EMP-008-F1",
+        "ownerUnit": "EMP-008",
+        "dimension": "F",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "test_status=NOT_TESTED | approval_status=NOT_APPROVED."
+      },
+      {
+        "id": "EMP-008-G1",
+        "ownerUnit": "EMP-008",
+        "dimension": "G",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "مُنفَّذ=نعم · مُختبَر=نعم · تحقّق مستقل=لا · برهان علمي=لا."
+      },
+      {
+        "id": "EMP-009-B1",
+        "ownerUnit": "EMP-009",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "إجمالي=48، حقيقي=19، تجريبي/عرض=29."
+      },
+      {
+        "id": "EMP-009-C1",
+        "ownerUnit": "EMP-009",
+        "dimension": "C",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "الهيكل المنهجي موجود برمجياً، لكن لم تُقدَّم أدلة مراجعة منهجية مستقلة أو إثبات منع فرط التخصيص."
+      },
+      {
+        "id": "EMP-009-D1",
+        "ownerUnit": "EMP-009",
+        "dimension": "D",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "BLOCKED",
+        "note": "REPAIR_CORE (5/5) وVitest (36/36) ناجحة، لكن 40 مواصفة إرثية (TEST-001..025, EMP009-TEST-001..015) غير متوفرة المصدر وتبقى BLOCKED دون اختلاق."
+      },
+      {
+        "id": "EMP-009-E1",
+        "ownerUnit": "EMP-009",
+        "dimension": "E",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "لا توجد نتائج دلالة إحصائية أو فترات ثقة أو حساسية تكاليف مبرهنة في قاعدة البيانات الحالية."
+      },
+      {
+        "id": "EMP-009-F1",
+        "ownerUnit": "EMP-009",
+        "dimension": "F",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "test_status=NOT_TESTED | approval_status=NOT_APPROVED."
+      },
+      {
+        "id": "EMP-009-G1",
+        "ownerUnit": "EMP-009",
+        "dimension": "G",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "مُنفَّذ=نعم · مُختبَر=نعم · تحقّق مستقل=لا · برهان علمي=لا."
+      },
+      {
+        "id": "EMP-010-B1",
+        "ownerUnit": "EMP-010",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: emp010_session_snapshots(33)."
+      },
+      {
+        "id": "EMP-010-C1",
+        "ownerUnit": "EMP-010",
+        "dimension": "C",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "الهيكل المنهجي موجود برمجياً، لكن لم تُقدَّم أدلة مراجعة منهجية مستقلة أو إثبات منع فرط التخصيص."
+      },
+      {
+        "id": "EMP-010-D1",
+        "ownerUnit": "EMP-010",
+        "dimension": "D",
+        "auditCenterRawStatus": "NOT TESTED",
+        "unifiedStatus": "NOT TESTED",
+        "note": "لا توجد نتائج اختبارات أو تجارب منفذة لهذا العقل."
+      },
+      {
+        "id": "EMP-010-E1",
+        "ownerUnit": "EMP-010",
+        "dimension": "E",
+        "auditCenterRawStatus": "NOT APPLICABLE",
+        "unifiedStatus": "NOT APPLICABLE",
+        "note": "غير منطبق على هذه الوظيفة."
+      },
+      {
+        "id": "EMP-010-F1",
+        "ownerUnit": "EMP-010",
+        "dimension": "F",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "test_status=NOT_TESTED | approval_status=NOT_APPROVED."
+      },
+      {
+        "id": "EMP-010-G1",
+        "ownerUnit": "EMP-010",
+        "dimension": "G",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "مُنفَّذ=نعم · مُختبَر=لا · تحقّق مستقل=لا · برهان علمي=لا."
+      },
+      {
+        "id": "EMP-011-B1",
+        "ownerUnit": "EMP-011",
+        "dimension": "B",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "لا تمتلك هذه الوحدة جداول بيانات بحثية مستقلة مسجلة في قاعدة البيانات."
+      },
+      {
+        "id": "EMP-011-C1",
+        "ownerUnit": "EMP-011",
+        "dimension": "C",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "الهيكل المنهجي موجود برمجياً، لكن لم تُقدَّم أدلة مراجعة منهجية مستقلة أو إثبات منع فرط التخصيص."
+      },
+      {
+        "id": "EMP-011-D1",
+        "ownerUnit": "EMP-011",
+        "dimension": "D",
+        "auditCenterRawStatus": "NOT TESTED",
+        "unifiedStatus": "NOT TESTED",
+        "note": "لا توجد نتائج اختبارات أو تجارب منفذة لهذا العقل."
+      },
+      {
+        "id": "EMP-011-E1",
+        "ownerUnit": "EMP-011",
+        "dimension": "E",
+        "auditCenterRawStatus": "NOT APPLICABLE",
+        "unifiedStatus": "NOT APPLICABLE",
+        "note": "غير منطبق على هذه الوظيفة."
+      },
+      {
+        "id": "EMP-011-F1",
+        "ownerUnit": "EMP-011",
+        "dimension": "F",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "test_status=NOT_TESTED | approval_status=NOT_APPROVED."
+      },
+      {
+        "id": "EMP-011-G1",
+        "ownerUnit": "EMP-011",
+        "dimension": "G",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "مُنفَّذ=نعم · مُختبَر=لا · تحقّق مستقل=لا · برهان علمي=لا."
+      },
+      {
+        "id": "EMP-012-B1",
+        "ownerUnit": "EMP-012",
+        "dimension": "B",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "لا تمتلك هذه الوحدة جداول بيانات بحثية مستقلة مسجلة في قاعدة البيانات."
+      },
+      {
+        "id": "EMP-012-C1",
+        "ownerUnit": "EMP-012",
+        "dimension": "C",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "الهيكل المنهجي موجود برمجياً، لكن لم تُقدَّم أدلة مراجعة منهجية مستقلة أو إثبات منع فرط التخصيص."
+      },
+      {
+        "id": "EMP-012-D1",
+        "ownerUnit": "EMP-012",
+        "dimension": "D",
+        "auditCenterRawStatus": "NOT TESTED",
+        "unifiedStatus": "NOT TESTED",
+        "note": "لا توجد نتائج اختبارات أو تجارب منفذة لهذا العقل."
+      },
+      {
+        "id": "EMP-012-F1",
+        "ownerUnit": "EMP-012",
+        "dimension": "F",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "test_status=NOT_TESTED | approval_status=NOT_APPROVED."
+      },
+      {
+        "id": "EMP-012-G1",
+        "ownerUnit": "EMP-012",
+        "dimension": "G",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "مُنفَّذ=نعم · مُختبَر=لا · تحقّق مستقل=لا · برهان علمي=لا."
+      },
+      {
+        "id": "EMP-013-B1",
+        "ownerUnit": "EMP-013",
+        "dimension": "B",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "لا تمتلك هذه الوحدة جداول بيانات بحثية مستقلة مسجلة في قاعدة البيانات."
+      },
+      {
+        "id": "EMP-013-C1",
+        "ownerUnit": "EMP-013",
+        "dimension": "C",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "الهيكل المنهجي موجود برمجياً، لكن لم تُقدَّم أدلة مراجعة منهجية مستقلة أو إثبات منع فرط التخصيص."
+      },
+      {
+        "id": "EMP-013-D1",
+        "ownerUnit": "EMP-013",
+        "dimension": "D",
+        "auditCenterRawStatus": "NOT TESTED",
+        "unifiedStatus": "NOT TESTED",
+        "note": "لا توجد نتائج اختبارات أو تجارب منفذة لهذا العقل."
+      },
+      {
+        "id": "EMP-013-E1",
+        "ownerUnit": "EMP-013",
+        "dimension": "E",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "لا توجد نتائج دلالة إحصائية أو فترات ثقة أو حساسية تكاليف مبرهنة في قاعدة البيانات الحالية."
+      },
+      {
+        "id": "EMP-013-F1",
+        "ownerUnit": "EMP-013",
+        "dimension": "F",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "test_status=NOT_TESTED | approval_status=NOT_APPROVED."
+      },
+      {
+        "id": "EMP-013-G1",
+        "ownerUnit": "EMP-013",
+        "dimension": "G",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "مُنفَّذ=نعم · مُختبَر=لا · تحقّق مستقل=لا · برهان علمي=لا."
+      },
+      {
+        "id": "EMP-014-B1",
+        "ownerUnit": "EMP-014",
+        "dimension": "B",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "لا توجد بيانات مسجلة في الجداول المرتبطة (emp014_audit_findings)."
+      },
+      {
+        "id": "EMP-014-C1",
+        "ownerUnit": "EMP-014",
+        "dimension": "C",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "تعذّر تأكيد اكتمال المنهجية لغياب ملفات أو سجلات موثقة."
+      },
+      {
+        "id": "EMP-014-D1",
+        "ownerUnit": "EMP-014",
+        "dimension": "D",
+        "auditCenterRawStatus": "NOT TESTED",
+        "unifiedStatus": "NOT TESTED",
+        "note": "لا توجد نتائج اختبارات أو تجارب منفذة لهذا العقل."
+      },
+      {
+        "id": "EMP-014-E1",
+        "ownerUnit": "EMP-014",
+        "dimension": "E",
+        "auditCenterRawStatus": "NOT APPLICABLE",
+        "unifiedStatus": "NOT APPLICABLE",
+        "note": "غير منطبق على هذه الوظيفة."
+      },
+      {
+        "id": "EMP-014-F1",
+        "ownerUnit": "EMP-014",
+        "dimension": "F",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "test_status=NOT_TESTED | approval_status=NOT_APPROVED."
+      },
+      {
+        "id": "EMP-014-G1",
+        "ownerUnit": "EMP-014",
+        "dimension": "G",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "مُنفَّذ=نعم · مُختبَر=لا · تحقّق مستقل=لا · برهان علمي=لا."
+      },
+      {
+        "id": "EMP-015-B1",
+        "ownerUnit": "EMP-015",
+        "dimension": "B",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "لا تمتلك هذه الوحدة جداول بيانات بحثية مستقلة مسجلة في قاعدة البيانات."
+      },
+      {
+        "id": "EMP-015-C1",
+        "ownerUnit": "EMP-015",
+        "dimension": "C",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "الهيكل المنهجي موجود برمجياً، لكن لم تُقدَّم أدلة مراجعة منهجية مستقلة أو إثبات منع فرط التخصيص."
+      },
+      {
+        "id": "EMP-015-D2",
+        "ownerUnit": "EMP-015",
+        "dimension": "D",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "توجد 3 تجربة مسجلة."
+      },
+      {
+        "id": "EMP-015-E1",
+        "ownerUnit": "EMP-015",
+        "dimension": "E",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "توجد أدلة إحصائية أولية تحتاج مراجعة خارجية مستقلة."
+      },
+      {
+        "id": "EMP-015-F1",
+        "ownerUnit": "EMP-015",
+        "dimension": "F",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "test_status=NOT_TESTED | approval_status=NOT_APPROVED."
+      },
+      {
+        "id": "EMP-015-G1",
+        "ownerUnit": "EMP-015",
+        "dimension": "G",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "مُنفَّذ=نعم · مُختبَر=نعم · تحقّق مستقل=لا · برهان علمي=لا."
+      },
+      {
+        "id": "MGR-001-B1",
+        "ownerUnit": "MGR-001",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: mgr1_intelligence_reports(35)."
+      },
+      {
+        "id": "MGR-001-C1",
+        "ownerUnit": "MGR-001",
+        "dimension": "C",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "الهيكل المنهجي موجود برمجياً، لكن لم تُقدَّم أدلة مراجعة منهجية مستقلة أو إثبات منع فرط التخصيص."
+      },
+      {
+        "id": "MGR-001-E1",
+        "ownerUnit": "MGR-001",
+        "dimension": "E",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "لا توجد نتائج دلالة إحصائية أو فترات ثقة أو حساسية تكاليف مبرهنة في قاعدة البيانات الحالية."
+      },
+      {
+        "id": "MGR-001-F1",
+        "ownerUnit": "MGR-001",
+        "dimension": "F",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "test_status=TESTED | approval_status=NOT_APPROVED."
+      },
+      {
+        "id": "MGR-001-G1",
+        "ownerUnit": "MGR-001",
+        "dimension": "G",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "مُنفَّذ=نعم · مُختبَر=نعم · تحقّق مستقل=لا · برهان علمي=لا."
+      },
+      {
+        "id": "MGR-002-B1",
+        "ownerUnit": "MGR-002",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: mgr2_approval_gates(2)، mgr2_data_quality_audits(72)، mgr2_strategy_protocols(2)، strategy_versions(2)."
+      },
+      {
+        "id": "MGR-002-C1",
+        "ownerUnit": "MGR-002",
+        "dimension": "C",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "الهيكل المنهجي موجود برمجياً، لكن لم تُقدَّم أدلة مراجعة منهجية مستقلة أو إثبات منع فرط التخصيص."
+      },
+      {
+        "id": "MGR-002-D2",
+        "ownerUnit": "MGR-002",
+        "dimension": "D",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "توجد 44 تجربة مسجلة."
+      },
+      {
+        "id": "MGR-002-E1",
+        "ownerUnit": "MGR-002",
+        "dimension": "E",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "توجد أدلة إحصائية أولية تحتاج مراجعة خارجية مستقلة."
+      },
+      {
+        "id": "MGR-002-F1",
+        "ownerUnit": "MGR-002",
+        "dimension": "F",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "test_status=TESTED | approval_status=NOT_APPROVED."
+      },
+      {
+        "id": "MGR-002-G1",
+        "ownerUnit": "MGR-002",
+        "dimension": "G",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "مُنفَّذ=نعم · مُختبَر=نعم · تحقّق مستقل=لا · برهان علمي=لا."
+      },
+      {
+        "id": "MGR-003-B1",
+        "ownerUnit": "MGR-003",
+        "dimension": "B",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "لا توجد بيانات مسجلة في الجداول المرتبطة (risk_limits)."
+      },
+      {
+        "id": "MGR-003-C1",
+        "ownerUnit": "MGR-003",
+        "dimension": "C",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "تعذّر تأكيد اكتمال المنهجية لغياب ملفات أو سجلات موثقة."
+      },
+      {
+        "id": "MGR-003-E1",
+        "ownerUnit": "MGR-003",
+        "dimension": "E",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "لا توجد نتائج دلالة إحصائية أو فترات ثقة أو حساسية تكاليف مبرهنة في قاعدة البيانات الحالية."
+      },
+      {
+        "id": "MGR-003-F1",
+        "ownerUnit": "MGR-003",
+        "dimension": "F",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "test_status=TESTED | approval_status=NOT_APPROVED."
+      },
+      {
+        "id": "MGR-003-G1",
+        "ownerUnit": "MGR-003",
+        "dimension": "G",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "مُنفَّذ=نعم · مُختبَر=نعم · تحقّق مستقل=لا · برهان علمي=لا."
+      },
+      {
+        "id": "MGR-004-B1",
+        "ownerUnit": "MGR-004",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: mgr4_quality_gates(20)، mgr4_testing_governance(24)، audit_logs(306)."
+      },
+      {
+        "id": "MGR-004-C1",
+        "ownerUnit": "MGR-004",
+        "dimension": "C",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "الهيكل المنهجي موجود برمجياً، لكن لم تُقدَّم أدلة مراجعة منهجية مستقلة أو إثبات منع فرط التخصيص."
+      },
+      {
+        "id": "MGR-004-E1",
+        "ownerUnit": "MGR-004",
+        "dimension": "E",
+        "auditCenterRawStatus": "NOT APPLICABLE",
+        "unifiedStatus": "NOT APPLICABLE",
+        "note": "غير منطبق على هذه الوظيفة."
+      },
+      {
+        "id": "MGR-004-F1",
+        "ownerUnit": "MGR-004",
+        "dimension": "F",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "test_status=TESTED | approval_status=NOT_APPROVED."
+      },
+      {
+        "id": "MGR-004-G1",
+        "ownerUnit": "MGR-004",
+        "dimension": "G",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "مُنفَّذ=نعم · مُختبَر=نعم · تحقّق مستقل=لا · برهان علمي=لا."
+      },
+      {
+        "id": "ENGINE-BACKTEST-B1",
+        "ownerUnit": "ENGINE-BACKTEST",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: backtests(1)، backtest_trades(43)."
+      },
+      {
+        "id": "ENGINE-BACKTEST-D1",
+        "ownerUnit": "ENGINE-BACKTEST",
+        "dimension": "D",
+        "auditCenterRawStatus": "NOT TESTED",
+        "unifiedStatus": "NOT TESTED",
+        "note": "لم يتم توثيق تحقق علمي مستقل مكتمل لمخرجات هذا المحرك بعد."
+      },
+      {
+        "id": "ENGINE-LEARNING-STATS-B1",
+        "ownerUnit": "ENGINE-LEARNING-STATS",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: pg_mind_shadow_comparisons(198)، pg_mind_weight_versions(18)."
+      },
+      {
+        "id": "ENGINE-LEARNING-STATS-D1",
+        "ownerUnit": "ENGINE-LEARNING-STATS",
+        "dimension": "D",
+        "auditCenterRawStatus": "NOT TESTED",
+        "unifiedStatus": "NOT TESTED",
+        "note": "لم يتم توثيق تحقق علمي مستقل مكتمل لمخرجات هذا المحرك بعد."
+      },
+      {
+        "id": "ENGINE-SHADOW-LEARNING-B1",
+        "ownerUnit": "ENGINE-SHADOW-LEARNING",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: pg_mind_shadow_comparisons(198)، pg_mind_weight_versions(18)."
+      },
+      {
+        "id": "ENGINE-SHADOW-LEARNING-D1",
+        "ownerUnit": "ENGINE-SHADOW-LEARNING",
+        "dimension": "D",
+        "auditCenterRawStatus": "NOT TESTED",
+        "unifiedStatus": "NOT TESTED",
+        "note": "لم يتم توثيق تحقق علمي مستقل مكتمل لمخرجات هذا المحرك بعد."
+      },
+      {
+        "id": "ENGINE-REWARD-CF-B1",
+        "ownerUnit": "ENGINE-REWARD-CF",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: pg_mind_learning_memory(27)، pg_mind_shadow_comparisons(198)."
+      },
+      {
+        "id": "ENGINE-REWARD-CF-D1",
+        "ownerUnit": "ENGINE-REWARD-CF",
+        "dimension": "D",
+        "auditCenterRawStatus": "NOT TESTED",
+        "unifiedStatus": "NOT TESTED",
+        "note": "لم يتم توثيق تحقق علمي مستقل مكتمل لمخرجات هذا المحرك بعد."
+      },
+      {
+        "id": "ENGINE-CHALLENGER-META-B1",
+        "ownerUnit": "ENGINE-CHALLENGER-META",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: pg_mind_weight_versions(18)."
+      },
+      {
+        "id": "ENGINE-CHALLENGER-META-D1",
+        "ownerUnit": "ENGINE-CHALLENGER-META",
+        "dimension": "D",
+        "auditCenterRawStatus": "NOT TESTED",
+        "unifiedStatus": "NOT TESTED",
+        "note": "لم يتم توثيق تحقق علمي مستقل مكتمل لمخرجات هذا المحرك بعد."
+      },
+      {
+        "id": "ENGINE-STRESS-REPLAY-B1",
+        "ownerUnit": "ENGINE-STRESS-REPLAY",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: market_data(1285)، pg_mind_weight_versions(18)."
+      },
+      {
+        "id": "ENGINE-STRESS-REPLAY-D1",
+        "ownerUnit": "ENGINE-STRESS-REPLAY",
+        "dimension": "D",
+        "auditCenterRawStatus": "NOT TESTED",
+        "unifiedStatus": "NOT TESTED",
+        "note": "لم يتم توثيق تحقق علمي مستقل مكتمل لمخرجات هذا المحرك بعد."
+      },
+      {
+        "id": "ENGINE-CSV-ARCHIVE-B1",
+        "ownerUnit": "ENGINE-CSV-ARCHIVE",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: market_data(1285)."
+      },
+      {
+        "id": "ENGINE-CSV-ARCHIVE-D1",
+        "ownerUnit": "ENGINE-CSV-ARCHIVE",
+        "dimension": "D",
+        "auditCenterRawStatus": "NOT TESTED",
+        "unifiedStatus": "NOT TESTED",
+        "note": "لم يتم توثيق تحقق علمي مستقل مكتمل لمخرجات هذا المحرك بعد."
+      },
+      {
+        "id": "ENGINE-MARKET-HUB-B1",
+        "ownerUnit": "ENGINE-MARKET-HUB",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: market_data(1285)."
+      },
+      {
+        "id": "ENGINE-MARKET-HUB-D1",
+        "ownerUnit": "ENGINE-MARKET-HUB",
+        "dimension": "D",
+        "auditCenterRawStatus": "NOT TESTED",
+        "unifiedStatus": "NOT TESTED",
+        "note": "لم يتم توثيق تحقق علمي مستقل مكتمل لمخرجات هذا المحرك بعد."
+      },
+      {
+        "id": "ENGINE-MKT-INTEL-B1",
+        "ownerUnit": "ENGINE-MKT-INTEL",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: mgr1_intelligence_reports(35)، mgr1_test_runs(15)."
+      },
+      {
+        "id": "ENGINE-MKT-INTEL-D1",
+        "ownerUnit": "ENGINE-MKT-INTEL",
+        "dimension": "D",
+        "auditCenterRawStatus": "NOT TESTED",
+        "unifiedStatus": "NOT TESTED",
+        "note": "لم يتم توثيق تحقق علمي مستقل مكتمل لمخرجات هذا المحرك بعد."
+      },
+      {
+        "id": "ENGINE-STRATEGY-DIR-B1",
+        "ownerUnit": "ENGINE-STRATEGY-DIR",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: mgr2_strategy_protocols(2)، mgr2_approval_gates(2)، mgr2_data_quality_audits(72)، mgr2_test_runs(28)."
+      },
+      {
+        "id": "ENGINE-STRATEGY-DIR-D1",
+        "ownerUnit": "ENGINE-STRATEGY-DIR",
+        "dimension": "D",
+        "auditCenterRawStatus": "NOT TESTED",
+        "unifiedStatus": "NOT TESTED",
+        "note": "لم يتم توثيق تحقق علمي مستقل مكتمل لمخرجات هذا المحرك بعد."
+      },
+      {
+        "id": "ENGINE-RISK-DIR-B1",
+        "ownerUnit": "ENGINE-RISK-DIR",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: mgr3_test_runs(30)."
+      },
+      {
+        "id": "ENGINE-RISK-DIR-D1",
+        "ownerUnit": "ENGINE-RISK-DIR",
+        "dimension": "D",
+        "auditCenterRawStatus": "NOT TESTED",
+        "unifiedStatus": "NOT TESTED",
+        "note": "لم يتم توثيق تحقق علمي مستقل مكتمل لمخرجات هذا المحرك بعد."
+      },
+      {
+        "id": "ENGINE-QUALITY-DIR-B1",
+        "ownerUnit": "ENGINE-QUALITY-DIR",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: mgr4_quality_gates(20)، mgr4_testing_governance(24)، mgr4_test_runs(35)، audit_logs(306)."
+      },
+      {
+        "id": "ENGINE-QUALITY-DIR-D1",
+        "ownerUnit": "ENGINE-QUALITY-DIR",
+        "dimension": "D",
+        "auditCenterRawStatus": "NOT TESTED",
+        "unifiedStatus": "NOT TESTED",
+        "note": "لم يتم توثيق تحقق علمي مستقل مكتمل لمخرجات هذا المحرك بعد."
+      },
+      {
+        "id": "ENGINE-EMP005-QUANT-B1",
+        "ownerUnit": "ENGINE-EMP005-QUANT",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: emp005_hypotheses(3)، emp005_strategies(2)، emp005_backtests(3)، emp005_walk_forward_runs(3)، emp005_monte_carlo_runs(3)، emp005_validation_runs(1)."
+      },
+      {
+        "id": "ENGINE-EMP005-QUANT-D1",
+        "ownerUnit": "ENGINE-EMP005-QUANT",
+        "dimension": "D",
+        "auditCenterRawStatus": "NOT TESTED",
+        "unifiedStatus": "NOT TESTED",
+        "note": "لم يتم توثيق تحقق علمي مستقل مكتمل لمخرجات هذا المحرك بعد."
+      },
+      {
+        "id": "ENGINE-EMP009-MACRO-B1",
+        "ownerUnit": "ENGINE-EMP009-MACRO",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: emp009_macro_observations(48)، emp009_data_vintages(50)، emp009_transmission_studies(36)، emp009_test_registry(45)."
+      },
+      {
+        "id": "ENGINE-EMP009-MACRO-D1",
+        "ownerUnit": "ENGINE-EMP009-MACRO",
+        "dimension": "D",
+        "auditCenterRawStatus": "NOT TESTED",
+        "unifiedStatus": "NOT TESTED",
+        "note": "لم يتم توثيق تحقق علمي مستقل مكتمل لمخرجات هذا المحرك بعد."
+      },
+      {
+        "id": "ENGINE-EMP015-QA-B1",
+        "ownerUnit": "ENGINE-EMP015-QA",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: emp015_test_executions(10)، emp015_experiments(2)، emp015_monte_carlo_runs(1)."
+      },
+      {
+        "id": "ENGINE-EMP015-QA-D1",
+        "ownerUnit": "ENGINE-EMP015-QA",
+        "dimension": "D",
+        "auditCenterRawStatus": "NOT TESTED",
+        "unifiedStatus": "NOT TESTED",
+        "note": "لم يتم توثيق تحقق علمي مستقل مكتمل لمخرجات هذا المحرك بعد."
+      },
+      {
+        "id": "ENGINE-RESEARCH-WORKER-B1",
+        "ownerUnit": "ENGINE-RESEARCH-WORKER",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: autonomous_cycles(34)، decisions(34)."
+      },
+      {
+        "id": "ENGINE-RESEARCH-WORKER-D1",
+        "ownerUnit": "ENGINE-RESEARCH-WORKER",
+        "dimension": "D",
+        "auditCenterRawStatus": "NOT TESTED",
+        "unifiedStatus": "NOT TESTED",
+        "note": "لم يتم توثيق تحقق علمي مستقل مكتمل لمخرجات هذا المحرك بعد."
+      },
+      {
+        "id": "ENGINE-EMP001-003-B1",
+        "ownerUnit": "ENGINE-EMP001-003",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: emp001_tests(12)، emp002_test_executions(55)، emp003_test_executions(35)، emp001_experiments(1)، emp003_experiments(1)."
+      },
+      {
+        "id": "ENGINE-EMP001-003-D1",
+        "ownerUnit": "ENGINE-EMP001-003",
+        "dimension": "D",
+        "auditCenterRawStatus": "NOT TESTED",
+        "unifiedStatus": "NOT TESTED",
+        "note": "لم يتم توثيق تحقق علمي مستقل مكتمل لمخرجات هذا المحرك بعد."
+      },
+      {
+        "id": "ENGINE-EMP004-B1",
+        "ownerUnit": "ENGINE-EMP004",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "جداول عامرة: emp004_formula_registry(20)، emp004_indicators(20)، emp004_test_executions(55)."
+      },
+      {
+        "id": "ENGINE-EMP004-D1",
+        "ownerUnit": "ENGINE-EMP004",
+        "dimension": "D",
+        "auditCenterRawStatus": "NOT TESTED",
+        "unifiedStatus": "NOT TESTED",
+        "note": "لم يتم توثيق تحقق علمي مستقل مكتمل لمخرجات هذا المحرك بعد."
+      },
+      {
+        "id": "SPEC-QUANT-1",
+        "ownerUnit": "QUANTITATIVE",
+        "dimension": "A",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "فرضيات=3، استراتيجيات=2."
+      },
+      {
+        "id": "SPEC-QUANT-2",
+        "ownerUnit": "QUANTITATIVE",
+        "dimension": "D",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "backtests=1 | emp005_backtests=3 | walk_forward=3 | monte_carlo=3."
+      },
+      {
+        "id": "SPEC-QUANT-3",
+        "ownerUnit": "QUANTITATIVE",
+        "dimension": "E",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "لا توجد نتائج OOS أو حساسية تكاليف مبرهنة."
+      },
+      {
+        "id": "SPEC-ML-1",
+        "ownerUnit": "MACHINE_LEARNING",
+        "dimension": "C",
+        "auditCenterRawStatus": "NOT COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "emp005_datasets=9، emp004_research_experiments=0."
+      },
+      {
+        "id": "SPEC-ML-2",
+        "ownerUnit": "MACHINE_LEARNING",
+        "dimension": "D",
+        "auditCenterRawStatus": "NOT TESTED",
+        "unifiedStatus": "NOT TESTED",
+        "note": "إجمالي إصدارات الأوزان=18، لكن جميعها بدون مصدر برهان مثبت (UNKNOWN=18)."
+      },
+      {
+        "id": "SPEC-AUTO-1",
+        "ownerUnit": "AUTONOMOUS_LEARNING",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "إصدارات الأوزان=18، منها 18 بحالة UNKNOWN."
+      },
+      {
+        "id": "SPEC-AUTO-2",
+        "ownerUnit": "AUTONOMOUS_LEARNING",
+        "dimension": "E",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "إجمالي المقارنات=198، غير المحسومة/ناقصة الدليل=25."
+      },
+      {
+        "id": "SPEC-AUTO-3",
+        "ownerUnit": "AUTONOMOUS_LEARNING",
+        "dimension": "G",
+        "auditCenterRawStatus": "BLOCKED",
+        "unifiedStatus": "BLOCKED",
+        "note": "غير مهيأة في هذه البيئة (SQLITE_ONLY)."
+      },
+      {
+        "id": "SPEC-MACRO-1",
+        "ownerUnit": "MACROECONOMIC",
+        "dimension": "B",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "إجمالي=48، حقيقي=19، تجريبي=29."
+      },
+      {
+        "id": "SPEC-MACRO-2",
+        "ownerUnit": "MACROECONOMIC",
+        "dimension": "B",
+        "auditCenterRawStatus": "INVALID EVIDENCE",
+        "unifiedStatus": "BLOCKED",
+        "note": "emp008_market_bars (68/68 DEMO) وemp008_first_print_archive (تباين NFP) معزولة كأدلة غير صالحة؛ وأرشيف الإجماع والأخبار اللحظية مسدود."
+      },
+      {
+        "id": "SPEC-MACRO-3",
+        "ownerUnit": "MACROECONOMIC",
+        "dimension": "D",
+        "auditCenterRawStatus": "PARTIALLY COMPLETE",
+        "unifiedStatus": "IMPLEMENTED",
+        "note": "الإجمالي=45 | ناجح=5 | محجوب=40 | غير منفذ=0."
+      },
+      {
+        "id": "GATE-16-MGR004",
+        "ownerUnit": "MGR-004",
+        "dimension": "GOVERNANCE",
+        "auditCenterRawStatus": "NOT_RUN",
+        "unifiedStatus": "RETURNED",
+        "note": "قرار MGR-004 المستقل RETURNED؛ لم تُعتمد لعدم اكتمال بيانات EMP-008 و40 مواصفة EMP-009 وغياب إشارة صالحة DSR/FDR."
+      },
+      {
+        "id": "GATE-17-CEO001",
+        "ownerUnit": "CEO-001",
+        "dimension": "GOVERNANCE",
+        "auditCenterRawStatus": "NOT_RUN",
+        "unifiedStatus": "BLOCKED",
+        "note": "محجوبة تبعاً لعدم موافقة GATE-16، ولا يُسمح بالموافقة الذاتية."
+      },
+      {
+        "id": "EMP-009-LEGACY-40",
+        "ownerUnit": "EMP-009",
+        "dimension": "D",
+        "auditCenterRawStatus": "BLOCKED",
+        "unifiedStatus": "BLOCKED",
+        "note": "40 اختباراً إرثياً (TEST-001..025 + EMP009-TEST-001..015) غير موجودة في المستودع أو القواعد."
+      },
+      {
+        "id": "EMP-008-PIT-CONSENSUS",
+        "ownerUnit": "EMP-008",
+        "dimension": "B",
+        "auditCenterRawStatus": "BLOCKED",
+        "unifiedStatus": "BLOCKED",
+        "note": "أرشيف الإجماع المسبق (Consensus) والأخبار اللحظية التاريخية غير متاح مجاناً."
+      }
+    ]
+  }
+}

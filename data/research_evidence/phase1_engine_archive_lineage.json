@@ -1,0 +1,342 @@
+{
+  "generatedAt": "2026-12-28T10:19:23.771Z",
+  "inventory": {
+    "totalCsvFiles": 7,
+    "coveredTimeframes": [
+      "M1",
+      "M15",
+      "M30",
+      "H1",
+      "H4",
+      "D1"
+    ],
+    "totalRawCsvRows": 56209,
+    "totalRawSpotBidRows": 55209,
+    "totalCleanSpotBidRows": 44696,
+    "extendedArchives": [
+      {
+        "timeframe": "M15",
+        "filePath": "public/assets/aistudio/xauusd-m15-bid-2025-12-10-2026-12-10_213ea498.csv",
+        "sha256": "213ea4985c9d5792f4eecbeeb97266ae79906c8cb1e629b7f662bb37f88d0ebd",
+        "dataSource": "ARCHIVE_CSV_SPOT_BID",
+        "rawCount": 29330,
+        "validBarsCount": 24398,
+        "closedMarketFlatExcludedCount": 4932,
+        "validFlatBarsRetainedCount": 766,
+        "activeNonFlatCount": 23632,
+        "invalidSyntaxCount": 0,
+        "ohlcInvalidCount": 0,
+        "duplicateTsCount": 0,
+        "outOfOrderCount": 0,
+        "firstIso": "2025-12-10T00:00:00.000Z",
+        "lastIso": "2026-12-09T23:45:00.000Z",
+        "inSampleRange": {
+          "fromIso": "2025-12-10T00:00:00.000Z",
+          "toIso": "2026-07-17T04:30:00.000Z",
+          "count": 14622
+        },
+        "embargoCount": 32,
+        "oosRange": {
+          "fromIso": "2026-07-17T12:45:00.000Z",
+          "toIso": "2026-12-09T23:45:00.000Z",
+          "count": 9744
+        }
+      },
+      {
+        "timeframe": "M30",
+        "filePath": "public/assets/aistudio/xauusd-m30-bid-2025-12-10-2026-12-10_7b3c8619.csv",
+        "sha256": "7b3c8619212ef08a63867632c1419efcdbcf451b0017692569a5d64933c30a7d",
+        "dataSource": "ARCHIVE_CSV_SPOT_BID",
+        "rawCount": 14666,
+        "validBarsCount": 12200,
+        "closedMarketFlatExcludedCount": 2466,
+        "validFlatBarsRetainedCount": 383,
+        "activeNonFlatCount": 11817,
+        "invalidSyntaxCount": 0,
+        "ohlcInvalidCount": 0,
+        "duplicateTsCount": 0,
+        "outOfOrderCount": 0,
+        "firstIso": "2025-12-10T00:00:00.000Z",
+        "lastIso": "2026-12-09T23:30:00.000Z",
+        "inSampleRange": {
+          "fromIso": "2025-12-10T00:00:00.000Z",
+          "toIso": "2026-07-17T04:30:00.000Z",
+          "count": 7312
+        },
+        "embargoCount": 16,
+        "oosRange": {
+          "fromIso": "2026-07-17T13:00:00.000Z",
+          "toIso": "2026-12-09T23:30:00.000Z",
+          "count": 4872
+        }
+      },
+      {
+        "timeframe": "H1",
+        "filePath": "public/assets/aistudio/xauusd-h1-bid-2025-12-10-2026-12-10_9e732eb9.csv",
+        "sha256": "9e732eb985bb6baafcb3eed6964f3dcbad3f34a82d01da5605d5d76666477134",
+        "dataSource": "ARCHIVE_CSV_SPOT_BID",
+        "rawCount": 8676,
+        "validBarsCount": 6167,
+        "closedMarketFlatExcludedCount": 2509,
+        "validFlatBarsRetainedCount": 256,
+        "activeNonFlatCount": 5911,
+        "invalidSyntaxCount": 0,
+        "ohlcInvalidCount": 0,
+        "duplicateTsCount": 0,
+        "outOfOrderCount": 0,
+        "firstIso": "2025-12-10T00:00:00.000Z",
+        "lastIso": "2026-12-09T23:00:00.000Z",
+        "inSampleRange": {
+          "fromIso": "2025-12-10T00:00:00.000Z",
+          "toIso": "2026-07-16T13:00:00.000Z",
+          "count": 3692
+        },
+        "embargoCount": 16,
+        "oosRange": {
+          "fromIso": "2026-07-17T06:00:00.000Z",
+          "toIso": "2026-12-09T23:00:00.000Z",
+          "count": 2459
+        }
+      },
+      {
+        "timeframe": "H4",
+        "filePath": "public/assets/aistudio/xauusd-h4-bid-2025-12-10-2026-12-10_b5d13f80.csv",
+        "sha256": "b5d13f80ff56f3431d04d9104ef35e40fe9bce76ba4ff135a79ecab3f66e7654",
+        "dataSource": "ARCHIVE_CSV_SPOT_BID",
+        "rawCount": 2172,
+        "validBarsCount": 1618,
+        "closedMarketFlatExcludedCount": 554,
+        "validFlatBarsRetainedCount": 20,
+        "activeNonFlatCount": 1598,
+        "invalidSyntaxCount": 0,
+        "ohlcInvalidCount": 0,
+        "duplicateTsCount": 0,
+        "outOfOrderCount": 0,
+        "firstIso": "2025-12-10T00:00:00.000Z",
+        "lastIso": "2026-12-09T20:00:00.000Z",
+        "inSampleRange": {
+          "fromIso": "2025-12-10T00:00:00.000Z",
+          "toIso": "2026-07-15T16:00:00.000Z",
+          "count": 966
+        },
+        "embargoCount": 8,
+        "oosRange": {
+          "fromIso": "2026-07-17T04:00:00.000Z",
+          "toIso": "2026-12-09T20:00:00.000Z",
+          "count": 644
+        }
+      },
+      {
+        "timeframe": "D1",
+        "filePath": "public/assets/aistudio/xauusd-d1-bid-2025-12-10-2026-12-10_364475df.csv",
+        "sha256": "364475df786ccd9f978b95ec94d7a9c15711c715ce63864f0cacfcea5e2bcdfa",
+        "dataSource": "ARCHIVE_CSV_SPOT_BID",
+        "rawCount": 365,
+        "validBarsCount": 313,
+        "closedMarketFlatExcludedCount": 52,
+        "validFlatBarsRetainedCount": 1,
+        "activeNonFlatCount": 312,
+        "invalidSyntaxCount": 0,
+        "ohlcInvalidCount": 0,
+        "duplicateTsCount": 0,
+        "outOfOrderCount": 0,
+        "firstIso": "2025-12-10T00:00:00.000Z",
+        "lastIso": "2026-12-09T00:00:00.000Z",
+        "inSampleRange": {
+          "fromIso": "2025-12-10T00:00:00.000Z",
+          "toIso": "2026-07-13T00:00:00.000Z",
+          "count": 185
+        },
+        "embargoCount": 5,
+        "oosRange": {
+          "fromIso": "2026-07-20T00:00:00.000Z",
+          "toIso": "2026-12-09T00:00:00.000Z",
+          "count": 123
+        }
+      }
+    ],
+    "supplementarySamples": [
+      {
+        "timeframe": "M1",
+        "filePath": "public/assets/aistudio/XAUUSD_M1_LAST_500_dcd0ab8d.csv",
+        "sha256": "dcd0ab8d7db124cba19d9759e5d412ce8c42c422fe909dd83733ac07d0c57ecb",
+        "dataSource": "ARCHIVE_CSV_SPOT_M1_SAMPLE",
+        "hasVolume": true,
+        "rawCount": 500,
+        "validBarsCount": 500,
+        "invalidSyntaxCount": 0,
+        "ohlcInvalidCount": 0,
+        "duplicateTsCount": 0,
+        "outOfOrderCount": 0,
+        "firstIso": "2026-09-25T12:25:00.000Z",
+        "lastIso": "2026-09-25T20:44:00.000Z",
+        "crossCheckNote": "Matched 33 full 15-bar buckets against xauusd-m15-bid on 2026-09-25: mean abs close diff $0.233, max $1.005 (normal Spot bid/mid spread)."
+      }
+    ],
+    "quarantinedFiles": [
+      {
+        "timeframe": "M15",
+        "filePath": "public/assets/aistudio/XAUUSD_M15_LAST_500_20bd6d8f.csv",
+        "sha256": "20bd6d8fd7a9d5be0a8a436979e11394a0ad1e4f737b9393081347b70fc26b43",
+        "rawRows": 500,
+        "classification": "GOLD_FUTURES_PROXY_GC_F",
+        "quarantineReason": "تم العزل الجنائي: الملف يمثل عقود ذهب آجلة (Futures Proxy) وليس Spot XAUUSD.",
+        "evidenceSummary": "381/500 صف بدقة IEEE float32 (مثل 3653.39990234375) وفارق سعري ثابت +$14.07 إلى +$16.08 فوق تغذية Deriv Spot frxXAUUSD على 18 شمعة متداخلة يوم 2026-12-24.",
+        "allowedInSpotArchive": false,
+        "allowedInLiveMarketData": false
+      }
+    ]
+  },
+  "splits": [
+    {
+      "tf": "M15",
+      "sha256": "213ea4985c9d5792f4eecbeeb97266ae79906c8cb1e629b7f662bb37f88d0ebd",
+      "totalCleanBars": 24398,
+      "inSample": {
+        "fromIso": "2025-12-10T00:00:00.000Z",
+        "toIso": "2026-07-17T04:30:00.000Z",
+        "count": 14622
+      },
+      "embargoCount": 32,
+      "outOfSample": {
+        "fromIso": "2026-07-17T12:45:00.000Z",
+        "toIso": "2026-12-09T23:45:00.000Z",
+        "count": 9744
+      },
+      "strictlyNonOverlapping": true
+    },
+    {
+      "tf": "M30",
+      "sha256": "7b3c8619212ef08a63867632c1419efcdbcf451b0017692569a5d64933c30a7d",
+      "totalCleanBars": 12200,
+      "inSample": {
+        "fromIso": "2025-12-10T00:00:00.000Z",
+        "toIso": "2026-07-17T04:30:00.000Z",
+        "count": 7312
+      },
+      "embargoCount": 16,
+      "outOfSample": {
+        "fromIso": "2026-07-17T13:00:00.000Z",
+        "toIso": "2026-12-09T23:30:00.000Z",
+        "count": 4872
+      },
+      "strictlyNonOverlapping": true
+    },
+    {
+      "tf": "H1",
+      "sha256": "9e732eb985bb6baafcb3eed6964f3dcbad3f34a82d01da5605d5d76666477134",
+      "totalCleanBars": 6167,
+      "inSample": {
+        "fromIso": "2025-12-10T00:00:00.000Z",
+        "toIso": "2026-07-16T13:00:00.000Z",
+        "count": 3692
+      },
+      "embargoCount": 16,
+      "outOfSample": {
+        "fromIso": "2026-07-17T06:00:00.000Z",
+        "toIso": "2026-12-09T23:00:00.000Z",
+        "count": 2459
+      },
+      "strictlyNonOverlapping": true
+    },
+    {
+      "tf": "H4",
+      "sha256": "b5d13f80ff56f3431d04d9104ef35e40fe9bce76ba4ff135a79ecab3f66e7654",
+      "totalCleanBars": 1618,
+      "inSample": {
+        "fromIso": "2025-12-10T00:00:00.000Z",
+        "toIso": "2026-07-15T16:00:00.000Z",
+        "count": 966
+      },
+      "embargoCount": 8,
+      "outOfSample": {
+        "fromIso": "2026-07-17T04:00:00.000Z",
+        "toIso": "2026-12-09T20:00:00.000Z",
+        "count": 644
+      },
+      "strictlyNonOverlapping": true
+    },
+    {
+      "tf": "D1",
+      "sha256": "364475df786ccd9f978b95ec94d7a9c15711c715ce63864f0cacfcea5e2bcdfa",
+      "totalCleanBars": 313,
+      "inSample": {
+        "fromIso": "2025-12-10T00:00:00.000Z",
+        "toIso": "2026-07-13T00:00:00.000Z",
+        "count": 185
+      },
+      "embargoCount": 5,
+      "outOfSample": {
+        "fromIso": "2026-07-20T00:00:00.000Z",
+        "toIso": "2026-12-09T00:00:00.000Z",
+        "count": 123
+      },
+      "strictlyNonOverlapping": true
+    }
+  ],
+  "quarantined": [
+    {
+      "timeframe": "M15",
+      "filePath": "public/assets/aistudio/XAUUSD_M15_LAST_500_20bd6d8f.csv",
+      "sha256": "20bd6d8fd7a9d5be0a8a436979e11394a0ad1e4f737b9393081347b70fc26b43",
+      "rawRows": 500,
+      "classification": "GOLD_FUTURES_PROXY_GC_F",
+      "quarantineReason": "تم العزل الجنائي: الملف يمثل عقود ذهب آجلة (Futures Proxy) وليس Spot XAUUSD.",
+      "evidenceSummary": "381/500 صف بدقة IEEE float32 (مثل 3653.39990234375) وفارق سعري ثابت +$14.07 إلى +$16.08 فوق تغذية Deriv Spot frxXAUUSD على 18 شمعة متداخلة يوم 2026-12-24.",
+      "allowedInSpotArchive": false,
+      "allowedInLiveMarketData": false
+    }
+  ],
+  "h1VsM15CleanCheck": {
+    "compared": 6098,
+    "exact": 6046,
+    "maxDiff": 19.607,
+    "samples": [
+      {
+        "iso": "2025-12-17T23:00:00.000Z",
+        "h1": {
+          "o": 4339.53,
+          "c": 4338.648
+        },
+        "m15Rebuilt": {
+          "o": 4337.335,
+          "h": 4343.048,
+          "l": 4335.415,
+          "c": 4338.648,
+          "n": 4
+        },
+        "diffClose": 0
+      },
+      {
+        "iso": "2025-12-25T00:00:00.000Z",
+        "h1": {
+          "o": 4479.029,
+          "c": 4479.029
+        },
+        "m15Rebuilt": {
+          "o": 4486.765,
+          "h": 4486.765,
+          "l": 4486.765,
+          "c": 4486.765,
+          "n": 4
+        },
+        "diffClose": 7.736
+      },
+      {
+        "iso": "2025-12-25T01:00:00.000Z",
+        "h1": {
+          "o": 4479.029,
+          "c": 4479.029
+        },
+        "m15Rebuilt": {
+          "o": 4486.765,
+          "h": 4486.765,
+          "l": 4486.765,
+          "c": 4486.765,
+          "n": 4
+        },
+        "diffClose": 7.736
+      }
+    ]
+  }
+}

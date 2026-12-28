@@ -1,0 +1,61 @@
+{
+  "generatedAt": "2026-12-28T10:32:11.619Z",
+  "note": "Real execution of built-in official test suites across all minds. EMP-009 preserves 40 legacy specs as BLOCKED. Fixes applied to real safety defect in riskDirectorEngine.ts (ABNORMAL_VOLATILITY_SPIKE propagation) and test fixture flag in strategyDirectorEngine.ts (MGR2-TEST-022 allowDemoData:true).",
+  "totals": {
+    "totalPass": 396,
+    "totalFail": 0,
+    "totalBlocked": 40,
+    "totalNotRun": 40
+  },
+  "sqliteTestTablesSnapshot": {
+    "emp001_tests": {
+      "PASSED": 12
+    },
+    "emp002_test_executions": {
+      "PASSED": 55
+    },
+    "emp003_test_executions": {
+      "PASSED": 35
+    },
+    "emp004_test_executions": {
+      "PASS": 55
+    },
+    "emp005_test_executions": {
+      "PASS": 48
+    },
+    "emp007_validation_evidence": {
+      "NOT RUN": 40
+    },
+    "emp008_validation_evidence": {
+      "PASS": 38
+    },
+    "emp009_test_registry": {
+      "BLOCKED": 40,
+      "PASS": 5
+    },
+    "emp014_test_executions": {
+      "error": "no such column: pass_fail"
+    },
+    "emp015_test_executions": {
+      "PASS": 10
+    },
+    "mgr1_test_runs": {
+      "PASS": 15
+    },
+    "mgr2_test_runs": {
+      "PASS": 28
+    },
+    "mgr3_test_runs": {
+      "PASS": 30
+    },
+    "mgr4_test_runs": {
+      "PASS": 35
+    },
+    "ceo_test_runs": {
+      "PASS": 15
+    },
+    "supreme_test_runs": {
+      "PASS": 15
+    }
+  }
+}

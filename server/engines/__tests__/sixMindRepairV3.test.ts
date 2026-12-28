@@ -249,6 +249,7 @@ describe('Six Minds Complete Learning Repair V3 Regression Suite', () => {
   it('classifies legacy shared WAIT contamination in drift checks and enforces strict recovery eligibility', () => {
     const activeEmp006 = getActiveWeightVersion('EMP-006')!;
     for (let i = 0; i < 6; i++) {
+      const score = i < 3 ? 1.5 : -4;
       insertRewardEvaluation({
         id: `EV-LEGACY-V3-${Date.now()}-${i}`,
         mindId: 'EMP-006',
@@ -256,14 +257,18 @@ describe('Six Minds Complete Learning Repair V3 Regression Suite', () => {
         evaluationMode: 'ACTIVE',
         sourceType: 'COUNTERFACTUAL_WAIT',
         sourceRefId: `CYC-LEGACY-${i}`,
-        outcomeClassification: 'MISSED_OPPORTUNITY',
-        outcomePnl: -20,
-        rewardPoints: 0,
-        penaltyPoints: 4,
-        netScore: -4,
+        outcomeClassification: i < 3 ? 'CORRECT_WAIT' : 'MISSED_OPPORTUNITY',
+        outcomePnl: i < 3 ? 10 : -20,
+        rewardPoints: i < 3 ? score : 0,
+        penaltyPoints: i < 3 ? 0 : 4,
+        netScore: score,
         regimeLabel: 'TRENDING_UP',
         reason: 'legacy shared wait',
         metrics: {}, // intentionally missing rewardConfigVersion => legacy shared wait
+        evidenceProvenance: 'REAL_HISTORICAL_VERIFIED',
+        datasetId: 'DS-V3-LEGACY-WAIT',
+        candleSource: 'Deriv WebSocket (frxXAUUSD)',
+        evidenceHash: `hash-legacy-wait-v3-${i}`,
         createdAt: new Date(Date.now() - (10 - i) * 1000).toISOString(),
       });
     }
@@ -294,7 +299,8 @@ describe('Six Minds Complete Learning Repair V3 Regression Suite', () => {
   });
 
   it('idempotently evaluates missing closed paper trades without fabricating missing fields', () => {
-    const tradeId = `POS-V3-BACKFILL-${Date.now()}`;
+    const unverifiedTradeId = `POS-V3-UNVERIFIED-${Date.now()}`;
+    const verifiedTradeId = `POS-V3-BACKFILL-${Date.now()}`;
     const now = new Date().toISOString();
     const acct = db.prepare(`SELECT id FROM accounts LIMIT 1`).get() as { id: string } | undefined;
     const accountId = acct?.id ?? 'ACC-V3-TEST';
@@ -307,9 +313,14 @@ describe('Six Minds Complete Learning Repair V3 Regression Suite', () => {
     db.prepare(
       `INSERT INTO positions (id, account_id, symbol, direction, lots, open_price, close_price, stop_loss, take_profit, realized_pnl, spread, status, opened_at, closed_at, price_source)
        VALUES (?, ?, 'XAUUSD', 'BUY', 0.1, 2650.0, 2645.0, 2645.0, 2665.0, -50.0, 0.35, 'CLOSED_SL', ?, ?, 'TEST_FEED')`
-    ).run(tradeId, accountId, now, now);
+    ).run(unverifiedTradeId, accountId, now, now);
+    db.prepare(
+      `INSERT INTO positions (id, account_id, symbol, direction, lots, open_price, close_price, stop_loss, take_profit, realized_pnl, spread, status, opened_at, closed_at, price_source)
+       VALUES (?, ?, 'XAUUSD', 'BUY', 0.1, 2650.0, 2645.0, 2645.0, 2665.0, -50.0, 0.35, 'CLOSED_SL', ?, ?, 'Deriv WebSocket (frxXAUUSD)')`
+    ).run(verifiedTradeId, accountId, now, now);
 
     const first = evaluateMissingClosedPaperTrades({ evaluationMode: 'ACTIVE', limit: 50 });
+    expect(first.skippedUnverifiedSource).toBeGreaterThanOrEqual(1);
     expect(first.evaluatedTradesCount).toBeGreaterThanOrEqual(1);
     expect(first.recordsCreated).toBeGreaterThanOrEqual(6);
 
@@ -318,7 +329,8 @@ describe('Six Minds Complete Learning Repair V3 Regression Suite', () => {
     expect(second.skippedAlreadyEvaluated).toBeGreaterThanOrEqual(1);
 
     const ceoEvals = listRewardEvaluations('CEO-001', 100);
-    expect(ceoEvals.some((e) => e.sourceType === 'CLOSED_TRADE' && e.sourceRefId === tradeId)).toBe(true);
+    expect(ceoEvals.some((e) => e.sourceType === 'CLOSED_TRADE' && e.sourceRefId === verifiedTradeId)).toBe(true);
+    expect(ceoEvals.some((e) => e.sourceType === 'CLOSED_TRADE' && e.sourceRefId === unverifiedTradeId)).toBe(false);
   });
 
   it('exposes honest architecture type, integrity audit, and provenance summaries across overview and meta metrics', () => {
