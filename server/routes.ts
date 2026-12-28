@@ -367,6 +367,7 @@ import { registerEmp013Routes } from '../EMP_013/server/api/registerEmp013Routes
 import { registerEmp014Routes } from '../EMP_014/server/api/registerEmp014Routes.ts';
 import { registerEmp015Routes } from '../EMP_015/server/api/registerEmp015Routes.ts';
 import { registerAuditIntelligenceRoutes } from '../audit-intelligence/api/registerAuditIntelligenceRoutes.ts';
+import { registerResearchAuditCenterRoutes } from '../research-audit-center/api/registerResearchAuditCenterRoutes.ts';
 
 function getSettingValue<T>(key: string, fallback: T): T {
   const row = db.prepare(`SELECT value_json FROM institution_settings WHERE key = ?`).get(key) as
@@ -6753,6 +6754,11 @@ export function registerApiRoutes(app: Express): void {
   // 32b. SUPREME AUTONOMOUS INSTITUTIONAL AUDIT INTELLIGENCE (READ-ONLY)
   // ═══════════════════════════════════════════════════════════════════════════
   registerAuditIntelligenceRoutes(app);
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 32c. SUPREME INSTITUTIONAL RESEARCH AUDIT CENTER (STRICT READ-ONLY)
+  // ═══════════════════════════════════════════════════════════════════════════
+  registerResearchAuditCenterRoutes(app);
 
   // ═══════════════════════════════════════════════════════════════════════════
   // 33. PERSISTENT WORKSPACE, INSTITUTIONAL TRANSACTIONS & TRADING SESSIONS

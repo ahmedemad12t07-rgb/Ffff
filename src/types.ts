@@ -31,6 +31,7 @@ export type NavPageId =
   | 'memory'
   | 'audit'
   | 'audit-intelligence'
+  | 'research-audit-center'
   | 'reports'
   | 'settings'
   | 'connectivity'
