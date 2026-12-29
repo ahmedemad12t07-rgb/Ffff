@@ -44,12 +44,12 @@ describe('Round 2 Phase 3 Defect Verification (NEW-008, 009, 013, 014, 018, 019,
   it('NEW-009: WAIT evaluation enforces full horizonMs without currentMarketPrice leakage; rejectionRate clamped [0,1]', () => {
     const waitSrc = fs.readFileSync(path.resolve(process.cwd(), 'server/engines/mindRewardAndCounterfactualEngine.ts'), 'utf8');
     expect(waitSrc).toContain('.all(params.currentCycleId, maturedCutoffIso, mode, batchLimit)');
-    expect(waitSrc).toContain('const priceAfterHorizon = isMarketClosed ? null : (horizonBar?.close ?? null);');
+    expect(waitSrc).toMatch(/const priceAfterHorizon\s*=\s*isMarketClosed\s*\|\|\s*!horizonBar\s*\|\|\s*!horizonBarOhlcValid\s*\?\s*null\s*:\s*horizonBar\.close;/);
     expect(waitSrc).not.toContain('minWaitAgeIso');
 
     const metaSrc = fs.readFileSync(path.resolve(process.cwd(), 'server/engines/mindChallengerAndMetaEngine.ts'), 'utf8');
-    expect(metaSrc).toContain('const evaluatedCandidates = Math.max(');
-    expect(metaSrc).toContain('Math.min(1, Math.max(0, rejectedCount / evaluatedCandidates))');
+    expect(metaSrc).toContain('const verifiedEvaluatedCount = verifiedPromotedCount + verifiedRejectedCount;');
+    expect(metaSrc).toContain('Math.min(1, Math.max(0, verifiedRejectedCount / verifiedEvaluatedCount))');
   });
 
   it('NEW-013: EMP-009 removes hardcoded 2026-03-28 default and EMP-009/EMP-006 sanitize Content-Disposition', () => {

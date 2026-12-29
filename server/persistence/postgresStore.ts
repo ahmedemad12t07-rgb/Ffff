@@ -1243,8 +1243,8 @@ function extractEnvelopeMetadata(raw: unknown): ExtendedEnvelopeMetadata {
   }
   if (typeof raw !== 'string' || !raw) return {};
 
-  const dataKeyIdx = raw.indexOf('"data"');
-  const headerSlice = dataKeyIdx > 0 ? raw.slice(0, dataKeyIdx) : raw.slice(0, 65536);
+  const range = findEnvelopeDataRange(raw);
+  const headerSlice = range ? raw.slice(0, range.start) : raw.slice(0, 65536);
 
   const fmtMatch = headerSlice.match(/"format"\s*:\s*"([^"]+)"/);
   const tcMatch = headerSlice.match(/"tableCount"\s*:\s*(\d+)/);
@@ -1281,15 +1281,46 @@ function extractEnvelopeMetadata(raw: unknown): ExtendedEnvelopeMetadata {
  * without allocating a parsed envelope object or copying the base64 payload.
  */
 function findEnvelopeDataRange(raw: string): { start: number; end: number } | null {
-  const keyIdx = raw.indexOf('"data"');
-  if (keyIdx === -1) return null;
-  const colonIdx = raw.indexOf(':', keyIdx + 6);
-  if (colonIdx === -1) return null;
-  const openQuote = raw.indexOf('"', colonIdx + 1);
-  if (openQuote === -1) return null;
-  const closeQuote = raw.indexOf('"', openQuote + 1);
-  if (closeQuote === -1 || closeQuote <= openQuote + 1) return null;
-  return { start: openQuote + 1, end: closeQuote };
+  let searchPos = 0;
+  while (searchPos < raw.length) {
+    const keyIdx = raw.indexOf('"data"', searchPos);
+    if (keyIdx === -1) return null;
+    searchPos = keyIdx + 6;
+    if (keyIdx > 0 && raw[keyIdx - 1] === '\\') continue;
+
+    // Verify preceding non-whitespace token is ',' or '{' (i.e. a JSON object key)
+    let prevIdx = keyIdx - 1;
+    while (prevIdx >= 0 && (raw[prevIdx] === ' ' || raw[prevIdx] === '\t' || raw[prevIdx] === '\r' || raw[prevIdx] === '\n')) {
+      prevIdx -= 1;
+    }
+    if (prevIdx < 0 || (raw[prevIdx] !== ',' && raw[prevIdx] !== '{')) continue;
+
+    // Verify ':' then opening '"'
+    let idx = keyIdx + 6;
+    while (idx < raw.length && (raw[idx] === ' ' || raw[idx] === '\t' || raw[idx] === '\r' || raw[idx] === '\n')) {
+      idx += 1;
+    }
+    if (raw[idx] !== ':') continue;
+    idx += 1;
+    while (idx < raw.length && (raw[idx] === ' ' || raw[idx] === '\t' || raw[idx] === '\r' || raw[idx] === '\n')) {
+      idx += 1;
+    }
+    if (raw[idx] !== '"') continue;
+
+    const openQuote = idx;
+    const closeQuote = raw.indexOf('"', openQuote + 1);
+    if (closeQuote === -1 || closeQuote <= openQuote + 1) continue;
+
+    // Verify closing '"' is followed by ',' or '}'
+    let afterIdx = closeQuote + 1;
+    while (afterIdx < raw.length && (raw[afterIdx] === ' ' || raw[afterIdx] === '\t' || raw[afterIdx] === '\r' || raw[afterIdx] === '\n')) {
+      afterIdx += 1;
+    }
+    if (afterIdx >= raw.length || (raw[afterIdx] !== ',' && raw[afterIdx] !== '}')) continue;
+
+    return { start: openQuote + 1, end: closeQuote };
+  }
+  return null;
 }
 
 /**
@@ -1541,6 +1572,13 @@ async function streamRestoreExtendedSnapshotTables(
       (r) => r.name
     )
   );
+  const triggerImmutableTables = new Set(
+    (
+      sqliteDb
+        .prepare(`SELECT DISTINCT tbl_name FROM sqlite_master WHERE type = 'trigger' AND lower(sql) LIKE '%before update%'`)
+        .all() as Array<{ tbl_name: string }>
+    ).map((r) => String(r.tbl_name))
+  );
 
   const SEED_MUTABLE_STATE_TABLES = new Set<string>([
     'agents',
@@ -1708,6 +1746,7 @@ async function streamRestoreExtendedSnapshotTables(
     w.updateCols = w.sampleKeys.filter((c) => !pkSet.has(c));
     w.canSafeUpdate =
       !isImmutableAuditTable(w.tableName) &&
+      !triggerImmutableTables.has(w.tableName) &&
       w.pkCols.length > 0 &&
       w.pkCols.every((pk) => w.sampleKeys.includes(pk)) &&
       w.updateCols.length > 0 &&
@@ -1755,7 +1794,13 @@ async function streamRestoreExtendedSnapshotTables(
         }
       }
     });
-    tx(w.batch);
+    const prevFk = Number(sqliteDb.pragma('foreign_keys', { simple: true }) || 0);
+    if (prevFk) sqliteDb.pragma('foreign_keys = OFF');
+    try {
+      tx(w.batch);
+    } finally {
+      if (prevFk) sqliteDb.pragma('foreign_keys = ON');
+    }
     w.batch.length = 0;
   };
 
@@ -1911,69 +1956,62 @@ async function streamRestoreExtendedSnapshotTables(
     }
   };
 
-  const prevFk = Number(sqliteDb.pragma('foreign_keys', { simple: true }) || 0);
-  if (prevFk) sqliteDb.pragma('foreign_keys = OFF');
+  const gunzip = zlib.createGunzip({ chunkSize: 16 * 1024 });
+  await new Promise<void>((resolve, reject) => {
+    let aborted = false;
+    const fail = (err: unknown) => {
+      if (aborted) return;
+      aborted = true;
+      gunzip.destroy();
+      reject(err instanceof Error ? err : new Error(String(err)));
+    };
 
-  try {
-    const gunzip = zlib.createGunzip({ chunkSize: 16 * 1024 });
-    await new Promise<void>((resolve, reject) => {
-      let aborted = false;
-      const fail = (err: unknown) => {
-        if (aborted) return;
-        aborted = true;
-        gunzip.destroy();
-        reject(err instanceof Error ? err : new Error(String(err)));
-      };
-
-      gunzip.on('data', (chunk: Buffer) => {
-        if (aborted) return;
-        decompressedBytes += chunk.length;
-        if (decompressedBytes > maxDecompressedBytes) {
-          fail(new Error(`Decompressed snapshot exceeded safety ceiling (${maxDecompressedBytes} bytes)`));
-          return;
-        }
-        try {
-          processText(decoder.write(chunk));
-        } catch (err) {
-          fail(err);
-        }
-      });
-
-      gunzip.on('end', () => {
-        if (aborted) return;
-        try {
-          const tail = decoder.end();
-          if (tail) processText(tail);
-          finalizeTable();
-          resolve();
-        } catch (err) {
-          fail(err);
-        }
-      });
-
-      gunzip.on('error', fail);
-
-      // Decode base64 in bounded 64KB slices (multiples of 4 chars) directly into gunzip stream
-      const feedBase64 = async () => {
-        const CHUNK_CHARS = 65536;
-        const src = typeof base64Source === 'string' ? base64Source : base64Source.raw;
-        const startPos = typeof base64Source === 'string' ? 0 : base64Source.start;
-        const endPos = typeof base64Source === 'string' ? src.length : base64Source.end;
-        for (let pos = startPos; pos < endPos && !aborted; pos += CHUNK_CHARS) {
-          const slice = src.slice(pos, Math.min(endPos, pos + CHUNK_CHARS));
-          const buf = Buffer.from(slice, 'base64');
-          if (!gunzip.write(buf) && !aborted) {
-            await new Promise<void>((r) => gunzip.once('drain', r));
-          }
-        }
-        if (!aborted) gunzip.end();
-      };
-
-      void feedBase64().catch(fail);
+    gunzip.on('data', (chunk: Buffer) => {
+      if (aborted) return;
+      decompressedBytes += chunk.length;
+      if (decompressedBytes > maxDecompressedBytes) {
+        fail(new Error(`Decompressed snapshot exceeded safety ceiling (${maxDecompressedBytes} bytes)`));
+        return;
+      }
+      try {
+        processText(decoder.write(chunk));
+      } catch (err) {
+        fail(err);
+      }
     });
-  } finally {
-    if (prevFk) sqliteDb.pragma('foreign_keys = ON');
-  }
+
+    gunzip.on('end', () => {
+      if (aborted) return;
+      try {
+        const tail = decoder.end();
+        if (tail) processText(tail);
+        finalizeTable();
+        resolve();
+      } catch (err) {
+        fail(err);
+      }
+    });
+
+    gunzip.on('error', fail);
+
+    // Decode base64 in bounded 64KB slices (multiples of 4 chars) directly into gunzip stream
+    const feedBase64 = async () => {
+      const CHUNK_CHARS = 65536;
+      const src = typeof base64Source === 'string' ? base64Source : base64Source.raw;
+      const startPos = typeof base64Source === 'string' ? 0 : base64Source.start;
+      const endPos = typeof base64Source === 'string' ? src.length : base64Source.end;
+      for (let pos = startPos; pos < endPos && !aborted; pos += CHUNK_CHARS) {
+        const slice = src.slice(pos, Math.min(endPos, pos + CHUNK_CHARS));
+        const buf = Buffer.from(slice, 'base64');
+        if (!gunzip.write(buf) && !aborted) {
+          await new Promise<void>((r) => gunzip.once('drain', r));
+        }
+      }
+      if (!aborted) gunzip.end();
+    };
+
+    void feedBase64().catch(fail);
+  });
 
   return { tablesRestored, rowsRestored, skippedMissingTables, tableCounts };
 }

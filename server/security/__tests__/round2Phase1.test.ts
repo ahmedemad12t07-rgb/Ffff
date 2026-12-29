@@ -12,6 +12,7 @@ import {
   hydrateFromPostgresOnDemand,
   pushExtendedSqliteSnapshotToPostgres,
   pushInstitutionSnapshotToPostgres,
+  streamAllMarketDataFromPostgres,
 } from '../../persistence/postgresStore.ts';
 import {
   AUDIT_DB_PATH,
@@ -35,10 +36,12 @@ function createMockSnapshotPool() {
       const s = sql.replace(/\s+/g, ' ').trim();
       queries.push(s);
 
-      if (s.includes('SELECT payload_json FROM pg_institution_snapshots')) {
+      const leftMatch = s.match(/SELECT left\(payload_json,\s*(\d+)\)\s+AS\s+payload_json\s+FROM\s+pg_institution_snapshots/i);
+      if (leftMatch || s.includes('SELECT payload_json FROM pg_institution_snapshots')) {
         const key = String(params?.[0] ?? 'CORE_STATE');
         const val = snapshots.get(key);
-        return { rows: val ? [{ payload_json: val }] : [] };
+        const sliced = val && leftMatch ? val.slice(0, Number(leftMatch[1])) : val;
+        return { rows: sliced ? [{ payload_json: sliced }] : [] };
       }
       if (s.includes('INSERT INTO pg_institution_snapshots')) {
         const key = s.includes("'CORE_STATE'") ? 'CORE_STATE' : String(params?.[0] ?? '');
@@ -76,15 +79,53 @@ function createMockSnapshotPool() {
         }
         return { rows: [], rowCount: symbols.length };
       }
-      if (s.includes('SELECT * FROM pg_market_data ORDER BY ts ASC')) {
-        const limit = Number(params?.[0] ?? 500);
-        const offset = Number(params?.[1] ?? 0);
-        const all = Array.from(pgMarketData.values()).sort((a, b) => {
+      if (s.includes('SELECT DISTINCT timeframe FROM pg_market_data')) {
+        const tfs = Array.from(new Set(Array.from(pgMarketData.values()).map((r) => String(r.timeframe))));
+        return { rows: tfs.map((timeframe) => ({ timeframe })) };
+      }
+      if (s.includes('FROM pg_market_data WHERE timeframe = $1 ORDER BY ts DESC')) {
+        const tf = String(params?.[0] ?? '');
+        const limit = Number(params?.[1] ?? 300);
+        const rows = Array.from(pgMarketData.values())
+          .filter((r) => String(r.timeframe) === tf)
+          .sort((a, b) => Number(b.ts) - Number(a.ts))
+          .slice(0, limit);
+        return { rows };
+      }
+      if (s.includes('FROM pg_market_data') && s.includes('ORDER BY ts DESC')) {
+        const limit = Number(params?.[0] ?? 300);
+        const rows = Array.from(pgMarketData.values())
+          .sort((a, b) => Number(b.ts) - Number(a.ts))
+          .slice(0, limit);
+        return { rows };
+      }
+      if (s.includes('FROM pg_market_data') && s.includes('ORDER BY ts ASC')) {
+        const limit = Number(params?.[params.length - 1] ?? 500);
+        let rows = Array.from(pgMarketData.values()).sort((a, b) => {
           const dt = Number(a.ts) - Number(b.ts);
           if (dt !== 0) return dt;
-          return String(a.timeframe).localeCompare(String(b.timeframe));
+          const ds = String(a.symbol).localeCompare(String(b.symbol));
+          if (ds !== 0) return ds;
+          const dtf = String(a.timeframe).localeCompare(String(b.timeframe));
+          if (dtf !== 0) return dtf;
+          return String(a.data_source).localeCompare(String(b.data_source));
         });
-        return { rows: all.slice(offset, offset + limit) };
+        if (s.includes('(ts, symbol, timeframe, data_source) >')) {
+          const cTs = Number(params?.[params.length - 5] ?? 0);
+          const cSym = String(params?.[params.length - 4] ?? '');
+          const cTf = String(params?.[params.length - 3] ?? '');
+          const cSrc = String(params?.[params.length - 2] ?? '');
+          rows = rows.filter((r) => {
+            const dt = Number(r.ts) - cTs;
+            if (dt !== 0) return dt > 0;
+            const ds = String(r.symbol).localeCompare(cSym);
+            if (ds !== 0) return ds > 0;
+            const dtf = String(r.timeframe).localeCompare(cTf);
+            if (dtf !== 0) return dtf > 0;
+            return String(r.data_source).localeCompare(cSrc) > 0;
+          });
+        }
+        return { rows: rows.slice(0, limit) };
       }
       if (s.includes('SELECT 1')) {
         return { rows: [{ '?column?': 1 }] };
@@ -242,7 +283,19 @@ describe('Round 2 Phase 1 Verification (NEW-001..NEW-004)', () => {
     `);
     const hyd = await hydrateFromPostgresOnDemand(restoreDb, mockPool);
     expect(hyd.hydrated).toBe(true);
-    expect(hyd.restoredCounts.marketData).toBe(pgMarketData.size);
+    // Bounded startup boot hydration pulls <= 300 candles per timeframe (3 timeframes = 900)
+    expect(hyd.restoredCounts.marketData).toBe(900);
+
+    // Full-history zero-truncation streaming restore must return all 3000+ candles
+    let streamedTotal = 0;
+    const streamRes = await streamAllMarketDataFromPostgres(
+      { batchSize: 500, poolOverride: mockPool },
+      (rows) => {
+        streamedTotal += rows.length;
+      }
+    );
+    expect(streamRes.totalRows).toBe(pgMarketData.size);
+    expect(streamedTotal).toBe(pgMarketData.size);
     restoreDb.close();
 
     // Test audit shrink guard & cold-boot wipe guard
@@ -286,6 +339,40 @@ describe('Round 2 Phase 1 Verification (NEW-001..NEW-004)', () => {
     expect(updHyd.tableCounts.notes).toBe(1);
     const n1 = smallDb.prepare(`SELECT body FROM notes WHERE id = 'N1'`).get() as { body: string };
     expect(n1.body).toBe('v2-remote');
+
+    // Verify BEFORE UPDATE ABORT triggers (e.g. emp004_datasets) do not crash extended snapshot restore
+    // and foreign_keys pragma stays enabled after streaming restore + "data" in syncReason doesn't hijack range
+    smallDb.exec(`
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE emp004_datasets (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL);
+      CREATE TRIGGER trg_emp004_datasets_no_update BEFORE UPDATE ON emp004_datasets
+      BEGIN
+        SELECT RAISE(ABORT, 'TRG_EMP004_DATASETS_NO_UPDATE');
+      END;
+      INSERT INTO emp004_datasets VALUES ('DS-1', 'local-v1', '2026-12-20T00:00:00.000Z');
+    `);
+    const trigPayload = {
+      emp004_datasets: [
+        { id: 'DS-1', name: 'remote-newer', created_at: '2026-12-26T00:00:00.000Z' },
+        { id: 'DS-2', name: 'remote-new', created_at: '2026-12-26T00:00:00.000Z' },
+      ],
+    };
+    const gzTrig = zlib.gzipSync(Buffer.from(JSON.stringify(trigPayload), 'utf8'));
+    snapshots.set(
+      EXTENDED_SNAPSHOT_KEY,
+      JSON.stringify({
+        format: 'gzip-base64-json-v1',
+        tableCount: 1,
+        totalRows: 2,
+        syncReason: 'note with "data":"decoy" inside metadata',
+        createdAt: '2026-12-26T00:00:00.000Z',
+        data: gzTrig.toString('base64'),
+      })
+    );
+    const trigHyd = await hydrateExtendedSqliteSnapshotFromPostgres(smallDb, mockPool);
+    expect(trigHyd.hydrated).toBe(true);
+    expect(trigHyd.tableCounts.emp004_datasets).toBe(1);
+    expect(Number(smallDb.pragma('foreign_keys', { simple: true }))).toBe(1);
 
     smallDb.close();
     db.prepare(`DELETE FROM market_data WHERE data_source = 'ROUND2_TEST_FEED'`).run();

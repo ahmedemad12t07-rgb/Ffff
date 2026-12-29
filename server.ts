@@ -23,8 +23,7 @@ import {
   hydrateFromPostgresOnDemand,
   isPostgresConfigured,
 } from './server/persistence/postgresStore.ts';
-import { requireAuth, requirePermission } from './server/auth.ts';
-import { mindStatusHandler, registerApiRoutes } from './server/routes.ts';
+import { registerApiRoutes } from './server/routes.ts';
 
 const app = express();
 app.disable('x-powered-by');
@@ -51,6 +50,8 @@ let autonomousStatus: StageStatus = 'PENDING';
 let startupStartedAtMs = Date.now();
 let startupCompletedAtMs: number | null = null;
 let isShuttingDown = false;
+let resolveHydrationBarrier: (() => void) | null = null;
+let hydrationBarrierPromise: Promise<void> | null = null;
 
 function toMb(bytes: number): number {
   return Math.round((bytes / (1024 * 1024)) * 100) / 100;
@@ -156,8 +157,6 @@ app.get('/api/health', (_req, res) => {
   }
 });
 
-app.get('/api/mind/status', requireAuth, requirePermission('manage_memory'), mindStatusHandler);
-
 async function startServer() {
   startupStartedAtMs = Date.now();
   initDatabase();
@@ -174,13 +173,39 @@ async function startServer() {
   if (!isPostgresConfigured()) {
     startupHydrationStatus = 'SKIPPED_NOT_CONFIGURED';
     startupHydrationError = null;
+    hydrationBarrierPromise = null;
+    resolveHydrationBarrier = null;
   } else {
     startupHydrationStatus = 'PENDING';
     startupHydrationError = null;
+    hydrationBarrierPromise = new Promise<void>((resolve) => {
+      resolveHydrationBarrier = resolve;
+    });
   }
 
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '5mb' }));
+
+  // Prevent cold-boot API requests (/api/auth/session/restore, /api/dashboard, etc.) from racing ahead
+  // of Stage 1 PostgreSQL hydration on ephemeral Render containers. /health & /api/health bypass this above.
+  app.use('/api', async (_req, _res, next) => {
+    if (
+      hydrationBarrierPromise &&
+      isPostgresConfigured() &&
+      (startupHydrationStatus === 'PENDING' || startupHydrationStatus === 'RUNNING')
+    ) {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      await Promise.race([
+        hydrationBarrierPromise,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 12_000);
+          if (typeof timer.unref === 'function') timer.unref();
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+    }
+    next();
+  });
 
   registerApiRoutes(app);
 
@@ -261,6 +286,11 @@ async function startServer() {
       startupHydrationStatus = 'FAILED';
       startupHydrationError = err instanceof Error ? err.message : String(err);
       console.warn('[Persistence] PostgreSQL startup hydration failed:', startupHydrationError);
+    } finally {
+      if (resolveHydrationBarrier) {
+        resolveHydrationBarrier();
+        resolveHydrationBarrier = null;
+      }
     }
   };
 
@@ -271,11 +301,20 @@ async function startServer() {
   const runSequentialStartupPipeline = async () => {
     try {
       await settleDelay(500);
-      if (isShuttingDown) return;
+      if (isShuttingDown) {
+        if (resolveHydrationBarrier) {
+          resolveHydrationBarrier();
+          resolveHydrationBarrier = null;
+        }
+        return;
+      }
 
       // Stage 1: PostgreSQL streaming hydration
       if (isPostgresConfigured()) {
         await runDeferredHydration();
+      } else if (resolveHydrationBarrier) {
+        resolveHydrationBarrier();
+        resolveHydrationBarrier = null;
       }
       if (isShuttingDown) return;
 
@@ -360,6 +399,10 @@ async function startServer() {
     try {
       console.log('[Server] Shutdown signal received, flushing PostgreSQL sync...');
       clearStartupTimers();
+      if (resolveHydrationBarrier) {
+        resolveHydrationBarrier();
+        resolveHydrationBarrier = null;
+      }
       stopUnifiedMarketAutoRefresh();
       stopAutonomousSystem();
       if (startupHydrationStatus !== 'PENDING' && startupHydrationStatus !== 'RUNNING') {
