@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { appendAuditLog, db } from '../db.ts';
 import {
   assertNonOverlappingIsOos,
@@ -27,6 +28,7 @@ export interface BacktestRequest {
   riskPerTradePct?: number;
   allowDemoData?: boolean;
   dataSourceScope?: BacktestDataSourceScope;
+  fidelityMode?: SimulatorFidelityMode;
 }
 
 export interface StrategyParams {
@@ -45,12 +47,18 @@ export interface TradeSimRecord {
   exit_ts: number;
   entry_price: number;
   exit_price: number;
+  stop_loss?: number | null;
+  take_profit?: number | null;
   lot_size: number;
   gross_pnl: number;
   costs: number;
+  spread_cost?: number | null;
+  commission_cost?: number | null;
+  slippage_cost?: number | null;
   swap_cost: number;
   net_pnl: number;
   balance_after: number;
+  exit_reason?: string | null;
   mae_usd?: number;
   mae_pct?: number;
 }
@@ -264,7 +272,8 @@ function simulateRuleFaithfulOnBars(
     bar: CandleBar,
     exitPrice: number,
     closedLots: number,
-    isFinalClose: boolean
+    isFinalClose: boolean,
+    exitReason: string
   ) => {
     if (!openPosition || closedLots <= 0) return;
     const priceDiff =
@@ -274,6 +283,9 @@ function simulateRuleFaithfulOnBars(
     const grossPnl = Number((priceDiff * 100 * closedLots).toFixed(2));
     const holdingNights = Math.floor(Math.max(0, bar.ts - openPosition.entryTs) / (24 * 3600_000));
     const swapCost = Number((holdingNights * swapRate * closedLots).toFixed(2));
+    const spreadCost = Number((Math.max(0, opts.spreadPips) * mult * 0.1 * 100 * closedLots).toFixed(2));
+    const slippageCost = Number((Math.max(0, opts.slippagePips) * mult * 0.1 * 100 * closedLots).toFixed(2));
+    const commissionCost = Number((Math.max(0, opts.commissionPerLot) * mult * closedLots).toFixed(2));
     const execCosts = Number(((costPrice * 100 + Math.max(0, opts.commissionPerLot) * mult) * closedLots).toFixed(2));
     const totalTradeCost = Number((execCosts + swapCost).toFixed(2));
     const netPnl = Number((grossPnl - totalTradeCost).toFixed(2));
@@ -291,12 +303,18 @@ function simulateRuleFaithfulOnBars(
       exit_ts: bar.ts,
       entry_price: Number(openPosition.entryPrice.toFixed(2)),
       exit_price: Number(exitPrice.toFixed(2)),
+      stop_loss: Number(openPosition.sl.toFixed(2)),
+      take_profit: Number(openPosition.tp.toFixed(2)),
       lot_size: Number(closedLots.toFixed(2)),
       gross_pnl: grossPnl,
       costs: totalTradeCost,
+      spread_cost: spreadCost,
+      commission_cost: commissionCost,
+      slippage_cost: slippageCost,
       swap_cost: swapCost,
       net_pnl: netPnl,
       balance_after: balance,
+      exit_reason: exitReason,
       mae_usd: maeUsd,
       mae_pct: maePct,
     });
@@ -371,7 +389,7 @@ function simulateRuleFaithfulOnBars(
 
     // 1) Execute pending exit / entry at bar i OPEN (strictly causal next-bar-open fill)
     if (pendingExit && openPosition) {
-      finalizeTradeLeg(bar, bar.open, openPosition.remainingLots, true);
+      finalizeTradeLeg(bar, bar.open, openPosition.remainingLots, true, 'FAST_MA_REVERSAL_SWING_BREAK');
       openPosition = null;
       pendingExit = false;
     } else if (pendingEntry && !openPosition) {
@@ -447,16 +465,27 @@ function simulateRuleFaithfulOnBars(
       if (unrealizedDdPct > maxDrawdownPct) maxDrawdownPct = unrealizedDdPct;
 
       let exitPrice: number | null = null;
+      let exitReason = 'END_OF_DATASET';
       if (openPosition.direction === 'BUY') {
-        if (bar.low <= openPosition.sl) exitPrice = openPosition.sl;
-        else if (bar.high >= openPosition.tp) exitPrice = openPosition.tp;
+        if (bar.low <= openPosition.sl) {
+          exitPrice = openPosition.sl;
+          exitReason = openPosition.beMoved ? 'BREAK_EVEN_STOP' : 'STOP_LOSS';
+        } else if (bar.high >= openPosition.tp) {
+          exitPrice = openPosition.tp;
+          exitReason = 'TAKE_PROFIT';
+        }
       } else {
-        if (bar.high >= openPosition.sl) exitPrice = openPosition.sl;
-        else if (bar.low <= openPosition.tp) exitPrice = openPosition.tp;
+        if (bar.high >= openPosition.sl) {
+          exitPrice = openPosition.sl;
+          exitReason = openPosition.beMoved ? 'BREAK_EVEN_STOP' : 'STOP_LOSS';
+        } else if (bar.low <= openPosition.tp) {
+          exitPrice = openPosition.tp;
+          exitReason = 'TAKE_PROFIT';
+        }
       }
 
       if (exitPrice !== null || i === activeBars.length - 1) {
-        finalizeTradeLeg(bar, exitPrice ?? bar.close, openPosition.remainingLots, true);
+        finalizeTradeLeg(bar, exitPrice ?? bar.close, openPosition.remainingLots, true, exitReason);
         openPosition = null;
         pendingExit = false;
       } else {
@@ -479,7 +508,7 @@ function simulateRuleFaithfulOnBars(
               openPosition.direction === 'BUY'
                 ? openPosition.entryPrice + 1.0 * openPosition.initialSlDist
                 : openPosition.entryPrice - 1.0 * openPosition.initialSlDist;
-            finalizeTradeLeg(bar, pPrice, halfLots, false);
+            finalizeTradeLeg(bar, pPrice, halfLots, false, 'PARTIAL_EXIT_1R');
             openPosition.remainingLots = Number((openPosition.remainingLots - halfLots).toFixed(2));
             openPosition.sl = openPosition.entryPrice;
             openPosition.partialDone = true;
@@ -871,12 +900,23 @@ export function simulateStrategyOnBars(
       if (unrealizedDdPct > maxDrawdownPct) maxDrawdownPct = unrealizedDdPct;
 
       let exitPrice: number | null = null;
+      let exitReason = 'END_OF_DATASET';
       if (openPosition.direction === 'BUY') {
-        if (bar.low <= openPosition.sl) exitPrice = openPosition.sl;
-        else if (bar.high >= openPosition.tp) exitPrice = openPosition.tp;
+        if (bar.low <= openPosition.sl) {
+          exitPrice = openPosition.sl;
+          exitReason = 'STOP_LOSS';
+        } else if (bar.high >= openPosition.tp) {
+          exitPrice = openPosition.tp;
+          exitReason = 'TAKE_PROFIT';
+        }
       } else {
-        if (bar.high >= openPosition.sl) exitPrice = openPosition.sl;
-        else if (bar.low <= openPosition.tp) exitPrice = openPosition.tp;
+        if (bar.high >= openPosition.sl) {
+          exitPrice = openPosition.sl;
+          exitReason = 'STOP_LOSS';
+        } else if (bar.low <= openPosition.tp) {
+          exitPrice = openPosition.tp;
+          exitReason = 'TAKE_PROFIT';
+        }
       }
 
       if (exitPrice !== null || i === activeBars.length - 1) {
@@ -888,6 +928,9 @@ export function simulateStrategyOnBars(
         const grossPnl = Number((priceDiff * 100 * openPosition.lots).toFixed(2));
         const holdingNights = Math.floor(Math.max(0, bar.ts - openPosition.entryTs) / (24 * 3600_000));
         const swapCost = Number((holdingNights * swapRate * openPosition.lots).toFixed(2));
+        const spreadCost = Number((Math.max(0, opts.spreadPips) * mult * 0.1 * 100 * openPosition.lots).toFixed(2));
+        const slippageCost = Number((Math.max(0, opts.slippagePips) * mult * 0.1 * 100 * openPosition.lots).toFixed(2));
+        const commissionCost = Number((Math.max(0, opts.commissionPerLot) * mult * openPosition.lots).toFixed(2));
         const execCosts = Number(((costPrice * 100 + Math.max(0, opts.commissionPerLot) * mult) * openPosition.lots).toFixed(2));
         const totalTradeCost = Number((execCosts + swapCost).toFixed(2));
         const netPnl = Number((grossPnl - totalTradeCost).toFixed(2));
@@ -905,12 +948,18 @@ export function simulateStrategyOnBars(
           exit_ts: bar.ts,
           entry_price: Number(openPosition.entryPrice.toFixed(2)),
           exit_price: Number(finalExit.toFixed(2)),
+          stop_loss: Number(openPosition.sl.toFixed(2)),
+          take_profit: Number(openPosition.tp.toFixed(2)),
           lot_size: openPosition.lots,
           gross_pnl: grossPnl,
           costs: totalTradeCost,
+          spread_cost: spreadCost,
+          commission_cost: commissionCost,
+          slippage_cost: slippageCost,
           swap_cost: swapCost,
           net_pnl: netPnl,
           balance_after: balance,
+          exit_reason: exitReason,
           mae_usd: maeUsd,
           mae_pct: maePct,
         });
@@ -1620,8 +1669,28 @@ export function runQuantitativeBacktest(req: BacktestRequest, actorId: string, a
 
   const isDemo = activeBars.some((b) => isDemoOrTestSource(b)) ? 1 : 0;
   const dataSource = activeBars[activeBars.length - 1].data_source;
-  const backtestId = `BT-${Date.now()}`;
+  const backtestId = `BT-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
   const now = new Date().toISOString();
+  const simulatorMode = sim.simulatorFidelity?.mode ?? 'LEGACY_SMA_PROXY';
+  const dataProvenance = isDemo ? 'DEMO_SYNTHETIC_OR_TEST' : 'NEW_RESEARCH_RUN';
+
+  const configHash = computeConfigIntegrityHash({
+    strategyId: strategy.id,
+    strategyVersion: strategy.current_version,
+    params,
+    timeframe: req.timeframe,
+    testType: req.testType,
+    accountType: req.accountType,
+    initialBalance: req.initialBalance,
+    spreadPips: effectiveSpread,
+    commissionPerLot: req.commissionPerLot,
+    slippagePips: effectiveSlippage,
+    swapPerNight: req.swapPerNight ?? 0,
+    riskPerTradePct: req.riskPerTradePct ?? 0.5,
+    simulatorMode,
+    dataSource,
+    archiveSha256: (splitMetadata as { archiveSha256?: string | null } | null)?.archiveSha256 ?? null,
+  });
 
   const charts = {
     equityCurve,
@@ -1633,6 +1702,9 @@ export function runQuantitativeBacktest(req: BacktestRequest, actorId: string, a
     tradeDistribution: trades.map((t) => ({ no: t.trade_no, pnl: t.net_pnl, grossPnl: t.gross_pnl, direction: t.direction })),
     splitMetadata,
     simulationProvenance,
+    runProvenance: 'NEW_RESEARCH_RUN',
+    configHash,
+    rawTradeStorageTable: 'backtest_trades',
     simulatorFidelity: sim.simulatorFidelity ?? null,
     strategyLogicNotice:
       sim.simulatorFidelity?.mode === 'RULE_FAITHFUL'
@@ -1641,72 +1713,6 @@ export function runQuantitativeBacktest(req: BacktestRequest, actorId: string, a
     walkForwardFolds: sim.walkForwardFolds ?? null,
     experimentalAnalysis,
   };
-
-  db.prepare(
-    `INSERT INTO backtests (
-      id, strategy_id, strategy_version, test_type, symbol, timeframe,
-      period_start, period_end, initial_balance, account_type, spread_pips,
-      commission_per_lot, slippage_pips, data_source, is_demo, net_profit,
-      profit_factor, win_rate, max_drawdown, expectancy, avg_win, avg_loss,
-      total_trades, avg_holding_minutes, transaction_costs, charts_json,
-      config_json, created_by, created_at
-    ) VALUES (?, ?, ?, ?, 'XAUUSD', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    backtestId,
-    strategy.id,
-    strategy.current_version,
-    req.testType,
-    req.timeframe,
-    new Date(activeBars[0].ts).toISOString(),
-    new Date(activeBars[activeBars.length - 1].ts).toISOString(),
-    req.initialBalance,
-    req.accountType,
-    effectiveSpread,
-    req.commissionPerLot,
-    effectiveSlippage,
-    dataSource,
-    isDemo,
-    netProfit,
-    profitFactor,
-    winRate,
-    maxDrawdownPct,
-    expectancy,
-    avgWin,
-    avgLoss,
-    trades.length,
-    avgHoldingMinutes,
-    transactionCosts,
-    JSON.stringify(charts),
-    JSON.stringify(params),
-    actorId,
-    now
-  );
-
-  const insertTrade = db.prepare(
-    `INSERT INTO backtest_trades (
-      backtest_id, trade_no, direction, entry_ts, exit_ts, entry_price, exit_price,
-      lot_size, gross_pnl, costs, net_pnl, balance_after
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  );
-  const tx = db.transaction(() => {
-    for (const tr of trades) {
-      insertTrade.run(
-        backtestId,
-        tr.trade_no,
-        tr.direction,
-        tr.entry_ts,
-        tr.exit_ts,
-        tr.entry_price,
-        tr.exit_price,
-        tr.lot_size,
-        tr.gross_pnl,
-        tr.costs,
-        tr.net_pnl,
-        tr.balance_after
-      );
-    }
-  });
-  tx();
 
   // Update strategy test status honestly (never label proxy/partial/failed or historical bar replay as COMPLETED_VERIFIED)
   const fidelityStatus = sim.simulatorFidelity?.fidelityStatus ?? 'PROXY_ONLY';
@@ -1719,26 +1725,357 @@ export function runQuantitativeBacktest(req: BacktestRequest, actorId: string, a
         : trades.length >= 20 && profitFactor >= 1.05
           ? 'COMPLETED_VERIFIED'
           : 'COMPLETED_FAILED_GATES';
-  if (req.testType === 'Out-of-Sample') {
-    db.prepare(`UPDATE strategies SET oos_status = ?, updated_at = ? WHERE id = ?`).run(statusTag, now, strategy.id);
-  } else if (req.testType === 'Demo Trading' || req.testType === 'Paper Trading') {
-    const proxyTag = isDemo ? 'COMPLETED_DEMO_HISTORICAL' : 'HISTORICAL_SIM_PROXY';
-    db.prepare(`UPDATE strategies SET demo_status = ?, updated_at = ? WHERE id = ?`).run(proxyTag, now, strategy.id);
-  } else {
-    db.prepare(`UPDATE strategies SET backtest_status = ?, updated_at = ? WHERE id = ?`).run(statusTag, now, strategy.id);
-  }
 
-  db.prepare(
-    `UPDATE agents SET status = 'ACTIVE', task_count = task_count + 1, last_task = ?, last_updated = ? WHERE id IN ('MGR-002', 'EMP-007')`
-  ).run(`${req.testType} · ${strategy.id}`, now);
+  // Atomic transaction: header + all raw trade rows + status update + read-back count verification.
+  // Any failure rolls back the entire run so zero orphan headers or partial trade logs can ever persist.
+  persistBacktestRunAtomically({
+    backtestRow: [
+      backtestId,
+      strategy.id,
+      strategy.current_version,
+      req.testType,
+      req.timeframe,
+      new Date(activeBars[0].ts).toISOString(),
+      new Date(activeBars[activeBars.length - 1].ts).toISOString(),
+      req.initialBalance,
+      req.accountType,
+      effectiveSpread,
+      req.commissionPerLot,
+      effectiveSlippage,
+      dataSource,
+      isDemo,
+      netProfit,
+      profitFactor,
+      winRate,
+      maxDrawdownPct,
+      expectancy,
+      avgWin,
+      avgLoss,
+      trades.length,
+      avgHoldingMinutes,
+      transactionCosts,
+      JSON.stringify(charts),
+      JSON.stringify(params),
+      actorId,
+      now,
+    ],
+    trades,
+    tradeMeta: {
+      backtestId,
+      strategyId: strategy.id,
+      strategyVersion: strategy.current_version,
+      symbol: 'XAUUSD',
+      timeframe: req.timeframe,
+      dataSource,
+      dataProvenance,
+      simulatorMode,
+      configHash,
+      createdAt: now,
+    },
+    onCommittedInTx: () => {
+      if (req.testType === 'Out-of-Sample') {
+        db.prepare(`UPDATE strategies SET oos_status = ?, updated_at = ? WHERE id = ?`).run(statusTag, now, strategy.id);
+      } else if (req.testType === 'Demo Trading' || req.testType === 'Paper Trading') {
+        const proxyTag = isDemo ? 'COMPLETED_DEMO_HISTORICAL' : 'HISTORICAL_SIM_PROXY';
+        db.prepare(`UPDATE strategies SET demo_status = ?, updated_at = ? WHERE id = ?`).run(proxyTag, now, strategy.id);
+      } else {
+        db.prepare(`UPDATE strategies SET backtest_status = ?, updated_at = ? WHERE id = ?`).run(statusTag, now, strategy.id);
+      }
+
+      db.prepare(
+        `UPDATE agents SET status = 'ACTIVE', task_count = task_count + 1, last_task = ?, last_updated = ? WHERE id IN ('MGR-002', 'EMP-007')`
+      ).run(`${req.testType} · ${strategy.id}`, now);
+    },
+  });
+
+  const verification = verifyRawTradeLogReadback(backtestId);
+  if (!verification.verified) {
+    throw new Error(`PERSISTENCE_VERIFICATION_FAILED: ${verification.issues.join(' | ')}`);
+  }
 
   appendAuditLog(actorId, actorRole, 'RUN_BACKTEST', 'backtests', backtestId, {
     strategyId: strategy.id,
     testType: req.testType,
     totalTrades: trades.length,
+    persistedRawTrades: verification.persistedCount,
+    configHash,
     netProfit,
     isDemo: Boolean(isDemo),
   });
 
   return db.prepare(`SELECT * FROM backtests WHERE id = ?`).get(backtestId);
+}
+
+export interface RawTradeLogMeta {
+  backtestId: string;
+  strategyId: string;
+  strategyVersion: string;
+  symbol: string;
+  timeframe: string;
+  dataSource: string;
+  dataProvenance: string;
+  simulatorMode: string;
+  configHash: string;
+  createdAt: string;
+}
+
+export function computeConfigIntegrityHash(payload: Record<string, unknown>): string {
+  return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+}
+
+export function computeTradeIntegrityHash(record: {
+  tradeUid: string;
+  backtestId: string;
+  strategyId: string;
+  strategyVersion: string;
+  tradeNo: number;
+  symbol: string;
+  timeframe: string;
+  direction: string;
+  entryTs: number;
+  exitTs: number;
+  entryPrice: number;
+  exitPrice: number;
+  stopLoss: number | null;
+  takeProfit: number | null;
+  lotSize: number;
+  grossPnl: number;
+  spreadCost: number | null;
+  commissionCost: number | null;
+  slippageCost: number | null;
+  swapCost: number | null;
+  totalCosts: number;
+  netPnl: number;
+  balanceAfter: number;
+  exitReason: string | null;
+  dataSource: string;
+  dataProvenance: string;
+  simulatorMode: string;
+  configHash: string;
+}): string {
+  return crypto.createHash('sha256').update(JSON.stringify(record)).digest('hex');
+}
+
+export function persistBacktestRunAtomically(params: {
+  backtestRow: unknown[];
+  trades: TradeSimRecord[];
+  tradeMeta: RawTradeLogMeta;
+  onCommittedInTx?: () => void;
+}) {
+  const insertBacktest = db.prepare(
+    `INSERT INTO backtests (
+      id, strategy_id, strategy_version, test_type, symbol, timeframe,
+      period_start, period_end, initial_balance, account_type, spread_pips,
+      commission_per_lot, slippage_pips, data_source, is_demo, net_profit,
+      profit_factor, win_rate, max_drawdown, expectancy, avg_win, avg_loss,
+      total_trades, avg_holding_minutes, transaction_costs, charts_json,
+      config_json, created_by, created_at
+    ) VALUES (?, ?, ?, ?, 'XAUUSD', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+
+  const insertTrade = db.prepare(
+    `INSERT INTO backtest_trades (
+      backtest_id, trade_no, direction, entry_ts, exit_ts, entry_price, exit_price,
+      lot_size, gross_pnl, costs, net_pnl, balance_after,
+      strategy_id, strategy_version, trade_uid, symbol, timeframe,
+      stop_loss, take_profit, spread_cost, commission_cost, slippage_cost, swap_cost,
+      exit_reason, data_source, data_provenance, simulator_mode, config_hash, integrity_hash, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+
+  const { tradeMeta } = params;
+  const tx = db.transaction(() => {
+    insertBacktest.run(...params.backtestRow);
+    for (const tr of params.trades) {
+      const tradeUid = `${tradeMeta.backtestId}-T${String(tr.trade_no).padStart(5, '0')}`;
+      const stopLoss = tr.stop_loss ?? null;
+      const takeProfit = tr.take_profit ?? null;
+      const spreadCost = tr.spread_cost ?? null;
+      const commissionCost = tr.commission_cost ?? null;
+      const slippageCost = tr.slippage_cost ?? null;
+      const swapCost = tr.swap_cost ?? null;
+      const exitReason = tr.exit_reason ?? null;
+      const integrityHash = computeTradeIntegrityHash({
+        tradeUid,
+        backtestId: tradeMeta.backtestId,
+        strategyId: tradeMeta.strategyId,
+        strategyVersion: tradeMeta.strategyVersion,
+        tradeNo: tr.trade_no,
+        symbol: tradeMeta.symbol,
+        timeframe: tradeMeta.timeframe,
+        direction: tr.direction,
+        entryTs: tr.entry_ts,
+        exitTs: tr.exit_ts,
+        entryPrice: tr.entry_price,
+        exitPrice: tr.exit_price,
+        stopLoss,
+        takeProfit,
+        lotSize: tr.lot_size,
+        grossPnl: tr.gross_pnl,
+        spreadCost,
+        commissionCost,
+        slippageCost,
+        swapCost,
+        totalCosts: tr.costs,
+        netPnl: tr.net_pnl,
+        balanceAfter: tr.balance_after,
+        exitReason,
+        dataSource: tradeMeta.dataSource,
+        dataProvenance: tradeMeta.dataProvenance,
+        simulatorMode: tradeMeta.simulatorMode,
+        configHash: tradeMeta.configHash,
+      });
+
+      insertTrade.run(
+        tradeMeta.backtestId,
+        tr.trade_no,
+        tr.direction,
+        tr.entry_ts,
+        tr.exit_ts,
+        tr.entry_price,
+        tr.exit_price,
+        tr.lot_size,
+        tr.gross_pnl,
+        tr.costs,
+        tr.net_pnl,
+        tr.balance_after,
+        tradeMeta.strategyId,
+        tradeMeta.strategyVersion,
+        tradeUid,
+        tradeMeta.symbol,
+        tradeMeta.timeframe,
+        stopLoss,
+        takeProfit,
+        spreadCost,
+        commissionCost,
+        slippageCost,
+        swapCost,
+        exitReason,
+        tradeMeta.dataSource,
+        tradeMeta.dataProvenance,
+        tradeMeta.simulatorMode,
+        tradeMeta.configHash,
+        integrityHash,
+        tradeMeta.createdAt
+      );
+    }
+
+    const insertedCount = (
+      db.prepare(`SELECT COUNT(*) as c FROM backtest_trades WHERE backtest_id = ?`).get(tradeMeta.backtestId) as { c: number }
+    ).c;
+    if (insertedCount !== params.trades.length) {
+      throw new Error(
+        `PERSISTENCE_COUNT_MISMATCH: expected ${params.trades.length} raw trades for ${tradeMeta.backtestId}, persisted ${insertedCount}`
+      );
+    }
+
+    params.onCommittedInTx?.();
+  });
+
+  tx();
+}
+
+export function verifyRawTradeLogReadback(backtestId: string): {
+  backtestId: string;
+  table: 'backtest_trades';
+  expectedCount: number;
+  persistedCount: number;
+  hashVerifiedCount: number;
+  hashMismatchCount: number;
+  duplicateTradeNos: number;
+  verified: boolean;
+  issues: string[];
+} {
+  const bt = db.prepare(`SELECT id, total_trades FROM backtests WHERE id = ?`).get(backtestId) as
+    | { id: string; total_trades: number }
+    | undefined;
+  if (!bt) {
+    return {
+      backtestId,
+      table: 'backtest_trades',
+      expectedCount: 0,
+      persistedCount: 0,
+      hashVerifiedCount: 0,
+      hashMismatchCount: 0,
+      duplicateTradeNos: 0,
+      verified: false,
+      issues: [`BACKTEST_NOT_FOUND:${backtestId}`],
+    };
+  }
+
+  const rows = db
+    .prepare(`SELECT * FROM backtest_trades WHERE backtest_id = ? ORDER BY trade_no ASC`)
+    .all(backtestId) as Array<Record<string, any>>;
+
+  const issues: string[] = [];
+  if (rows.length !== bt.total_trades) {
+    issues.push(`COUNT_MISMATCH: header=${bt.total_trades} persisted=${rows.length}`);
+  }
+
+  const seenTradeNos = new Set<number>();
+  let duplicateTradeNos = 0;
+  let hashVerifiedCount = 0;
+  let hashMismatchCount = 0;
+
+  for (const r of rows) {
+    if (seenTradeNos.has(r.trade_no)) duplicateTradeNos++;
+    seenTradeNos.add(r.trade_no);
+
+    if (r.integrity_hash && r.trade_uid && r.strategy_id && r.config_hash) {
+      const expectedHash = computeTradeIntegrityHash({
+        tradeUid: r.trade_uid,
+        backtestId: r.backtest_id,
+        strategyId: r.strategy_id,
+        strategyVersion: r.strategy_version,
+        tradeNo: r.trade_no,
+        symbol: r.symbol,
+        timeframe: r.timeframe,
+        direction: r.direction,
+        entryTs: r.entry_ts,
+        exitTs: r.exit_ts,
+        entryPrice: r.entry_price,
+        exitPrice: r.exit_price,
+        stopLoss: r.stop_loss ?? null,
+        takeProfit: r.take_profit ?? null,
+        lotSize: r.lot_size,
+        grossPnl: r.gross_pnl,
+        spreadCost: r.spread_cost ?? null,
+        commissionCost: r.commission_cost ?? null,
+        slippageCost: r.slippage_cost ?? null,
+        swapCost: r.swap_cost ?? null,
+        totalCosts: r.costs,
+        netPnl: r.net_pnl,
+        balanceAfter: r.balance_after,
+        exitReason: r.exit_reason ?? null,
+        dataSource: r.data_source,
+        dataProvenance: r.data_provenance,
+        simulatorMode: r.simulator_mode,
+        configHash: r.config_hash,
+      });
+      if (expectedHash === r.integrity_hash) {
+        hashVerifiedCount++;
+      } else {
+        hashMismatchCount++;
+        issues.push(`HASH_MISMATCH: trade_uid=${r.trade_uid}`);
+      }
+    } else if (rows.length > 0) {
+      issues.push(`MISSING_RAW_METADATA: trade_no=${r.trade_no}`);
+    }
+  }
+
+  if (duplicateTradeNos > 0) {
+    issues.push(`DUPLICATE_TRADE_NOS: ${duplicateTradeNos}`);
+  }
+
+  return {
+    backtestId,
+    table: 'backtest_trades',
+    expectedCount: bt.total_trades,
+    persistedCount: rows.length,
+    hashVerifiedCount,
+    hashMismatchCount,
+    duplicateTradeNos,
+    verified: issues.length === 0,
+    issues,
+  };
 }

@@ -44,6 +44,7 @@ import { BrandLogo } from './components/BrandLogo';
 import { FullAutoHeaderControl } from './components/FullAutoHeaderControl';
 import { SplashScreen } from './components/SplashScreen';
 import { DashboardPage } from './pages/DashboardPage';
+import { CouncilOfTwentyPage } from './pages/CouncilOfTwentyPage';
 import { TradingSessionsPage } from './pages/TradingSessionsPage';
 import { CeoPage } from './pages/CeoPage';
 import { Mgr1Page } from './pages/Mgr1Page';
@@ -81,6 +82,7 @@ import { AlertsPage, ConnectivityPage, SettingsPage } from './pages/SettingsConn
 
 const NAV_ITEMS: Array<{ id: NavPageId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'dashboard', label: 'لوحة القيادة', icon: LayoutDashboard },
+  { id: 'council', label: 'مجلس العقول العشرين', icon: Crown },
   { id: 'trading-sessions', label: 'جلسات التداول الدائمة', icon: Briefcase },
   { id: 'ceo', label: 'الرئيس التنفيذي', icon: Crown },
   { id: 'mgr1', label: 'مدير السوق MGR-001', icon: Compass },
@@ -120,7 +122,7 @@ const NAV_ITEMS: Array<{ id: NavPageId; label: string; icon: React.ComponentType
 ];
 
 const VALID_PAGE_IDS = new Set<string>(NAV_ITEMS.map((i) => i.id));
-const MOBILE_PRIMARY: NavPageId[] = ['dashboard', 'trading-sessions', 'market', 'risk', 'agents'];
+const MOBILE_PRIMARY: NavPageId[] = ['dashboard', 'council', 'market', 'risk', 'agents'];
 
 export default function App() {
   const [showSplash, setShowSplash] = useState(true);
@@ -381,6 +383,7 @@ export default function App() {
         {/* Active Page Body */}
         <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-6">
           {activePage === 'dashboard' && <DashboardPage onNavigate={navigate} />}
+          {activePage === 'council' && <CouncilOfTwentyPage currentUser={user} onNavigate={navigate} />}
           {activePage === 'trading-sessions' && <TradingSessionsPage currentUser={user} />}
           {activePage === 'ceo' && <CeoPage />}
           {activePage === 'mgr1' && <Mgr1Page />}

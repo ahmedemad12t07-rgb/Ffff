@@ -1,0 +1,61 @@
+{
+  "checkpointId": "CHK-RAW-TRADE-LOGGING-AUTONOMOUS-REPAIR-20261229",
+  "issuingAuthority": "CEO-001",
+  "executionUnit": "MGR-002",
+  "timestampUtc": "2026-12-29T08:58:00.000Z",
+  "rawTradeTableInvestigation": {
+    "targetName": "raw_trade_execution_logs_v3",
+    "classification": "TABLE_NOT_FOUND",
+    "assumptionClassification": "TABLE_NAME_ASSUMPTION_ONLY",
+    "equivalentExistingStorage": "backtest_trades (paired with backtests) in SQLite data/supreme_gold.db",
+    "firestoreUsedByBacktestEngine": false
+  },
+  "confirmedRootCauses": [
+    "RAW_LOGGING_NOT_IMPLEMENTED: backtest_trades only had 13 legacy columns; 18 raw trade evidence fields (strategy_id, strategy_version, trade_uid, symbol, timeframe, stop_loss, take_profit, spread_cost, commission_cost, slippage_cost, swap_cost, exit_reason, data_source, data_provenance, simulator_mode, config_hash, integrity_hash, created_at) were dropped prior to persistence.",
+    "PERSISTENCE_FAILURE: INSERT INTO backtests ran outside db.transaction() for backtest_trades, allowing orphan headers on mid-batch failures; backtestId used millisecond-only BT-${Date.now()} causing PK collision risk; no UNIQUE index prevented duplicate (backtest_id, trade_no) rows.",
+    "HISTORICAL_EVIDENCE_NEVER_CREATED: Live DB has backtests=0 and backtest_trades=0; archived JSONs reference a prior pre-reset DB snapshot (backtests=1, backtest_trades=43) not present on disk. No historical raw logs were fabricated or reconstructed."
+  ],
+  "strategyPreservation": {
+    "STRAT-001": { "existsInCurrentDb": true, "status": "DRAFT", "backtestCount": 0, "rulesModified": false },
+    "STRAT-002": { "existsInCurrentDb": true, "status": "DRAFT", "backtestCount": 0, "rulesModified": false },
+    "STRAT-1798492845656": { "existsInCurrentDb": false, "status": "NOT_FOUND" },
+    "STRAT-1798471339520": { "existsInCurrentDb": false, "status": "NOT_FOUND" },
+    "STRAT-1798492802143": { "existsInCurrentDb": false, "status": "NOT_FOUND" },
+    "defaultRiskLimitsUnchanged": { "maxDailyDrawdownPct": 2, "maxTotalDrawdownPct": 6, "maxRiskPerTradePct": 0.5 }
+  },
+  "repairsImplemented": [
+    "server/db.ts: Added 18 nullable raw evidence columns via idempotent safeAlterColumns on existing backtest_trades plus idx_backtest_trades_run_no (UNIQUE), idx_backtest_trades_uid (UNIQUE partial), and idx_backtest_trades_strategy.",
+    "server/engines/backtestEngine.ts: Captured itemized spread_cost, commission_cost, slippage_cost, swap_cost, stop_loss, take_profit, and exit_reason across both RULE_FAITHFUL and LEGACY_SMA_PROXY without changing trading logic; upgraded runQuantitativeBacktest to collision-resistant BT-<ts>-<hex> IDs, SHA-256 config_hash & per-trade integrity_hash, single atomic db.transaction() wrapping header + trades + status updates (persistBacktestRunAtomically), explicit NEW_RESEARCH_RUN provenance, and mandatory post-write verifyRawTradeLogReadback() check."
+  ],
+  "verification": {
+    "compileApplet": "VERIFIED",
+    "lintAppletTscNoEmit": "VERIFIED",
+    "vitestRawTradeLoggingRepair": "7/7 PASS (VERIFIED)",
+    "vitestRegressionSuites": "6/6 suites, 37/37 PASS (VERIFIED)",
+    "liveLocalDbMigration": {
+      "status": "VERIFIED",
+      "backtestTradesColumnCount": 31,
+      "indexes": ["idx_backtest_trades_run_no", "idx_backtest_trades_uid", "idx_backtest_trades_strategy"],
+      "backtestsCount": 0,
+      "backtestTradesCount": 0
+    },
+    "isolatedSampleRun": {
+      "runId": "BT-1798534666766-1E1C2F",
+      "strategyId": "STRAT-002",
+      "expectedCount": 98,
+      "persistedCount": 98,
+      "hashVerifiedCount": 98,
+      "hashMismatchCount": 0,
+      "duplicateTradeNos": 0,
+      "verified": true
+    }
+  },
+  "statisticalReadiness": {
+    "newResearchRunsRawEvidence": "VERIFIED (capable of capturing trade-level inputs for OOS, WF, Bootstrap, DSR, PBO, MC, cost sensitivity, regime, reproducibility)",
+    "historicalStatisticalValidation": "INSUFFICIENT_EVIDENCE (live DB has 0 historical backtests/trades; 3 referenced strategies missing)"
+  },
+  "deploymentStatus": {
+    "localDevWorkspace": "VERIFIED (dev server restarted, SQLite migration applied locally)",
+    "productionRenderDeployment": "IMPLEMENTED (local workspace only; NOT independently confirmed deployed to Render)"
+  }
+}

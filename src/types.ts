@@ -1,5 +1,6 @@
 export type NavPageId =
   | 'dashboard'
+  | 'council'
   | 'trading-sessions'
   | 'ceo'
   | 'mgr1'

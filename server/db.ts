@@ -3067,6 +3067,25 @@ export function initDatabase(): void {
     `ALTER TABLE positions ADD COLUMN closed_at TEXT;`,
     `ALTER TABLE orders ADD COLUMN filled_price REAL;`,
     `ALTER TABLE orders ADD COLUMN price_source TEXT;`,
+    // Raw trade evidence enrichment on existing backtest_trades (nullable so historical rows stay NULL, never fabricated zeros)
+    `ALTER TABLE backtest_trades ADD COLUMN strategy_id TEXT;`,
+    `ALTER TABLE backtest_trades ADD COLUMN strategy_version TEXT;`,
+    `ALTER TABLE backtest_trades ADD COLUMN trade_uid TEXT;`,
+    `ALTER TABLE backtest_trades ADD COLUMN symbol TEXT;`,
+    `ALTER TABLE backtest_trades ADD COLUMN timeframe TEXT;`,
+    `ALTER TABLE backtest_trades ADD COLUMN stop_loss REAL;`,
+    `ALTER TABLE backtest_trades ADD COLUMN take_profit REAL;`,
+    `ALTER TABLE backtest_trades ADD COLUMN spread_cost REAL;`,
+    `ALTER TABLE backtest_trades ADD COLUMN commission_cost REAL;`,
+    `ALTER TABLE backtest_trades ADD COLUMN slippage_cost REAL;`,
+    `ALTER TABLE backtest_trades ADD COLUMN swap_cost REAL;`,
+    `ALTER TABLE backtest_trades ADD COLUMN exit_reason TEXT;`,
+    `ALTER TABLE backtest_trades ADD COLUMN data_source TEXT;`,
+    `ALTER TABLE backtest_trades ADD COLUMN data_provenance TEXT;`,
+    `ALTER TABLE backtest_trades ADD COLUMN simulator_mode TEXT;`,
+    `ALTER TABLE backtest_trades ADD COLUMN config_hash TEXT;`,
+    `ALTER TABLE backtest_trades ADD COLUMN integrity_hash TEXT;`,
+    `ALTER TABLE backtest_trades ADD COLUMN created_at TEXT;`,
   ];
   for (const sql of safeAlterColumns) {
     try {
@@ -3075,6 +3094,12 @@ export function initDatabase(): void {
       // column already exists
     }
   }
+  // Idempotency & audit indexes on existing backtest_trades
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_backtest_trades_run_no ON backtest_trades(backtest_id, trade_no);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_backtest_trades_uid ON backtest_trades(trade_uid) WHERE trade_uid IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_backtest_trades_strategy ON backtest_trades(strategy_id, created_at);
+  `);
 
   seedInitialReferenceData();
   seedV3FoundationData();
