@@ -35,7 +35,6 @@ export function playGateOpeningSound(muted: boolean): void {
     lowFilter.frequency.exponentialRampToValueAtTime(340, now + 4.0);
     lowFilter.connect(master);
 
-    // Warm deep fifth drone (D2 + A2 + D3 subtle shimmer)
     const freqs = [73.42, 110.0, 146.83];
     freqs.forEach((f, idx) => {
       const osc = ctx.createOscillator();
@@ -50,7 +49,6 @@ export function playGateOpeningSound(muted: boolean): void {
       osc.stop(now + 4.2);
     });
 
-    // Subtle golden chime as bullion forms into emblem
     const chime = ctx.createOscillator();
     const chimeGain = ctx.createGain();
     chime.type = 'sine';
@@ -111,6 +109,68 @@ export function playAlertPulseSound(muted: boolean): void {
     gain.connect(ctx.destination);
     osc.start(now);
     osc.stop(now + 0.48);
+  } catch {
+    // Ignore audio errors
+  }
+}
+
+/** Dramatic low resonant boom + golden harmonic ring when the CEO seals a decision */
+export function playDecisionSlamSound(muted: boolean): void {
+  if (muted) return;
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const sub = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(130, now);
+    sub.frequency.exponentialRampToValueAtTime(36, now + 0.55);
+    subGain.gain.setValueAtTime(0.001, now);
+    subGain.gain.exponentialRampToValueAtTime(0.22, now + 0.02);
+    subGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.9);
+    sub.connect(subGain);
+    subGain.connect(ctx.destination);
+    sub.start(now);
+    sub.stop(now + 0.95);
+
+    const ring = ctx.createOscillator();
+    const ringGain = ctx.createGain();
+    ring.type = 'triangle';
+    ring.frequency.setValueAtTime(293.66, now);
+    ring.frequency.exponentialRampToValueAtTime(220, now + 1.1);
+    ringGain.gain.setValueAtTime(0.0001, now);
+    ringGain.gain.exponentialRampToValueAtTime(0.06, now + 0.03);
+    ringGain.gain.exponentialRampToValueAtTime(0.0001, now + 1.3);
+    ring.connect(ringGain);
+    ringGain.connect(ctx.destination);
+    ring.start(now);
+    ring.stop(now + 1.35);
+  } catch {
+    // Ignore audio errors
+  }
+}
+
+/** Slow-motion aura burst shimmer */
+export function playAuraBurstSound(muted: boolean): void {
+  if (muted) return;
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(220, now);
+    osc.frequency.exponentialRampToValueAtTime(660, now + 0.38);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(0.055, now + 0.06);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.85);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.9);
   } catch {
     // Ignore audio errors
   }

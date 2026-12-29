@@ -117,11 +117,17 @@ function createMockPool(state: MockPgState): Pool {
       return { rows };
     }
 
-    if (/^SELECT payload_json FROM pg_institution_snapshots/i.test(clean)) {
+    const snapSelectMatch = clean.match(/^SELECT (?:left\(\s*payload_json\s*,\s*(\d+)\s*\)\s+AS\s+)?payload_json FROM pg_institution_snapshots/i);
+    if (snapSelectMatch) {
+      const prefixLen = snapSelectMatch[1] ? Number(snapSelectMatch[1]) : null;
       const keyMatch = clean.match(/snapshot_key\s*=\s*'([^']+)'/i);
       const targetKey = keyMatch ? keyMatch[1] : String(params[0] ?? 'CORE_STATE');
       const row = state.pg_institution_snapshots.find((r) => r.snapshot_key === targetKey);
-      return { rows: row ? [row] : [] };
+      if (!row) return { rows: [] };
+      if (prefixLen !== null && typeof row.payload_json === 'string') {
+        return { rows: [{ ...row, payload_json: row.payload_json.slice(0, prefixLen) }] };
+      }
+      return { rows: [row] };
     }
 
     if (/SELECT id, status, promoted_by, promoted_at, created_at FROM pg_mind_weight_versions/i.test(clean)) {

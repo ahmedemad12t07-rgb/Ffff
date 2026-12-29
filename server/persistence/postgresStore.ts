@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
+import { StringDecoder } from 'node:string_decoder';
 import zlib from 'node:zlib';
-import { Pool, type PoolConfig } from 'pg';
+import pg, { Pool, type PoolConfig } from 'pg';
 import type Database from 'better-sqlite3';
 import {
   ensureMindLearningPostgresSchema,
@@ -24,6 +25,22 @@ let pgNextRetryAt = 0;
 let pgBackoffReason: string | null = null;
 let pgLastWarnedDnsHost: string | null = null;
 let pgInternalHostBlocked = false;
+let activeHydrationPromise: Promise<{ hydrated: boolean; restoredCounts: Record<string, number> }> | null = null;
+
+/**
+ * Raw JSON/JSONB type parser override for node-postgres.
+ * Prevents V8 JsonParser::ParseJson from exploding every JSON/JSONB column into heap objects
+ * when rows are immediately stored as JSON text in SQLite or streamed as text.
+ * OID 114 = json, OID 3802 = jsonb.
+ */
+const RAW_JSON_PG_TYPES: PoolConfig['types'] = {
+  getTypeParser(oid: number, format?: 'text' | 'binary') {
+    if (oid === 114 || oid === 3802) {
+      return (val: string) => val;
+    }
+    return pg.types.getTypeParser(oid as Parameters<typeof pg.types.getTypeParser>[0], format);
+  },
+};
 
 const BARE_RENDER_INTERNAL_HOST_RE = /^dpg-[a-z0-9]+-[a-z]$/i;
 const DNS_FAILURE_RE = /ENOTFOUND|EAI_AGAIN|getaddrinfo/i;
@@ -78,18 +95,20 @@ function buildPostgresConfig(): PoolConfig | null {
       10_000,
       Math.min(120_000, Number(process.env.PG_STATEMENT_TIMEOUT_MS || 30_000))
     );
-    const poolMax = Math.max(1, Math.min(12, Number(process.env.PG_POOL_MAX || 4) || 4));
+    const defaultPoolMax = process.env.RENDER === 'true' ? 2 : 2;
+    const poolMax = Math.max(1, Math.min(8, Number(process.env.PG_POOL_MAX || defaultPoolMax) || defaultPoolMax));
     return {
       connectionString: databaseUrl,
       ssl: needsSsl ? { rejectUnauthorized: strictSsl } : undefined,
       max: poolMax,
-      idleTimeoutMillis: 30_000,
+      idleTimeoutMillis: 20_000,
       connectionTimeoutMillis: connectTimeoutMs,
       statement_timeout: statementTimeoutMs,
       query_timeout: statementTimeoutMs,
       keepAlive: true,
       keepAliveInitialDelayMillis: 10_000,
-      allowExitOnIdle: false,
+      allowExitOnIdle: true,
+      types: RAW_JSON_PG_TYPES,
     };
   }
 
@@ -125,7 +144,8 @@ function buildPostgresConfig(): PoolConfig | null {
     Math.min(120_000, Number(process.env.PG_STATEMENT_TIMEOUT_MS || 30_000))
   );
 
-  const hostPoolMax = Math.max(1, Math.min(12, Number(process.env.PG_POOL_MAX || 4) || 4));
+  const defaultHostPoolMax = process.env.RENDER === 'true' ? 2 : 2;
+  const hostPoolMax = Math.max(1, Math.min(8, Number(process.env.PG_POOL_MAX || defaultHostPoolMax) || defaultHostPoolMax));
   return {
     host,
     user,
@@ -134,13 +154,14 @@ function buildPostgresConfig(): PoolConfig | null {
     port: Number.isFinite(port) && port > 0 ? port : 5432,
     ssl: needsHostSsl ? { rejectUnauthorized: strictSsl } : undefined,
     max: hostPoolMax,
-    idleTimeoutMillis: 30_000,
+    idleTimeoutMillis: 20_000,
     connectionTimeoutMillis: connectTimeoutMs,
     statement_timeout: statementTimeoutMs,
     query_timeout: statementTimeoutMs,
     keepAlive: true,
     keepAliveInitialDelayMillis: 10_000,
-    allowExitOnIdle: false,
+    allowExitOnIdle: true,
+    types: RAW_JSON_PG_TYPES,
   };
 }
 
@@ -189,6 +210,21 @@ function resetDeadPostgresPool(reasonMsg: string, backoffMs: number, backoffReas
   pgInitAttempted = false;
   if (stale) {
     void stale.end().catch(() => undefined);
+  }
+}
+
+export async function closePostgresPool(): Promise<void> {
+  if (snapshotTimer) {
+    clearTimeout(snapshotTimer);
+    snapshotTimer = null;
+  }
+  const active = pgPool;
+  pgPool = null;
+  pgInitAttempted = false;
+  pgSchemaReady = false;
+  pgConnectedLogged = false;
+  if (active) {
+    await active.end().catch(() => undefined);
   }
 }
 
@@ -1184,6 +1220,157 @@ function shouldIncludeInExtendedSnapshot(tableName: string): boolean {
   return true;
 }
 
+interface ExtendedEnvelopeMetadata {
+  format?: string;
+  tableCount?: number;
+  totalRows?: number;
+  tableRowCounts?: Record<string, number>;
+}
+
+/**
+ * Extracts small metadata fields from a serialized ExtendedSnapshotEnvelope
+ * WITHOUT calling JSON.parse on the multi-megabyte base64 "data" field.
+ */
+function extractEnvelopeMetadata(raw: unknown): ExtendedEnvelopeMetadata {
+  if (raw && typeof raw === 'object') {
+    const obj = raw as Partial<ExtendedSnapshotEnvelope>;
+    return {
+      format: obj.format,
+      tableCount: Number(obj.tableCount || 0),
+      totalRows: Number(obj.totalRows || 0),
+      tableRowCounts: obj.tableRowCounts && typeof obj.tableRowCounts === 'object' ? obj.tableRowCounts : undefined,
+    };
+  }
+  if (typeof raw !== 'string' || !raw) return {};
+
+  const dataKeyIdx = raw.indexOf('"data"');
+  const headerSlice = dataKeyIdx > 0 ? raw.slice(0, dataKeyIdx) : raw.slice(0, 65536);
+
+  const fmtMatch = headerSlice.match(/"format"\s*:\s*"([^"]+)"/);
+  const tcMatch = headerSlice.match(/"tableCount"\s*:\s*(\d+)/);
+  const trMatch = headerSlice.match(/"totalRows"\s*:\s*(\d+)/);
+
+  let tableRowCounts: Record<string, number> | undefined;
+  const countsKeyIdx = headerSlice.indexOf('"tableRowCounts"');
+  if (countsKeyIdx >= 0) {
+    const braceStart = headerSlice.indexOf('{', countsKeyIdx);
+    const braceEnd = braceStart >= 0 ? headerSlice.indexOf('}', braceStart) : -1;
+    if (braceStart >= 0 && braceEnd > braceStart) {
+      try {
+        const parsedCounts = JSON.parse(headerSlice.slice(braceStart, braceEnd + 1)) as Record<string, unknown>;
+        tableRowCounts = {};
+        for (const [k, v] of Object.entries(parsedCounts)) {
+          tableRowCounts[k] = Number(v || 0);
+        }
+      } catch {
+        tableRowCounts = undefined;
+      }
+    }
+  }
+
+  return {
+    format: fmtMatch?.[1],
+    tableCount: tcMatch ? Number(tcMatch[1]) : 0,
+    totalRows: trMatch ? Number(trMatch[1]) : 0,
+    tableRowCounts,
+  };
+}
+
+/**
+ * Locates the base64 character bounds of the "data" field inside an envelope JSON string
+ * without allocating a parsed envelope object or copying the base64 payload.
+ */
+function findEnvelopeDataRange(raw: string): { start: number; end: number } | null {
+  const keyIdx = raw.indexOf('"data"');
+  if (keyIdx === -1) return null;
+  const colonIdx = raw.indexOf(':', keyIdx + 6);
+  if (colonIdx === -1) return null;
+  const openQuote = raw.indexOf('"', colonIdx + 1);
+  if (openQuote === -1) return null;
+  const closeQuote = raw.indexOf('"', openQuote + 1);
+  if (closeQuote === -1 || closeQuote <= openQuote + 1) return null;
+  return { start: openQuote + 1, end: closeQuote };
+}
+
+/**
+ * Streams a single SQLite table-by-table gzipped JSON archive using O(1 row) memory.
+ * Preserves the exact `gzip-base64-json-v1` envelope format and never buffers the full DB in RAM.
+ */
+async function gzipSqliteTablesStreaming(
+  sqliteDb: Database.Database,
+  tableNames: string[]
+): Promise<{
+  gzipBuffer: Buffer;
+  tableCount: number;
+  totalRows: number;
+  tableRowCounts: Record<string, number>;
+}> {
+  const gzip = zlib.createGzip({ level: 6, chunkSize: 16 * 1024 });
+  const chunks: Buffer[] = [];
+  let streamError: Error | null = null;
+
+  const finishPromise = new Promise<void>((resolve, reject) => {
+    gzip.on('data', (chunk: Buffer) => chunks.push(chunk));
+    gzip.on('end', () => resolve());
+    gzip.on('error', (err) => {
+      streamError = err;
+      reject(err);
+    });
+  });
+
+  const writeChunk = async (str: string): Promise<void> => {
+    if (streamError) throw streamError;
+    if (!gzip.write(str, 'utf8')) {
+      await new Promise<void>((resolve) => gzip.once('drain', resolve));
+    }
+  };
+
+  const tableRowCounts: Record<string, number> = {};
+  let tableCount = 0;
+  let totalRows = 0;
+  let wroteFirstTable = false;
+
+  await writeChunk('{');
+  for (const name of tableNames) {
+    try {
+      const countRow = sqliteDb.prepare(`SELECT COUNT(*) AS c FROM "${name}"`).get() as { c?: number } | undefined;
+      const rowCount = Number(countRow?.c || 0);
+      tableRowCounts[name] = rowCount;
+      if (rowCount === 0) continue;
+
+      const stmt = sqliteDb.prepare(`SELECT * FROM "${name}"`);
+      if (wroteFirstTable) await writeChunk(',');
+      wroteFirstTable = true;
+      await writeChunk(`${JSON.stringify(name)}:[`);
+
+      let firstRow = true;
+      let actualRows = 0;
+      for (const row of stmt.iterate() as IterableIterator<Record<string, unknown>>) {
+        if (!firstRow) await writeChunk(',');
+        firstRow = false;
+        await writeChunk(JSON.stringify(row));
+        actualRows += 1;
+      }
+
+      await writeChunk(']');
+      tableRowCounts[name] = actualRows;
+      if (actualRows > 0) {
+        tableCount += 1;
+        totalRows += actualRows;
+      }
+    } catch {
+      // Skip unreadable virtual/transient tables
+    }
+  }
+  await writeChunk('}');
+  gzip.end();
+  await finishPromise;
+
+  const gzipBuffer = Buffer.concat(chunks);
+  chunks.length = 0;
+  return { gzipBuffer, tableCount, totalRows, tableRowCounts };
+}
+
 export async function pushExtendedSqliteSnapshotToPostgres(
   sqliteDb: Database.Database,
   poolOverride?: Pool | null,
@@ -1201,24 +1388,25 @@ export async function pushExtendedSqliteSnapshotToPostgres(
     return { pushed: false, skippedReason: 'PG_UNAVAILABLE', tableCount: 0, totalRows: 0, tableRowCounts: {}, gzipBytes: 0 };
   }
 
-  const allTables = sqliteDb
-    .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`)
-    .all() as Array<{ name: string }>;
+  const allTables = (
+    sqliteDb.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`).all() as Array<{ name: string }>
+  )
+    .map((t) => t.name)
+    .filter(shouldIncludeInExtendedSnapshot);
 
-  const snapshotTables: Record<string, Array<Record<string, unknown>>> = {};
+  // Fast row-count pass (zero row data loaded into RAM)
   const tableRowCounts: Record<string, number> = {};
   let tableCount = 0;
   let totalRows = 0;
-
-  for (const { name } of allTables) {
-    if (!shouldIncludeInExtendedSnapshot(name)) continue;
+  const nonEmptyTables: string[] = [];
+  for (const name of allTables) {
     try {
-      const rows = sqliteDb.prepare(`SELECT * FROM "${name}"`).all() as Array<Record<string, unknown>>;
-      tableRowCounts[name] = rows.length;
-      if (rows.length > 0) {
-        snapshotTables[name] = rows;
+      const cnt = Number((sqliteDb.prepare(`SELECT COUNT(*) AS c FROM "${name}"`).get() as { c?: number } | undefined)?.c || 0);
+      tableRowCounts[name] = cnt;
+      if (cnt > 0) {
         tableCount += 1;
-        totalRows += rows.length;
+        totalRows += cnt;
+        nonEmptyTables.push(name);
       }
     } catch {
       // Skip unreadable virtual/transient tables
@@ -1229,45 +1417,32 @@ export async function pushExtendedSqliteSnapshotToPostgres(
     return { pushed: false, skippedReason: 'LOCAL_EMPTY', tableCount: 0, totalRows: 0, tableRowCounts, gzipBytes: 0 };
   }
 
-  const maxSnapshotBytes = Math.max(
-    1024 * 1024,
-    Math.min(64 * 1024 * 1024, Number(process.env.PG_MAX_EXTENDED_SNAPSHOT_BYTES || 8 * 1024 * 1024) || 8 * 1024 * 1024)
-  );
   if (!options?.force && !options?.allowShrink) {
     try {
-      let skipMetaFetch = false;
+      let remoteRaw: unknown = null;
       try {
-        const sizeRes = await pool.query(
-          `SELECT octet_length(payload_json) AS payload_bytes FROM pg_institution_snapshots WHERE snapshot_key = $1`,
+        // Fetch ONLY the header prefix (< 64KB) so the multi-MB base64 payload never crosses the wire
+        const headRes = await pool.query(
+          `SELECT left(payload_json, 65536) AS payload_json FROM pg_institution_snapshots WHERE snapshot_key = $1`,
           [EXTENDED_SNAPSHOT_KEY]
         );
-        const rawBytes = sizeRes?.rows?.[0]?.payload_bytes;
-        if (typeof rawBytes === 'number' || (typeof rawBytes === 'string' && /^\d+$/.test(rawBytes))) {
-          const byteLen = Number(rawBytes);
-          if (byteLen > maxSnapshotBytes) {
-            console.warn(
-              `[PostgresStore] Skipping extended snapshot remote pre-check parse (${byteLen} bytes > limit ${maxSnapshotBytes} bytes) to stay within RAM budget.`
-            );
-            skipMetaFetch = true;
-          }
+        if (headRes.rows.length > 0 && headRes.rows[0]?.payload_json) {
+          remoteRaw = headRes.rows[0].payload_json;
         }
       } catch {
-        // Fallback for mock pools or dialects without octet_length
+        // Fallback for mock pools without left() SQL function
+        const remoteRes = await pool.query(
+          `SELECT payload_json FROM pg_institution_snapshots WHERE snapshot_key = $1`,
+          [EXTENDED_SNAPSHOT_KEY]
+        );
+        if (remoteRes.rows.length > 0 && remoteRes.rows[0]?.payload_json) {
+          remoteRaw = remoteRes.rows[0].payload_json;
+        }
       }
-      const remoteRes = skipMetaFetch
-        ? { rows: [] as Array<Record<string, unknown>> }
-        : await pool.query(
-            `SELECT payload_json FROM pg_institution_snapshots WHERE snapshot_key = $1`,
-            [EXTENDED_SNAPSHOT_KEY]
-          );
-      if (remoteRes.rows.length > 0 && remoteRes.rows[0]?.payload_json) {
-        const raw = remoteRes.rows[0].payload_json;
-        if (typeof raw === 'string' && raw.length > maxSnapshotBytes) {
-          console.warn(
-            `[PostgresStore] Skipping extended snapshot pre-check JSON.parse (${raw.length} chars > limit ${maxSnapshotBytes}).`
-          );
-        } else {
-        const parsed = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Partial<ExtendedSnapshotEnvelope>;
+
+      if (remoteRaw) {
+        const parsed = extractEnvelopeMetadata(remoteRaw);
+        remoteRaw = null;
         const remoteRows = Number(parsed?.totalRows || 0);
         const remoteCounts = parsed?.tableRowCounts || {};
         const shrinkingTables = Object.keys(remoteCounts).filter((t) => {
@@ -1288,8 +1463,6 @@ export async function pushExtendedSqliteSnapshotToPostgres(
             gzipBytes: 0,
           };
         }
-        // Only guard against severe accidental cold-boot wipe (e.g. local DB missing >50% of tables or >50% of rows)
-        // so normal legitimate deletions are not permanently frozen.
         const remoteTableCount = Number(parsed?.tableCount || 0);
         const isProbableColdStartWipe =
           remoteRows > 0 &&
@@ -1308,7 +1481,6 @@ export async function pushExtendedSqliteSnapshotToPostgres(
             gzipBytes: 0,
           };
         }
-        }
       }
     } catch (err) {
       console.warn('[PostgresStore] Extended snapshot remote pre-check warning:', err instanceof Error ? err.message : err);
@@ -1316,17 +1488,20 @@ export async function pushExtendedSqliteSnapshotToPostgres(
   }
 
   const now = new Date().toISOString();
-  const gz = zlib.gzipSync(Buffer.from(JSON.stringify(snapshotTables), 'utf8'));
-  const envelope: ExtendedSnapshotEnvelope = {
-    format: 'gzip-base64-json-v1',
-    tableCount,
-    totalRows,
-    tableRowCounts,
-    direction: 'SQLITE_TO_PG',
+  const streamed = await gzipSqliteTablesStreaming(sqliteDb, nonEmptyTables);
+  const gzipBytes = streamed.gzipBuffer.length;
+  const headerObj = {
+    format: 'gzip-base64-json-v1' as const,
+    tableCount: streamed.tableCount,
+    totalRows: streamed.totalRows,
+    tableRowCounts: streamed.tableRowCounts,
+    direction: 'SQLITE_TO_PG' as const,
     syncReason: options?.syncReason || (options?.allowShrink ? 'EXPLICIT_SYNC_WITH_DELETIONS' : 'SCHEDULED_SYNC'),
     createdAt: now,
-    data: gz.toString('base64'),
   };
+  // Build envelope string without intermediate cloned object containing base64 data
+  const headerPrefix = JSON.stringify(headerObj).slice(0, -1);
+  const payloadText = `${headerPrefix},"data":"${streamed.gzipBuffer.toString('base64')}"}`;
 
   await pool.query(
     `INSERT INTO pg_institution_snapshots (snapshot_key, payload_json, updated_at)
@@ -1334,115 +1509,38 @@ export async function pushExtendedSqliteSnapshotToPostgres(
      ON CONFLICT (snapshot_key) DO UPDATE SET
        payload_json = EXCLUDED.payload_json,
        updated_at = EXCLUDED.updated_at`,
-    [EXTENDED_SNAPSHOT_KEY, JSON.stringify(envelope), now]
+    [EXTENDED_SNAPSHOT_KEY, payloadText, now]
   );
 
-  return { pushed: true, tableCount, totalRows, tableRowCounts, gzipBytes: gz.length };
+  return {
+    pushed: true,
+    tableCount: streamed.tableCount,
+    totalRows: streamed.totalRows,
+    tableRowCounts: streamed.tableRowCounts,
+    gzipBytes,
+  };
 }
 
-export async function hydrateExtendedSqliteSnapshotFromPostgres(
+/**
+ * Streaming table-by-table importer fed by zlib.createGunzip().
+ * Parses ONE row object at a time and flushes SQLite transactions in bounded 100-row batches.
+ * Peak V8 heap remains ~O(100 rows) even for multi-dozen-MB snapshots.
+ */
+async function streamRestoreExtendedSnapshotTables(
   sqliteDb: Database.Database,
-  poolOverride?: Pool | null
+  base64Source: string | { raw: string; start: number; end: number },
+  maxDecompressedBytes: number
 ): Promise<{
-  hydrated: boolean;
   tablesRestored: number;
   rowsRestored: number;
   skippedMissingTables: string[];
   tableCounts: Record<string, number>;
 }> {
-  const pool = poolOverride !== undefined ? poolOverride : await getPostgresPool();
-  if (!pool) return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
-
-  if (process.env.SKIP_EXTENDED_PG_HYDRATE === 'true') {
-    console.warn('[PostgresStore] Extended snapshot hydration skipped (SKIP_EXTENDED_PG_HYDRATE=true).');
-    return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
-  }
-
-  const maxSnapshotBytes = Math.max(
-    1024 * 1024,
-    Math.min(64 * 1024 * 1024, Number(process.env.PG_MAX_EXTENDED_SNAPSHOT_BYTES || 8 * 1024 * 1024) || 8 * 1024 * 1024)
-  );
-  const maxDecompressedBytes = Math.max(
-    4 * 1024 * 1024,
-    Math.min(96 * 1024 * 1024, Number(process.env.PG_MAX_EXTENDED_DECOMPRESSED_BYTES || 24 * 1024 * 1024) || 24 * 1024 * 1024)
-  );
-
-  try {
-    const sizeRes = await pool.query(
-      `SELECT octet_length(payload_json) AS payload_bytes FROM pg_institution_snapshots WHERE snapshot_key = $1`,
-      [EXTENDED_SNAPSHOT_KEY]
-    );
-    const rawBytes = sizeRes?.rows?.[0]?.payload_bytes;
-    if (typeof rawBytes === 'number' || (typeof rawBytes === 'string' && /^\d+$/.test(rawBytes))) {
-      const byteLen = Number(rawBytes);
-      if (byteLen === 0) {
-        return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
-      }
-      if (byteLen > maxSnapshotBytes) {
-        console.warn(
-          `[PostgresStore] Skipped extended snapshot boot hydration (${byteLen} bytes > ${maxSnapshotBytes} byte RAM safety limit) to prevent OOM.`
-        );
-        return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
-      }
-    }
-  } catch {
-    // Fallback for mock pools without octet_length support
-  }
-
-  const remoteRes = await pool.query(
-    `SELECT payload_json FROM pg_institution_snapshots WHERE snapshot_key = $1`,
-    [EXTENDED_SNAPSHOT_KEY]
-  );
-  if (remoteRes.rows.length === 0 || !remoteRes.rows[0]?.payload_json) {
-    return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
-  }
-
-  let raw: unknown = remoteRes.rows[0].payload_json;
-  remoteRes.rows.length = 0;
-  if (typeof raw === 'string' && raw.length > maxSnapshotBytes) {
-    console.warn(
-      `[PostgresStore] Skipped extended snapshot JSON.parse (${raw.length} chars > ${maxSnapshotBytes} RAM safety limit) to prevent OOM.`
-    );
-    raw = null;
-    return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
-  }
-
-  const envelope = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Partial<ExtendedSnapshotEnvelope>;
-  raw = null;
-  if (envelope?.format !== 'gzip-base64-json-v1' || typeof envelope.data !== 'string' || !envelope.data) {
-    return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
-  }
-
-  let gzBuf: Buffer | null = Buffer.from(envelope.data, 'base64');
-  envelope.data = '';
-  let decompressed: string | null = null;
-  try {
-    decompressed = zlib.gunzipSync(gzBuf, { maxOutputLength: maxDecompressedBytes }).toString('utf8');
-  } catch (err) {
-    gzBuf = null;
-    console.warn(
-      `[PostgresStore] Skipped extended snapshot gunzip to protect RAM (${err instanceof Error ? err.message : String(err)}).`
-    );
-    return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
-  }
-  gzBuf = null;
-
-  const parsedTables = JSON.parse(decompressed) as Record<string, Array<Record<string, unknown>>>;
-  decompressed = null;
-  if (!parsedTables || typeof parsedTables !== 'object') {
-    return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
-  }
-
   const existingTables = new Set(
     (sqliteDb.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all() as Array<{ name: string }>).map(
       (r) => r.name
     )
   );
-
-  let tablesRestored = 0;
-  let rowsRestored = 0;
-  const skippedMissingTables: string[] = [];
-  const tableCounts: Record<string, number> = {};
 
   const SEED_MUTABLE_STATE_TABLES = new Set<string>([
     'agents',
@@ -1503,115 +1601,563 @@ export async function hydrateExtendedSqliteSnapshotFromPostgres(
       const remoteState = tableName === 'mgr1_specialists' ? remoteRow.test_status : remoteRow.status;
       if (isSeedStateValue(localState) && !isSeedStateValue(remoteState)) return true;
     }
-
     for (const tsCol of ['executed_at', 'updated_at', 'last_updated', 'last_run_at', 'created_at']) {
       if (remoteRow[tsCol] !== undefined) {
         const remoteTs = String(remoteRow[tsCol] ?? '');
         const localTs = String(localRow[tsCol] ?? '');
-        if (remoteTs && (!localTs || remoteTs > localTs)) {
-          return true;
-        }
+        if (remoteTs && (!localTs || remoteTs > localTs)) return true;
       }
     }
     return false;
   };
 
-  const prevFk = Number(sqliteDb.pragma('foreign_keys', { simple: true }) || 0);
-  if (prevFk) {
-    sqliteDb.pragma('foreign_keys = OFF');
+  let tablesRestored = 0;
+  let rowsRestored = 0;
+  const skippedMissingTables: string[] = [];
+  const tableCounts: Record<string, number> = {};
+
+  interface ActiveTableWriter {
+    tableName: string;
+    valid: boolean;
+    changed: number;
+    sampleKeys: string[];
+    pkCols: string[];
+    updateCols: string[];
+    canSafeUpdate: boolean;
+    stmt: Database.Statement | null;
+    selectExistingStmt: Database.Statement | null;
+    updateStmt: Database.Statement | null;
+    tableInfo: Array<{ name: string; pk: number }>;
+    colSet: Set<string>;
+    batch: Array<Record<string, unknown>>;
   }
-  try {
-    const restoreTx = sqliteDb.transaction(() => {
-      for (const [tableName, rows] of Object.entries(parsedTables)) {
-        if (!shouldIncludeInExtendedSnapshot(tableName)) continue;
-        if (!Array.isArray(rows) || rows.length === 0) continue;
-        if (!existingTables.has(tableName)) {
-          skippedMissingTables.push(tableName);
+
+  let activeWriter: ActiveTableWriter | null = null;
+  const BATCH_SIZE = 100;
+
+  const prepareTableWriter = (tableName: string): ActiveTableWriter => {
+    if (!shouldIncludeInExtendedSnapshot(tableName)) {
+      return {
+        tableName,
+        valid: false,
+        changed: 0,
+        sampleKeys: [],
+        pkCols: [],
+        updateCols: [],
+        canSafeUpdate: false,
+        stmt: null,
+        selectExistingStmt: null,
+        updateStmt: null,
+        tableInfo: [],
+        colSet: new Set(),
+        batch: [],
+      };
+    }
+    if (!existingTables.has(tableName)) {
+      skippedMissingTables.push(tableName);
+      return {
+        tableName,
+        valid: false,
+        changed: 0,
+        sampleKeys: [],
+        pkCols: [],
+        updateCols: [],
+        canSafeUpdate: false,
+        stmt: null,
+        selectExistingStmt: null,
+        updateStmt: null,
+        tableInfo: [],
+        colSet: new Set(),
+        batch: [],
+      };
+    }
+    const tableInfo = sqliteDb.prepare(`PRAGMA table_info("${tableName}")`).all() as Array<{ name: string; pk: number }>;
+    return {
+      tableName,
+      valid: true,
+      changed: 0,
+      sampleKeys: [],
+      pkCols: [],
+      updateCols: [],
+      canSafeUpdate: false,
+      stmt: null,
+      selectExistingStmt: null,
+      updateStmt: null,
+      tableInfo,
+      colSet: new Set(tableInfo.map((c) => c.name)),
+      batch: [],
+    };
+  };
+
+  const ensureStatementsInitialized = (w: ActiveTableWriter, firstRow: Record<string, unknown>) => {
+    if (w.stmt) return;
+    w.sampleKeys = Object.keys(firstRow || {}).filter((k) => SAFE_SQLITE_IDENT_RE.test(k) && w.colSet.has(k));
+    if (w.sampleKeys.length === 0) {
+      w.valid = false;
+      return;
+    }
+    const quotedCols = w.sampleKeys.map((c) => `"${c}"`).join(', ');
+    const placeholders = w.sampleKeys.map(() => '?').join(', ');
+    w.stmt = sqliteDb.prepare(`INSERT OR IGNORE INTO "${w.tableName}" (${quotedCols}) VALUES (${placeholders})`);
+
+    w.pkCols = w.tableInfo
+      .filter((c) => Number(c.pk) > 0 && SAFE_SQLITE_IDENT_RE.test(c.name))
+      .sort((a, b) => Number(a.pk) - Number(b.pk))
+      .map((c) => c.name);
+    const pkSet = new Set(w.pkCols);
+    w.updateCols = w.sampleKeys.filter((c) => !pkSet.has(c));
+    w.canSafeUpdate =
+      !isImmutableAuditTable(w.tableName) &&
+      w.pkCols.length > 0 &&
+      w.pkCols.every((pk) => w.sampleKeys.includes(pk)) &&
+      w.updateCols.length > 0 &&
+      (SEED_MUTABLE_STATE_TABLES.has(w.tableName) ||
+        ['updated_at', 'last_updated', 'executed_at', 'last_run_at', 'completed_at', 'last_verified_at', 'last_scanned_at', 'created_at'].some(
+          (col) => w.colSet.has(col)
+        ));
+
+    if (w.canSafeUpdate) {
+      const whereClause = w.pkCols.map((pk) => `"${pk}" = ?`).join(' AND ');
+      w.selectExistingStmt = sqliteDb.prepare(`SELECT * FROM "${w.tableName}" WHERE ${whereClause}`);
+      w.updateStmt = sqliteDb.prepare(
+        `UPDATE "${w.tableName}" SET ${w.updateCols.map((c) => `"${c}" = ?`).join(', ')} WHERE ${whereClause}`
+      );
+    }
+  };
+
+  const flushBatch = (w: ActiveTableWriter) => {
+    if (!w.valid || w.batch.length === 0) {
+      w.batch.length = 0;
+      return;
+    }
+    ensureStatementsInitialized(w, w.batch[0]);
+    if (!w.valid || !w.stmt) {
+      w.batch.length = 0;
+      return;
+    }
+    const tx = sqliteDb.transaction((rows: Array<Record<string, unknown>>) => {
+      for (const row of rows) {
+        if (!row || typeof row !== 'object') continue;
+        const values = w.sampleKeys.map((col) => toSqlValue(row[col]));
+        const info = w.stmt!.run(...values);
+        if (info.changes > 0) {
+          w.changed += info.changes;
           continue;
         }
-
-        const tableInfo = sqliteDb.prepare(`PRAGMA table_info("${tableName}")`).all() as Array<{
-          name: string;
-          pk: number;
-        }>;
-        const tableCols = tableInfo.map((c) => c.name);
-        const colSet = new Set(tableCols);
-        const sampleKeys = Object.keys(rows[0] || {}).filter((k) => SAFE_SQLITE_IDENT_RE.test(k) && colSet.has(k));
-        if (sampleKeys.length === 0) continue;
-
-        const quotedCols = sampleKeys.map((c) => `"${c}"`).join(', ');
-        const placeholders = sampleKeys.map(() => '?').join(', ');
-        const stmt = sqliteDb.prepare(
-          `INSERT OR IGNORE INTO "${tableName}" (${quotedCols}) VALUES (${placeholders})`
-        );
-
-        const pkCols = tableInfo
-          .filter((c) => Number(c.pk) > 0 && SAFE_SQLITE_IDENT_RE.test(c.name))
-          .sort((a, b) => Number(a.pk) - Number(b.pk))
-          .map((c) => c.name);
-        const pkSet = new Set(pkCols);
-        const updateCols = sampleKeys.filter((c) => !pkSet.has(c));
-        // Allow safe freshness-gated updates for all mutable keyed tables while keeping append-only audit tables insert-only.
-        const canSafeUpdate =
-          !isImmutableAuditTable(tableName) &&
-          pkCols.length > 0 &&
-          pkCols.every((pk) => sampleKeys.includes(pk)) &&
-          updateCols.length > 0 &&
-          (SEED_MUTABLE_STATE_TABLES.has(tableName) ||
-            ['updated_at', 'last_updated', 'executed_at', 'last_run_at', 'completed_at', 'last_verified_at', 'last_scanned_at', 'created_at'].some(
-              (col) => colSet.has(col)
-            ));
-
-        const whereClause = pkCols.map((pk) => `"${pk}" = ?`).join(' AND ');
-        const selectExistingStmt = canSafeUpdate
-          ? sqliteDb.prepare(`SELECT * FROM "${tableName}" WHERE ${whereClause}`)
-          : null;
-        const updateStmt = canSafeUpdate
-          ? sqliteDb.prepare(
-              `UPDATE "${tableName}" SET ${updateCols.map((c) => `"${c}" = ?`).join(', ')} WHERE ${whereClause}`
-            )
-          : null;
-
-        let changedForTable = 0;
-        for (const row of rows) {
-          if (!row || typeof row !== 'object') continue;
-          const values = sampleKeys.map((col) => toSqlValue(row[col]));
-          const info = stmt.run(...values);
-          if (info.changes > 0) {
-            changedForTable += info.changes;
-            continue;
+        if (w.canSafeUpdate && w.selectExistingStmt && w.updateStmt) {
+          const pkVals = w.pkCols.map((pk) => toSqlValue(row[pk]));
+          const localExisting = w.selectExistingStmt.get(...pkVals) as Record<string, unknown> | undefined;
+          if (localExisting && isRemoteRowFresherOrSeedOverwrite(w.tableName, localExisting, row)) {
+            const updVals = [...w.updateCols.map((col) => toSqlValue(row[col])), ...pkVals];
+            const updInfo = w.updateStmt.run(...updVals);
+            w.changed += updInfo.changes;
           }
-          if (canSafeUpdate && selectExistingStmt && updateStmt) {
-            const pkVals = pkCols.map((pk) => toSqlValue(row[pk]));
-            const localExisting = selectExistingStmt.get(...pkVals) as Record<string, unknown> | undefined;
-            if (localExisting && isRemoteRowFresherOrSeedOverwrite(tableName, localExisting, row)) {
-              const updVals = [...updateCols.map((col) => toSqlValue(row[col])), ...pkVals];
-              const updInfo = updateStmt.run(...updVals);
-              changedForTable += updInfo.changes;
-            }
-          }
-        }
-        tableCounts[tableName] = changedForTable;
-        if (changedForTable > 0) {
-          tablesRestored += 1;
-          rowsRestored += changedForTable;
         }
       }
     });
-    restoreTx();
-  } finally {
-    if (prevFk) {
-      sqliteDb.pragma('foreign_keys = ON');
+    tx(w.batch);
+    w.batch.length = 0;
+  };
+
+  const finalizeTable = () => {
+    if (!activeWriter) return;
+    flushBatch(activeWriter);
+    if (activeWriter.valid) {
+      tableCounts[activeWriter.tableName] = activeWriter.changed;
+      if (activeWriter.changed > 0) {
+        tablesRestored += 1;
+        rowsRestored += activeWriter.changed;
+      }
     }
+    activeWriter = null;
+  };
+
+  // Streaming JSON state machine for `{ "table": [ { ...row }, ... ], ... }`
+  type ParseState =
+    | 'ROOT_EXPECT_BRACE'
+    | 'ROOT_EXPECT_KEY_OR_END'
+    | 'READING_KEY'
+    | 'TABLE_EXPECT_COLON'
+    | 'TABLE_EXPECT_ARRAY'
+    | 'ARRAY_EXPECT_VALUE_OR_END'
+    | 'CAPTURING_ROW'
+    | 'DONE';
+
+  let state: ParseState = 'ROOT_EXPECT_BRACE';
+  let keyBuf = '';
+  let rowBuf = '';
+  let inString = false;
+  let escapeNext = false;
+  let braceDepth = 0;
+  let decompressedBytes = 0;
+  const decoder = new StringDecoder('utf8');
+
+  const isWs = (ch: string) => ch === ' ' || ch === '\n' || ch === '\r' || ch === '\t';
+
+  const processText = (text: string) => {
+    let i = 0;
+    const len = text.length;
+    while (i < len && state !== 'DONE') {
+      const ch = text[i];
+      if (state === 'CAPTURING_ROW') {
+        const start = i;
+        while (i < len) {
+          const c = text[i];
+          if (inString) {
+            if (escapeNext) {
+              escapeNext = false;
+            } else if (c === '\\') {
+              escapeNext = true;
+            } else if (c === '"') {
+              inString = false;
+            }
+          } else {
+            if (c === '"') {
+              inString = true;
+            } else if (c === '{') {
+              braceDepth += 1;
+            } else if (c === '}') {
+              braceDepth -= 1;
+              if (braceDepth === 0) {
+                rowBuf += text.slice(start, i + 1);
+                if (activeWriter?.valid) {
+                  try {
+                    const parsedRow = JSON.parse(rowBuf) as Record<string, unknown>;
+                    activeWriter.batch.push(parsedRow);
+                    if (activeWriter.batch.length >= BATCH_SIZE) {
+                      flushBatch(activeWriter);
+                    }
+                  } catch {
+                    // Skip malformed row without failing entire restore
+                  }
+                }
+                rowBuf = '';
+                state = 'ARRAY_EXPECT_VALUE_OR_END';
+                i += 1;
+                break;
+              }
+            }
+          }
+          i += 1;
+        }
+        if (state === 'CAPTURING_ROW' && start < len) {
+          rowBuf += text.slice(start);
+        }
+        continue;
+      }
+
+      if (state === 'READING_KEY') {
+        if (escapeNext) {
+          keyBuf += ch;
+          escapeNext = false;
+        } else if (ch === '\\') {
+          keyBuf += ch;
+          escapeNext = true;
+        } else if (ch === '"') {
+          let tableName = keyBuf;
+          try {
+            tableName = JSON.parse(`"${keyBuf}"`) as string;
+          } catch {
+            // keep raw
+          }
+          keyBuf = '';
+          activeWriter = prepareTableWriter(tableName);
+          state = 'TABLE_EXPECT_COLON';
+        } else {
+          keyBuf += ch;
+        }
+        i += 1;
+        continue;
+      }
+
+      if (isWs(ch)) {
+        i += 1;
+        continue;
+      }
+
+      if (state === 'ROOT_EXPECT_BRACE') {
+        if (ch === '{') state = 'ROOT_EXPECT_KEY_OR_END';
+        i += 1;
+      } else if (state === 'ROOT_EXPECT_KEY_OR_END') {
+        if (ch === '}') state = 'DONE';
+        else if (ch === '"') {
+          keyBuf = '';
+          escapeNext = false;
+          state = 'READING_KEY';
+        }
+        i += 1;
+      } else if (state === 'TABLE_EXPECT_COLON') {
+        if (ch === ':') state = 'TABLE_EXPECT_ARRAY';
+        i += 1;
+      } else if (state === 'TABLE_EXPECT_ARRAY') {
+        if (ch === '[') state = 'ARRAY_EXPECT_VALUE_OR_END';
+        i += 1;
+      } else if (state === 'ARRAY_EXPECT_VALUE_OR_END') {
+        if (ch === ']') {
+          finalizeTable();
+          state = 'ROOT_EXPECT_KEY_OR_END';
+        } else if (ch === '{') {
+          rowBuf = '';
+          inString = false;
+          escapeNext = false;
+          braceDepth = 1;
+          rowBuf = '{';
+          state = 'CAPTURING_ROW';
+        }
+        i += 1;
+      } else {
+        i += 1;
+      }
+    }
+  };
+
+  const prevFk = Number(sqliteDb.pragma('foreign_keys', { simple: true }) || 0);
+  if (prevFk) sqliteDb.pragma('foreign_keys = OFF');
+
+  try {
+    const gunzip = zlib.createGunzip({ chunkSize: 16 * 1024 });
+    await new Promise<void>((resolve, reject) => {
+      let aborted = false;
+      const fail = (err: unknown) => {
+        if (aborted) return;
+        aborted = true;
+        gunzip.destroy();
+        reject(err instanceof Error ? err : new Error(String(err)));
+      };
+
+      gunzip.on('data', (chunk: Buffer) => {
+        if (aborted) return;
+        decompressedBytes += chunk.length;
+        if (decompressedBytes > maxDecompressedBytes) {
+          fail(new Error(`Decompressed snapshot exceeded safety ceiling (${maxDecompressedBytes} bytes)`));
+          return;
+        }
+        try {
+          processText(decoder.write(chunk));
+        } catch (err) {
+          fail(err);
+        }
+      });
+
+      gunzip.on('end', () => {
+        if (aborted) return;
+        try {
+          const tail = decoder.end();
+          if (tail) processText(tail);
+          finalizeTable();
+          resolve();
+        } catch (err) {
+          fail(err);
+        }
+      });
+
+      gunzip.on('error', fail);
+
+      // Decode base64 in bounded 64KB slices (multiples of 4 chars) directly into gunzip stream
+      const feedBase64 = async () => {
+        const CHUNK_CHARS = 65536;
+        const src = typeof base64Source === 'string' ? base64Source : base64Source.raw;
+        const startPos = typeof base64Source === 'string' ? 0 : base64Source.start;
+        const endPos = typeof base64Source === 'string' ? src.length : base64Source.end;
+        for (let pos = startPos; pos < endPos && !aborted; pos += CHUNK_CHARS) {
+          const slice = src.slice(pos, Math.min(endPos, pos + CHUNK_CHARS));
+          const buf = Buffer.from(slice, 'base64');
+          if (!gunzip.write(buf) && !aborted) {
+            await new Promise<void>((r) => gunzip.once('drain', r));
+          }
+        }
+        if (!aborted) gunzip.end();
+      };
+
+      void feedBase64().catch(fail);
+    });
+  } finally {
+    if (prevFk) sqliteDb.pragma('foreign_keys = ON');
   }
 
-  if (skippedMissingTables.length > 0) {
+  return { tablesRestored, rowsRestored, skippedMissingTables, tableCounts };
+}
+
+export async function hydrateExtendedSqliteSnapshotFromPostgres(
+  sqliteDb: Database.Database,
+  poolOverride?: Pool | null
+): Promise<{
+  hydrated: boolean;
+  tablesRestored: number;
+  rowsRestored: number;
+  skippedMissingTables: string[];
+  tableCounts: Record<string, number>;
+}> {
+  const pool = poolOverride !== undefined ? poolOverride : await getPostgresPool();
+  if (!pool) return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
+
+  if (process.env.SKIP_EXTENDED_PG_HYDRATE === 'true') {
+    console.warn('[PostgresStore] Extended snapshot hydration skipped (SKIP_EXTENDED_PG_HYDRATE=true).');
+    return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
+  }
+
+  // Streaming keeps peak heap O(100 rows), so we can safely restore much larger archives without OOM
+  const maxDecompressedBytes = Math.max(
+    8 * 1024 * 1024,
+    Math.min(256 * 1024 * 1024, Number(process.env.PG_MAX_EXTENDED_DECOMPRESSED_BYTES || 128 * 1024 * 1024) || 128 * 1024 * 1024)
+  );
+  const maxEnvelopeBytes = Math.max(
+    4 * 1024 * 1024,
+    Math.min(128 * 1024 * 1024, Number(process.env.PG_MAX_EXTENDED_SNAPSHOT_BYTES || 64 * 1024 * 1024) || 64 * 1024 * 1024)
+  );
+
+  try {
+    const sizeRes = await pool.query(
+      `SELECT octet_length(payload_json) AS payload_bytes FROM pg_institution_snapshots WHERE snapshot_key = $1`,
+      [EXTENDED_SNAPSHOT_KEY]
+    );
+    const rawBytes = sizeRes?.rows?.[0]?.payload_bytes;
+    if (typeof rawBytes === 'number' || (typeof rawBytes === 'string' && /^\d+$/.test(rawBytes))) {
+      const byteLen = Number(rawBytes);
+      if (byteLen === 0) {
+        return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
+      }
+      if (byteLen > maxEnvelopeBytes) {
+        console.warn(
+          `[PostgresStore] Skipped extended snapshot boot hydration (${byteLen} bytes > ${maxEnvelopeBytes} byte safety limit).`
+        );
+        return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
+      }
+    }
+  } catch {
+    // Fallback for mock pools without octet_length support
+  }
+
+  const remoteRes = await pool.query(
+    `SELECT payload_json FROM pg_institution_snapshots WHERE snapshot_key = $1`,
+    [EXTENDED_SNAPSHOT_KEY]
+  );
+  if (remoteRes.rows.length === 0 || !remoteRes.rows[0]?.payload_json) {
+    return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
+  }
+
+  let raw: unknown = remoteRes.rows[0].payload_json;
+  remoteRes.rows.length = 0;
+
+  let base64Source: string | { raw: string; start: number; end: number } | null = null;
+  if (typeof raw === 'string') {
+    const meta = extractEnvelopeMetadata(raw);
+    if (meta.format !== 'gzip-base64-json-v1') {
+      raw = null;
+      return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
+    }
+    const range = findEnvelopeDataRange(raw);
+    if (!range) {
+      raw = null;
+      return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
+    }
+    base64Source = { raw, start: range.start, end: range.end };
+  } else if (raw && typeof raw === 'object') {
+    const env = raw as Partial<ExtendedSnapshotEnvelope>;
+    if (env.format !== 'gzip-base64-json-v1' || typeof env.data !== 'string' || !env.data) {
+      raw = null;
+      return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
+    }
+    base64Source = env.data;
+    env.data = '';
+  }
+  raw = null;
+
+  if (!base64Source) {
+    return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
+  }
+
+  let result: {
+    tablesRestored: number;
+    rowsRestored: number;
+    skippedMissingTables: string[];
+    tableCounts: Record<string, number>;
+  };
+  try {
+    result = await streamRestoreExtendedSnapshotTables(sqliteDb, base64Source, maxDecompressedBytes);
+  } catch (err) {
     console.warn(
-      `[PostgresStore] Extended snapshot hydration skipped ${skippedMissingTables.length} missing local table(s): ${skippedMissingTables.join(', ')}`
+      `[PostgresStore] Skipped extended snapshot streaming restore to protect RAM (${err instanceof Error ? err.message : String(err)}).`
+    );
+    return { hydrated: false, tablesRestored: 0, rowsRestored: 0, skippedMissingTables: [], tableCounts: {} };
+  } finally {
+    base64Source = null;
+  }
+
+  if (result.skippedMissingTables.length > 0) {
+    console.warn(
+      `[PostgresStore] Extended snapshot hydration skipped ${result.skippedMissingTables.length} missing local table(s): ${result.skippedMissingTables.join(', ')}`
     );
   }
 
-  return { hydrated: true, tablesRestored, rowsRestored, skippedMissingTables, tableCounts };
+  return { hydrated: true, ...result };
+}
+
+/**
+ * Full-history zero-truncation keyset-paginated reader for PostgreSQL `pg_market_data`.
+ * Enables research & backtesting across 100% of multi-year candles with O(batchSize) RAM.
+ */
+export async function streamAllMarketDataFromPostgres(
+  options: {
+    symbol?: string;
+    timeframe?: string;
+    batchSize?: number;
+    poolOverride?: Pool | null;
+  },
+  onBatch: (rows: Array<Record<string, unknown>>) => void | Promise<void>
+): Promise<{ batches: number; totalRows: number }> {
+  const pool = options.poolOverride !== undefined ? options.poolOverride : await getPostgresPool();
+  if (!pool) return { batches: 0, totalRows: 0 };
+
+  const batchSize = Math.max(100, Math.min(2000, Number(options.batchSize || 500) || 500));
+  let cursorTs: string | null = null;
+  let cursorSymbol = '';
+  let cursorTf = '';
+  let cursorSrc = '';
+  let batches = 0;
+  let totalRows = 0;
+
+  for (;;) {
+    const conds: string[] = [];
+    const params: unknown[] = [];
+    if (options.symbol) {
+      params.push(options.symbol);
+      conds.push(`symbol = $${params.length}`);
+    }
+    if (options.timeframe) {
+      params.push(options.timeframe);
+      conds.push(`timeframe = $${params.length}`);
+    }
+    if (cursorTs !== null) {
+      params.push(cursorTs, cursorSymbol, cursorTf, cursorSrc);
+      const p1 = params.length - 3;
+      const p2 = params.length - 2;
+      const p3 = params.length - 1;
+      const p4 = params.length;
+      conds.push(`(ts, symbol, timeframe, data_source) > ($${p1}::bigint, $${p2}, $${p3}, $${p4})`);
+    }
+    params.push(batchSize);
+    const whereSql = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
+    const sql = `SELECT symbol, timeframe, ts, open, high, low, close, volume, spread, data_source, is_demo
+                 FROM pg_market_data ${whereSql}
+                 ORDER BY ts ASC, symbol ASC, timeframe ASC, data_source ASC
+                 LIMIT $${params.length}`;
+    const res = await pool.query(sql, params);
+    if (!res.rows || res.rows.length === 0) break;
+
+    batches += 1;
+    totalRows += res.rows.length;
+    const last = res.rows[res.rows.length - 1];
+    cursorTs = String(last.ts);
+    cursorSymbol = String(last.symbol || '');
+    cursorTf = String(last.timeframe || '');
+    cursorSrc = String(last.data_source || '');
+
+    await onBatch(res.rows);
+    if (res.rows.length < batchSize) break;
+  }
+
+  return { batches, totalRows };
 }
 
 export async function pushInstitutionSnapshotToPostgres(
@@ -2037,15 +2583,48 @@ export async function pushInstitutionSnapshotToPostgres(
     };
 
     const CHUNK = 500;
-    const totalMarketRow = sqliteDb.prepare(`SELECT COUNT(*) AS c FROM market_data`).get() as { c: number };
-    const totalMarketRows = Number(totalMarketRow?.c || 0);
     const selectBatchStmt = sqliteDb.prepare(
-      `SELECT * FROM market_data ORDER BY ts ASC, symbol ASC, timeframe ASC, data_source ASC LIMIT ? OFFSET ?`
+      `SELECT rowid AS _cursor_rowid, * FROM market_data
+       WHERE (ts > ?)
+          OR (ts = ? AND symbol > ?)
+          OR (ts = ? AND symbol = ? AND timeframe > ?)
+          OR (ts = ? AND symbol = ? AND timeframe = ? AND data_source > ?)
+          OR (ts = ? AND symbol = ? AND timeframe = ? AND data_source = ? AND rowid > ?)
+       ORDER BY ts ASC, symbol ASC, timeframe ASC, data_source ASC, rowid ASC
+       LIMIT ?`
+    );
+    const selectFirstStmt = sqliteDb.prepare(
+      `SELECT rowid AS _cursor_rowid, * FROM market_data ORDER BY ts ASC, symbol ASC, timeframe ASC, data_source ASC, rowid ASC LIMIT ?`
     );
 
-    for (let offset = 0; offset < totalMarketRows; offset += CHUNK) {
-      const rawCandles = selectBatchStmt.all(CHUNK, offset) as Array<Record<string, unknown>>;
+    let lastTs: number | null = null;
+    let lastSym = '';
+    let lastTf = '';
+    let lastSrc = '';
+    let lastRowId = -1;
+    let offset = 0;
+
+    for (;;) {
+      const rawCandles = (
+        lastTs === null
+          ? selectFirstStmt.all(CHUNK)
+          : selectBatchStmt.all(
+              lastTs,
+              lastTs, lastSym,
+              lastTs, lastSym, lastTf,
+              lastTs, lastSym, lastTf, lastSrc,
+              lastTs, lastSym, lastTf, lastSrc, lastRowId,
+              CHUNK
+            )
+      ) as Array<Record<string, unknown>>;
       if (rawCandles.length === 0) break;
+      const tailRow = rawCandles[rawCandles.length - 1];
+      lastTs = Number(tailRow.ts);
+      lastSym = String(tailRow.symbol ?? '');
+      lastTf = String(tailRow.timeframe ?? '');
+      lastSrc = String(tailRow.data_source ?? '');
+      lastRowId = Number(tailRow._cursor_rowid ?? -1);
+      offset += rawCandles.length;
 
       const dedupedCandlesMap = new Map<string, NormalizedMarketCandle>();
       for (let idx = 0; idx < rawCandles.length; idx++) {
@@ -2142,6 +2721,7 @@ export async function pushInstitutionSnapshotToPostgres(
           slice.map((r) => r.is_demo),
         ]
       );
+      if (rawCandles.length < CHUNK) break;
     }
   } catch (err) {
     recordSectionError(err);
@@ -2329,6 +2909,28 @@ export async function pushInstitutionSnapshotToPostgres(
 }
 
 export async function hydrateFromPostgresOnDemand(
+  sqliteDb: Database.Database,
+  poolOverride?: Pool | null
+): Promise<{
+  hydrated: boolean;
+  restoredCounts: Record<string, number>;
+}> {
+  if (!poolOverride && activeHydrationPromise) {
+    return activeHydrationPromise;
+  }
+
+  const run = () => runHydrateFromPostgresOnDemandImpl(sqliteDb, poolOverride);
+  if (poolOverride) {
+    return run();
+  }
+  const p = run().finally(() => {
+    if (activeHydrationPromise === p) activeHydrationPromise = null;
+  });
+  activeHydrationPromise = p;
+  return p;
+}
+
+async function runHydrateFromPostgresOnDemandImpl(
   sqliteDb: Database.Database,
   poolOverride?: Pool | null
 ): Promise<{
@@ -3256,14 +3858,38 @@ export async function hydrateFromPostgresOnDemand(
     pgLastError = err instanceof Error ? err.message : String(err);
   }
 
-  // 14. institution_settings from CORE_STATE snapshot
+  // 14. institution_settings from CORE_STATE snapshot (size-guarded to prevent JsonParser::ParseJson spikes)
   try {
-    const snapRes = await pool.query(`SELECT payload_json FROM pg_institution_snapshots WHERE snapshot_key = 'CORE_STATE'`);
+    const maxCoreStateBytes = Math.max(
+      1024 * 1024,
+      Math.min(32 * 1024 * 1024, Number(process.env.PG_MAX_CORE_STATE_BYTES || 8 * 1024 * 1024) || 8 * 1024 * 1024)
+    );
+    let skipCoreFetch = false;
+    try {
+      const sizeRes = await pool.query(
+        `SELECT octet_length(payload_json) AS payload_bytes FROM pg_institution_snapshots WHERE snapshot_key = 'CORE_STATE'`
+      );
+      const rawBytes = sizeRes?.rows?.[0]?.payload_bytes;
+      if (typeof rawBytes === 'number' || (typeof rawBytes === 'string' && /^\d+$/.test(rawBytes))) {
+        const byteLen = Number(rawBytes);
+        if (byteLen > maxCoreStateBytes) {
+          console.warn(`[PostgresStore] Skipped CORE_STATE JSON.parse (${byteLen} bytes > ${maxCoreStateBytes} RAM guard).`);
+          skipCoreFetch = true;
+        }
+      }
+    } catch {
+      // Fallback for mock pools without octet_length
+    }
+    const snapRes = skipCoreFetch
+      ? { rows: [] as Array<Record<string, unknown>> }
+      : await pool.query(`SELECT payload_json FROM pg_institution_snapshots WHERE snapshot_key = 'CORE_STATE'`);
     if (snapRes.rows.length > 0 && snapRes.rows[0]?.payload_json) {
-      const raw = snapRes.rows[0].payload_json;
+      let raw: unknown = snapRes.rows[0].payload_json;
+      snapRes.rows.length = 0;
       const parsed = (typeof raw === 'string' ? JSON.parse(raw) : raw) as {
         institution_settings?: Array<{ key: string; value_json: string; updated_by: string; updated_at: string }>;
       };
+      raw = null;
       if (Array.isArray(parsed?.institution_settings)) {
         const getLocalSetting = sqliteDb.prepare(`SELECT updated_at FROM institution_settings WHERE key = ?`);
         const upsertSetting = sqliteDb.prepare(

@@ -119,8 +119,29 @@ export interface SupplementarySampleResult {
   bars: CandleBar[];
 }
 
+const MAX_CACHED_ARCHIVES = Math.max(
+  1,
+  Math.min(5, Number(process.env.MAX_CACHED_CSV_ARCHIVES || 2) || 2)
+);
 const archiveCache = new Map<string, CsvArchiveLoadResult>();
 const sampleCache = new Map<string, SupplementarySampleResult>();
+
+function setBoundedCache<T>(cache: Map<string, T>, key: string, value: T, maxEntries: number): void {
+  if (cache.has(key)) {
+    cache.delete(key);
+  }
+  cache.set(key, value);
+  while (cache.size > maxEntries) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey === undefined) break;
+    cache.delete(oldestKey);
+  }
+}
+
+export function clearCsvArchiveCache(): void {
+  archiveCache.clear();
+  sampleCache.clear();
+}
 
 export function normalizeArchiveTimeframe(tf: string): ArchiveTimeframe | null {
   const upper = String(tf || '').trim().toUpperCase();
@@ -173,7 +194,11 @@ export function loadExtendedCsvHistoricalArchive(
   const sha256 = crypto.createHash('sha256').update(rawBuffer).digest('hex');
   const cacheKey = `${timeframe}:${excludeClosedFlat ? 'CLEAN' : 'ALL'}:${sha256}`;
   if (!opts?.bypassCache && archiveCache.has(cacheKey)) {
-    return archiveCache.get(cacheKey)!;
+    const hit = archiveCache.get(cacheKey)!;
+    // Refresh recency order for LRU eviction
+    archiveCache.delete(cacheKey);
+    archiveCache.set(cacheKey, hit);
+    return hit;
   }
 
   const lines = rawBuffer.toString('utf8').split(/\r?\n/).filter((l) => l.length > 0);
@@ -289,7 +314,7 @@ export function loadExtendedCsvHistoricalArchive(
     bars,
   };
 
-  archiveCache.set(cacheKey, result);
+  setBoundedCache(archiveCache, cacheKey, result, MAX_CACHED_ARCHIVES);
   return result;
 }
 

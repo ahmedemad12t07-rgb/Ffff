@@ -26,13 +26,22 @@ export function getDatabaseFilePath(): string {
 
 const preferredJournalMode = process.env.SQLITE_JOURNAL_MODE?.trim().toUpperCase() === 'DELETE' ? 'DELETE' : 'WAL';
 
+function applySafeSqlitePragmas(instance: Database.Database): void {
+  instance.pragma(`journal_mode = ${preferredJournalMode}`);
+  instance.pragma('busy_timeout = 5000');
+  instance.pragma('synchronous = FULL');
+  instance.pragma('foreign_keys = ON');
+  // Keep native SQLite allocations tightly bounded for 512MB production containers (4MB page cache, no mmap)
+  const cacheKb = Math.max(1024, Math.min(16384, Number(process.env.SQLITE_CACHE_KB || 4000) || 4000));
+  instance.pragma(`cache_size = -${cacheKb}`);
+  instance.pragma('temp_store = FILE');
+  instance.pragma('mmap_size = 0');
+}
+
 function openSafeDatabase(targetPath: string): Database.Database {
   const instance = new Database(targetPath);
   try {
-    instance.pragma(`journal_mode = ${preferredJournalMode}`);
-    instance.pragma('busy_timeout = 5000');
-    instance.pragma('synchronous = FULL');
-    instance.pragma('foreign_keys = ON');
+    applySafeSqlitePragmas(instance);
     return instance;
   } catch (err) {
     try {
@@ -46,10 +55,7 @@ function openSafeDatabase(targetPath: string): Database.Database {
       if (fs.existsSync(`${targetPath}${suffix}`)) fs.unlinkSync(`${targetPath}${suffix}`);
     }
     const fresh = new Database(targetPath);
-    fresh.pragma(`journal_mode = ${preferredJournalMode}`);
-    fresh.pragma('busy_timeout = 5000');
-    fresh.pragma('synchronous = FULL');
-    fresh.pragma('foreign_keys = ON');
+    applySafeSqlitePragmas(fresh);
     return fresh;
   }
 }

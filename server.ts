@@ -17,7 +17,9 @@ import {
   stopAutonomousSystem,
 } from './server/engines/autonomousLoopEngine.ts';
 import {
+  closePostgresPool,
   flushPostgresSync,
+  getPostgresPoolHealth,
   hydrateFromPostgresOnDemand,
   isPostgresConfigured,
 } from './server/persistence/postgresStore.ts';
@@ -39,9 +41,50 @@ if (process.env.NODE_ENV === 'production' && !process.env.SESSION_SECRET?.trim()
   console.warn('[Security] WARNING: SESSION_SECRET env var is unset in production. Set a strong SESSION_SECRET in Render environment settings.');
 }
 
-let startupHydrationStatus: 'PENDING' | 'HYDRATED' | 'SKIPPED_NOT_CONFIGURED' | 'FAILED' = 'PENDING';
+type StageStatus = 'PENDING' | 'RUNNING' | 'COMPLETED' | 'SKIPPED' | 'FAILED';
+
+let startupHydrationStatus: 'PENDING' | 'RUNNING' | 'HYDRATED' | 'SKIPPED_NOT_CONFIGURED' | 'FAILED' = 'PENDING';
 let startupHydrationError: string | null = null;
+let schemaBootstrapStatus: 'PENDING' | 'READY' | 'DEGRADED' = 'PENDING';
+let marketFeedStatus: StageStatus = 'PENDING';
+let autonomousStatus: StageStatus = 'PENDING';
+let startupStartedAtMs = Date.now();
+let startupCompletedAtMs: number | null = null;
 let isShuttingDown = false;
+
+function toMb(bytes: number): number {
+  return Math.round((bytes / (1024 * 1024)) * 100) / 100;
+}
+
+function getLiveMemorySnapshot() {
+  const mu = process.memoryUsage();
+  return {
+    rssMb: toMb(mu.rss),
+    heapUsedMb: toMb(mu.heapUsed),
+    heapTotalMb: toMb(mu.heapTotal),
+    externalMb: toMb(mu.external),
+    arrayBuffersMb: toMb(mu.arrayBuffers),
+  };
+}
+
+function computeReadiness(pgConfigured: boolean): 'INITIALIZING' | 'READY' | 'DEGRADED' | 'SQLITE_ONLY' {
+  if (startupHydrationStatus === 'PENDING' || startupHydrationStatus === 'RUNNING') {
+    return 'INITIALIZING';
+  }
+  if (schemaBootstrapStatus === 'PENDING') {
+    return 'INITIALIZING';
+  }
+  if (!pgConfigured) {
+    return schemaBootstrapStatus === 'DEGRADED' ? 'DEGRADED' : 'SQLITE_ONLY';
+  }
+  if (startupHydrationStatus === 'FAILED' || schemaBootstrapStatus === 'DEGRADED') {
+    return 'DEGRADED';
+  }
+  if (marketFeedStatus === 'PENDING' || marketFeedStatus === 'RUNNING' || autonomousStatus === 'PENDING' || autonomousStatus === 'RUNNING') {
+    return 'INITIALIZING';
+  }
+  return 'READY';
+}
 
 function buildHealthPayload() {
   db.prepare('SELECT 1').get();
@@ -52,15 +95,30 @@ function buildHealthPayload() {
       ? 'hydrated_dual_persistence'
       : startupHydrationStatus === 'FAILED'
         ? 'fallback_sqlite_only'
-        : 'not_verified';
+        : startupHydrationStatus === 'RUNNING'
+          ? 'hydrating'
+          : 'pending';
+  const readiness = computeReadiness(pgConfigured);
   return {
-    status: 'healthy',
+    status: readiness === 'DEGRADED' ? 'degraded' : readiness === 'INITIALIZING' ? 'initializing' : 'healthy',
+    readiness,
     database: 'connected',
     sqlite: 'connected',
     postgresql: postgresqlStatus,
     storageMode: pgConfigured ? 'DUAL_PERSISTENCE_CONFIGURED' : 'SQLITE_ONLY',
     startupHydrationStatus,
     startupHydrationError,
+    stages: {
+      sqlite: 'CONNECTED',
+      schemas: schemaBootstrapStatus,
+      postgresHydration: startupHydrationStatus,
+      marketFeedSync: marketFeedStatus,
+      autonomousSystem: autonomousStatus,
+    },
+    startupDurationMs: startupCompletedAtMs !== null ? startupCompletedAtMs - startupStartedAtMs : Date.now() - startupStartedAtMs,
+    uptimeSec: Math.round(process.uptime() * 100) / 100,
+    memory: getLiveMemorySnapshot(),
+    postgres: pgConfigured ? getPostgresPoolHealth() : null,
     timestamp: new Date().toISOString(),
   };
 }
@@ -72,9 +130,11 @@ app.get('/health', (_req, res) => {
   } catch {
     res.status(500).json({
       status: 'unhealthy',
+      readiness: 'DEGRADED',
       database: 'disconnected',
       sqlite: 'disconnected',
       postgresql: isPostgresConfigured() ? 'not_verified' : 'not_configured',
+      memory: getLiveMemorySnapshot(),
       timestamp: new Date().toISOString(),
     });
   }
@@ -86,9 +146,11 @@ app.get('/api/health', (_req, res) => {
   } catch {
     res.status(500).json({
       status: 'unhealthy',
+      readiness: 'DEGRADED',
       database: 'disconnected',
       sqlite: 'disconnected',
       postgresql: isPostgresConfigured() ? 'not_verified' : 'not_configured',
+      memory: getLiveMemorySnapshot(),
       timestamp: new Date().toISOString(),
     });
   }
@@ -97,13 +159,17 @@ app.get('/api/health', (_req, res) => {
 app.get('/api/mind/status', requireAuth, requirePermission('manage_memory'), mindStatusHandler);
 
 async function startServer() {
+  startupStartedAtMs = Date.now();
   initDatabase();
   const schemaBootstrap = ensureAllEmployeeSchemas();
   if (schemaBootstrap.failed.length > 0) {
+    schemaBootstrapStatus = 'DEGRADED';
     console.warn(
       `[SchemaBootstrap] ${schemaBootstrap.failed.length} module schema(s) reported init errors:`,
       schemaBootstrap.failed.map((f) => `${f.module}: ${f.error}`).join('; ')
     );
+  } else {
+    schemaBootstrapStatus = 'READY';
   }
   if (!isPostgresConfigured()) {
     startupHydrationStatus = 'SKIPPED_NOT_CONFIGURED';
@@ -152,29 +218,32 @@ async function startServer() {
   const PORT = portFromArg ?? (Number.isFinite(envPort) && envPort > 0 ? envPort : 3000);
   let retriesLeft = 20;
 
-  const startupTimers: Array<ReturnType<typeof setTimeout>> = [];
-  const scheduleStartupTask = (label: string, delayMs: number, task: () => void | Promise<void>) => {
-    const timer = setTimeout(() => {
-      if (isShuttingDown) return;
-      Promise.resolve()
-        .then(task)
-        .catch((err) => {
-          console.warn(`[Startup] Deferred task "${label}" failed:`, err instanceof Error ? err.message : err);
-        });
-    }, delayMs);
-    if (typeof timer.unref === 'function') timer.unref();
-    startupTimers.push(timer);
-  };
-
+  let activeDelayTimer: ReturnType<typeof setTimeout> | null = null;
   const clearStartupTimers = () => {
-    while (startupTimers.length > 0) {
-      const t = startupTimers.pop();
-      if (t) clearTimeout(t);
+    if (activeDelayTimer) {
+      clearTimeout(activeDelayTimer);
+      activeDelayTimer = null;
     }
   };
 
+  const settleDelay = (ms: number): Promise<void> =>
+    new Promise((resolve) => {
+      if (isShuttingDown || ms <= 0) {
+        resolve();
+        return;
+      }
+      activeDelayTimer = setTimeout(() => {
+        activeDelayTimer = null;
+        resolve();
+      }, ms);
+      if (typeof activeDelayTimer.unref === 'function') {
+        activeDelayTimer.unref();
+      }
+    });
+
   const runDeferredHydration = async () => {
     if (!isPostgresConfigured() || isShuttingDown) return;
+    startupHydrationStatus = 'RUNNING';
     try {
       const hyd = await hydrateFromPostgresOnDemand(db);
       if (hyd && typeof hyd === 'object' && 'hydrated' in hyd && hyd.hydrated) {
@@ -195,43 +264,82 @@ async function startServer() {
     }
   };
 
+  // Dependency-aware sequential startup pipeline:
+  // Stage 1 (PostgreSQL hydration) MUST settle before Stage 2 (market feed sync),
+  // which MUST settle before Stage 3 (Gemini probe + autonomous loops).
+  // Eliminates overlapping ~10s / ~20s boot spikes that caused heap OOM under 512MB RAM.
+  const runSequentialStartupPipeline = async () => {
+    try {
+      await settleDelay(500);
+      if (isShuttingDown) return;
+
+      // Stage 1: PostgreSQL streaming hydration
+      if (isPostgresConfigured()) {
+        await runDeferredHydration();
+      }
+      if (isShuttingDown) return;
+
+      // Allow GC and SQLite WAL flush to settle before starting network/market sync
+      await settleDelay(1_500);
+      if (isShuttingDown) return;
+
+      // Stage 2: Market feed sync
+      marketFeedStatus = 'RUNNING';
+      try {
+        const quote = await getUnifiedXauusdQuote({ forceRefresh: true });
+        const mtfSync = await syncUnifiedXauusdTimeframes({ timeframes: ['M15', 'H1', 'H4'], count: 200 });
+        const importedSummary = mtfSync.results
+          .map((r) => `${r.timeframe}:${r.candlesImported}`)
+          .join(',');
+        console.log(
+          `[MarketFeed] Unified XAUUSD active ($${quote.mid} via ${quote.dataSource}, live=${quote.isLive}, fallback=${quote.fallbackActive}) | Synced [${importedSummary}].`
+        );
+        if (!isShuttingDown) {
+          startUnifiedMarketAutoRefresh(60_000);
+        }
+        marketFeedStatus = 'COMPLETED';
+      } catch (err) {
+        marketFeedStatus = 'FAILED';
+        console.warn('[MarketFeed] Startup auto-sync skipped:', err instanceof Error ? err.message : err);
+      }
+      if (isShuttingDown) return;
+
+      // Allow market sync allocations to settle before autonomous loop initialization
+      await settleDelay(2_000);
+      if (isShuttingDown) return;
+
+      // Stage 3: Gemini connectivity check and autonomous background loops
+      autonomousStatus = 'RUNNING';
+      try {
+        const gemini = await probeGeminiConnectivity().catch(() => null);
+        console.log(`[Startup] Gemini=${gemini?.connected ? `CONNECTED(${gemini.model})` : 'STANDBY'}.`);
+        if (!isShuttingDown) {
+          initAutonomousSystem();
+          autonomousStatus = 'COMPLETED';
+        }
+      } catch (err) {
+        autonomousStatus = 'FAILED';
+        console.warn('[Startup] Autonomous initialization warning:', err instanceof Error ? err.message : err);
+      }
+
+      startupCompletedAtMs = Date.now();
+      const mem = getLiveMemorySnapshot();
+      console.log(
+        `[Startup] Pipeline complete in ${startupCompletedAtMs - startupStartedAtMs}ms | readiness=${computeReadiness(isPostgresConfigured())} | rss=${mem.rssMb}MB heap=${mem.heapUsedMb}/${mem.heapTotalMb}MB ext=${mem.externalMb}MB`
+      );
+    } catch (err) {
+      startupCompletedAtMs = Date.now();
+      console.warn('[Startup] Sequential startup pipeline error:', err instanceof Error ? err.message : err);
+    }
+  };
+
   let startupScheduled = false;
   const listenWithRetry = () => {
     httpServer.listen(PORT, '0.0.0.0', () => {
       console.log(`SUPREME GOLD AI INSTITUTION server running on http://0.0.0.0:${PORT}`);
       if (startupScheduled) return;
       startupScheduled = true;
-
-      // Stage 1: Defer PostgreSQL hydration slightly after HTTP port opens so /api/health responds immediately
-      if (isPostgresConfigured()) {
-        scheduleStartupTask('postgres-hydration', 1_500, runDeferredHydration);
-      }
-
-      // Stage 2: Start market feed sync after initial heap and hydration settle
-      scheduleStartupTask('market-feed-sync', 10_000, async () => {
-        try {
-          const quote = await getUnifiedXauusdQuote({ forceRefresh: true });
-          const mtfSync = await syncUnifiedXauusdTimeframes({ timeframes: ['M15', 'H1', 'H4'], count: 200 });
-          const importedSummary = mtfSync.results
-            .map((r) => `${r.timeframe}:${r.candlesImported}`)
-            .join(',');
-          console.log(
-            `[MarketFeed] Unified XAUUSD active ($${quote.mid} via ${quote.dataSource}, live=${quote.isLive}, fallback=${quote.fallbackActive}) | Synced [${importedSummary}].`
-          );
-          startUnifiedMarketAutoRefresh(60_000);
-        } catch (err) {
-          console.warn('[MarketFeed] Startup auto-sync skipped:', err instanceof Error ? err.message : err);
-        }
-      });
-
-      // Stage 3: Delay Gemini connectivity check and autonomous background loops
-      scheduleStartupTask('autonomous-and-gemini', 20_000, async () => {
-        const gemini = await probeGeminiConnectivity().catch(() => null);
-        console.log(`[Startup] Gemini=${gemini?.connected ? `CONNECTED(${gemini.model})` : 'STANDBY'}.`);
-        if (!isShuttingDown) {
-          initAutonomousSystem();
-        }
-      });
+      void runSequentialStartupPipeline();
     });
   };
 
@@ -254,11 +362,14 @@ async function startServer() {
       clearStartupTimers();
       stopUnifiedMarketAutoRefresh();
       stopAutonomousSystem();
-      if (startupHydrationStatus !== 'PENDING') {
+      if (startupHydrationStatus !== 'PENDING' && startupHydrationStatus !== 'RUNNING') {
         await flushPostgresSync(db, 4000).catch((err) => {
           console.warn('[Server] PostgreSQL shutdown flush warning:', err instanceof Error ? err.message : err);
         });
       }
+      await closePostgresPool().catch((err) => {
+        console.warn('[Server] PostgreSQL pool close warning:', err instanceof Error ? err.message : err);
+      });
       if (vite) {
         await vite.close();
       }
