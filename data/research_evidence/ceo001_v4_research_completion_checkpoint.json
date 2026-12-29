@@ -1,0 +1,230 @@
+{
+  "checkpointId": "CHK-CEO001-V4-RESEARCH-COMPLETION-20261229",
+  "previousRef": "CHK-CEO001-RESEARCH-EVIDENCE-CLARIFICATION",
+  "directive": "CEO-001 V4.0 — DEEP RESEARCH FORENSIC AUDIT & CONTROLLED AUTO-REPAIR",
+  "createdAt": "2026-12-29T08:06:30.000Z",
+  "overallDecision": "PARTIAL — INFRASTRUCTURE REPAIRED & VERIFIED; DECISION CALIBRATION NOT VERIFIED; STRAT-001 & STRAT-002 NOT CERTIFIED",
+  "governanceIntegrity": {
+    "brokerMode": "DISABLED_NO_LIVE_TRADING",
+    "defaultRiskUnchanged": {
+      "max_daily_drawdown_pct": 2,
+      "max_total_drawdown_pct": 6,
+      "max_risk_per_trade_pct": 0.5
+    },
+    "liveTradingActivated": false,
+    "mt5BridgeActivated": false,
+    "emp005TradingPermissionsGranted": false,
+    "emp012Emp015ActivatedWithoutAuth": false,
+    "strategiesLogicModified": false,
+    "strategiesStatus": {
+      "STRAT-001": "DRAFT (NOT_RUN in clean SQLite)",
+      "STRAT-002": "DRAFT (NOT_RUN in clean SQLite)"
+    },
+    "ceoEnginesApproved": 0,
+    "apiCeoApproveGuard": "WHERE tested = 1 enforced in POST /api/v4/ceo/approve",
+    "mgr2GetSideEffectRemoved": true
+  },
+  "defectRegister": [
+    {
+      "id": "DEF-CEO-001",
+      "file": "server/engines/ceoExecutiveEngine.ts",
+      "severity": "HIGH",
+      "status": "VERIFIED",
+      "issue": "Hardcoded ceoLifecycle.connected=true; tautological CEO-TEST-013; unconditional PASS on CEO-TEST-004; missing CEO decision calibration engine & 15-engine wiring map.",
+      "repair": "Added real SQLite ping/table check; added evaluateCeoDecisionCalibration reusing computeCalibrationBrierAndEce; added engineExecutionMap for CEO-ENGINE-001..015; converted CEO-TEST-004 and CEO-TEST-014 to SAVEPOINT roundtrip probes; removed tautology from CEO-TEST-013."
+    },
+    {
+      "id": "DEF-GOV-001",
+      "file": "server/routes.ts",
+      "severity": "HIGH",
+      "status": "VERIFIED",
+      "issue": "POST /api/v4/ceo/approve stamped approved=1 on all ceo_engines without checking tested=1.",
+      "repair": "Added WHERE tested = 1 guard to UPDATE ceo_engines."
+    },
+    {
+      "id": "DEF-MKT-001",
+      "file": "server/engines/marketIntelligenceEngine.ts",
+      "severity": "HIGH",
+      "status": "VERIFIED",
+      "issue": "validateMarketDataQuality audited bars after dedup/sort (masking duplicates & out-of-order rows), lacked explicit dataCategory taxonomy, lacked weekend-closure vs unexplained-gap separation, and lacked medianRange floor.",
+      "repair": "Moved duplicate, out-of-order, and OHLC consistency checks before deduplication; added MarketDataCategory (LIVE/HISTORICAL/STALE/CACHED/TEST/SYNTHETIC/UNAVAILABLE); added UTC weekend closure detection and unexplainedGapCount; added medianRange safety floor."
+    },
+    {
+      "id": "DEF-STRUCT-001",
+      "file": "server/engines/marketEngine.ts & server/engines/marketIntelligenceEngine.ts",
+      "severity": "HIGH",
+      "status": "VERIFIED",
+      "issue": "Swing/BOS/CHOCH lacked confirmedAtTs causal separation, HH/HL/LH/LL sequence, internal/external structure, MSS markers, and zone freshness/mitigation/invalidation coords; EMP-003 customBars used future/last close for zone width; EMP-006 included current bar in pool formation; RSI used simple sum without documenting Wilder RSI.",
+      "repair": "Added strictly causal CONFIRM_LAG=2 swing labeling, confirmedAtTs, hhHlSequence, internalStructure, externalStructure, mssMarkers, potentialSwings separation, zone lifecycle metadata, strict priorBars-only EMP-006 pools, origin-candle EMP-003 zone width, and rsi14Wilder alongside legacy rsi14."
+    },
+    {
+      "id": "DEF-MTF-001",
+      "file": "server/engines/marketIntelligenceEngine.ts",
+      "severity": "MEDIUM",
+      "status": "VERIFIED",
+      "issue": "analyzeMultiTimeframeWithConflict compared bias strings only, lacking quantitative state classification, momentum/structural alignment, volatility context, missing evidence, and documented weights.",
+      "repair": "Added overallMtfState (FULL ALIGNMENT / PARTIAL ALIGNMENT / CONFLICT / INSUFFICIENT DATA), weightedTrendScore (H4=0.45, H1=0.35, M15=0.20), momentumAlignment, structuralAlignment, volatilityContext, conflictSeverity, missingEvidence, and alignmentMethodology."
+    },
+    {
+      "id": "DEF-STRAT-002",
+      "file": "server/engines/strategyDirectorEngine.ts",
+      "severity": "CRITICAL",
+      "status": "VERIFIED",
+      "issue": "Overlapping Walk-Forward windows [0..45%, 25..72%, 55..100%]; overlapping Regime buckets causing double counting; hardcoded PASS on BOOT/REGIME and mis-wired DSR/PBO checks (reported STRAT-002 DSR=0.2818 as PASS); GET read side effect in getMgr2CommandCenterState.",
+      "repair": "Replaced overlapping WF with runRollingWalkForwardOnBars (non-overlapping with embargo); made Bullish/Bearish/Sideways mutually exclusive (sum == totalTrades); exposed full statisticalValidation + archiveSha256 + Monte Carlo >6% flag; enforced honest PASS/FAIL thresholds; removed GET side effect."
+    },
+    {
+      "id": "DEF-STRAT-001",
+      "file": "server/engines/backtestEngine.ts",
+      "severity": "CRITICAL",
+      "status": "PARTIAL",
+      "issue": "simulateStrategyOnBars executes a pure SMA(fast)/SMA(slow) crossover proxy for both STRAT-001 and STRAT-002, ignoring rsiMin/rsiMax/BOS/liquidity/Supply-Demand rules; entry fills at signal bar close.",
+      "repair": "Strategy entry/exit logic intentionally NOT modified per governance freeze. Added explicit PROXY_EXECUTION_DISCLOSURE notice inside backtest charts JSON and statisticalValidation."
+    },
+    {
+      "id": "DEF-CAL-001",
+      "file": "data/supreme_gold.db",
+      "severity": "MEDIUM",
+      "status": "NOT VERIFIED",
+      "issue": "Live SQLite DB contains 1 WAIT decision and 0 outcome-linked directional decisions (requires >= 30 for calibration).",
+      "repair": "No records fabricated. evaluateCeoDecisionCalibration honestly returns NOT VERIFIED."
+    }
+  ],
+  "verificationResults": {
+    "vitestRegressionSuites": {
+      "filesPassed": 6,
+      "testsPassed": 36,
+      "testsFailed": 0,
+      "suites": [
+        "historicalDataPipeline.test.ts (5/5)",
+        "liveDemoIsolationAndAtrGuard.test.ts (5/5)",
+        "firstTenMindsGroup1.test.ts (6/6)",
+        "sixMindV6RepairSuite.test.ts (7/7)",
+        "sixMindMasterSuite.test.ts (6/6)",
+        "interMindIntegrationAudit.test.ts (7/7)"
+      ]
+    },
+    "ceoV4AcceptanceSuiteIsolatedDb": {
+      "passed": 15,
+      "total": 15,
+      "note": "Executed on isolated copy /tmp/ceo_v4_verify.db (subsequently deleted); governance DB preserved."
+    },
+    "ceoDecisionCalibrationLiveDb": {
+      "verificationStatus": "NOT VERIFIED",
+      "sampleStatus": "NO_OUTCOME_LINKED_MARKET_BARS",
+      "totalDecisions": 1,
+      "buy": 0,
+      "sell": 0,
+      "wait": 1,
+      "outcomeLinkedDirectional": 0,
+      "brierScore": null,
+      "ece": null
+    },
+    "archiveCsvSpotVerification": {
+      "M15": {
+        "sha256": "213ea4985c9d5792f4eecbeeb97266ae79906c8cb1e629b7f662bb37f88d0ebd",
+        "rawCount": 29330,
+        "validBars": 24398,
+        "closedFlatExcluded": 4932,
+        "period": "2025-12-10T00:00:00.000Z..2026-12-09T23:45:00.000Z",
+        "dqTail240": { "dataCategory": "HISTORICAL", "dup": 0, "ooo": 0, "ohlcInv": 0, "unexplainedGaps": 3, "outliers": 3, "atrStatus": "VALID" }
+      },
+      "H1": {
+        "sha256": "9e732eb985bb6baafcb3eed6964f3dcbad3f34a82d01da5605d5d76666477134",
+        "rawCount": 8676,
+        "validBars": 6167,
+        "closedFlatExcluded": 2509,
+        "period": "2025-12-10T00:00:00.000Z..2026-12-09T23:00:00.000Z",
+        "dqTail240": { "dataCategory": "HISTORICAL", "dup": 0, "ooo": 0, "ohlcInv": 0, "weekendGaps": 2, "unexplainedGaps": 0, "outliers": 1, "atrStatus": "VALID" }
+      },
+      "H4": {
+        "sha256": "b5d13f80ff56f3431d04d9104ef35e40fe9bce76ba4ff135a79ecab3f66e7654",
+        "rawCount": 2172,
+        "validBars": 1618,
+        "closedFlatExcluded": 554,
+        "period": "2025-12-10T00:00:00.000Z..2026-12-09T20:00:00.000Z",
+        "dqTail240": { "dataCategory": "HISTORICAL", "dup": 0, "ooo": 0, "ohlcInv": 0, "weekendGaps": 8, "unexplainedGaps": 0, "outliers": 0, "atrStatus": "VALID" }
+      },
+      "D1": {
+        "sha256": "364475df786ccd9f978b95ec94d7a9c15711c715ce63864f0cacfcea5e2bcdfa",
+        "rawCount": 365,
+        "validBars": 313,
+        "closedFlatExcluded": 52,
+        "period": "2025-12-10T00:00:00.000Z..2026-12-09T00:00:00.000Z",
+        "dqTail240": { "dataCategory": "HISTORICAL", "dup": 0, "ooo": 0, "ohlcInv": 0, "weekendGaps": 0, "unexplainedGaps": 0, "outliers": 0, "atrStatus": "VALID" }
+      }
+    },
+    "corruptProbePreDedup": {
+      "dataCategory": "TEST",
+      "dup": 2,
+      "ooo": 1,
+      "ohlcInv": 1,
+      "unexplainedGaps": 2,
+      "outliers": 1
+    },
+    "antiLookaheadCheck": {
+      "M15": { "allSwingsCausal": true, "allBosCausal": true, "allZonesHaveOrigin": true, "emp6CausalMode": "STRICT_PRIOR_BARS_ONLY" },
+      "H1": { "allSwingsCausal": true, "allBosCausal": true, "allZonesHaveOrigin": true, "emp6CausalMode": "STRICT_PRIOR_BARS_ONLY" },
+      "H4": { "allSwingsCausal": true, "allBosCausal": true, "allZonesHaveOrigin": true, "emp6CausalMode": "STRICT_PRIOR_BARS_ONLY" }
+    },
+    "strategyValidationReconciled": {
+      "STRAT-001": {
+        "archiveSha256": "213ea4985c9d5792f4eecbeeb97266ae79906c8cb1e629b7f662bb37f88d0ebd",
+        "passed": false,
+        "testsPassed": "4/7",
+        "fullSampleTrades": 438,
+        "inSamplePf": 1.14,
+        "oosPf": 0.97,
+        "oosNetProfit": -189.51,
+        "oosTrades": 180,
+        "embargoBars": 32,
+        "walkForwardNonOverlappingFolds": [1.15, 1.2, 0.81],
+        "wfPositiveWindows": "2/3",
+        "bootstrapCI": { "mean": 2.1134, "ciLow": -5.8376, "ciHigh": 10.2634, "ciIncludesZero": true },
+        "dsr": 0.0079,
+        "dsrSrStdSource": "HEURISTIC_SINGLE_SERIES_FALLBACK",
+        "pbo": 0.2,
+        "pboMethod": "PURGED_EMBARGO_FOLD_LOSS_PROXY",
+        "monteCarloWorstDd95Pct": 30.48,
+        "exceedsInstitutional6PctLimit": true,
+        "regimesMutuallyExclusive": { "bull": "170 (-748.83)", "bear": "154 (1222.52)", "side": "114 (451.98)", "sum": "438/438" },
+        "failedTests": ["TEST-STRAT-001-OOS", "TEST-STRAT-001-BOOT", "TEST-STRAT-001-DSR"]
+      },
+      "STRAT-002": {
+        "archiveSha256": "9e732eb985bb6baafcb3eed6964f3dcbad3f34a82d01da5605d5d76666477134",
+        "passed": false,
+        "testsPassed": "4/7",
+        "robustnessScore": 86,
+        "robustnessScoreWarning": "Score remains numerically high (86) despite WF 1/3 FAIL and passed=false because score formula sums independent sub-components; relies on passed=false and test gates.",
+        "fullSampleTrades": 212,
+        "tradeCountReconciliation": "firstHalf(0-50%)=101, secondHalf(50-100%)=110 (1 trade straddled midpoint/warmup), OOS(60%+embargo-100%)=89 (subset of secondHalf, NOT additive)",
+        "inSamplePf": 1.34,
+        "oosPf": 1.23,
+        "oosNetProfit": 660.89,
+        "oosTrades": 89,
+        "embargoBars": 16,
+        "walkForwardNonOverlappingFolds": [0.92, 1.69, 0.82],
+        "wfPositiveWindows": "1/3",
+        "bootstrapCI": { "mean": 10.1609, "ciLow": -1.6341, "ciHigh": 21.8389, "ciIncludesZero": true },
+        "dsr": 0.2818,
+        "dsrSrStdSource": "HEURISTIC_SINGLE_SERIES_FALLBACK",
+        "pbo": 0.2,
+        "pboMethod": "PURGED_EMBARGO_FOLD_LOSS_PROXY",
+        "monteCarloWorstDd95Pct": 14.47,
+        "exceedsInstitutional6PctLimit": true,
+        "regimesMutuallyExclusive": { "bull": "90 (151.99)", "bear": "87 (1934.25)", "side": "35 (67.88)", "sum": "212/212" },
+        "bearishProfitShare": "1934.25 / 2154.12 (~89.8%)",
+        "failedTests": ["TEST-STRAT-002-WF", "TEST-STRAT-002-BOOT", "TEST-STRAT-002-DSR"]
+      }
+    }
+  },
+  "remainingGaps": [
+    "CEO Decision Calibration is NOT VERIFIED (1 WAIT decision, 0 directional outcome-linked decisions; requires >= 30).",
+    "simulateStrategyOnBars still runs pure SMA crossover proxy for both STRAT-001 and STRAT-002 (strategy logic frozen by governance).",
+    "STRAT-002 fails non-overlapping Walk-Forward (1/3), Bootstrap CI (crosses zero), DSR (0.2818 < 0.95), and Monte Carlo 95% DD (14.47% vs 6% limit).",
+    "STRAT-001 fails OOS PF (0.97 < 1.05), Bootstrap CI (crosses zero), DSR (0.0079 < 0.95), and Monte Carlo 95% DD (30.48% vs 6% limit).",
+    "PBO uses single-strategy purged-fold loss proxy rather than full multi-model CSCV matrix; DSR uses heuristic cross-trial SR std fallback.",
+    "Independent MGR-004 / AUDITOR sign-off pending for CEO-001 and 15 CEO engines (approved=0).",
+    "No multi-year (6-year) independent holdout test was verified on this checkpoint; Dukascopy archive requires separate ingestion verification before claiming 6-year independence."
+  ]
+}

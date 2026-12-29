@@ -1008,6 +1008,7 @@ export function analyzeTimeframeStructure(
     dataSource: sourceLabel,
     bias: 'INSUFFICIENT_DATA',
     structure: 'UNVERIFIED',
+    swingStructurePattern: 'INSUFFICIENT_DATA',
     volatility: 'UNKNOWN',
     liquidityStatus: 'UNVERIFIED',
     atr14: null as number | null,
@@ -1017,13 +1018,88 @@ export function analyzeTimeframeStructure(
         ? `بيانات ${timeframe} الحية متأخرة زمنياً عن حد الحداثة المسموح.`
         : `لا تتوفر بيانات ${mode} صالحة وكافية (${bars.length}/20) لإطار ${timeframe}.`,
     rsi14: null as number | null,
+    rsi14Wilder: null as number | null,
+    rsiMethod: 'SIMPLE_SUM_14_LEGACY_COMPAT (Wilder exposed in rsi14Wilder)',
     sma20: null as number | null,
     sma50: null as number | null,
     supportLevels: [] as number[],
     resistanceLevels: [] as number[],
-    supplyZones: [] as Array<{ top: number; bottom: number }>,
-    demandZones: [] as Array<{ top: number; bottom: number }>,
-    bosMarkers: [] as Array<{ ts: number; price: number; type: 'BOS' | 'CHOCH'; direction: 'BULL' | 'BEAR' }>,
+    supplyZones: [] as Array<{
+      top: number;
+      bottom: number;
+      originTs?: number;
+      confirmedAtTs?: number;
+      mitigationCount?: number;
+      mitigated?: boolean;
+      invalidated?: boolean;
+      invalidatedAtTs?: number | null;
+      freshness?: 'FRESH' | 'MITIGATED' | 'INVALIDATED';
+      breakerCandidate?: boolean;
+      invalidationRule?: string;
+    }>,
+    demandZones: [] as Array<{
+      top: number;
+      bottom: number;
+      originTs?: number;
+      confirmedAtTs?: number;
+      mitigationCount?: number;
+      mitigated?: boolean;
+      invalidated?: boolean;
+      invalidatedAtTs?: number | null;
+      freshness?: 'FRESH' | 'MITIGATED' | 'INVALIDATED';
+      breakerCandidate?: boolean;
+      invalidationRule?: string;
+    }>,
+    bosMarkers: [] as Array<{
+      ts: number;
+      eventTs?: number;
+      confirmedAtTs?: number;
+      price: number;
+      type: 'BOS' | 'CHOCH';
+      direction: 'BULL' | 'BEAR';
+      scope?: 'INTERNAL' | 'EXTERNAL';
+      isMss?: boolean;
+      confirmed?: true;
+    }>,
+    mssMarkers: [] as Array<{
+      ts: number;
+      eventTs?: number;
+      confirmedAtTs?: number;
+      price: number;
+      type: 'BOS' | 'CHOCH';
+      direction: 'BULL' | 'BEAR';
+      scope?: 'INTERNAL' | 'EXTERNAL';
+      isMss?: boolean;
+      confirmed?: true;
+    }>,
+    internalStructure: {
+      latestBullBreak: null as { ts: number; price: number } | null,
+      latestBearBreak: null as { ts: number; price: number } | null,
+      confirmationBarsLag: 1,
+    },
+    externalStructure: {
+      swingHighsCount: 0,
+      swingLowsCount: 0,
+      lastHighLabel: null as 'HH' | 'LH' | 'EQH' | 'INITIAL' | null,
+      lastLowLabel: null as 'HL' | 'LL' | 'EQL' | 'INITIAL' | null,
+      confirmationBarsLag: 2,
+      causalNoLookahead: true,
+    },
+    hhHlSequence: [] as Array<{
+      kind: 'HIGH' | 'LOW';
+      label: 'HH' | 'LH' | 'EQH' | 'HL' | 'LL' | 'EQL' | 'INITIAL';
+      price: number;
+      eventTs: number;
+      confirmedAtTs: number;
+      confirmed: true;
+    }>,
+    potentialSwings: [] as Array<{
+      kind: 'HIGH' | 'LOW';
+      price: number;
+      eventTs: number;
+      confirmed: false;
+      reason: string;
+    }>,
     lastPrice: undefined as number | undefined,
     lastTs: undefined as number | undefined,
   });
@@ -1063,7 +1139,7 @@ export function analyzeTimeframeStructure(
   });
   const atr14 = atrCheck.valid ? atrCheck.atr14 : null;
 
-  // Real RSI(14)
+  // Real RSI(14) — preserve legacy simple-sum rsi14 for backwards compatibility and also expose Wilder-smoothed rsi14Wilder
   const rsiPeriod = Math.min(14, bars.length - 1);
   let gains = 0;
   let losses = 0;
@@ -1081,15 +1157,91 @@ export function analyzeTimeframeStructure(
           ? 0.0
           : Number((100 - 100 / (1 + gains / losses)).toFixed(1));
 
-  // Swing Highs / Lows for Support, Resistance, BOS/CHOCH
-  const swingHighs: Array<{ ts: number; price: number }> = [];
-  const swingLows: Array<{ ts: number; price: number }> = [];
-  for (let i = 2; i < bars.length - 2; i++) {
-    if (bars[i].high > bars[i - 1].high && bars[i].high > bars[i + 1].high && bars[i].high > bars[i - 2].high && bars[i].high > bars[i + 2].high) {
-      swingHighs.push({ ts: bars[i].ts, price: bars[i].high });
+  let rsi14Wilder: number | null = null;
+  if (bars.length > 14) {
+    let avgGain = 0;
+    let avgLoss = 0;
+    for (let i = 1; i <= 14; i++) {
+      const d = bars[i].close - bars[i - 1].close;
+      if (d >= 0) avgGain += d;
+      else avgLoss += Math.abs(d);
     }
-    if (bars[i].low < bars[i - 1].low && bars[i].low < bars[i + 1].low && bars[i].low < bars[i - 2].low && bars[i].low < bars[i + 2].low) {
-      swingLows.push({ ts: bars[i].ts, price: bars[i].low });
+    avgGain /= 14;
+    avgLoss /= 14;
+    for (let i = 15; i < bars.length; i++) {
+      const d = bars[i].close - bars[i - 1].close;
+      avgGain = (avgGain * 13 + (d >= 0 ? d : 0)) / 14;
+      avgLoss = (avgLoss * 13 + (d < 0 ? Math.abs(d) : 0)) / 14;
+    }
+    rsi14Wilder =
+      avgGain === 0 && avgLoss === 0
+        ? 50.0
+        : avgLoss === 0
+          ? 100.0
+          : avgGain === 0
+            ? 0.0
+            : Number((100 - 100 / (1 + avgGain / avgLoss)).toFixed(1));
+  }
+
+  // Strictly causal Swing Highs / Lows (pivot i is confirmed only at bar i + 2 close)
+  const CONFIRM_LAG = 2;
+  const swingHighs: Array<{ ts: number; confirmedAtTs: number; barIndex: number; price: number; label: 'HH' | 'LH' | 'EQH' | 'INITIAL' }> = [];
+  const swingLows: Array<{ ts: number; confirmedAtTs: number; barIndex: number; price: number; label: 'HL' | 'LL' | 'EQL' | 'INITIAL' }> = [];
+  for (let i = CONFIRM_LAG; i < bars.length - CONFIRM_LAG; i++) {
+    const confirmTs = bars[i + CONFIRM_LAG].ts;
+    if (
+      bars[i].high > bars[i - 1].high &&
+      bars[i].high > bars[i + 1].high &&
+      bars[i].high > bars[i - 2].high &&
+      bars[i].high > bars[i + 2].high
+    ) {
+      const prev = swingHighs[swingHighs.length - 1];
+      const tol = Math.max(0.05, bars[i].high * 0.0002);
+      const label: 'HH' | 'LH' | 'EQH' | 'INITIAL' = !prev
+        ? 'INITIAL'
+        : Math.abs(bars[i].high - prev.price) <= tol
+          ? 'EQH'
+          : bars[i].high > prev.price
+            ? 'HH'
+            : 'LH';
+      swingHighs.push({ ts: bars[i].ts, confirmedAtTs: confirmTs, barIndex: i, price: bars[i].high, label });
+    }
+    if (
+      bars[i].low < bars[i - 1].low &&
+      bars[i].low < bars[i + 1].low &&
+      bars[i].low < bars[i - 2].low &&
+      bars[i].low < bars[i + 2].low
+    ) {
+      const prev = swingLows[swingLows.length - 1];
+      const tol = Math.max(0.05, bars[i].low * 0.0002);
+      const label: 'HL' | 'LL' | 'EQL' | 'INITIAL' = !prev
+        ? 'INITIAL'
+        : Math.abs(bars[i].low - prev.price) <= tol
+          ? 'EQL'
+          : bars[i].low > prev.price
+            ? 'HL'
+            : 'LL';
+      swingLows.push({ ts: bars[i].ts, confirmedAtTs: confirmTs, barIndex: i, price: bars[i].low, label });
+    }
+  }
+
+  // Chronological HH/HL/LH/LL swing sequence (strictly confirmed pivots only)
+  const hhHlSequence = [
+    ...swingHighs.map((s) => ({ kind: 'HIGH' as const, label: s.label, price: s.price, eventTs: s.ts, confirmedAtTs: s.confirmedAtTs, confirmed: true })),
+    ...swingLows.map((s) => ({ kind: 'LOW' as const, label: s.label, price: s.price, eventTs: s.ts, confirmedAtTs: s.confirmedAtTs, confirmed: true })),
+  ].sort((a, b) => a.confirmedAtTs - b.confirmedAtTs);
+
+  // Unconfirmed edge candidates in the last CONFIRM_LAG bars (separated from confirmed events to prevent repainting claims)
+  const potentialSwings: Array<{ kind: 'HIGH' | 'LOW'; price: number; eventTs: number; confirmed: false; reason: string }> = [];
+  if (bars.length >= 4) {
+    const tailStart = Math.max(1, bars.length - CONFIRM_LAG);
+    for (let i = tailStart; i < bars.length; i++) {
+      if (bars[i].high > bars[i - 1].high) {
+        potentialSwings.push({ kind: 'HIGH', price: bars[i].high, eventTs: bars[i].ts, confirmed: false, reason: 'AWAITING_RIGHT_CONFIRMATION_BARS' });
+      }
+      if (bars[i].low < bars[i - 1].low) {
+        potentialSwings.push({ kind: 'LOW', price: bars[i].low, eventTs: bars[i].ts, confirmed: false, reason: 'AWAITING_RIGHT_CONFIRMATION_BARS' });
+      }
     }
   }
 
@@ -1103,35 +1255,143 @@ export function analyzeTimeframeStructure(
     .slice(-3)
     .map((s) => s.price);
 
+  // Supply/Demand zones with real coordinates, confirmation timestamps, mitigation count, freshness, and invalidation
+  const evaluateZoneLifecycle = (kind: 'SUPPLY' | 'DEMAND', top: number, bottom: number, originTs: number, confirmedAtTs: number, originIdx: number) => {
+    let mitigationCount = 0;
+    let invalidated = false;
+    let invalidatedAtTs: number | null = null;
+    for (let k = originIdx + CONFIRM_LAG + 1; k < bars.length; k++) {
+      const b = bars[k];
+      if (kind === 'SUPPLY') {
+        if (b.close > top) {
+          invalidated = true;
+          invalidatedAtTs = b.ts;
+          break;
+        }
+        if (b.high >= bottom && b.low <= top) mitigationCount++;
+      } else {
+        if (b.close < bottom) {
+          invalidated = true;
+          invalidatedAtTs = b.ts;
+          break;
+        }
+        if (b.low <= top && b.high >= bottom) mitigationCount++;
+      }
+    }
+    const freshness: 'FRESH' | 'MITIGATED' | 'INVALIDATED' = invalidated
+      ? 'INVALIDATED'
+      : mitigationCount > 0
+        ? 'MITIGATED'
+        : 'FRESH';
+    return {
+      top,
+      bottom,
+      originTs,
+      confirmedAtTs,
+      mitigationCount,
+      mitigated: mitigationCount > 0,
+      invalidated,
+      invalidatedAtTs,
+      freshness,
+      breakerCandidate: invalidated,
+      invalidationRule: kind === 'SUPPLY' ? 'CLOSE_ABOVE_ZONE_TOP' : 'CLOSE_BELOW_ZONE_BOTTOM',
+    };
+  };
+
   const supplyZones =
     atr14 !== null
-      ? swingHighs.slice(-2).map((h) => ({ top: h.price, bottom: Number((h.price - atr14 * 0.45).toFixed(2)) }))
+      ? swingHighs.slice(-2).map((h) => {
+          const top = h.price;
+          const bottom = Number((h.price - atr14 * 0.45).toFixed(2));
+          return evaluateZoneLifecycle('SUPPLY', top, bottom, h.ts, h.confirmedAtTs, h.barIndex);
+        })
       : [];
   const demandZones =
     atr14 !== null
-      ? swingLows.slice(-2).map((l) => ({ top: Number((l.price + atr14 * 0.45).toFixed(2)), bottom: l.price }))
+      ? swingLows.slice(-2).map((l) => {
+          const top = Number((l.price + atr14 * 0.45).toFixed(2));
+          const bottom = l.price;
+          return evaluateZoneLifecycle('DEMAND', top, bottom, l.ts, l.confirmedAtTs, l.barIndex);
+        })
       : [];
 
-  const bosMarkers: Array<{ ts: number; price: number; type: 'BOS' | 'CHOCH'; direction: 'BULL' | 'BEAR' }> = [];
+  // Strictly causal BOS / CHOCH / MSS detection: only check bars AFTER confirmedAtTs of the swing pivot
+  const bosMarkers: Array<{
+    ts: number;
+    eventTs: number;
+    confirmedAtTs: number;
+    price: number;
+    type: 'BOS' | 'CHOCH';
+    direction: 'BULL' | 'BEAR';
+    scope: 'INTERNAL' | 'EXTERNAL';
+    isMss: boolean;
+    confirmed: true;
+  }> = [];
+
   if (swingHighs.length >= 2) {
     const prevHigh = swingHighs[swingHighs.length - 2];
-    const breakBar = bars.find((b) => b.ts > prevHigh.ts && b.close > prevHigh.price);
+    const breakBar = bars.find((b) => b.ts >= prevHigh.confirmedAtTs && b.close > prevHigh.price);
     if (breakBar) {
-      bosMarkers.push({ ts: breakBar.ts, price: prevHigh.price, type: 'BOS', direction: 'BULL' });
+      const priorDownward = swingLows.length >= 2 && swingLows[swingLows.length - 1].label === 'LL';
+      bosMarkers.push({
+        ts: breakBar.ts,
+        eventTs: prevHigh.ts,
+        confirmedAtTs: breakBar.ts,
+        price: prevHigh.price,
+        type: priorDownward ? 'CHOCH' : 'BOS',
+        direction: 'BULL',
+        scope: 'EXTERNAL',
+        isMss: priorDownward,
+        confirmed: true,
+      });
     }
   }
   if (swingLows.length >= 2) {
     const prevLow = swingLows[swingLows.length - 2];
-    const breakBar = bars.find((b) => b.ts > prevLow.ts && b.close < prevLow.price);
+    const breakBar = bars.find((b) => b.ts >= prevLow.confirmedAtTs && b.close < prevLow.price);
     if (breakBar) {
+      const priorUpward = swingHighs.length >= 2 && swingHighs[swingHighs.length - 1].label === 'HH';
       bosMarkers.push({
         ts: breakBar.ts,
+        eventTs: prevLow.ts,
+        confirmedAtTs: breakBar.ts,
         price: prevLow.price,
-        type: bosMarkers.length > 0 ? 'CHOCH' : 'BOS',
+        type: priorUpward || bosMarkers.length > 0 ? 'CHOCH' : 'BOS',
         direction: 'BEAR',
+        scope: 'EXTERNAL',
+        isMss: priorUpward,
+        confirmed: true,
       });
     }
   }
+
+  // Internal structure over last 30 bars (1-bar pivot lag, strictly causal)
+  const internalStart = Math.max(1, bars.length - 30);
+  let internalBullBreak: { ts: number; price: number } | null = null;
+  let internalBearBreak: { ts: number; price: number } | null = null;
+  for (let i = internalStart; i < bars.length - 2; i++) {
+    if (bars[i].high > bars[i - 1].high && bars[i].high > bars[i + 1].high) {
+      const confTs = bars[i + 1].ts;
+      const br = bars.find((b) => b.ts >= confTs && b.close > bars[i].high);
+      if (br) internalBullBreak = { ts: br.ts, price: bars[i].high };
+    }
+    if (bars[i].low < bars[i - 1].low && bars[i].low < bars[i + 1].low) {
+      const confTs = bars[i + 1].ts;
+      const br = bars.find((b) => b.ts >= confTs && b.close < bars[i].low);
+      if (br) internalBearBreak = { ts: br.ts, price: bars[i].low };
+    }
+  }
+
+  const lastHighLabel = swingHighs[swingHighs.length - 1]?.label ?? null;
+  const lastLowLabel = swingLows[swingLows.length - 1]?.label ?? null;
+  const swingStructurePattern =
+    lastHighLabel === 'HH' && (lastLowLabel === 'HL' || lastLowLabel === 'INITIAL')
+      ? 'HH_HL_BULLISH'
+      : lastLowLabel === 'LL' && (lastHighLabel === 'LH' || lastHighLabel === 'INITIAL')
+        ? 'LH_LL_BEARISH'
+        : swingHighs.length < 2 && swingLows.length < 2
+          ? 'INSUFFICIENT_SWINGS'
+          : 'MIXED_CONSOLIDATION';
 
   const bias =
     sma20 !== null && sma50 !== null
@@ -1169,12 +1429,15 @@ export function analyzeTimeframeStructure(
     dataSource,
     bias,
     structure: bosMarkers.length > 0 ? `${bosMarkers[bosMarkers.length - 1].type} (${bosMarkers[bosMarkers.length - 1].direction})` : 'CONSOLIDATION',
+    swingStructurePattern,
     volatility,
     liquidityStatus,
     atr14,
     atrStatus: atrCheck.status,
     atrGuardReason: atrCheck.reason,
     rsi14,
+    rsi14Wilder,
+    rsiMethod: 'SIMPLE_SUM_14_LEGACY_COMPAT (Wilder exposed in rsi14Wilder)',
     sma20,
     sma50,
     supportLevels,
@@ -1182,6 +1445,22 @@ export function analyzeTimeframeStructure(
     supplyZones,
     demandZones,
     bosMarkers,
+    mssMarkers: bosMarkers.filter((m) => m.isMss),
+    internalStructure: {
+      latestBullBreak: internalBullBreak,
+      latestBearBreak: internalBearBreak,
+      confirmationBarsLag: 1,
+    },
+    externalStructure: {
+      swingHighsCount: swingHighs.length,
+      swingLowsCount: swingLows.length,
+      lastHighLabel,
+      lastLowLabel,
+      confirmationBarsLag: CONFIRM_LAG,
+      causalNoLookahead: true,
+    },
+    hhHlSequence: hhHlSequence.slice(-12),
+    potentialSwings,
     lastPrice: lastClose,
     lastTs: bars[bars.length - 1].ts,
   };

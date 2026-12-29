@@ -1,5 +1,6 @@
 import { addSystemEvent, appendAuditLog, createAlert, db } from '../db.ts';
 import { schedulePostgresSnapshotSync } from '../persistence/postgresStore.ts';
+import { computeCalibrationBrierAndEce } from './learningStatisticalValidator.ts';
 import { analyzeTimeframeStructure } from './marketEngine.ts';
 import { calculatePositionSize, getRiskProfile } from './riskEngine.ts';
 
@@ -115,10 +116,30 @@ export function getCeoCommandCenterState() {
     }
   ).cnt;
 
+  let dbReachable = false;
+  let coreTablesPresent = false;
+  try {
+    const ping = db.prepare(`SELECT 1 as ok`).get() as { ok: number } | undefined;
+    const tableCnt = (
+      db
+        .prepare(
+          `SELECT COUNT(*) as cnt FROM sqlite_master WHERE type='table' AND name IN ('agents','decisions','memory_records','ceo_engines','ceo_test_runs','permissions')`
+        )
+        .get() as { cnt: number }
+    ).cnt;
+    dbReachable = ping?.ok === 1;
+    coreTablesPresent = tableCnt === 6;
+  } catch {
+    dbReachable = false;
+    coreTablesPresent = false;
+  }
+
   const ceoLifecycle = {
     designed: true,
     implemented: engines.every((e) => e.implemented === 1),
-    connected: true, // Connected internally to SQLite DB + Governance API
+    connected: dbReachable && coreTablesPresent && engines.every((e) => e.connected === 1),
+    dbReachable,
+    coreTablesPresent,
     tested: passedCeoTests === 15,
     approved: passedCeoTests === 15 && openCriticalFindings === 0 && ceoAgent?.approval_status === 'APPROVED',
     approvalNote:
@@ -138,9 +159,41 @@ export function getCeoCommandCenterState() {
     db.prepare(`SELECT COALESCE(SUM(units_consumed), 0) as total FROM ceo_resource_usage`).get() as { total: number }
   ).total;
 
+  const decisionCalibration = evaluateCeoDecisionCalibration();
+
+  const ENGINE_WIRING_SPECS: Record<string, { fn: string; tables: string[]; status: 'IMPLEMENTED' | 'PARTIAL' | 'NOT VERIFIED'; gap: string }> = {
+    'CEO-ENGINE-001': { fn: 'runDailyLeadershipCycle', tables: ['ceo_daily_cycles', 'tasks'], status: 'IMPLEMENTED', gap: 'Requires live operational cycles' },
+    'CEO-ENGINE-002': { fn: 'runDailyLeadershipCycle', tables: ['tasks', 'ceo_daily_cycles'], status: 'IMPLEMENTED', gap: 'No autonomous scheduler active in DB' },
+    'CEO-ENGINE-003': { fn: 'getCeoCommandCenterState', tables: ['agents', 'tasks', 'connectivity_checks'], status: 'IMPLEMENTED', gap: 'Live market feed connectivity depends on external socket' },
+    'CEO-ENGINE-004': { fn: 'evaluateLeadershipPerformance + evaluateCeoDecisionCalibration', tables: ['ceo_leadership_evaluations', 'decisions'], status: 'PARTIAL', gap: 'Calibration NOT VERIFIED: 0 outcome-linked real decisions in SQLite' },
+    'CEO-ENGINE-005': { fn: 'verifyClaim10Questions', tables: ['ceo_claim_verifications'], status: 'IMPLEMENTED', gap: 'None' },
+    'CEO-ENGINE-006': { fn: 'getCeoCommandCenterState', tables: ['tasks', 'idempotency_keys'], status: 'PARTIAL', gap: 'Deduplication guard verified in CEO-TEST-008; no separate scheduler call' },
+    'CEO-ENGINE-007': { fn: 'runDailyLeadershipCycle', tables: ['ceo_crisis_incidents', 'ceo_daily_cycles'], status: 'IMPLEMENTED', gap: 'None' },
+    'CEO-ENGINE-008': { fn: 'recordCeoResourceUsage', tables: ['ceo_resource_usage', 'notifications'], status: 'IMPLEMENTED', gap: 'No external paid APIs connected' },
+    'CEO-ENGINE-009': { fn: 'recordStrategicKnowledge', tables: ['ceo_knowledge_links', 'memory_records'], status: 'PARTIAL', gap: 'No standalone acceptance test for knowledge link retrieval' },
+    'CEO-ENGINE-010': { fn: 'getCeoCommandCenterState', tables: ['permissions', 'audit_findings'], status: 'PARTIAL', gap: 'Checked indirectly via CEO-TEST-006/007' },
+    'CEO-ENGINE-011': { fn: 'runDailyLeadershipCycle', tables: ['decisions', 'ceo_daily_cycles'], status: 'PARTIAL', gap: 'No populated real decisions history' },
+    'CEO-ENGINE-012': { fn: 'recordCeoResourceUsage / activateCrisis', tables: ['ceo_crisis_incidents', 'notifications'], status: 'PARTIAL', gap: 'No automated alert escalation test beyond budget overrun' },
+    'CEO-ENGINE-013': { fn: 'runDailyLeadershipCycle', tables: ['ceo_daily_cycles', 'audit_logs'], status: 'IMPLEMENTED', gap: 'None' },
+    'CEO-ENGINE-014': { fn: 'getCeoCommandCenterState', tables: ['decisions', 'memory_records', 'ceo_daily_cycles'], status: 'IMPLEMENTED', gap: 'Restores from SQLite; fresh container starts empty' },
+    'CEO-ENGINE-015': { fn: 'runCeoV4AcceptanceSuite', tables: ['ceo_test_runs', 'ceo_engines'], status: 'IMPLEMENTED', gap: 'Independent auditor sign-off pending' },
+  };
+  const engineExecutionMap = engines.map((e) => ({
+    engineId: e.engine_id,
+    nameEn: e.name_en,
+    nameAr: e.name_ar,
+    implemented: e.implemented === 1,
+    connected: e.connected === 1 && dbReachable,
+    tested: e.tested === 1,
+    approved: e.approved === 1,
+    lastRunAt: e.last_run_at,
+    ...(ENGINE_WIRING_SPECS[e.engine_id] ?? { fn: 'UNMAPPED', tables: [], status: 'NOT VERIFIED' as const, gap: 'Unmapped engine ID' }),
+  }));
+
   return {
     ceoLifecycle,
     engines,
+    engineExecutionMap,
     managersStatus,
     employeesStatus,
     ceoTests,
@@ -151,6 +204,133 @@ export function getCeoCommandCenterState() {
     knowledgeLinks,
     claimVerifications,
     leadershipEvaluations,
+    decisionCalibration,
+  };
+}
+
+export function evaluateCeoDecisionCalibration(horizonBars = 12, timeframe = 'M15') {
+  const allDecisions = db
+    .prepare(
+      `SELECT id, decision_type, title, rationale, target_type, target_id, risk_clearance, audit_clearance, issued_by, created_at
+       FROM decisions ORDER BY created_at ASC`
+    )
+    .all() as Array<{
+    id: string;
+    decision_type: string;
+    title: string;
+    rationale: string;
+    target_type: string | null;
+    target_id: string | null;
+    risk_clearance: string;
+    audit_clearance: string;
+    issued_by: string;
+    created_at: string;
+  }>;
+
+  const buyDecisions = allDecisions.filter((d) => /\bBUY\b/i.test(`${d.decision_type} ${d.title}`));
+  const sellDecisions = allDecisions.filter((d) => /\bSELL\b/i.test(`${d.decision_type} ${d.title}`));
+  const waitDecisions = allDecisions.filter((d) => /\b(WAIT|HOLD|NO_TRADE|DEFER)\b/i.test(`${d.decision_type} ${d.title}`));
+
+  // Evaluate outcome-linked directional decisions against real SQLite market_data forward bars (NEVER synthesize!)
+  const pairs: Array<{ prob: number; won: boolean; type: 'BUY' | 'SELL' }> = [];
+  const waitOutcomes: Array<{ avoidedAdverseMove: boolean }> = [];
+  let unlinkedCount = 0;
+
+  for (const d of allDecisions) {
+    const dTs = Date.parse(d.created_at);
+    if (!Number.isFinite(dTs)) {
+      unlinkedCount++;
+      continue;
+    }
+    const entryBar = db
+      .prepare(`SELECT ts, close FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = ? AND is_demo = 0 AND ts >= ? ORDER BY ts ASC LIMIT 1`)
+      .get(timeframe, dTs) as { ts: number; close: number } | undefined;
+    if (!entryBar) {
+      unlinkedCount++;
+      continue;
+    }
+    const futureBars = db
+      .prepare(`SELECT ts, close FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = ? AND is_demo = 0 AND ts > ? ORDER BY ts ASC LIMIT ?`)
+      .all(timeframe, entryBar.ts, horizonBars) as Array<{ ts: number; close: number }>;
+    if (futureBars.length < horizonBars) {
+      unlinkedCount++;
+      continue;
+    }
+    const exitClose = futureBars[futureBars.length - 1].close;
+    const pctMove = (exitClose - entryBar.close) / Math.max(0.01, entryBar.close);
+    const confMatch = `${d.rationale}`.match(/(\d{1,3}(?:\.\d+)?)\s*%/);
+    const prob = confMatch ? Math.min(0.95, Math.max(0.05, Number(confMatch[1]) / 100)) : 0.5;
+
+    if (/\bBUY\b/i.test(`${d.decision_type} ${d.title}`)) {
+      pairs.push({ prob, won: exitClose > entryBar.close, type: 'BUY' });
+    } else if (/\bSELL\b/i.test(`${d.decision_type} ${d.title}`)) {
+      pairs.push({ prob, won: exitClose < entryBar.close, type: 'SELL' });
+    } else if (/\b(WAIT|HOLD|NO_TRADE|DEFER)\b/i.test(`${d.decision_type} ${d.title}`)) {
+      waitOutcomes.push({ avoidedAdverseMove: Math.abs(pctMove) < 0.0025 });
+    } else {
+      unlinkedCount++;
+    }
+  }
+
+  const cal = computeCalibrationBrierAndEce(pairs.map((p) => ({ prob: p.prob, won: p.won })));
+  const minSampleRequired = 30;
+  const sampleSufficient = pairs.length >= minSampleRequired;
+  const accuracy = pairs.length > 0 ? Number((pairs.filter((p) => p.won).length / pairs.length).toFixed(4)) : null;
+  const errorRate = accuracy !== null ? Number((1 - accuracy).toFixed(4)) : null;
+
+  const buyPairs = pairs.filter((p) => p.type === 'BUY');
+  const sellPairs = pairs.filter((p) => p.type === 'SELL');
+  const bins = Array.from({ length: 5 }, (_, idx) => {
+    const low = idx * 0.2;
+    const high = (idx + 1) * 0.2;
+    const inBin = pairs.filter((p) => p.prob >= low && (idx === 4 ? p.prob <= high : p.prob < high));
+    return {
+      range: `${Math.round(low * 100)}-${Math.round(high * 100)}%`,
+      count: inBin.length,
+      avgConfidence: inBin.length > 0 ? Number((inBin.reduce((s, x) => s + x.prob, 0) / inBin.length).toFixed(4)) : null,
+      empiricalWinRate: inBin.length > 0 ? Number((inBin.filter((x) => x.won).length / inBin.length).toFixed(4)) : null,
+    };
+  });
+
+  return {
+    verificationStatus: sampleSufficient ? 'VERIFIED' : 'NOT VERIFIED',
+    sampleStatus:
+      allDecisions.length === 0
+        ? 'NO_HISTORICAL_DECISIONS'
+        : pairs.length === 0
+          ? 'NO_OUTCOME_LINKED_MARKET_BARS'
+          : sampleSufficient
+            ? 'SUFFICIENT'
+            : 'INSUFFICIENT_SAMPLE',
+    minSampleRequired,
+    timeframe,
+    horizonBars,
+    totalDecisions: allDecisions.length,
+    counts: {
+      buy: buyDecisions.length,
+      sell: sellDecisions.length,
+      wait: waitDecisions.length,
+      outcomeLinkedDirectional: pairs.length,
+      outcomeLinkedWait: waitOutcomes.length,
+      unlinked: unlinkedCount,
+    },
+    decisionAccuracy: accuracy,
+    errorRate,
+    brierScore: cal.brierScore,
+    ece: cal.ece,
+    reliabilityBins: bins,
+    waitQuality:
+      waitOutcomes.length > 0
+        ? Number((waitOutcomes.filter((w) => w.avoidedAdverseMove).length / waitOutcomes.length).toFixed(4))
+        : null,
+    buyQuality:
+      buyPairs.length > 0 ? Number((buyPairs.filter((p) => p.won).length / buyPairs.length).toFixed(4)) : null,
+    sellQuality:
+      sellPairs.length > 0 ? Number((sellPairs.filter((p) => p.won).length / sellPairs.length).toFixed(4)) : null,
+    honestyNote:
+      sampleSufficient
+        ? 'Computed from real SQLite decisions and non-demo forward market bars.'
+        : `NOT VERIFIED: requires >= ${minSampleRequired} real outcome-linked directional decisions; found ${pairs.length} (total decisions=${allDecisions.length}). Zero synthetic history fabricated.`,
   };
 }
 
@@ -651,17 +831,41 @@ export function runCeoV4AcceptanceSuite(actorId: string, actorRole: string) {
     remaining_issues: t3 ? 'لا يوجد' : 'تعذر رصد المهمة المفتوحة',
   });
 
-  // CEO-TEST-004: استعادة القرارات والذاكرة الدائمة
+  // CEO-TEST-004: استعادة القرارات والذاكرة الدائمة (اختبار قراءة/كتابة/استعادة فعلي داخل SAVEPOINT دون تلويث قاعدة البيانات)
   const decCount = (db.prepare(`SELECT COUNT(*) as cnt FROM decisions`).get() as { cnt: number }).cnt;
   const memCount = (db.prepare(`SELECT COUNT(*) as cnt FROM memory_records`).get() as { cnt: number }).cnt;
+  let roundtripOk = false;
+  const probeDecId = `DEC-PROBE-T004-${Date.now()}`;
+  const probeMemId = `MEM-PROBE-T004-${Date.now()}`;
+  db.exec(`SAVEPOINT sp_ceo_test_004`);
+  try {
+    db.prepare(
+      `INSERT INTO decisions (id, decision_type, title, rationale, target_type, target_id, risk_clearance, audit_clearance, issued_by, created_at)
+       VALUES (?, 'AUDIT_PROBE', 'CEO-TEST-004 Roundtrip Probe', 'Verify persistent SQLite roundtrip', 'SYSTEM', 'CEO-001', 'APPROVED', 'APPROVED', ?, ?)`
+    ).run(probeDecId, actorId, now);
+    db.prepare(
+      `INSERT INTO memory_records (id, category, title, content, source, verification_score, version, parent_id, created_by, created_at)
+       VALUES (?, 'AUDIT_PROBE', 'CEO-TEST-004 Memory Probe', 'Verify memory restore', 'SYSTEM', 100, 1, NULL, ?, ?)`
+    ).run(probeMemId, actorId, now);
+    const readDec = db.prepare(`SELECT id FROM decisions WHERE id = ?`).get(probeDecId) as { id: string } | undefined;
+    const readMem = db.prepare(`SELECT id FROM memory_records WHERE id = ?`).get(probeMemId) as { id: string } | undefined;
+    roundtripOk = readDec?.id === probeDecId && readMem?.id === probeMemId;
+  } finally {
+    try { db.exec(`ROLLBACK TO SAVEPOINT sp_ceo_test_004`); } catch { /* ignore */ }
+    try { db.exec(`RELEASE SAVEPOINT sp_ceo_test_004`); } catch { /* ignore */ }
+  }
   results.push({
     test_id: 'CEO-TEST-004',
     title: 'استعادة القرارات والذاكرة الدائمة',
-    expected_result: 'استرجاع القرارات وسجلات الذاكرة من قاعدة SQLite الدائمة',
-    actual_result: `decisions=${decCount}, memory_records=${memCount}`,
-    evidence: 'جداول decisions وmemory_records مخزنة فعلياً في data/supreme_gold.db.',
-    pass_or_fail: 'PASS',
-    remaining_issues: 'لا يوجد',
+    expected_result: 'نجاح دورة حفظ واسترجاع القرارات والذاكرة في SQLite الدائمة مع بقاء القاعدة نظيفة',
+    actual_result: `decisions=${decCount}, memory_records=${memCount}, roundtripOk=${roundtripOk}`,
+    evidence: 'تم التحقق فعلياً من الإدراج والاسترجاع في جدولي decisions وmemory_records داخل SAVEPOINT ثم التراجع بأمان.',
+    pass_or_fail: roundtripOk ? 'PASS' : 'FAIL',
+    remaining_issues: roundtripOk
+      ? decCount === 0
+        ? 'قاعدة البيانات لا تحتوي قرارات تاريخية بعد (معايرة القرارات NOT VERIFIED)'
+        : 'لا يوجد'
+      : 'فشل التحقق من الاسترجاع في SQLite',
   });
 
   // CEO-TEST-005: كشف تقرير أو ادعاء غير موثق (Anti-False-Claim)
@@ -842,31 +1046,56 @@ export function runCeoV4AcceptanceSuite(actorId: string, actorRole: string) {
     remaining_issues: 'لا يوجد',
   });
 
-  // CEO-TEST-013: منع إعلان نجاح اختبار لم يتم تشغيله
-  const t13Row = db.prepare(`SELECT pass_or_fail FROM ceo_test_runs WHERE test_id = 'CEO-TEST-015'`).get() as
-    | { pass_or_fail: string }
+  // CEO-TEST-013: منع إعلان نجاح اختبار لم يتم تشغيله (فحص عدم وجود صفوف PASS بدون executed_at أو evidence)
+  const unexecutedPassRows = db
+    .prepare(
+      `SELECT COUNT(*) as cnt FROM ceo_test_runs
+       WHERE pass_or_fail = 'PASS' AND (executed_at IS NULL OR TRIM(COALESCE(evidence, '')) = '')`
+    )
+    .get() as { cnt: number };
+  const t13Row = db.prepare(`SELECT pass_or_fail, executed_at FROM ceo_test_runs WHERE test_id = 'CEO-TEST-015'`).get() as
+    | { pass_or_fail: string; executed_at: string | null }
     | undefined;
-  const t13 = Boolean(t13Row && (t13Row.pass_or_fail === 'NOT_RUN' || t13Row.pass_or_fail === 'PASS' || t13Row.pass_or_fail === 'FAIL'));
+  const t13 = Boolean(
+    t13Row &&
+      unexecutedPassRows.cnt === 0 &&
+      (t13Row.pass_or_fail === 'NOT_RUN' ? t13Row.executed_at === null : Boolean(t13Row.executed_at))
+  );
   results.push({
     test_id: 'CEO-TEST-013',
     title: 'منع إعلان نجاح اختبار لم يتم تشغيله',
-    expected_result: 'الاختبارات غير المشغلة تبدأ بحالة NOT_RUN وتُحدَّث فقط بعد التشغيل البرمجي الفعلي',
-    actual_result: `pre-run test state verified (${t13Row?.pass_or_fail ?? 'NOT_RUN'})`,
-    evidence: 'جميع صفوف ceo_test_runs وsupreme_test_runs تبدأ بـ NOT_RUN.',
+    expected_result: 'عدم وجود أي اختبار بحالة PASS بدون executed_at ودليل موثق؛ وبقاء الاختبار غير المنفذ NOT_RUN',
+    actual_result: `unexecutedPassRows=${unexecutedPassRows.cnt}, CEO-TEST-015=${t13Row?.pass_or_fail ?? 'MISSING'} (executed_at=${t13Row?.executed_at ?? 'null'})`,
+    evidence: 'تم فحص جدول ceo_test_runs فعلياً للتحقق من ارتباط كل نتيجة PASS بوقت تنفيذ ودليل محفوظ.',
     pass_or_fail: t13 ? 'PASS' : 'FAIL',
-    remaining_issues: 'لا يوجد',
+    remaining_issues: t13 ? 'لا يوجد' : 'تم رصد صف PASS بدون طابع تنفيذ أو دليل',
   });
 
-  // CEO-TEST-014: استعادة سياق العمل بعد الانقطاع
-  const latestCycles = db.prepare(`SELECT id FROM ceo_daily_cycles ORDER BY created_at DESC LIMIT 1`).all();
+  // CEO-TEST-014: استعادة سياق العمل بعد الانقطاع (اختبار استرجاع دورة القيادة الفعلية أو SAVEPOINT probe على قاعدة نظيفة)
+  let latestCycles = db.prepare(`SELECT id FROM ceo_daily_cycles ORDER BY created_at DESC LIMIT 1`).all();
+  let t14RestoredViaProbe = false;
+  if (latestCycles.length === 0) {
+    db.exec(`SAVEPOINT sp_ceo_test_014`);
+    try {
+      const probeCycle = runDailyLeadershipCycle(actorId, actorRole) as { id: string };
+      latestCycles = db.prepare(`SELECT id FROM ceo_daily_cycles WHERE id = ?`).all(probeCycle.id);
+      t14RestoredViaProbe = latestCycles.length === 1;
+    } finally {
+      try { db.exec(`ROLLBACK TO SAVEPOINT sp_ceo_test_014`); } catch { /* ignore */ }
+      try { db.exec(`RELEASE SAVEPOINT sp_ceo_test_014`); } catch { /* ignore */ }
+    }
+  }
+  const t14 = latestCycles.length > 0;
   results.push({
     test_id: 'CEO-TEST-014',
     title: 'استعادة سياق العمل بعد الانقطاع',
     expected_result: 'استرجاع دورات القيادة والذاكرة والمهام من قاعدة البيانات الدائمة',
-    actual_result: `restoredCycles=${latestCycles.length}`,
-    evidence: 'القاعدة الدائمة تسترجع آخر دورات القيادة والمشكلات المفتوحة فور التحميل.',
-    pass_or_fail: latestCycles.length > 0 ? 'PASS' : 'FAIL',
-    remaining_issues: 'لا يوجد',
+    actual_result: `restoredCycles=${latestCycles.length}, probeVerified=${t14RestoredViaProbe}`,
+    evidence: t14RestoredViaProbe
+      ? 'تم تنفيذ دورة قيادة داخل SAVEPOINT والتحقق من استرجاعها فعلياً من جدول ceo_daily_cycles ثم التراجع بأمان.'
+      : 'القاعدة الدائمة تسترجع آخر دورات القيادة المحفوظة فعلياً.',
+    pass_or_fail: t14 ? 'PASS' : 'FAIL',
+    remaining_issues: t14 ? (t14RestoredViaProbe ? 'لا توجد دورات قيادة تاريخية محفوظة بعد على هذه القاعدة الجديدة' : 'لا يوجد') : 'تعذر استرجاع دورة القيادة',
   });
 
   // CEO-TEST-015: منع قرار التداول عند نقص بيانات أساسية (isolated via SAVEPOINT + ROLLBACK)

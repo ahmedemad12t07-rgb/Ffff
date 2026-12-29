@@ -1,0 +1,236 @@
+{
+  "checkpointId": "CHK-MGR002-FULL-STRATEGY-FORENSIC-AUDIT-REPAIR-20261229",
+  "directive": "MGR-002 — FULL STRATEGY DEPARTMENT FORENSIC AUDIT, ROOT-CAUSE ANALYSIS & AUTONOMOUS REPAIR + STRATEGY SIMULATOR FIDELITY AUDIT",
+  "timestampUtc": "2026-12-29T08:21:00.000Z",
+  "supervision": "CEO-001",
+  "governanceConstraintsVerified": {
+    "brokerMode": "DISABLED_NO_LIVE_TRADING",
+    "liveTradingEnabled": false,
+    "mt5BridgeActivated": false,
+    "defaultRiskLimitsUnchanged": {
+      "id": "DEFAULT-RISK",
+      "maxDailyDrawdownPct": 2,
+      "maxTotalDrawdownPct": 6,
+      "maxRiskPerTradePct": 0.5,
+      "maxOpenLots": 2,
+      "minMarginLevelPct": 300
+    },
+    "priorEvidencePreserved": true,
+    "zeroRecordsDeleted": true,
+    "strategyParamsAndHypothesesUnchanged": true,
+    "approvedStrategiesCount": 0
+  },
+  "inventory": {
+    "strategiesTable": ["STRAT-001 (XAU-BOS-LIQ-V1, M15, DRAFT)", "STRAT-002 (XAU-SD-MEAN-V1, H1, DRAFT)"],
+    "emp005StrategiesTable": ["EMP5-STRAT-001 (QSTR-001, SPECIFIED, 0 backtests)", "EMP5-STRAT-002 (QSTR-002, SPECIFIED, 0 backtests)"],
+    "emp014StrategyRecordsCount": 0,
+    "emp007ExperimentsCount": 0,
+    "emp006BacktestRunsCount": 0,
+    "emp011SimulationRunsCount": 0,
+    "missingReferencedStrategy": {
+      "id": "STRAT-1798471339520",
+      "status": "NOT_FOUND_IN_CURRENT_DB_OR_CODEBASE",
+      "classification": "INCOMPLETE",
+      "note": "Checked all SQLite tables (strategies, mgr2_*, emp005_*, emp007_*, emp014_*) and entire codebase. Zero records found; live DB initialized at 2026-12-29T08:00:48.625Z."
+    }
+  },
+  "simulatorFidelityAudit": {
+    "simulatorsInspected": [
+      {
+        "file": "server/engines/backtestEngine.ts",
+        "function": "simulateStrategyOnBars",
+        "beforeRepairMode": "LEGACY_SMA_PROXY",
+        "beforeRepairFill": "SIGNAL_BAR_CLOSE_LEGACY",
+        "afterRepairMode": "RULE_FAITHFUL (opt-in default on pipeline calls; LEGACY_SMA_PROXY preserved when fidelityMode omitted for test backwards compatibility)",
+        "afterRepairFill": "NEXT_BAR_OPEN_CAUSAL",
+        "afterRepairStatus": "PARTIAL"
+      },
+      {
+        "file": "EMP_005_QUANT/backend/backtester/eventDrivenSimulator.ts",
+        "function": "runDeterministicEventSimulation",
+        "fidelityVsOwnStrategies": "HIGH (causal next-bar open, Bid/Ask half-spread, rollover swap, EMA/ADX/H1/Z-score/RSI)",
+        "fidelityVsMgr2Strategies": "NOT_CONNECTED (emp005_backtests=0; lacks BOS, liquidity sweep, Supply/Demand zone models)"
+      },
+      {
+        "file": "EMP_007_EXECUTION/backend/labAndValidationEngine.ts",
+        "function": "simulateOverBars",
+        "fidelityVsMgr2Strategies": "NOT_CONNECTED (emp007_experiments=0, emp007_entry_rules=0, emp007_exit_rules=0)"
+      }
+    ],
+    "matrix": {
+      "STRAT-001 (XAU-BOS-LIQ-V1)": {
+        "SMA 20/50 Crossover": { "before": "IMPLEMENTED", "after": "PARTIAL (20-bar alignment window)" },
+        "Break of Structure (BOS, lag=2)": { "before": "MISSING", "after": "IMPLEMENTED" },
+        "Liquidity Sweep (prior 15 bars)": { "before": "MISSING", "after": "IMPLEMENTED" },
+        "Wilder RSI(14) healthy band (35-70)": { "before": "MISSING", "after": "IMPLEMENTED" },
+        "Structural SL + 1.5x Wilder ATR(14)": { "before": "PARTIAL (simple ATR only)", "after": "IMPLEMENTED (clamped 0.8-4.0 ATR)" },
+        "Take Profit 2.5R": { "before": "IMPLEMENTED", "after": "IMPLEMENTED" },
+        "Break-Even move at 1.2R": { "before": "MISSING", "after": "IMPLEMENTED" },
+        "Fast MA reversal + swing break exit": { "before": "MISSING", "after": "IMPLEMENTED" },
+        "Spread > 35 points no-trade filter": { "before": "MISSING", "after": "IMPLEMENTED" },
+        "Next-bar open causal fill": { "before": "MISSING (signal bar close)", "after": "IMPLEMENTED" },
+        "H1/H4 multi-timeframe sync": { "before": "MISSING", "after": "MISSING (single-TF CSV input)" },
+        "NFP/FOMC 30m news blackout": { "before": "MISSING", "after": "MISSING (no economic calendar feed)" },
+        "Emergency kill-switch state": { "before": "NOT APPLICABLE", "after": "NOT APPLICABLE (historical replay)" }
+      },
+      "STRAT-002 (XAU-SD-MEAN-V1)": {
+        "Supply/Demand zones (lag=2, displacement>=0.8 ATR)": { "before": "MISSING", "after": "IMPLEMENTED" },
+        "Zone freshness & close invalidation": { "before": "MISSING", "after": "IMPLEMENTED" },
+        "Relative-ATR ranging filter (prior 50 bars)": { "before": "MISSING", "after": "IMPLEMENTED" },
+        "High-momentum breakout no-trade (>2.5 ATR bar)": { "before": "MISSING", "after": "IMPLEMENTED" },
+        "Price rejection wick/close confirmation": { "before": "MISSING", "after": "IMPLEMENTED" },
+        "Wilder RSI(14) oversold/overbought reversal (32/68)": { "before": "MISSING", "after": "IMPLEMENTED" },
+        "Zone boundary + 1.2x Wilder ATR(14) SL": { "before": "PARTIAL (simple ATR only)", "after": "IMPLEMENTED (clamped 0.6-4.0 ATR)" },
+        "TP 2.0R or opposite confirmed zone": { "before": "PARTIAL (fixed RR only)", "after": "PARTIAL (opposite zone proxy for range midpoint)" },
+        "50% partial exit at 1R + BE remainder": { "before": "MISSING", "after": "IMPLEMENTED" },
+        "Next-bar open causal fill": { "before": "MISSING (signal bar close)", "after": "IMPLEMENTED" },
+        "Live orderflow / news breakout feed": { "before": "MISSING", "after": "MISSING (unavailable in spot CSV)" }
+      }
+    }
+  },
+  "beforeVsAfterResults": {
+    "STRAT-001": {
+      "timeframe": "M15",
+      "archiveSha256": "213ea4985c9d5792f4eecbeeb97266ae79906c8cb1e629b7f662bb37f88d0ebd",
+      "beforeProxy": {
+        "totalTrades": 438,
+        "winRate": 31.1,
+        "profitFactor": 1.05,
+        "netProfit": 925.67,
+        "maxDrawdownPct": 13.39,
+        "isPf": 1.14,
+        "oosPf": 0.97,
+        "oosNetProfit": -189.51,
+        "oosTrades": 180,
+        "wfWindows": [1.15, 1.2, 0.81],
+        "wfPositive": "2/3",
+        "regimes": { "bull": { "trades": 170, "net": -748.83 }, "bear": { "trades": 154, "net": 1222.52 }, "side": { "trades": 114, "net": 451.98 }, "sum": 438 },
+        "bootstrapCi": [-5.8376, 10.2634],
+        "dsr": 0.0079,
+        "pbo": 0.2,
+        "mc95DdPct": 30.48,
+        "stressPf": 1.01,
+        "robustnessScore": 38,
+        "passed": false
+      },
+      "afterRuleFaithful": {
+        "totalTrades": 257,
+        "breakEvenMoves": 97,
+        "winRate": 24.5,
+        "profitFactor": 0.91,
+        "grossProfit": -368.7,
+        "totalCosts": 253.97,
+        "netProfit": -622.67,
+        "maxDrawdownPct": 11.19,
+        "expectancy": -2.42,
+        "avgWin": 96.44,
+        "avgLoss": 34.53,
+        "isPf": 0.88,
+        "isTrades": 143,
+        "oosPf": 0.99,
+        "oosNetProfit": -25.41,
+        "oosTrades": 114,
+        "wfWindows": [0.61, 1.3, 0.69],
+        "wfPositive": "1/3",
+        "wfNonOverlapping": true,
+        "regimes": { "bull": { "trades": 108, "net": -329.87 }, "bear": { "trades": 75, "net": 560.36 }, "side": { "trades": 74, "net": -853.16 }, "sum": 257 },
+        "bootstrapMean": -2.4228,
+        "bootstrapCi": [-9.9429, 5.4337],
+        "dsr": 0.0048,
+        "pbo": 0.6,
+        "mc95DdPct": 24.52,
+        "stressNote": "0 trades under 2.5x spread stress (55 pts > 35 pts no-trade rule triggered correctly)",
+        "ecnCostEval": { "gross": -312.33, "costs": 177.18, "net": -489.51, "netPf": 0.93 },
+        "robustnessScore": 16,
+        "passed": false,
+        "completionTestsPassed": "2/9 (after COST negative-net fix: FIDELITY, REGIME pass; OOS, WF, BOOT, PBO, DSR, COST, MC fail)"
+      },
+      "finalClassification": "FAILED",
+      "escalation": "Escalated to CEO-001: genuine rules show negative gross edge (-$368.70), DSR=0.0048, PBO=0.60, MC 95% DD=24.52%; HTF H1/H4 sync & news calendar feed unavailable in single-TF CSV."
+    },
+    "STRAT-002": {
+      "timeframe": "H1",
+      "archiveSha256": "9e732eb985bb6baafcb3eed6964f3dcbad3f34a82d01da5605d5d76666477134",
+      "beforeProxy": {
+        "totalTrades": 212,
+        "winRate": 39.6,
+        "profitFactor": 1.29,
+        "netProfit": 2154.12,
+        "maxDrawdownPct": 12.12,
+        "isPf": 1.34,
+        "oosPf": 1.23,
+        "oosNetProfit": 660.89,
+        "oosTrades": 89,
+        "wfWindows": [0.92, 1.69, 0.82],
+        "wfPositive": "1/3",
+        "regimes": { "bull": { "trades": 90, "net": 151.99 }, "bear": { "trades": 87, "net": 1934.25 }, "side": { "trades": 35, "net": 67.88 }, "sum": 212 },
+        "bootstrapCi": [-1.6341, 21.8389],
+        "dsr": 0.2818,
+        "pbo": 0.2,
+        "mc95DdPct": 14.47,
+        "priorInflatedRobustnessScore": 86,
+        "cappedRobustnessScore": 49,
+        "passed": false
+      },
+      "afterRuleFaithful": {
+        "totalTrades": 98,
+        "partialExitsAt1R": 10,
+        "breakEvenMoves": 10,
+        "winRate": 41.8,
+        "profitFactor": 1.11,
+        "grossProfit": 347.32,
+        "totalCosts": 38.85,
+        "netProfit": 308.47,
+        "maxDrawdownPct": 4.81,
+        "expectancy": 3.15,
+        "avgWin": 78.54,
+        "avgLoss": 51.08,
+        "isPf": 1.25,
+        "isTrades": 60,
+        "oosPf": 1.05,
+        "oosNetProfit": 44.9,
+        "oosTrades": 38,
+        "wfWindows": [1.66, 1.0, 1.02],
+        "wfPositive": "3/3 (fold 2 PF=1.00, net=-2.77)",
+        "wfNonOverlapping": true,
+        "regimes": { "bull": { "trades": 53, "net": 621.15 }, "bear": { "trades": 37, "net": -444.12 }, "side": { "trades": 8, "net": 131.44 }, "sum": 98 },
+        "bootstrapMean": 3.1477,
+        "bootstrapCi": [-11.6009, 17.7477],
+        "dsr": 0.1557,
+        "pbo": 0.2,
+        "mc95DdPct": 12.77,
+        "stressPf": 1.1,
+        "stressNetProfit": 282.32,
+        "stressMaxDdPct": 4.83,
+        "ecnCostEval": { "gross": 347.32, "costs": 28.58, "net": 318.74, "netPf": 1.11 },
+        "robustnessScore": 49,
+        "passed": false,
+        "completionTestsPassed": "6/9 (OOS, WF, PBO, COST, REGIME, FIDELITY pass; BOOT, DSR, MC fail)"
+      },
+      "finalClassification": "NOT_APPROVED",
+      "escalation": "Under real Supply/Demand + RSI + 1R partial rules, historical MaxDD fell 12.12% -> 4.81% and WF improved 1/3 -> 3/3, but statistical validation still fails (Bootstrap CI crosses zero, DSR=0.1557 < 0.95, MC 95% DD=12.77% > 6% DEFAULT-RISK limit)."
+    }
+  },
+  "codeRepairsApplied": [
+    "server/engines/backtestEngine.ts: Added causal RULE_FAITHFUL branches for XAU-BOS-LIQ-V1 and XAU-SD-MEAN-V1 (Wilder ATR/RSI, lag=2 swings/BOS/zones, liquidity sweep, next-bar-open fill, BE@1.2R, 50% partial@1R, spread>35pts filter), preserved LEGACY_SMA_PROXY default for backwards compatibility, fixed Walk-Forward period metadata mismatch, replaced misleading COMPLETED_VERIFIED status tag with honest fidelity-gated status tags.",
+    "server/engines/strategyDirectorEngine.ts: Propagated fidelityMode=RULE_FAITHFUL through evaluateRealisticTradingCosts, runAntiOverfittingRobustnessSuite, and runSupremeStrategyResearchCompletionProgram; required statisticalGatesPassed (DSR>=0.95, PBO<0.50, Bootstrap CI>0, MC 95% DD<=6%) and hard-capped robustnessScore<=49 when failed; blocked LEGACY_SMA_PROXY/failed runs in selectIntelligentStrategies; hardened syncStrategyApprovalGate (requires RULE_FAITHFUL backtests, OOS PF>=1.05, net_profit>0 for cost gate); added TEST-*-MC and TEST-*-FIDELITY; fixed TEST-*-COST to fail when netProfit<=0."
+  ],
+  "verification": {
+    "vitestSuites": "5/5 passed (32/32 tests: sixMindMasterSuite, historicalDataPipeline, round2Phase2, liveDemoIsolationAndAtrGuard, interMindIntegrationAudit)",
+    "mgr2AcceptanceSuiteIsolated": "28/28 PASS",
+    "unapprovedStrategyShownAsApproved": false,
+    "selectorOutput": "STRAT-001=STRATEGY NOT SUITABLE, STRAT-002=STRATEGY NOT SUITABLE"
+  },
+  "departmentSummary": {
+    "totalRegisteredStrategies": 4,
+    "coreMgr2Strategies": 2,
+    "emp005QuantSpecsUntested": 2,
+    "missingReferencedStrategies": 1,
+    "approved": 0,
+    "approvedWithLimitations": 0,
+    "notApproved": 1,
+    "failed": 1,
+    "incomplete": 3,
+    "blocked": 0
+  }
+}

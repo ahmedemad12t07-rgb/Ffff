@@ -70,6 +70,19 @@ export interface WalkForwardFoldSummary {
   profitFactor: number;
 }
 
+export type SimulatorFidelityMode = 'LEGACY_SMA_PROXY' | 'RULE_FAITHFUL';
+
+export interface SimulatorFidelityReport {
+  mode: SimulatorFidelityMode;
+  strategyCode: string | null;
+  fidelityStatus: 'PROXY_ONLY' | 'PARTIAL' | 'FULL';
+  entryFillModel: 'SIGNAL_BAR_CLOSE_LEGACY' | 'NEXT_BAR_OPEN_CAUSAL';
+  implementedConditions: string[];
+  partialConditions: string[];
+  missingConditions: string[];
+  unimplementedExternalGates: string[];
+}
+
 export interface SimulationSummary {
   initialBalance: number;
   finalBalance: number;
@@ -94,6 +107,645 @@ export interface SimulationSummary {
   drawdownCurve: Array<{ ts: number; drawdownPct: number }>;
   monthlyReturns: Array<{ month: string; pnl: number }>;
   walkForwardFolds?: WalkForwardFoldSummary[];
+  simulatorFidelity?: SimulatorFidelityReport;
+  partialExitsCount?: number;
+  breakEvenMovesCount?: number;
+  spreadRejectedSignals?: number;
+}
+
+interface SwingPoint {
+  idx: number;
+  confirmedAt: number;
+  price: number;
+  kind: 'HIGH' | 'LOW';
+}
+
+interface CausalZone {
+  id: string;
+  kind: 'DEMAND' | 'SUPPLY';
+  createdAt: number;
+  low: number;
+  high: number;
+  invalidated: boolean;
+}
+
+function buildWilderAtrSeries(bars: CandleBar[], period = 14): Array<number | null> {
+  const out: Array<number | null> = new Array(bars.length).fill(null);
+  if (bars.length <= period) return out;
+  const trs: number[] = new Array(bars.length).fill(0);
+  for (let i = 1; i < bars.length; i++) {
+    const cur = bars[i];
+    const prevClose = bars[i - 1].close;
+    trs[i] = Math.max(cur.high - cur.low, Math.abs(cur.high - prevClose), Math.abs(cur.low - prevClose));
+  }
+  let sum = 0;
+  for (let i = 1; i <= period; i++) sum += trs[i];
+  let prevAtr = sum / period;
+  out[period] = Math.max(0.5, prevAtr);
+  for (let i = period + 1; i < bars.length; i++) {
+    prevAtr = (prevAtr * (period - 1) + trs[i]) / period;
+    out[i] = Math.max(0.5, prevAtr);
+  }
+  return out;
+}
+
+function buildWilderRsiSeries(bars: CandleBar[], period = 14): Array<number | null> {
+  const out: Array<number | null> = new Array(bars.length).fill(null);
+  if (bars.length <= period) return out;
+  let gainSum = 0;
+  let lossSum = 0;
+  for (let i = 1; i <= period; i++) {
+    const diff = bars[i].close - bars[i - 1].close;
+    if (diff >= 0) gainSum += diff;
+    else lossSum += Math.abs(diff);
+  }
+  let avgGain = gainSum / period;
+  let avgLoss = lossSum / period;
+  out[period] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+  for (let i = period + 1; i < bars.length; i++) {
+    const diff = bars[i].close - bars[i - 1].close;
+    const gain = diff >= 0 ? diff : 0;
+    const loss = diff < 0 ? Math.abs(diff) : 0;
+    avgGain = (avgGain * (period - 1) + gain) / period;
+    avgLoss = (avgLoss * (period - 1) + loss) / period;
+    out[i] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+  }
+  return out;
+}
+
+function simulateRuleFaithfulOnBars(
+  activeBars: CandleBar[],
+  params: StrategyParams,
+  opts: {
+    initialBalance: number;
+    spreadPips: number;
+    commissionPerLot: number;
+    slippagePips: number;
+    swapPerNight?: number;
+    riskPerTradePct?: number;
+    regimeCostMultiplier?: number;
+    strategyCode: string;
+  }
+): SimulationSummary {
+  const code = opts.strategyCode.toUpperCase();
+  const isBosLiq = code.includes('BOS-LIQ');
+  const isSdMean = code.includes('SD-MEAN');
+  const fastPeriod = Math.max(5, params.fastMa ?? (isSdMean ? 10 : 20));
+  const slowPeriod = Math.max(fastPeriod + 5, params.slowMa ?? (isSdMean ? 30 : 50));
+  const atrMult = Math.max(0.5, params.atrMultSl ?? (isSdMean ? 1.2 : 1.5));
+  const rrRatio = Math.max(0.5, params.rrRatio ?? (isSdMean ? 2.0 : 2.5));
+  const rsiMin = params.rsiMin ?? (isSdMean ? 32 : 35);
+  const rsiMax = params.rsiMax ?? (isSdMean ? 68 : 70);
+  const riskPct = Math.min(Math.max(opts.riskPerTradePct ?? 0.5, 0.1), 2.0);
+  const mult = Math.max(0.5, opts.regimeCostMultiplier ?? 1.0);
+  const swapRate = Math.max(0, opts.swapPerNight ?? 0);
+  const spreadPoints = Math.max(0, opts.spreadPips) * mult * 10; // 1 pip = 10 points = $0.10/oz
+  const costPrice = (Math.max(0, opts.spreadPips) + Math.max(0, opts.slippagePips)) * mult * 0.1;
+  const CONFIRM_LAG = 2;
+
+  const atrSeries = buildWilderAtrSeries(activeBars, 14);
+  const rsiSeries = buildWilderRsiSeries(activeBars, 14);
+  const calcSma = (idx: number, period: number): number | null => {
+    if (idx < period - 1) return null;
+    let sum = 0;
+    for (let j = idx - period + 1; j <= idx; j++) sum += activeBars[j].close;
+    return sum / period;
+  };
+
+  let balance = opts.initialBalance;
+  let peakEquity = opts.initialBalance;
+  let maxDrawdownPct = 0;
+  let maxUnrealizedDrawdownPct = 0;
+  let partialExitsCount = 0;
+  let breakEvenMovesCount = 0;
+  let spreadRejectedSignals = 0;
+
+  const equityCurve: Array<{ ts: number; equity: number; label: string }> = [
+    { ts: activeBars[0]?.ts ?? Date.now(), equity: balance, label: 'البداية' },
+  ];
+  const drawdownCurve: Array<{ ts: number; drawdownPct: number }> = [
+    { ts: activeBars[0]?.ts ?? Date.now(), drawdownPct: 0 },
+  ];
+  const trades: TradeSimRecord[] = [];
+
+  const confirmedHighs: SwingPoint[] = [];
+  const confirmedLows: SwingPoint[] = [];
+  const activeZones: CausalZone[] = [];
+  let lastBullMaCrossIdx = -999;
+  let lastBearMaCrossIdx = -999;
+
+  let pendingEntry: {
+    direction: 'BUY' | 'SELL';
+    slPriceAnchor: number | null;
+    slDistMin: number;
+    slDistMax: number;
+    zoneLow?: number;
+    zoneHigh?: number;
+    oppositeTarget?: number | null;
+    atrAtSignal: number;
+  } | null = null;
+  let pendingExit = false;
+
+  let openPosition: {
+    direction: 'BUY' | 'SELL';
+    entryTs: number;
+    entryPrice: number;
+    sl: number;
+    tp: number;
+    initialSlDist: number;
+    lots: number;
+    remainingLots: number;
+    partialDone: boolean;
+    beMoved: boolean;
+    maxAdversePriceDiff: number;
+  } | null = null;
+
+  const finalizeTradeLeg = (
+    bar: CandleBar,
+    exitPrice: number,
+    closedLots: number,
+    isFinalClose: boolean
+  ) => {
+    if (!openPosition || closedLots <= 0) return;
+    const priceDiff =
+      openPosition.direction === 'BUY'
+        ? exitPrice - openPosition.entryPrice
+        : openPosition.entryPrice - exitPrice;
+    const grossPnl = Number((priceDiff * 100 * closedLots).toFixed(2));
+    const holdingNights = Math.floor(Math.max(0, bar.ts - openPosition.entryTs) / (24 * 3600_000));
+    const swapCost = Number((holdingNights * swapRate * closedLots).toFixed(2));
+    const execCosts = Number(((costPrice * 100 + Math.max(0, opts.commissionPerLot) * mult) * closedLots).toFixed(2));
+    const totalTradeCost = Number((execCosts + swapCost).toFixed(2));
+    const netPnl = Number((grossPnl - totalTradeCost).toFixed(2));
+    const maeUsd = Number((openPosition.maxAdversePriceDiff * 100 * closedLots).toFixed(2));
+    const maePct = balance > 0 ? Number(((maeUsd / balance) * 100).toFixed(2)) : 0;
+    balance = Number((balance + netPnl).toFixed(2));
+    if (balance > peakEquity) peakEquity = balance;
+    const ddPct = peakEquity > 0 ? Number((((peakEquity - balance) / peakEquity) * 100).toFixed(2)) : 0;
+    if (ddPct > maxDrawdownPct) maxDrawdownPct = ddPct;
+
+    trades.push({
+      trade_no: trades.length + 1,
+      direction: openPosition.direction,
+      entry_ts: openPosition.entryTs,
+      exit_ts: bar.ts,
+      entry_price: Number(openPosition.entryPrice.toFixed(2)),
+      exit_price: Number(exitPrice.toFixed(2)),
+      lot_size: Number(closedLots.toFixed(2)),
+      gross_pnl: grossPnl,
+      costs: totalTradeCost,
+      swap_cost: swapCost,
+      net_pnl: netPnl,
+      balance_after: balance,
+      mae_usd: maeUsd,
+      mae_pct: maePct,
+    });
+    equityCurve.push({ ts: bar.ts, equity: balance, label: `#${trades.length}` });
+    if (isFinalClose) {
+      drawdownCurve.push({ ts: bar.ts, drawdownPct: ddPct });
+    }
+  };
+
+  for (let i = CONFIRM_LAG * 2; i < activeBars.length; i++) {
+    const bar = activeBars[i];
+    const atr = atrSeries[i];
+    const rsi = rsiSeries[i];
+    const prevRsi = i > 0 ? rsiSeries[i - 1] : null;
+
+    // 0) Confirm causal swing pivot k = i - CONFIRM_LAG (strictly zero lookahead)
+    const k = i - CONFIRM_LAG;
+    if (k >= CONFIRM_LAG) {
+      const p = activeBars[k];
+      let isHigh = true;
+      let isLow = true;
+      for (let off = 1; off <= CONFIRM_LAG; off++) {
+        if (!(p.high >= activeBars[k - off].high && p.high > activeBars[k + off].high)) isHigh = false;
+        if (!(p.low <= activeBars[k - off].low && p.low < activeBars[k + off].low)) isLow = false;
+      }
+      if (isHigh) {
+        confirmedHighs.push({ idx: k, confirmedAt: i, price: p.high, kind: 'HIGH' });
+        if (confirmedHighs.length > 40) confirmedHighs.shift();
+        if (isSdMean && atr !== null) {
+          const drop = p.high - Math.min(activeBars[k + 1].low, activeBars[k + 2].low);
+          if (drop >= 0.8 * atr) {
+            activeZones.push({
+              id: `SUP-${k}`,
+              kind: 'SUPPLY',
+              createdAt: i,
+              low: Math.min(p.open, p.close),
+              high: p.high,
+              invalidated: false,
+            });
+          }
+        }
+      }
+      if (isLow) {
+        confirmedLows.push({ idx: k, confirmedAt: i, price: p.low, kind: 'LOW' });
+        if (confirmedLows.length > 40) confirmedLows.shift();
+        if (isSdMean && atr !== null) {
+          const rise = Math.max(activeBars[k + 1].high, activeBars[k + 2].high) - p.low;
+          if (rise >= 0.8 * atr) {
+            activeZones.push({
+              id: `DEM-${k}`,
+              kind: 'DEMAND',
+              createdAt: i,
+              low: p.low,
+              high: Math.max(p.open, p.close),
+              invalidated: false,
+            });
+          }
+        }
+      }
+      if (activeZones.length > 40) activeZones.splice(0, activeZones.length - 40);
+    }
+
+    // Track MA crossover state causally
+    const fastNow = calcSma(i, fastPeriod);
+    const fastPrev = calcSma(i - 1, fastPeriod);
+    const slowNow = calcSma(i, slowPeriod);
+    const slowPrev = calcSma(i - 1, slowPeriod);
+    if (fastNow !== null && fastPrev !== null && slowNow !== null && slowPrev !== null) {
+      if (fastPrev <= slowPrev && fastNow > slowNow) lastBullMaCrossIdx = i;
+      if (fastPrev >= slowPrev && fastNow < slowNow) lastBearMaCrossIdx = i;
+    }
+
+    // 1) Execute pending exit / entry at bar i OPEN (strictly causal next-bar-open fill)
+    if (pendingExit && openPosition) {
+      finalizeTradeLeg(bar, bar.open, openPosition.remainingLots, true);
+      openPosition = null;
+      pendingExit = false;
+    } else if (pendingEntry && !openPosition) {
+      const entryPrice = bar.open;
+      let slPrice: number;
+      if (isBosLiq && pendingEntry.slPriceAnchor !== null) {
+        const rawDist =
+          pendingEntry.direction === 'BUY'
+            ? entryPrice - (pendingEntry.slPriceAnchor - atrMult * pendingEntry.atrAtSignal)
+            : pendingEntry.slPriceAnchor + atrMult * pendingEntry.atrAtSignal - entryPrice;
+        const clampedDist = Math.min(Math.max(rawDist, pendingEntry.slDistMin), pendingEntry.slDistMax);
+        slPrice = pendingEntry.direction === 'BUY' ? entryPrice - clampedDist : entryPrice + clampedDist;
+      } else if (isSdMean && pendingEntry.zoneLow !== undefined && pendingEntry.zoneHigh !== undefined) {
+        const rawDist =
+          pendingEntry.direction === 'BUY'
+            ? entryPrice - (pendingEntry.zoneLow - atrMult * pendingEntry.atrAtSignal)
+            : pendingEntry.zoneHigh + atrMult * pendingEntry.atrAtSignal - entryPrice;
+        const clampedDist = Math.min(Math.max(rawDist, pendingEntry.slDistMin), pendingEntry.slDistMax);
+        slPrice = pendingEntry.direction === 'BUY' ? entryPrice - clampedDist : entryPrice + clampedDist;
+      } else {
+        const dist = pendingEntry.atrAtSignal * atrMult;
+        slPrice = pendingEntry.direction === 'BUY' ? entryPrice - dist : entryPrice + dist;
+      }
+
+      const slDist = Math.max(0.5, Math.abs(entryPrice - slPrice));
+      let tpDist = slDist * rrRatio;
+      if (isSdMean && pendingEntry.oppositeTarget !== null && pendingEntry.oppositeTarget !== undefined) {
+        const oppDist =
+          pendingEntry.direction === 'BUY'
+            ? pendingEntry.oppositeTarget - entryPrice
+            : entryPrice - pendingEntry.oppositeTarget;
+        if (oppDist >= slDist * 1.0 && oppDist < tpDist) {
+          tpDist = oppDist;
+        }
+      }
+      const tpPrice = pendingEntry.direction === 'BUY' ? entryPrice + tpDist : entryPrice - tpDist;
+      const riskUsd = balance * (riskPct / 100);
+      const lots = Number(Math.min(Math.max(riskUsd / (slDist * 100), 0.01), 2.0).toFixed(2));
+
+      openPosition = {
+        direction: pendingEntry.direction,
+        entryTs: bar.ts,
+        entryPrice,
+        sl: Number(slPrice.toFixed(2)),
+        tp: Number(tpPrice.toFixed(2)),
+        initialSlDist: slDist,
+        lots,
+        remainingLots: lots,
+        partialDone: false,
+        beMoved: false,
+        maxAdversePriceDiff: 0,
+      };
+      pendingEntry = null;
+    }
+
+    // 2) Manage open position conservatively (adverse extreme FIRST)
+    if (openPosition) {
+      const adversePrice = openPosition.direction === 'BUY' ? Math.max(bar.low, openPosition.sl) : Math.min(bar.high, openPosition.sl);
+      const adverseDiff =
+        openPosition.direction === 'BUY'
+          ? Math.max(0, openPosition.entryPrice - adversePrice)
+          : Math.max(0, adversePrice - openPosition.entryPrice);
+      if (adverseDiff > openPosition.maxAdversePriceDiff) openPosition.maxAdversePriceDiff = adverseDiff;
+
+      const equityAtAdverse = balance - adverseDiff * 100 * openPosition.remainingLots;
+      const mtmClosePnl =
+        (openPosition.direction === 'BUY' ? bar.close - openPosition.entryPrice : openPosition.entryPrice - bar.close) *
+        100 *
+        openPosition.remainingLots;
+      if (balance + mtmClosePnl > peakEquity) peakEquity = balance + mtmClosePnl;
+      const unrealizedDdPct = peakEquity > 0 ? Number((((peakEquity - equityAtAdverse) / peakEquity) * 100).toFixed(2)) : 0;
+      if (unrealizedDdPct > maxUnrealizedDrawdownPct) maxUnrealizedDrawdownPct = unrealizedDdPct;
+      if (unrealizedDdPct > maxDrawdownPct) maxDrawdownPct = unrealizedDdPct;
+
+      let exitPrice: number | null = null;
+      if (openPosition.direction === 'BUY') {
+        if (bar.low <= openPosition.sl) exitPrice = openPosition.sl;
+        else if (bar.high >= openPosition.tp) exitPrice = openPosition.tp;
+      } else {
+        if (bar.high >= openPosition.sl) exitPrice = openPosition.sl;
+        else if (bar.low <= openPosition.tp) exitPrice = openPosition.tp;
+      }
+
+      if (exitPrice !== null || i === activeBars.length - 1) {
+        finalizeTradeLeg(bar, exitPrice ?? bar.close, openPosition.remainingLots, true);
+        openPosition = null;
+        pendingExit = false;
+      } else {
+        // Trade management evaluated strictly after SL check on bar i (effective from next bar i+1)
+        const favorableHit = (rMult: number) =>
+          openPosition!.direction === 'BUY'
+            ? bar.high >= openPosition!.entryPrice + rMult * openPosition!.initialSlDist
+            : bar.low <= openPosition!.entryPrice - rMult * openPosition!.initialSlDist;
+
+        if (isBosLiq && !openPosition.beMoved && favorableHit(1.2)) {
+          openPosition.sl = openPosition.entryPrice;
+          openPosition.beMoved = true;
+          breakEvenMovesCount++;
+        }
+
+        if (isSdMean && !openPosition.partialDone && openPosition.remainingLots >= 0.02 && favorableHit(1.0)) {
+          const halfLots = Number((openPosition.remainingLots * 0.5).toFixed(2));
+          if (halfLots >= 0.01 && openPosition.remainingLots - halfLots >= 0.01) {
+            const pPrice =
+              openPosition.direction === 'BUY'
+                ? openPosition.entryPrice + 1.0 * openPosition.initialSlDist
+                : openPosition.entryPrice - 1.0 * openPosition.initialSlDist;
+            finalizeTradeLeg(bar, pPrice, halfLots, false);
+            openPosition.remainingLots = Number((openPosition.remainingLots - halfLots).toFixed(2));
+            openPosition.sl = openPosition.entryPrice;
+            openPosition.partialDone = true;
+            openPosition.beMoved = true;
+            partialExitsCount++;
+            breakEvenMovesCount++;
+          }
+        }
+
+        // STRAT-001 exit rule: fast MA reversal + break of confirmed swing low/high -> exit next bar open
+        if (isBosLiq && fastNow !== null && fastPrev !== null && i < activeBars.length - 1) {
+          const lastLow = confirmedLows[confirmedLows.length - 1];
+          const lastHigh = confirmedHighs[confirmedHighs.length - 1];
+          if (openPosition.direction === 'BUY' && fastNow < fastPrev && lastLow && bar.close < lastLow.price) {
+            pendingExit = true;
+          } else if (openPosition.direction === 'SELL' && fastNow > fastPrev && lastHigh && bar.close > lastHigh.price) {
+            pendingExit = true;
+          }
+        }
+
+        drawdownCurve.push({ ts: bar.ts, drawdownPct: unrealizedDdPct });
+      }
+      // Update zone invalidation using close of bar i before moving to next bar
+      if (isSdMean) {
+        for (const z of activeZones) {
+          if (z.invalidated) continue;
+          if (z.kind === 'DEMAND' && bar.close < z.low) z.invalidated = true;
+          if (z.kind === 'SUPPLY' && bar.close > z.high) z.invalidated = true;
+        }
+      }
+      continue;
+    }
+
+    // 3) Evaluate entry rules strictly at CLOSE of bar i (queues entry for bar i+1 OPEN)
+    if (i < slowPeriod || i >= activeBars.length - 1 || atr === null || rsi === null || prevRsi === null) {
+      if (isSdMean) {
+        for (const z of activeZones) {
+          if (!z.invalidated && ((z.kind === 'DEMAND' && bar.close < z.low) || (z.kind === 'SUPPLY' && bar.close > z.high))) {
+            z.invalidated = true;
+          }
+        }
+      }
+      continue;
+    }
+
+    if (isBosLiq) {
+      const prevBar = activeBars[i - 1];
+      const lastHigh = confirmedHighs[confirmedHighs.length - 1];
+      const lastLow = confirmedLows[confirmedLows.length - 1];
+      const rsiInHealthyBand = rsi >= rsiMin && rsi <= rsiMax;
+      const bullMaState = fastNow !== null && slowNow !== null && fastNow > slowNow && i - lastBullMaCrossIdx <= 20;
+      const bearMaState = fastNow !== null && slowNow !== null && fastNow < slowNow && i - lastBearMaCrossIdx <= 20;
+
+      // Fresh BOS of most recent confirmed swing (lag=2)
+      const bullBos = Boolean(lastHigh && bar.close > lastHigh.price && prevBar.close <= lastHigh.price);
+      const bearBos = Boolean(lastLow && bar.close < lastLow.price && prevBar.close >= lastLow.price);
+
+      // Causal Liquidity Sweep in prior 1..15 bars against an earlier confirmed swing
+      let bullSweep = false;
+      let bearSweep = false;
+      const lookStart = Math.max(1, i - 15);
+      for (let bIdx = lookStart; bIdx < i; bIdx++) {
+        const b = activeBars[bIdx];
+        if (!bullSweep && confirmedLows.some((sw) => sw.confirmedAt <= bIdx && b.low < sw.price && b.close > sw.price)) {
+          bullSweep = true;
+        }
+        if (!bearSweep && confirmedHighs.some((sw) => sw.confirmedAt <= bIdx && b.high > sw.price && b.close < sw.price)) {
+          bearSweep = true;
+        }
+      }
+
+      if ((bullMaState && bullBos && bullSweep && rsiInHealthyBand) || (bearMaState && bearBos && bearSweep && rsiInHealthyBand)) {
+        if (spreadPoints > 35) {
+          spreadRejectedSignals++;
+        } else if (bullMaState && bullBos && bullSweep && rsiInHealthyBand && lastHigh) {
+          pendingEntry = {
+            direction: 'BUY',
+            slPriceAnchor: lastHigh.price,
+            slDistMin: 0.8 * atr,
+            slDistMax: 4.0 * atr,
+            atrAtSignal: atr,
+          };
+        } else if (bearMaState && bearBos && bearSweep && rsiInHealthyBand && lastLow) {
+          pendingEntry = {
+            direction: 'SELL',
+            slPriceAnchor: lastLow.price,
+            slDistMin: 0.8 * atr,
+            slDistMax: 4.0 * atr,
+            atrAtSignal: atr,
+          };
+        }
+      }
+    } else if (isSdMean) {
+      // Relative-ATR ranging filter (strictly prior 50 bars)
+      const atrStart = Math.max(14, i - 50);
+      let atrSum = 0;
+      let atrCnt = 0;
+      for (let aIdx = atrStart; aIdx < i; aIdx++) {
+        if (atrSeries[aIdx] !== null) {
+          atrSum += atrSeries[aIdx]!;
+          atrCnt++;
+        }
+      }
+      const meanPriorAtr = atrCnt > 0 ? atrSum / atrCnt : atr;
+      const isRangingLowAtr = atr <= 1.25 * meanPriorAtr;
+      const barRange = bar.high - bar.low;
+      const highMomentumBreakout = barRange > 2.5 * atr;
+
+      if (isRangingLowAtr && !highMomentumBreakout && barRange > 0) {
+        const lowerWick = Math.min(bar.open, bar.close) - bar.low;
+        const upperWick = bar.high - Math.max(bar.open, bar.close);
+        const bullishRejection = bar.close > bar.open || lowerWick / barRange >= 0.35;
+        const bearishRejection = bar.close < bar.open || upperWick / barRange >= 0.35;
+
+        const bullRsiTurn = (prevRsi <= rsiMin || rsi <= rsiMin) && rsi > prevRsi;
+        const bearRsiTurn = (prevRsi >= rsiMax || rsi >= rsiMax) && rsi < prevRsi;
+
+        const touchedDemand = [...activeZones]
+          .reverse()
+          .find((z) => !z.invalidated && z.kind === 'DEMAND' && z.createdAt < i && bar.low <= z.high && bar.close >= z.low);
+        const touchedSupply = [...activeZones]
+          .reverse()
+          .find((z) => !z.invalidated && z.kind === 'SUPPLY' && z.createdAt < i && bar.high >= z.low && bar.close <= z.high);
+
+        if (touchedDemand && bullishRejection && bullRsiTurn) {
+          const oppSupply = [...activeZones]
+            .filter((z) => !z.invalidated && z.kind === 'SUPPLY' && z.low > bar.close)
+            .sort((a, b) => a.low - b.low)[0];
+          pendingEntry = {
+            direction: 'BUY',
+            slPriceAnchor: null,
+            slDistMin: 0.6 * atr,
+            slDistMax: 4.0 * atr,
+            zoneLow: touchedDemand.low,
+            zoneHigh: touchedDemand.high,
+            oppositeTarget: oppSupply ? oppSupply.low : null,
+            atrAtSignal: atr,
+          };
+        } else if (touchedSupply && bearishRejection && bearRsiTurn) {
+          const oppDemand = [...activeZones]
+            .filter((z) => !z.invalidated && z.kind === 'DEMAND' && z.high < bar.close)
+            .sort((a, b) => b.high - a.high)[0];
+          pendingEntry = {
+            direction: 'SELL',
+            slPriceAnchor: null,
+            slDistMin: 0.6 * atr,
+            slDistMax: 4.0 * atr,
+            zoneLow: touchedSupply.low,
+            zoneHigh: touchedSupply.high,
+            oppositeTarget: oppDemand ? oppDemand.high : null,
+            atrAtSignal: atr,
+          };
+        }
+      }
+
+      // Invalidate broken zones at close of bar i
+      for (const z of activeZones) {
+        if (!z.invalidated && ((z.kind === 'DEMAND' && bar.close < z.low) || (z.kind === 'SUPPLY' && bar.close > z.high))) {
+          z.invalidated = true;
+        }
+      }
+    }
+  }
+
+  const wins = trades.filter((t) => t.net_pnl > 0);
+  const losses = trades.filter((t) => t.net_pnl <= 0);
+  const netWinSum = wins.reduce((s, t) => s + t.net_pnl, 0);
+  const netLossSum = Math.abs(losses.reduce((s, t) => s + t.net_pnl, 0));
+  const gWins = trades.filter((t) => t.gross_pnl > 0).reduce((s, t) => s + t.gross_pnl, 0);
+  const gLosses = Math.abs(trades.filter((t) => t.gross_pnl <= 0).reduce((s, t) => s + t.gross_pnl, 0));
+  const grossProfit = Number(trades.reduce((s, t) => s + t.gross_pnl, 0).toFixed(2));
+  const netProfit = Number((balance - opts.initialBalance).toFixed(2));
+  const totalCosts = Number(trades.reduce((s, t) => s + t.costs, 0).toFixed(2));
+  const totalSwapCost = Number(trades.reduce((s, t) => s + t.swap_cost, 0).toFixed(2));
+  const grossProfitFactor = gLosses > 0 ? Number((gWins / gLosses).toFixed(2)) : gWins > 0 ? 99 : 0;
+  const profitFactor = netLossSum > 0 ? Number((netWinSum / netLossSum).toFixed(2)) : netWinSum > 0 ? 99 : 0;
+  const winRate = trades.length > 0 ? Number(((wins.length / trades.length) * 100).toFixed(1)) : 0;
+  const avgWin = wins.length > 0 ? Number((netWinSum / wins.length).toFixed(2)) : 0;
+  const avgLoss = losses.length > 0 ? Number((netLossSum / losses.length).toFixed(2)) : 0;
+  const expectancy = trades.length > 0 ? Number((netProfit / trades.length).toFixed(2)) : 0;
+  const grossExpectancy = trades.length > 0 ? Number((grossProfit / trades.length).toFixed(2)) : 0;
+  const avgHoldingMinutes =
+    trades.length > 0
+      ? Number((trades.reduce((s, t) => s + (t.exit_ts - t.entry_ts) / 60000, 0) / trades.length).toFixed(1))
+      : 0;
+  const monthlyMap = new Map<string, number>();
+  for (const t of trades) {
+    const d = new Date(t.exit_ts);
+    const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+    monthlyMap.set(key, Number(((monthlyMap.get(key) ?? 0) + t.net_pnl).toFixed(2)));
+  }
+
+  const fidelity: SimulatorFidelityReport = isBosLiq
+    ? {
+        mode: 'RULE_FAITHFUL',
+        strategyCode: opts.strategyCode,
+        fidelityStatus: 'PARTIAL',
+        entryFillModel: 'NEXT_BAR_OPEN_CAUSAL',
+        implementedConditions: [
+          'CAUSAL_MA_CROSS_STATE_20_50_WITHIN_20_BARS',
+          'CAUSAL_BOS_CONFIRMED_SWING_LAG2',
+          'CAUSAL_LIQUIDITY_SWEEP_PRIOR_15_BARS',
+          'WILDER_RSI14_HEALTHY_BAND_35_70',
+          'STRUCTURAL_BREAK_PLUS_WILDER_ATR14_SL_CLAMPED',
+          'TP_2_5R',
+          'BREAK_EVEN_MOVE_AT_1_2R',
+          'FAST_MA_REVERSAL_SWING_BREAK_EXIT_NEXT_OPEN',
+          'SPREAD_GT_35_POINTS_NO_TRADE_FILTER',
+          'CONSERVATIVE_ADVERSE_FIRST_INTRABAR_SL_TP',
+          'NEXT_BAR_OPEN_ENTRY_FILL',
+        ],
+        partialConditions: ['MA_CROSS_WINDOW_20_BARS_ALIGNMENT'],
+        missingConditions: ['HTF_H1_H4_DIRECTIONAL_SYNC', 'NEWS_BLACKOUT_NFP_FOMC_30M'],
+        unimplementedExternalGates: ['LIVE_EMERGENCY_KILL_SWITCH', 'HISTORICAL_ECONOMIC_CALENDAR_FEED'],
+      }
+    : {
+        mode: 'RULE_FAITHFUL',
+        strategyCode: opts.strategyCode,
+        fidelityStatus: 'PARTIAL',
+        entryFillModel: 'NEXT_BAR_OPEN_CAUSAL',
+        implementedConditions: [
+          'CAUSAL_SUPPLY_DEMAND_ZONES_LAG2_DISPLACEMENT_0_8ATR',
+          'ZONE_FRESHNESS_AND_CLOSE_INVALIDATION',
+          'RELATIVE_ATR_RANGING_FILTER_PRIOR_50_BARS',
+          'NO_TRADE_HIGH_MOMENTUM_BAR_GT_2_5ATR',
+          'PRICE_REJECTION_WICK_OR_DIRECTIONAL_CLOSE',
+          'WILDER_RSI14_OVERSOLD_OVERBOUGHT_REVERSAL_32_68',
+          'ZONE_BOUNDARY_PLUS_1_2_WILDER_ATR14_SL',
+          'TP_2_0R_OR_OPPOSITE_CONFIRMED_ZONE',
+          'PARTIAL_EXIT_50PCT_AT_1R_AND_BE_REMAINDER',
+          'CONSERVATIVE_ADVERSE_FIRST_INTRABAR_SL_TP',
+          'NEXT_BAR_OPEN_ENTRY_FILL',
+        ],
+        partialConditions: ['OPPOSITE_ZONE_PROXY_FOR_RANGE_MIDPOINT'],
+        missingConditions: [],
+        unimplementedExternalGates: ['LIVE_ORDERFLOW_CONFIRMATION', 'HISTORICAL_NEWS_BREAKOUT_FEED'],
+      };
+
+  return {
+    initialBalance: opts.initialBalance,
+    finalBalance: balance,
+    grossProfit,
+    netProfit,
+    totalCosts,
+    totalSwapCost,
+    grossProfitFactor,
+    profitFactor,
+    winRate,
+    maxDrawdown: maxDrawdownPct,
+    maxUnrealizedDrawdownPct,
+    intrabarModel: 'CONSERVATIVE_ADVERSE_EXTREME_FIRST',
+    expectancy,
+    grossExpectancy,
+    avgWin,
+    avgLoss,
+    totalTrades: trades.length,
+    avgHoldingMinutes,
+    trades,
+    equityCurve,
+    drawdownCurve,
+    monthlyReturns: Array.from(monthlyMap.entries()).map(([month, pnl]) => ({ month, pnl })),
+    simulatorFidelity: fidelity,
+    partialExitsCount,
+    breakEvenMovesCount,
+    spreadRejectedSignals,
+  };
 }
 
 export function simulateStrategyOnBars(
@@ -107,8 +759,20 @@ export function simulateStrategyOnBars(
     swapPerNight?: number;
     riskPerTradePct?: number;
     regimeCostMultiplier?: number;
+    strategyCode?: string;
+    fidelityMode?: SimulatorFidelityMode;
   }
 ): SimulationSummary {
+  if (
+    opts.fidelityMode === 'RULE_FAITHFUL' &&
+    opts.strategyCode &&
+    (opts.strategyCode.toUpperCase().includes('BOS-LIQ') || opts.strategyCode.toUpperCase().includes('SD-MEAN'))
+  ) {
+    return simulateRuleFaithfulOnBars(activeBars, params, {
+      ...opts,
+      strategyCode: opts.strategyCode,
+    });
+  }
   const fastPeriod = Math.max(5, params.fastMa ?? 20);
   const slowPeriod = Math.max(fastPeriod + 5, params.slowMa ?? 50);
   const atrMult = params.atrMultSl ?? 1.5;
@@ -352,6 +1016,16 @@ export function simulateStrategyOnBars(
     equityCurve,
     drawdownCurve,
     monthlyReturns,
+    simulatorFidelity: {
+      mode: 'LEGACY_SMA_PROXY',
+      strategyCode: opts.strategyCode ?? null,
+      fidelityStatus: 'PROXY_ONLY',
+      entryFillModel: 'SIGNAL_BAR_CLOSE_LEGACY',
+      implementedConditions: ['SMA_FAST_SLOW_CROSSOVER', 'SIMPLE_ATR14_SL', 'FIXED_RR_TP', 'CONSERVATIVE_ADVERSE_FIRST_INTRABAR_SL_TP'],
+      partialConditions: [],
+      missingConditions: ['BOS', 'LIQUIDITY_SWEEP', 'SUPPLY_DEMAND_ZONES', 'WILDER_RSI14_FILTER', 'BREAK_EVEN_1_2R', 'PARTIAL_EXIT_1R', 'SPREAD_NO_TRADE_FILTER', 'NEXT_BAR_OPEN_FILL'],
+      unimplementedExternalGates: ['HTF_H1_H4_SYNC', 'NEWS_BLACKOUT_FEED'],
+    },
   };
 }
 
@@ -371,6 +1045,8 @@ export function runRollingWalkForwardOnBars(
     riskPerTradePct?: number;
     foldCount?: number;
     embargoBars?: number;
+    strategyCode?: string;
+    fidelityMode?: SimulatorFidelityMode;
   }
 ): SimulationSummary & { walkForwardFolds: WalkForwardFoldSummary[] } {
   const folds: WalkForwardFoldSummary[] = [];
@@ -468,6 +1144,28 @@ export function runRollingWalkForwardOnBars(
     drawdownCurve: allDd,
     monthlyReturns: [],
     walkForwardFolds: folds,
+    simulatorFidelity:
+      opts.fidelityMode === 'RULE_FAITHFUL' && opts.strategyCode
+        ? {
+            mode: 'RULE_FAITHFUL',
+            strategyCode: opts.strategyCode,
+            fidelityStatus: 'PARTIAL',
+            entryFillModel: 'NEXT_BAR_OPEN_CAUSAL',
+            implementedConditions: ['DELEGATED_TO_RULE_FAITHFUL_SIMULATE_STRATEGY_ON_BARS'],
+            partialConditions: ['SINGLE_TIMEFRAME_WALK_FORWARD'],
+            missingConditions: [],
+            unimplementedExternalGates: ['HTF_H1_H4_SYNC', 'NEWS_BLACKOUT_FEED'],
+          }
+        : {
+            mode: 'LEGACY_SMA_PROXY',
+            strategyCode: opts.strategyCode ?? null,
+            fidelityStatus: 'PROXY_ONLY',
+            entryFillModel: 'SIGNAL_BAR_CLOSE_LEGACY',
+            implementedConditions: ['DELEGATED_TO_LEGACY_SMA_PROXY'],
+            partialConditions: [],
+            missingConditions: [],
+            unimplementedExternalGates: ['HTF_H1_H4_SYNC', 'NEWS_BLACKOUT_FEED'],
+          },
   };
 }
 
@@ -752,6 +1450,7 @@ export function runQuantitativeBacktest(req: BacktestRequest, actorId: string, a
   const strategy = db.prepare(`SELECT * FROM strategies WHERE id = ?`).get(req.strategyId) as
     | {
         id: string;
+        code: string;
         name: string;
         current_version: string;
         params_json: string;
@@ -783,7 +1482,7 @@ export function runQuantitativeBacktest(req: BacktestRequest, actorId: string, a
       assertNonOverlappingIsOos(split.inSampleBars, split.outOfSampleBars);
       activeBars = split.inSampleBars;
     } else if (req.testType === 'Walk-Forward') {
-      activeBars = split.outOfSampleBars;
+      activeBars = bars;
     } else {
       activeBars = bars;
     }
@@ -875,6 +1574,8 @@ export function runQuantitativeBacktest(req: BacktestRequest, actorId: string, a
     slippagePips: effectiveSlippage,
     swapPerNight: req.swapPerNight ?? 0,
     riskPerTradePct: req.riskPerTradePct ?? 0.5,
+    strategyCode: strategy.code,
+    fidelityMode: (req as BacktestRequest & { fidelityMode?: SimulatorFidelityMode }).fidelityMode ?? 'RULE_FAITHFUL',
   };
 
   const sim =
@@ -932,6 +1633,11 @@ export function runQuantitativeBacktest(req: BacktestRequest, actorId: string, a
     tradeDistribution: trades.map((t) => ({ no: t.trade_no, pnl: t.net_pnl, grossPnl: t.gross_pnl, direction: t.direction })),
     splitMetadata,
     simulationProvenance,
+    simulatorFidelity: sim.simulatorFidelity ?? null,
+    strategyLogicNotice:
+      sim.simulatorFidelity?.mode === 'RULE_FAITHFUL'
+        ? `RULE_FAITHFUL_PARTIAL_EXECUTION: Executed causal strategy rules for ${strategy.code} with next-bar-open fill; external gates (${sim.simulatorFidelity.unimplementedExternalGates.join(', ')}) remain unavailable in single-TF CSV replay.`
+        : 'PROXY_EXECUTION_DISCLOSURE: simulateStrategyOnBars executed LEGACY_SMA_PROXY crossover; BOS/liquidity/Supply-Demand/RSI rules were NOT evaluated.',
     walkForwardFolds: sim.walkForwardFolds ?? null,
     experimentalAnalysis,
   };
@@ -1002,8 +1708,17 @@ export function runQuantitativeBacktest(req: BacktestRequest, actorId: string, a
   });
   tx();
 
-  // Update strategy test status honestly (never label historical bar replay as live forward paper trading)
-  const statusTag = isDemo ? 'COMPLETED_DEMO' : 'COMPLETED_VERIFIED';
+  // Update strategy test status honestly (never label proxy/partial/failed or historical bar replay as COMPLETED_VERIFIED)
+  const fidelityStatus = sim.simulatorFidelity?.fidelityStatus ?? 'PROXY_ONLY';
+  const statusTag = isDemo
+    ? 'COMPLETED_DEMO'
+    : fidelityStatus === 'PROXY_ONLY'
+      ? 'COMPLETED_PROXY_UNVERIFIED'
+      : fidelityStatus === 'PARTIAL'
+        ? 'COMPLETED_PARTIAL_FIDELITY'
+        : trades.length >= 20 && profitFactor >= 1.05
+          ? 'COMPLETED_VERIFIED'
+          : 'COMPLETED_FAILED_GATES';
   if (req.testType === 'Out-of-Sample') {
     db.prepare(`UPDATE strategies SET oos_status = ?, updated_at = ? WHERE id = ?`).run(statusTag, now, strategy.id);
   } else if (req.testType === 'Demo Trading' || req.testType === 'Paper Trading') {

@@ -3685,7 +3685,7 @@ export function registerApiRoutes(app: Express): void {
     }
     const now = new Date().toISOString();
     db.prepare(`UPDATE agents SET approval_status = 'APPROVED', last_updated = ? WHERE id = 'CEO-001'`).run(now);
-    db.prepare(`UPDATE ceo_engines SET approved = 1, updated_at = ?`).run(now);
+    db.prepare(`UPDATE ceo_engines SET approved = 1, updated_at = ? WHERE tested = 1`).run(now);
     appendAuditLog(req.user!.id, req.user!.role_id, 'INDEPENDENT_APPROVE_CEO', 'agents', 'CEO-001', { passed });
     res.json({ ok: true, approvedBy: req.user!.id, approvedAt: now });
   });

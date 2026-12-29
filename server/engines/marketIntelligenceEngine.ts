@@ -54,6 +54,28 @@ function fetchBars(
 // ==========================================
 // MGR1-ENG-12 & MGR1-ENG-01: Data Quality & Validation Engine
 // ==========================================
+export type MarketDataCategory =
+  | 'LIVE'
+  | 'HISTORICAL'
+  | 'STALE'
+  | 'CACHED'
+  | 'TEST'
+  | 'SYNTHETIC'
+  | 'UNAVAILABLE';
+
+function isWeekendClosureSpan(prevTs: number, nextTs: number): boolean {
+  const prev = new Date(prevTs);
+  const next = new Date(nextTs);
+  const prevDay = prev.getUTCDay(); // 0=Sun, 5=Fri, 6=Sat
+  const nextDay = next.getUTCDay();
+  const diffHours = (nextTs - prevTs) / 3_600_000;
+  // Standard XAUUSD market closure: Friday >= 20:00 UTC to Sunday >= 21:00 UTC (~48h–52h, up to 76h with holiday)
+  if (diffHours >= 36 && diffHours <= 78 && (prevDay === 5 || prevDay === 6) && (nextDay === 0 || nextDay === 1)) {
+    return true;
+  }
+  return false;
+}
+
 export function validateMarketDataQuality(
   timeframe: string,
   customBars?: CandleBar[],
@@ -71,6 +93,7 @@ export function validateMarketDataQuality(
       timeframe,
       available: false,
       status: 'DATA UNAVAILABLE' as const,
+      dataCategory: 'UNAVAILABLE' as MarketDataCategory,
       source: 'MARKET DATA UNAVAILABLE',
       isDemo: false,
       mixedSourcesDetected: false,
@@ -81,28 +104,28 @@ export function validateMarketDataQuality(
       ageMinutes: null as number | null,
       isFresh: false,
       duplicateCount: 0,
+      outOfOrderCount: 0,
+      ohlcInvalidCount: 0,
       missingGapCount: 0,
+      weekendClosureGapsCount: 0,
+      unexplainedGapCount: 0,
       abnormalValuesCount: 0,
+      outlierCount: 0,
       timezoneValid: false,
       issues: [`لا توجد شموع XAUUSD (${mode}) صالحة للإطار الزمني ${timeframe}.`],
     };
   }
 
-  const contiguous = extractContiguousPrimarySourceBars(rawBars);
-  const bars = customBars ? rawBars : contiguous.bars;
-
-  const seenTs = new Set<number>();
-  let duplicateCount = 0;
-  let missingGapCount = 0;
-  let abnormalValuesCount = 0;
-  const expectedStep = EXPECTED_TF_MS[timeframe] ?? 15 * 60_000;
-
-  const ranges: number[] = [];
-  for (let i = 0; i < bars.length; i++) {
-    const b = bars[i];
-    if (seenTs.has(b.ts)) duplicateCount++;
-    seenTs.add(b.ts);
-
+  // Audit RAW bars BEFORE deduplication/sorting so duplicates, out-of-order rows, and bad OHLC are NEVER masked
+  const rawSeenTs = new Set<number>();
+  let rawDuplicateCount = 0;
+  let rawOutOfOrderCount = 0;
+  let rawOhlcInvalidCount = 0;
+  for (let i = 0; i < rawBars.length; i++) {
+    const b = rawBars[i];
+    if (rawSeenTs.has(b.ts)) rawDuplicateCount++;
+    rawSeenTs.add(b.ts);
+    if (i > 0 && b.ts < rawBars[i - 1].ts) rawOutOfOrderCount++;
     if (
       !Number.isFinite(b.ts) ||
       b.ts <= 0 ||
@@ -118,36 +141,79 @@ export function validateMarketDataQuality(
       b.high < Math.max(b.open, b.close) ||
       b.low > Math.min(b.open, b.close)
     ) {
-      abnormalValuesCount++;
-    } else {
+      rawOhlcInvalidCount++;
+    }
+  }
+
+  const contiguous = extractContiguousPrimarySourceBars(rawBars);
+  const bars = customBars ? rawBars : contiguous.bars;
+
+  let missingGapCount = 0;
+  let weekendClosureGapsCount = 0;
+  let unexplainedGapCount = 0;
+  let ohlcInvalidCount = rawOhlcInvalidCount;
+  let outlierCount = 0;
+  const expectedStep = EXPECTED_TF_MS[timeframe] ?? 15 * 60_000;
+
+  const ranges: number[] = [];
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i];
+    const invalid =
+      !Number.isFinite(b.ts) ||
+      b.ts <= 0 ||
+      !Number.isFinite(b.open) ||
+      !Number.isFinite(b.high) ||
+      !Number.isFinite(b.low) ||
+      !Number.isFinite(b.close) ||
+      b.open <= 0 ||
+      b.high <= 0 ||
+      b.low <= 0 ||
+      b.close <= 0 ||
+      b.high < b.low ||
+      b.high < Math.max(b.open, b.close) ||
+      b.low > Math.min(b.open, b.close);
+    if (!invalid) {
       ranges.push(b.high - b.low);
+    } else if (!customBars) {
+      ohlcInvalidCount++;
     }
 
     if (i > 0) {
       const diff = b.ts - bars[i - 1].ts;
-      // Allow weekend gap (>40h) without counting normal market close as corruption, flag unexpected intraday holes
-      if (diff > expectedStep * 2.5 && diff < 36 * 60 * 60_000) {
-        missingGapCount++;
+      if (diff > expectedStep * 2.5) {
+        if (isWeekendClosureSpan(bars[i - 1].ts, b.ts)) {
+          weekendClosureGapsCount++;
+        } else {
+          // Flag genuine intraday or unexpected multi-day holes (including > 78h unexplained breaks)
+          missingGapCount++;
+          unexplainedGapCount++;
+        }
       }
     }
   }
 
-  // Outlier spike check (> 6x median bar range)
+  // Outlier spike check (> 6x median bar range with safety floor to prevent false positives on flat regimes)
+  const latestBar = bars[bars.length - 1];
   if (ranges.length >= 10) {
     const sorted = [...ranges].sort((a, b) => a - b);
-    const medianRange = sorted[Math.floor(sorted.length / 2)] || 1;
+    const rawMedian = sorted[Math.floor(sorted.length / 2)] || 0;
+    const medianFloor = Math.max(0.05, Number.isFinite(latestBar.close) ? latestBar.close * 0.0001 : 0.05);
+    const safeMedianRange = Math.max(rawMedian, medianFloor);
     for (const r of ranges) {
-      if (r > medianRange * 6 && medianRange > 0) {
-        abnormalValuesCount++;
+      if (r > safeMedianRange * 6) {
+        outlierCount++;
       }
     }
   }
+  const duplicateCount = rawDuplicateCount;
+  const outOfOrderCount = rawOutOfOrderCount;
+  const abnormalValuesCount = ohlcInvalidCount + outlierCount;
 
-  const latestBar = bars[bars.length - 1];
   const freshness = checkCandleSeriesFreshness(timeframe, latestBar.ts);
   const ageMinutes = freshness.ageMinutes;
   const isDemo = bars.some((b) => isDemoOrTestSource(b));
   const isCsv = bars.some((b) => isCsvArchiveSource(b));
+  const isTestFixture = bars.some((b) => /UNIT_TEST|FIXTURE|SYNTH/i.test(b.data_source || ''));
   const timezoneValid = Number.isFinite(latestBar.ts) && latestBar.ts > 946684800000; // > 2000-01-01 UTC
   const isFresh = isDemo || isCsv ? true : freshness.isFresh;
 
@@ -162,9 +228,11 @@ export function validateMarketDataQuality(
     issues.push(`تم رصد أكثر من مصدر بيانات في النافذة (${contiguous.distinctSources.join(' | ')}) — تم عزل السلسلة للمصدر الأحدث فقط.`);
   }
   if (!isFresh && !isDemo) issues.push(`البيانات متأخرة زمنياً (${ageMinutes} دقيقة منذ آخر شمعة).`);
-  if (duplicateCount > 0) issues.push(`تم اكتشاف ${duplicateCount} شمعة مكررة الطابع الزمني.`);
-  if (missingGapCount > 0) issues.push(`تم رصد ${missingGapCount} فجوة محتملة في تسلسل الشموع.`);
-  if (abnormalValuesCount > 0) issues.push(`تم اكتشاف ${abnormalValuesCount} قيمة سعرية غير طبيعية أو شاذة.`);
+  if (duplicateCount > 0) issues.push(`تم اكتشاف ${duplicateCount} شمعة مكررة الطابع الزمني (في السلسلة الخام).`);
+  if (outOfOrderCount > 0) issues.push(`تم اكتشاف ${outOfOrderCount} شمعة خارج الترتيب الزمني التصاعدي.`);
+  if (ohlcInvalidCount > 0) issues.push(`تم اكتشاف ${ohlcInvalidCount} شمعة ببيانات OHLC غير متسقة.`);
+  if (unexplainedGapCount > 0) issues.push(`تم رصد ${unexplainedGapCount} فجوة غير مفسرة في تسلسل الشموع (باستثناء إغلاق عطلة نهاية الأسبوع: ${weekendClosureGapsCount}).`);
+  if (outlierCount > 0) issues.push(`تم اكتشاف ${outlierCount} قيمة شاذة تتجاوز 6 أضعاف الوسيط.`);
   if (!atrCheck.valid && atrCheck.reason) issues.push(atrCheck.reason);
 
   let status: 'VERIFIED_LIVE' | 'CSV_HISTORICAL' | 'DEMO_ONLY' | 'DEGRADED_QUALITY' | 'DATA UNAVAILABLE' = 'VERIFIED_LIVE';
@@ -178,10 +246,26 @@ export function validateMarketDataQuality(
     status = 'DEGRADED_QUALITY';
   }
 
+  let dataCategory: MarketDataCategory = 'LIVE';
+  if (bars.length < 20 || !timezoneValid) {
+    dataCategory = 'UNAVAILABLE';
+  } else if (isTestFixture) {
+    dataCategory = 'TEST';
+  } else if (isDemo) {
+    dataCategory = 'SYNTHETIC';
+  } else if (isCsv) {
+    dataCategory = 'HISTORICAL';
+  } else if (!isFresh) {
+    dataCategory = 'STALE';
+  } else if (customBars) {
+    dataCategory = 'CACHED';
+  }
+
   return {
     timeframe,
     available: status !== 'DATA UNAVAILABLE',
     status,
+    dataCategory,
     source: latestBar.data_source,
     isDemo,
     mixedSourcesDetected: contiguous.mixedSourcesDetected,
@@ -192,8 +276,13 @@ export function validateMarketDataQuality(
     ageMinutes,
     isFresh,
     duplicateCount,
+    outOfOrderCount,
+    ohlcInvalidCount,
     missingGapCount,
+    weekendClosureGapsCount,
+    unexplainedGapCount,
     abnormalValuesCount,
+    outlierCount,
     timezoneValid,
     issues,
   };
@@ -218,56 +307,131 @@ export function runSpecialistEmp001(
       swingPattern: 'INSUFFICIENT_DATA',
       bosCount: 0,
       chochCount: 0,
+      mssCount: 0,
+      causalNoLookahead: true,
       latestStructureEvent: 'NONE',
     };
   }
-  const bosMarkers = customBars ? computeQuickBos(bars) : struct!.bosMarkers;
+  const quickStruct = customBars ? computeQuickBos(bars) : null;
+  const bosMarkers = customBars ? quickStruct!.markers : struct!.bosMarkers;
   const bosCount = bosMarkers.filter((m) => m.type === 'BOS').length;
   const chochCount = bosMarkers.filter((m) => m.type === 'CHOCH').length;
+  const mssCount = bosMarkers.filter((m) => (m as { isMss?: boolean }).isMss).length;
   const lastMarker = bosMarkers[bosMarkers.length - 1];
 
+  const swingPattern = customBars ? quickStruct!.swingPattern : (struct!.swingStructurePattern ?? 'MIXED_CONSOLIDATION');
   const firstMid = bars[0].close;
-  const midPoint = bars[Math.floor(bars.length / 2)].close;
   const lastClose = bars[bars.length - 1].close;
-  const swingPattern =
-    lastClose > midPoint && midPoint > firstMid
-      ? 'HH_HL_BULLISH'
-      : lastClose < midPoint && midPoint < firstMid
-        ? 'LH_LL_BEARISH'
-        : 'MIXED_CONSOLIDATION';
 
   return {
     specialistId: 'EMP-001',
     status: 'OK',
     trendDirection: customBars
-      ? lastClose > firstMid ? 'BULLISH' : lastClose < firstMid ? 'BEARISH' : 'NEUTRAL'
+      ? swingPattern === 'HH_HL_BULLISH'
+        ? 'BULLISH'
+        : swingPattern === 'LH_LL_BEARISH'
+          ? 'BEARISH'
+          : lastClose > firstMid ? 'BULLISH' : lastClose < firstMid ? 'BEARISH' : 'NEUTRAL'
       : struct!.bias,
     swingPattern,
     bosCount,
     chochCount,
+    mssCount,
+    causalNoLookahead: true,
+    confirmationBarsLag: 2,
     latestStructureEvent: lastMarker ? `${lastMarker.type} (${lastMarker.direction}) @ $${lastMarker.price}` : 'CONSOLIDATION',
+    confirmedMarkers: bosMarkers,
+    hhHlSequence: customBars ? quickStruct!.sequence : (struct!.hhHlSequence ?? []),
+    potentialSwings: customBars ? quickStruct!.potentialSwings : (struct!.potentialSwings ?? []),
   };
 }
 
 function computeQuickBos(bars: CandleBar[]) {
-  const highs: Array<{ ts: number; price: number }> = [];
-  const lows: Array<{ ts: number; price: number }> = [];
-  for (let i = 2; i < bars.length - 2; i++) {
-    if (bars[i].high > bars[i - 1].high && bars[i].high > bars[i + 1].high) highs.push({ ts: bars[i].ts, price: bars[i].high });
-    if (bars[i].low < bars[i - 1].low && bars[i].low < bars[i + 1].low) lows.push({ ts: bars[i].ts, price: bars[i].low });
+  const CONFIRM_LAG = 2;
+  const highs: Array<{ ts: number; confirmedAtTs: number; price: number; label: 'HH' | 'LH' | 'EQH' | 'INITIAL' }> = [];
+  const lows: Array<{ ts: number; confirmedAtTs: number; price: number; label: 'HL' | 'LL' | 'EQL' | 'INITIAL' }> = [];
+  for (let i = CONFIRM_LAG; i < bars.length - CONFIRM_LAG; i++) {
+    const confirmTs = bars[i + CONFIRM_LAG].ts;
+    if (bars[i].high > bars[i - 1].high && bars[i].high > bars[i + 1].high && bars[i].high > bars[i - 2].high && bars[i].high > bars[i + 2].high) {
+      const prev = highs[highs.length - 1];
+      const tol = Math.max(0.05, bars[i].high * 0.0002);
+      const label = !prev ? 'INITIAL' : Math.abs(bars[i].high - prev.price) <= tol ? 'EQH' : bars[i].high > prev.price ? 'HH' : 'LH';
+      highs.push({ ts: bars[i].ts, confirmedAtTs: confirmTs, price: bars[i].high, label });
+    }
+    if (bars[i].low < bars[i - 1].low && bars[i].low < bars[i + 1].low && bars[i].low < bars[i - 2].low && bars[i].low < bars[i + 2].low) {
+      const prev = lows[lows.length - 1];
+      const tol = Math.max(0.05, bars[i].low * 0.0002);
+      const label = !prev ? 'INITIAL' : Math.abs(bars[i].low - prev.price) <= tol ? 'EQL' : bars[i].low > prev.price ? 'HL' : 'LL';
+      lows.push({ ts: bars[i].ts, confirmedAtTs: confirmTs, price: bars[i].low, label });
+    }
   }
-  const markers: Array<{ ts: number; price: number; type: 'BOS' | 'CHOCH'; direction: 'BULL' | 'BEAR' }> = [];
+  const markers: Array<{
+    ts: number;
+    eventTs: number;
+    confirmedAtTs: number;
+    price: number;
+    type: 'BOS' | 'CHOCH';
+    direction: 'BULL' | 'BEAR';
+    scope: 'EXTERNAL';
+    isMss: boolean;
+    confirmed: true;
+  }> = [];
   if (highs.length >= 2) {
     const prev = highs[highs.length - 2];
-    const br = bars.find((b) => b.ts > prev.ts && b.close > prev.price);
-    if (br) markers.push({ ts: br.ts, price: prev.price, type: 'BOS', direction: 'BULL' });
+    const br = bars.find((b) => b.ts >= prev.confirmedAtTs && b.close > prev.price);
+    if (br) {
+      const priorDown = lows.length >= 2 && lows[lows.length - 1].label === 'LL';
+      markers.push({
+        ts: br.ts,
+        eventTs: prev.ts,
+        confirmedAtTs: br.ts,
+        price: prev.price,
+        type: priorDown ? 'CHOCH' : 'BOS',
+        direction: 'BULL',
+        scope: 'EXTERNAL',
+        isMss: priorDown,
+        confirmed: true,
+      });
+    }
   }
   if (lows.length >= 2) {
     const prev = lows[lows.length - 2];
-    const br = bars.find((b) => b.ts > prev.ts && b.close < prev.price);
-    if (br) markers.push({ ts: br.ts, price: prev.price, type: markers.length ? 'CHOCH' : 'BOS', direction: 'BEAR' });
+    const br = bars.find((b) => b.ts >= prev.confirmedAtTs && b.close < prev.price);
+    if (br) {
+      const priorUp = highs.length >= 2 && highs[highs.length - 1].label === 'HH';
+      markers.push({
+        ts: br.ts,
+        eventTs: prev.ts,
+        confirmedAtTs: br.ts,
+        price: prev.price,
+        type: priorUp || markers.length > 0 ? 'CHOCH' : 'BOS',
+        direction: 'BEAR',
+        scope: 'EXTERNAL',
+        isMss: priorUp,
+        confirmed: true,
+      });
+    }
   }
-  return markers;
+  const lastHighLabel = highs[highs.length - 1]?.label ?? null;
+  const lastLowLabel = lows[lows.length - 1]?.label ?? null;
+  const swingPattern =
+    lastHighLabel === 'HH' && (lastLowLabel === 'HL' || lastLowLabel === 'INITIAL')
+      ? 'HH_HL_BULLISH'
+      : lastLowLabel === 'LL' && (lastHighLabel === 'LH' || lastHighLabel === 'INITIAL')
+        ? 'LH_LL_BEARISH'
+        : highs.length < 2 && lows.length < 2
+          ? 'INSUFFICIENT_SWINGS'
+          : 'MIXED_CONSOLIDATION';
+  const sequence = [
+    ...highs.map((s) => ({ kind: 'HIGH' as const, label: s.label, price: s.price, eventTs: s.ts, confirmedAtTs: s.confirmedAtTs, confirmed: true })),
+    ...lows.map((s) => ({ kind: 'LOW' as const, label: s.label, price: s.price, eventTs: s.ts, confirmedAtTs: s.confirmedAtTs, confirmed: true })),
+  ].sort((a, b) => a.confirmedAtTs - b.confirmedAtTs).slice(-12);
+  const potentialSwings: Array<{ kind: 'HIGH' | 'LOW'; price: number; eventTs: number; confirmed: false }> = [];
+  for (let i = Math.max(1, bars.length - CONFIRM_LAG); i < bars.length; i++) {
+    if (bars[i].high > bars[i - 1].high) potentialSwings.push({ kind: 'HIGH', price: bars[i].high, eventTs: bars[i].ts, confirmed: false });
+    if (bars[i].low < bars[i - 1].low) potentialSwings.push({ kind: 'LOW', price: bars[i].low, eventTs: bars[i].ts, confirmed: false });
+  }
+  return { markers, swingPattern, sequence, potentialSwings };
 }
 
 // ==========================================
@@ -347,17 +511,49 @@ export function runSpecialistEmp003(
     };
   }
   if (customBars) {
-    const closes = customBars.map((b) => b.close);
-    const last = closes[closes.length - 1];
-    const minLow = Number(Math.min(...customBars.slice(-20).map((b) => b.low)).toFixed(2));
-    const maxHigh = Number(Math.max(...customBars.slice(-20).map((b) => b.high)).toFixed(2));
+    const recent = customBars.slice(-20);
+    let minIdx = 0;
+    let maxIdx = 0;
+    for (let i = 1; i < recent.length; i++) {
+      if (recent[i].low < recent[minIdx].low) minIdx = i;
+      if (recent[i].high > recent[maxIdx].high) maxIdx = i;
+    }
+    const minBar = recent[minIdx];
+    const maxBar = recent[maxIdx];
+    const minLow = Number(minBar.low.toFixed(2));
+    const maxHigh = Number(maxBar.high.toFixed(2));
+    // Derive zone height strictly from the origin candle's own range (never future/last close!)
+    const supplyWidth = Math.max(0.1, Number(((maxBar.high - maxBar.low) * 0.5).toFixed(2)));
+    const demandWidth = Math.max(0.1, Number(((minBar.high - minBar.low) * 0.5).toFixed(2)));
+    const supplyBottom = Number((maxHigh - supplyWidth).toFixed(2));
+    const demandTop = Number((minLow + demandWidth).toFixed(2));
+    const supplyMitigations = recent.slice(maxIdx + 1).filter((b) => b.high >= supplyBottom && b.low <= maxHigh).length;
+    const supplyInvalidated = recent.slice(maxIdx + 1).some((b) => b.close > maxHigh);
+    const demandMitigations = recent.slice(minIdx + 1).filter((b) => b.low <= demandTop && b.high >= minLow).length;
+    const demandInvalidated = recent.slice(minIdx + 1).some((b) => b.close < minLow);
     return {
       specialistId: 'EMP-003',
       status: 'OK',
       supportLevels: [minLow],
       resistanceLevels: [maxHigh],
-      supplyZones: [{ top: maxHigh, bottom: Number((maxHigh - (maxHigh - last) * 0.15).toFixed(2)) }],
-      demandZones: [{ top: Number((minLow + (last - minLow) * 0.15).toFixed(2)), bottom: minLow }],
+      supplyZones: [{
+        top: maxHigh,
+        bottom: supplyBottom,
+        originTs: maxBar.ts,
+        mitigationCount: supplyMitigations,
+        mitigated: supplyMitigations > 0,
+        invalidated: supplyInvalidated,
+        freshness: supplyInvalidated ? 'INVALIDATED' : supplyMitigations > 0 ? 'MITIGATED' : 'FRESH',
+      }],
+      demandZones: [{
+        top: demandTop,
+        bottom: minLow,
+        originTs: minBar.ts,
+        mitigationCount: demandMitigations,
+        mitigated: demandMitigations > 0,
+        invalidated: demandInvalidated,
+        freshness: demandInvalidated ? 'INVALIDATED' : demandMitigations > 0 ? 'MITIGATED' : 'FRESH',
+      }],
     };
   }
   return {
@@ -544,21 +740,28 @@ export function runSpecialistEmp006(
     };
   }
   const recent = bars.slice(-30);
+  const priorBars = recent.slice(0, -1); // Strictly causal: pool formation excludes the current bar being tested
   const last = recent[recent.length - 1];
-  const prevMaxHigh = Math.max(...recent.slice(0, -1).map((b) => b.high));
-  const prevMinLow = Math.min(...recent.slice(0, -1).map((b) => b.low));
+  const prevMaxHigh = Math.max(...priorBars.map((b) => b.high));
+  const prevMinLow = Math.min(...priorBars.map((b) => b.low));
 
-  // Equal Highs / Equal Lows within active EMP-006 learned tolerance
-  const tolerance = last.close * emp6.equalLevelTolerancePct;
+  // Equal Highs / Equal Lows strictly across priorBars only (no current-bar leakage into pool levels)
+  const tolerance = priorBars[priorBars.length - 1].close * emp6.equalLevelTolerancePct;
   const eqHighs: number[] = [];
   const eqLows: number[] = [];
-  for (let i = 0; i < recent.length - 1; i++) {
-    for (let j = i + 1; j < recent.length; j++) {
-      if (Math.abs(recent[i].high - recent[j].high) <= tolerance && eqHighs.length < 2) {
-        eqHighs.push(Number(recent[i].high.toFixed(2)));
+  const eqHighDetails: Array<{ price: number; firstTs: number; secondTs: number; confirmedAtTs: number }> = [];
+  const eqLowDetails: Array<{ price: number; firstTs: number; secondTs: number; confirmedAtTs: number }> = [];
+  for (let i = 0; i < priorBars.length - 1; i++) {
+    for (let j = i + 1; j < priorBars.length; j++) {
+      if (Math.abs(priorBars[i].high - priorBars[j].high) <= tolerance && eqHighs.length < 2) {
+        const px = Number(priorBars[i].high.toFixed(2));
+        eqHighs.push(px);
+        eqHighDetails.push({ price: px, firstTs: priorBars[i].ts, secondTs: priorBars[j].ts, confirmedAtTs: priorBars[j].ts });
       }
-      if (Math.abs(recent[i].low - recent[j].low) <= tolerance && eqLows.length < 2) {
-        eqLows.push(Number(recent[i].low.toFixed(2)));
+      if (Math.abs(priorBars[i].low - priorBars[j].low) <= tolerance && eqLows.length < 2) {
+        const px = Number(priorBars[i].low.toFixed(2));
+        eqLows.push(px);
+        eqLowDetails.push({ price: px, firstTs: priorBars[i].ts, secondTs: priorBars[j].ts, confirmedAtTs: priorBars[j].ts });
       }
     }
   }
@@ -599,7 +802,11 @@ export function runSpecialistEmp006(
     equalLowsDetected: eqLows.length,
     buySidePools: eqHighs.length > 0 ? eqHighs : [Number(prevMaxHigh.toFixed(2))],
     sellSidePools: eqLows.length > 0 ? eqLows : [Number(prevMinLow.toFixed(2))],
+    equalHighDetails: eqHighDetails,
+    equalLowDetails: eqLowDetails,
     sweepBehavior,
+    sweepEventTs: isSweepTrap ? last.ts : null,
+    causalMode: 'STRICT_PRIOR_BARS_ONLY' as const,
     stopHuntRiskScore,
     stopHuntPenalty,
     appliedWeights: emp6,
@@ -749,6 +956,12 @@ export function runSpecialistEmp010(
 // ==========================================
 // MGR1-ENG-02: Multi-Timeframe Analysis + Conflict Detection
 // ==========================================
+export type OverallMtfState =
+  | 'FULL ALIGNMENT'
+  | 'PARTIAL ALIGNMENT'
+  | 'CONFLICT'
+  | 'INSUFFICIENT DATA';
+
 export function analyzeMultiTimeframeWithConflict(override?: { h4Bias?: string; h1Bias?: string; m15Bias?: string }) {
   const h4 = analyzeTimeframeStructure('H4');
   const h1 = analyzeTimeframeStructure('H1');
@@ -764,24 +977,100 @@ export function analyzeMultiTimeframeWithConflict(override?: { h4Bias?: string; 
     : Array.from(new Set([h4.dataSource, h1.dataSource, m15.dataSource].map((s) => getSourceFamily(s))));
   const sourceConsistent = Boolean(override) || (allAvail && sourceFamilies.length === 1);
 
+  const missingEvidence: string[] = [];
+  if (!override) {
+    if (!h4.available || h4.isDemo) missingEvidence.push('H4_LIVE_SERIES');
+    if (!h1.available || h1.isDemo) missingEvidence.push('H1_LIVE_SERIES');
+    if (!m15.available || m15.isDemo) missingEvidence.push('M15_LIVE_SERIES');
+    if (allAvail && !sourceConsistent) missingEvidence.push('HOMOGENEOUS_CROSS_TF_SOURCE');
+  }
+
   let conflictStatus = 'NO_CONFLICT';
+  let conflictSeverity: 'NONE' | 'LOW' | 'HIGH' | 'CRITICAL' = 'NONE';
   let conflictDetails = 'الأطر الزمنية متوافقة في الاتجاه العام.';
 
   if (!allAvail) {
     conflictStatus = 'INCOMPLETE_TIMEFRAMES';
+    conflictSeverity = 'CRITICAL';
     conflictDetails = 'أحد الأطر الزمنية الحية المطلوبة (H4/H1/M15) غير متوفر أو متأخر — يمنع استنتاج التوافق أو الرجوع إلى DEMO.';
   } else if (!sourceConsistent) {
     conflictStatus = 'SOURCE_MISMATCH_CONFLICT';
+    conflictSeverity = 'CRITICAL';
     conflictDetails = `تباين مصادر البيانات بين الأطر الزمنية (H4=${h4.dataSource} | H1=${h1.dataSource} | M15=${m15.dataSource}) — يتطلب مصدر تسعير متجانساً.`;
   } else if (
     (h4Bias === 'BULLISH' && m15Bias === 'BEARISH') ||
     (h4Bias === 'BEARISH' && m15Bias === 'BULLISH')
   ) {
     conflictStatus = 'MAJOR_COUNTERTREND_CONFLICT';
+    conflictSeverity = 'HIGH';
     conflictDetails = `تعارض صريح: الإطار الرئيسي M15 (${m15Bias}) يعاكس الاتجاه الأكبر H4 (${h4Bias}) — لا يجوز تجاهل H4.`;
   } else if (h1Bias !== m15Bias || h4Bias !== h1Bias) {
     conflictStatus = 'MINOR_PULLBACK_CONFLICT';
+    conflictSeverity = 'LOW';
     conflictDetails = `تباين متوسط بين الأطر (H4:${h4Bias} | H1:${h1Bias} | M15:${m15Bias}).`;
+  }
+
+  // Quantitative MTF Alignment scoring (weights: H4=0.45, H1=0.35, M15=0.20)
+  const biasSign = (b: string) => (b === 'BULLISH' ? 1 : b === 'BEARISH' ? -1 : 0);
+  const tfWeights = { H4: 0.45, H1: 0.35, M15: 0.20 };
+  const weightedTrendScore = allAvail && sourceConsistent
+    ? Number((biasSign(h4Bias) * tfWeights.H4 + biasSign(h1Bias) * tfWeights.H1 + biasSign(m15Bias) * tfWeights.M15).toFixed(3))
+    : null;
+
+  const rsiToMomentum = (rsi: number | null) =>
+    rsi === null ? null : rsi >= 55 ? 'BULLISH' : rsi <= 45 ? 'BEARISH' : 'NEUTRAL';
+  const momentumPerTf = {
+    H4: rsiToMomentum(h4.rsi14Wilder ?? h4.rsi14),
+    H1: rsiToMomentum(h1.rsi14Wilder ?? h1.rsi14),
+    M15: rsiToMomentum(m15.rsi14Wilder ?? m15.rsi14),
+  };
+  const validMoms = Object.values(momentumPerTf).filter((v): v is string => v !== null);
+  const momentumAlignment =
+    !allAvail || validMoms.length < 3
+      ? 'INSUFFICIENT_DATA'
+      : validMoms.every((v) => v === validMoms[0] && v !== 'NEUTRAL')
+        ? 'ALIGNED'
+        : validMoms.includes('BULLISH') && validMoms.includes('BEARISH')
+          ? 'CONFLICTING'
+          : 'PARTIAL';
+
+  const structDir = (s: { structure?: string }) =>
+    !s.structure || s.structure === 'UNVERIFIED' || s.structure === 'CONSOLIDATION'
+      ? 'NEUTRAL'
+      : s.structure.includes('BULL')
+        ? 'BULLISH'
+        : s.structure.includes('BEAR')
+          ? 'BEARISH'
+          : 'NEUTRAL';
+  const structPerTf = {
+    H4: structDir(h4),
+    H1: structDir(h1),
+    M15: structDir(m15),
+  };
+  const structuralAlignment = !allAvail
+    ? 'INSUFFICIENT_DATA'
+    : structPerTf.H4 === structPerTf.H1 && structPerTf.H1 === structPerTf.M15 && structPerTf.H4 !== 'NEUTRAL'
+      ? 'ALIGNED'
+      : (structPerTf.H4 === 'BULLISH' && structPerTf.M15 === 'BEARISH') || (structPerTf.H4 === 'BEARISH' && structPerTf.M15 === 'BULLISH')
+        ? 'CONFLICTING'
+        : 'PARTIAL';
+
+  const volatilityContext = {
+    H4: h4.volatility,
+    H1: h1.volatility,
+    M15: m15.volatility,
+    anyHighVolatility: [h4.volatility, h1.volatility, m15.volatility].includes('HIGH_VOLATILITY'),
+  };
+
+  let overallMtfState: OverallMtfState = 'INSUFFICIENT DATA';
+  if (!allAvail || !sourceConsistent) {
+    overallMtfState = 'INSUFFICIENT DATA';
+  } else if (conflictStatus === 'MAJOR_COUNTERTREND_CONFLICT') {
+    overallMtfState = 'CONFLICT';
+  } else if (h4Bias === h1Bias && h1Bias === m15Bias && (h4Bias === 'BULLISH' || h4Bias === 'BEARISH')) {
+    overallMtfState = 'FULL ALIGNMENT';
+  } else {
+    overallMtfState = 'PARTIAL ALIGNMENT';
   }
 
   return {
@@ -794,7 +1083,22 @@ export function analyzeMultiTimeframeWithConflict(override?: { h4Bias?: string; 
     allAvailable: allAvail,
     sourceConsistent,
     conflictStatus,
+    conflictSeverity,
     conflictDetails,
+    overallMtfState,
+    weightedTrendScore,
+    trendPerTf: { H4: h4Bias, H1: h1Bias, M15: m15Bias },
+    momentumPerTf,
+    momentumAlignment,
+    structPerTf,
+    structuralAlignment,
+    volatilityContext,
+    missingEvidence,
+    alignmentMethodology: {
+      tfWeights,
+      states: ['FULL ALIGNMENT', 'PARTIAL ALIGNMENT', 'CONFLICT', 'INSUFFICIENT DATA'],
+      rule: 'FULL ALIGNMENT requires homogeneous live H4/H1/M15 with matching directional bias; CONFLICT triggers on H4 vs M15 countertrend; INSUFFICIENT DATA triggers on missing/demo/stale/mixed-source frames.',
+    },
   };
 }
 

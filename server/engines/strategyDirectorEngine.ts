@@ -20,7 +20,13 @@ import {
   type CandleBar,
   type MarketDataMode,
 } from './marketEngine.ts';
-import { runQuantitativeBacktest, simulateStrategyOnBars, type StrategyParams } from './backtestEngine.ts';
+import {
+  runQuantitativeBacktest,
+  runRollingWalkForwardOnBars,
+  simulateStrategyOnBars,
+  type SimulatorFidelityMode,
+  type StrategyParams,
+} from './backtestEngine.ts';
 import {
   analyzeMultiTimeframeWithConflict,
   runSpecialistEmp001,
@@ -1182,6 +1188,7 @@ export function evaluateRealisticTradingCosts(
     swapPerNight?: number;
     allowDemoData?: boolean;
     dataSourceScope?: 'AUTO' | 'MARKET_DATA_REAL' | 'ARCHIVE_CSV_SPOT' | 'DEMO';
+    fidelityMode?: SimulatorFidelityMode;
   },
   actorId: string,
   actorRole: string
@@ -1256,6 +1263,8 @@ export function evaluateRealisticTradingCosts(
       swapPerNight,
       riskPerTradePct: 0.5,
       regimeCostMultiplier,
+      strategyCode: strategy.code,
+      fidelityMode: input.fidelityMode ?? 'RULE_FAITHFUL',
     });
     grossProfit = sim.grossProfit;
     totalCosts = sim.totalCosts;
@@ -1400,7 +1409,7 @@ export function runAntiOverfittingRobustnessSuite(
   actorId = 'MGR-002',
   actorRole = 'DIRECTOR',
   customBars?: CandleBar[],
-  opts?: { dataSourceScope?: 'AUTO' | 'MARKET_DATA_REAL' | 'ARCHIVE_CSV_SPOT' | 'DEMO' }
+  opts?: { dataSourceScope?: 'AUTO' | 'MARKET_DATA_REAL' | 'ARCHIVE_CSV_SPOT' | 'DEMO'; fidelityMode?: SimulatorFidelityMode }
 ) {
   const strategy = db.prepare(`SELECT * FROM strategies WHERE id = ?`).get(strategyId) as StrategyRow | undefined;
   if (!strategy) throw new Error('الاستراتيجية غير موجودة.');
@@ -1419,6 +1428,7 @@ export function runAntiOverfittingRobustnessSuite(
   let inSampleBars: CandleBar[];
   let oosBars: CandleBar[];
   let embargoBarsCount = 0;
+  let archiveSha256: string | null = null;
 
   if (customBars) {
     bars = assertHomogeneousBars(
@@ -1434,7 +1444,9 @@ export function runAntiOverfittingRobustnessSuite(
     const archiveTf = normalizeExtendedArchiveTimeframe(timeframe);
     if (!archiveTf) throw new Error(`الأرشيف التاريخي CSV يدعم M15 وM30 وH1 وH4 وD1 فقط (${timeframe}).`);
     const split = getExtendedCsvArchiveIsOosSplit(archiveTf);
-    bars = loadExtendedCsvHistoricalArchive(archiveTf, { excludeClosedMarketFlatBars: true }).bars;
+    const loadedArchive = loadExtendedCsvHistoricalArchive(archiveTf, { excludeClosedMarketFlatBars: true });
+    bars = loadedArchive.bars;
+    archiveSha256 = loadedArchive.sha256;
     inSampleBars = split.inSampleBars;
     oosBars = split.outOfSampleBars;
     embargoBarsCount = split.embargoCount;
@@ -1463,17 +1475,37 @@ export function runAntiOverfittingRobustnessSuite(
   assertNonOverlappingIsOos(inSampleBars, oosBars);
 
   const baseParams = JSON.parse(strategy.params_json) as StrategyParams;
-  const costOpts = { initialBalance: 10000, spreadPips: 2.2, commissionPerLot: 3.5, slippagePips: 0.5, swapPerNight: 3.0 };
+  const fidelityMode: SimulatorFidelityMode = opts?.fidelityMode ?? 'RULE_FAITHFUL';
+  const costOpts = {
+    initialBalance: 10000,
+    spreadPips: 2.2,
+    commissionPerLot: 3.5,
+    slippagePips: 0.5,
+    swapPerNight: 3.0,
+    strategyCode: strategy.code,
+    fidelityMode,
+  };
 
   // 1. Strict Chronological Out-of-Sample Testing (IS separated from OOS by Embargo)
   const inSampleSim = simulateStrategyOnBars(inSampleBars, baseParams, costOpts);
   const oosSim = simulateStrategyOnBars(oosBars, baseParams, costOpts);
 
-  // 2. Walk-Forward Testing (3 segments)
-  const w1 = simulateStrategyOnBars(bars.slice(0, Math.floor(bars.length * 0.45)), baseParams, costOpts);
-  const w2 = simulateStrategyOnBars(bars.slice(Math.floor(bars.length * 0.25), Math.floor(bars.length * 0.72)), baseParams, costOpts);
-  const w3 = simulateStrategyOnBars(bars.slice(Math.floor(bars.length * 0.55)), baseParams, costOpts);
-  const wfPositiveWindows = [w1, w2, w3].filter((w) => w.totalTrades > 0 && w.profitFactor >= 1.0).length;
+  // 2. Non-Overlapping Rolling Walk-Forward Testing with Embargo (reuses backtestEngine.runRollingWalkForwardOnBars)
+  const wfResult = runRollingWalkForwardOnBars(bars, baseParams, {
+    ...costOpts,
+    foldCount: 3,
+    embargoBars: Math.max(1, embargoBarsCount),
+  });
+  const wfFolds = wfResult.walkForwardFolds;
+  const wfWindows = wfFolds.map((f) => f.profitFactor);
+  const wfPositiveWindows = wfFolds.filter((f) => f.totalTrades > 0 && f.profitFactor >= 1.0).length;
+  let wfStrictlyNonOverlapping = true;
+  for (let i = 1; i < wfFolds.length; i++) {
+    if (wfFolds[i].testStartTs <= wfFolds[i - 1].testEndTs) {
+      wfStrictlyNonOverlapping = false;
+      break;
+    }
+  }
 
   // 3. Parameter Sensitivity Analysis (-20%, base, +20%)
   const fastBase = Math.max(6, baseParams.fastMa ?? 20);
@@ -1499,39 +1531,55 @@ export function runAntiOverfittingRobustnessSuite(
   });
   const stableVariantsCount = sensitivityVariants.filter((v) => v.stable).length;
 
-  // 4. Bullish / Bearish / Sideways Regime Testing & Statistical Validation (Bootstrap, PBO, DSR)
+  // 4. Mutually Exclusive Bullish / Bearish / Sideways Regime Testing & Statistical Validation (Bootstrap, PBO, DSR)
   const fullSim = simulateStrategyOnBars(bars, baseParams, costOpts);
   const tradeReturns = fullSim.trades.map((t) => t.net_pnl);
   const bootstrapCI = computeBootstrapCI(tradeReturns, `${strategyId}-${timeframe}`);
   const dsrPboResult = computePurgedDsrAndPbo(tradeReturns);
 
-  const bullishTrades = fullSim.trades.filter((t) => {
-    const idx = bars.findIndex((b) => b.ts === t.entry_ts);
-    return idx >= 10 && bars[idx].close > bars[idx - 10].close;
-  });
-  const bearishTrades = fullSim.trades.filter((t) => {
-    const idx = bars.findIndex((b) => b.ts === t.entry_ts);
-    return idx >= 10 && bars[idx].close < bars[idx - 10].close;
-  });
-  const sidewaysTrades = fullSim.trades.filter((t) => {
-    const idx = bars.findIndex((b) => b.ts === t.entry_ts);
-    if (idx < 10) return true;
-    const diff = Math.abs(bars[idx].close - bars[idx - 10].close);
+  const barIndexByTs = new Map<number, number>();
+  for (let i = 0; i < bars.length; i++) {
+    barIndexByTs.set(bars[i].ts, i);
+  }
+  const bullishTrades: typeof fullSim.trades = [];
+  const bearishTrades: typeof fullSim.trades = [];
+  const sidewaysTrades: typeof fullSim.trades = [];
+  for (const t of fullSim.trades) {
+    const idx = barIndexByTs.get(t.entry_ts) ?? -1;
+    if (idx < 10) {
+      sidewaysTrades.push(t);
+      continue;
+    }
+    const diff = bars[idx].close - bars[idx - 10].close;
     const avgRange = bars.slice(idx - 10, idx).reduce((acc, b) => acc + (b.high - b.low), 0) / 10;
-    return diff <= avgRange * 0.8;
-  });
+    if (Math.abs(diff) <= avgRange * 0.8) {
+      sidewaysTrades.push(t);
+    } else if (diff > 0) {
+      bullishTrades.push(t);
+    } else {
+      bearishTrades.push(t);
+    }
+  }
   const calcGroupNet = (list: typeof fullSim.trades) => ({
     trades: list.length,
     netProfit: Number(list.reduce((s, t) => s + t.net_pnl, 0).toFixed(2)),
     winRate: list.length > 0 ? Number(((list.filter((t) => t.net_pnl > 0).length / list.length) * 100).toFixed(1)) : 0,
   });
+  const regimeTotalTrades = bullishTrades.length + bearishTrades.length + sidewaysTrades.length;
   const regimePerformance = {
     bullishRegime: calcGroupNet(bullishTrades),
     bearishRegime: calcGroupNet(bearishTrades),
     sidewaysRegime: calcGroupNet(sidewaysTrades),
+    mutuallyExclusive: true,
+    totalTradesFullSample: fullSim.trades.length,
+    sumMatchesTotalTrades: regimeTotalTrades === fullSim.trades.length,
     bootstrapConfidenceIntervals: bootstrapCI,
     deflatedSharpeRatio: dsrPboResult.dsr,
     probabilityOfBacktestOverfitting: dsrPboResult.pbo,
+    statisticalStatus: dsrPboResult.statisticalStatus,
+    dsrSrStdSource: dsrPboResult.dsrSrStdSource,
+    pboMethod: dsrPboResult.pboMethod,
+    effectiveSampleSize: dsrPboResult.effectiveSampleSize,
     regimesTested: 3,
   };
 
@@ -1552,6 +1600,7 @@ export function runAntiOverfittingRobustnessSuite(
     worstDrawdown95Pct: null,
     medianProfit: null,
     positivePathRatePct: null,
+    exceedsInstitutional6PctLimit: null,
   };
   if (fullSim.trades.length >= 4) {
     const pnls = fullSim.trades.map((t) => t.net_pnl);
@@ -1579,22 +1628,52 @@ export function runAntiOverfittingRobustnessSuite(
     }
     finalProfits.sort((a, b) => a - b);
     maxDds.sort((a, b) => a - b);
+    const worstDd95 = maxDds[Math.floor(paths * 0.95)];
     monteCarlo = {
       status: 'COMPLETED',
       simulations: paths,
-      worstDrawdown95Pct: maxDds[Math.floor(paths * 0.95)],
+      worstDrawdown95Pct: worstDd95,
       medianProfit: finalProfits[Math.floor(paths * 0.5)],
       positivePathRatePct: Number(((finalProfits.filter((v) => v > 0).length / paths) * 100).toFixed(1)),
+      exceedsInstitutional6PctLimit: worstDd95 > 6,
     };
   }
 
-  // 7. Multi-Period Comparison
+  // 7. Multi-Period Comparison (note: outOfSample = [60%+embargo..100%] overlaps secondHalf = [50%..100%], NOT additive!)
   const firstHalf = simulateStrategyOnBars(bars.slice(0, Math.floor(bars.length / 2)), baseParams, costOpts);
   const secondHalf = simulateStrategyOnBars(bars.slice(Math.floor(bars.length / 2)), baseParams, costOpts);
   const multiPeriodComparison = {
-    firstHalf: { pf: firstHalf.profitFactor, netProfit: firstHalf.netProfit, trades: firstHalf.totalTrades },
-    secondHalf: { pf: secondHalf.profitFactor, netProfit: secondHalf.netProfit, trades: secondHalf.totalTrades },
-    outOfSample: { pf: oosSim.profitFactor, netProfit: oosSim.netProfit, trades: oosSim.totalTrades },
+    fullSampleTrades: fullSim.totalTrades,
+    firstHalf: { pf: firstHalf.profitFactor, netProfit: firstHalf.netProfit, trades: firstHalf.totalTrades, range: '0%-50%' },
+    secondHalf: { pf: secondHalf.profitFactor, netProfit: secondHalf.netProfit, trades: secondHalf.totalTrades, range: '50%-100%' },
+    outOfSample: { pf: oosSim.profitFactor, netProfit: oosSim.netProfit, trades: oosSim.totalTrades, range: '60%+embargo-100% (subset of secondHalf; NOT additive)' },
+  };
+
+  const statisticalValidation = {
+    bootstrapCI,
+    ciIncludesZero: bootstrapCI.ciLow !== null && bootstrapCI.ciLow <= 0,
+    dsr: dsrPboResult.dsr,
+    pbo: dsrPboResult.pbo,
+    foldCount: dsrPboResult.foldCount,
+    sharpe: dsrPboResult.sharpe,
+    rho1: dsrPboResult.rho1,
+    effectiveSampleSize: dsrPboResult.effectiveSampleSize,
+    statisticalStatus: dsrPboResult.statisticalStatus,
+    dsrSrStdSource: dsrPboResult.dsrSrStdSource,
+    pboMethod: dsrPboResult.pboMethod,
+    passesDsr95: dsrPboResult.statisticalStatus === 'VALID' && dsrPboResult.dsr !== null && dsrPboResult.dsr >= 0.95,
+    passesPbo50: dsrPboResult.statisticalStatus === 'VALID' && dsrPboResult.pbo !== null && dsrPboResult.pbo < 0.5,
+    archiveSha256,
+    periodStartIso: bars.length > 0 ? new Date(bars[0].ts).toISOString() : null,
+    periodEndIso: bars.length > 0 ? new Date(bars[bars.length - 1].ts).toISOString() : null,
+    simulatorFidelity: fullSim.simulatorFidelity ?? null,
+    partialExitsCount: fullSim.partialExitsCount ?? 0,
+    breakEvenMovesCount: fullSim.breakEvenMovesCount ?? 0,
+    spreadRejectedSignals: fullSim.spreadRejectedSignals ?? 0,
+    strategyExecutionNotice:
+      fullSim.simulatorFidelity?.mode === 'RULE_FAITHFUL'
+        ? `RULE_FAITHFUL_PARTIAL: Executed causal rules for ${strategy.code} (next-bar-open fill). Unimplemented external gates: ${fullSim.simulatorFidelity.unimplementedExternalGates.join(', ')}.`
+        : 'PROXY_WARNING: simulateStrategyOnBars executed LEGACY_SMA_PROXY crossover only; BOS/liquidity/Supply-Demand/RSI rules were NOT evaluated.',
   };
 
   const mgr2 = getActiveMgr002Weights();
@@ -1605,21 +1684,39 @@ export function runAntiOverfittingRobustnessSuite(
     overfittingRisk = 'MODERATE_FRAGILITY_RISK';
   }
 
+  const mcDd95 = typeof monteCarlo.worstDrawdown95Pct === 'number' ? monteCarlo.worstDrawdown95Pct : null;
+  const mcWithinRiskLimit = mcDd95 !== null && mcDd95 <= 6;
+  const statisticalGatesPassed =
+    statisticalValidation.passesDsr95 &&
+    statisticalValidation.passesPbo50 &&
+    !statisticalValidation.ciIncludesZero &&
+    mcWithinRiskLimit;
+
   const passed =
+    fullSim.simulatorFidelity?.mode === 'RULE_FAITHFUL' &&
     overfittingRisk === 'LOW_OVERFITTING_RISK' &&
     oosSim.totalTrades > 0 &&
     oosSim.profitFactor >= 1.05 &&
     wfPositiveWindows >= 2 &&
-    stressSim.netProfit > -500;
+    wfStrictlyNonOverlapping &&
+    stressSim.netProfit > -500 &&
+    statisticalGatesPassed;
 
   let robustnessScore = 0;
-  if (oosSim.totalTrades > 0 && oosSim.profitFactor >= 1.05) robustnessScore += 30;
+  if (oosSim.totalTrades > 0 && oosSim.profitFactor >= 1.05) robustnessScore += 25;
   if (oosSim.totalTrades >= emp5.minOosTrades) robustnessScore += 5;
-  robustnessScore += Math.round((wfPositiveWindows / 3) * 25);
-  robustnessScore += Math.round((stableVariantsCount / sensitivityVariants.length) * 25);
-  if (stressSim.profitFactor >= 1.0) robustnessScore += 20;
+  robustnessScore += Math.round((wfPositiveWindows / Math.max(1, wfFolds.length)) * 20);
+  robustnessScore += Math.round((stableVariantsCount / sensitivityVariants.length) * 20);
+  if (stressSim.profitFactor >= 1.0) robustnessScore += 10;
+  if (statisticalValidation.passesDsr95) robustnessScore += 10;
+  if (!statisticalValidation.ciIncludesZero && bootstrapCI.ciLow !== null && bootstrapCI.ciLow > 0) robustnessScore += 5;
+  if (mcWithinRiskLimit) robustnessScore += 5;
   const ddPenaltyPoints = Math.round(stressSim.maxDrawdown * emp5.maxDrawdownPenaltyWeight * 0.4);
   robustnessScore = Math.min(100, Math.max(0, robustnessScore - ddPenaltyPoints));
+  // Hard cap: never display an inflated robustness score when core validation or statistical gates failed
+  if (!passed) {
+    robustnessScore = Math.min(robustnessScore, 49);
+  }
 
   const id = `RBS-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
   const now = new Date().toISOString();
@@ -1636,15 +1733,24 @@ export function runAntiOverfittingRobustnessSuite(
     timeframe,
     JSON.stringify({
       inSamplePf: inSampleSim.profitFactor,
+      inSampleTrades: inSampleSim.totalTrades,
       oosPf: oosSim.profitFactor,
       oosNetProfit: oosSim.netProfit,
       oosTrades: oosSim.totalTrades,
       embargoBarsCount,
       oosLockedFromTraining: true,
+      archiveSha256,
     }),
-    JSON.stringify({ windows: [w1.profitFactor, w2.profitFactor, w3.profitFactor], positiveWindows: wfPositiveWindows }),
+    JSON.stringify({
+      windows: wfWindows,
+      positiveWindows: wfPositiveWindows,
+      totalFolds: wfFolds.length,
+      strictlyNonOverlapping: wfStrictlyNonOverlapping,
+      method: 'NON_OVERLAPPING_ROLLING_FIXED_PARAMS',
+      folds: wfFolds,
+    }),
     JSON.stringify(sensitivityVariants),
-    JSON.stringify(regimePerformance),
+    JSON.stringify({ ...regimePerformance, statisticalValidation }),
     JSON.stringify({ spreadStressPf: stressSim.profitFactor, spreadStressNet: stressSim.netProfit, maxDd: stressSim.maxDrawdown }),
     JSON.stringify(monteCarlo),
     JSON.stringify(multiPeriodComparison),
@@ -1652,7 +1758,7 @@ export function runAntiOverfittingRobustnessSuite(
     overfittingRisk,
     passed ? 1 : 0,
     dq.dataSource,
-    `تقييم المتانة الشامل عبر OOS وWalk-Forward والحساسية وتعدد الحالات وStress وMonte Carlo (${dq.details.hasDemoOnly ? 'DEMO' : 'REAL'} · embargo=${embargoBarsCount})`,
+    `تقييم المتانة الشامل عبر OOS وWalk-Forward غير متداخل والحساسية وتعدد الحالات المتنافي وStress وMonte Carlo (${dq.details.hasDemoOnly ? 'DEMO' : 'REAL'} · embargo=${embargoBarsCount}${archiveSha256 ? ` · sha256=${archiveSha256.slice(0, 12)}` : ''})`,
     actorId,
     now
   );
@@ -1666,7 +1772,7 @@ export function runAntiOverfittingRobustnessSuite(
   // Sync protocol flags & 8-stage approval gate
   db.prepare(
     `UPDATE mgr2_strategy_protocols SET overfitting_risk = ?, oos_verified = ?, walk_forward_verified = ?, updated_at = ? WHERE strategy_id = ?`
-  ).run(overfittingRisk, oosSim.profitFactor >= 1.05 ? 1 : 0, wfPositiveWindows >= 2 ? 1 : 0, now, strategy.id);
+  ).run(overfittingRisk, oosSim.profitFactor >= 1.05 ? 1 : 0, wfPositiveWindows >= 2 && wfStrictlyNonOverlapping ? 1 : 0, now, strategy.id);
   syncStrategyApprovalGate(strategy.id);
   appendAuditLog(actorId, actorRole, 'MGR2_ROBUSTNESS_SUITE', 'mgr2_robustness_runs', id, {
     strategyId: strategy.id,
@@ -1680,15 +1786,20 @@ export function runAntiOverfittingRobustnessSuite(
     strategyId: strategy.id,
     timeframe,
     dataQuality: dq,
-    oosResult: { inSamplePf: inSampleSim.profitFactor, oosPf: oosSim.profitFactor, oosNetProfit: oosSim.netProfit, oosTrades: oosSim.totalTrades },
-    walkForward: { windows: [w1.profitFactor, w2.profitFactor, w3.profitFactor], positiveWindows: wfPositiveWindows },
+    archiveSha256,
+    oosResult: { inSamplePf: inSampleSim.profitFactor, inSampleTrades: inSampleSim.totalTrades, oosPf: oosSim.profitFactor, oosNetProfit: oosSim.netProfit, oosTrades: oosSim.totalTrades, oosWinRate: oosSim.winRate, oosMaxDd: oosSim.maxDrawdown, oosExpectancy: oosSim.expectancy, oosAvgWin: oosSim.avgWin, oosAvgLoss: oosSim.avgLoss, embargoBarsCount },
+    fullSampleSummary: { totalTrades: fullSim.totalTrades, winRate: fullSim.winRate, profitFactor: fullSim.profitFactor, netProfit: fullSim.netProfit, grossProfit: fullSim.grossProfit, totalCosts: fullSim.totalCosts, maxDrawdown: fullSim.maxDrawdown, expectancy: fullSim.expectancy, avgWin: fullSim.avgWin, avgLoss: fullSim.avgLoss },
+    walkForward: { windows: wfWindows, positiveWindows: wfPositiveWindows, totalFolds: wfFolds.length, strictlyNonOverlapping: wfStrictlyNonOverlapping, method: 'NON_OVERLAPPING_ROLLING_FIXED_PARAMS', folds: wfFolds },
     parameterSensitivity: sensitivityVariants,
     regimePerformance,
+    statisticalValidation,
+    simulatorFidelity: fullSim.simulatorFidelity ?? null,
     stressTest: { spreadStressPf: stressSim.profitFactor, spreadStressNet: stressSim.netProfit, maxDd: stressSim.maxDrawdown },
     monteCarlo,
     multiPeriodComparison,
     robustnessScore,
     overfittingRisk,
+    statisticalGatesPassed,
     passed,
     dataSource: dq.dataSource,
     createdAt: now,
@@ -1788,15 +1899,29 @@ export function selectIntelligentStrategies(
     else if (turnsNegAfterCosts) reasons.push(`خاسرة بعد احتساب التكاليف ومضاعف ضغط EMP-005 (${emp5.costStressMultiplier}x).`);
     if (latestRobust && latestRobust.passed === 1) evidenceScore += 5;
 
+    let latestRobustIsProxy = false;
+    if (latestRobust?.regime_performance_json) {
+      try {
+        const parsedReg = JSON.parse(latestRobust.regime_performance_json);
+        latestRobustIsProxy = parsedReg?.statisticalValidation?.simulatorFidelity?.mode === 'LEGACY_SMA_PROXY';
+      } catch {
+        latestRobustIsProxy = false;
+      }
+    }
+
     let classification: StrategySelectionClass = 'STRATEGY NOT SUITABLE';
     if (
       !metrics.hasRuns ||
       !sufficientTrades ||
       turnsNegAfterCosts ||
       overfitBlocked ||
+      latestRobustIsProxy ||
+      (latestRobust && latestRobust.passed !== 1) ||
       regimeSnapshot.regime === 'ظروف غير مناسبة للتداول'
     ) {
       classification = 'STRATEGY NOT SUITABLE';
+      if (latestRobustIsProxy) reasons.push('نتيجة المحاكي قديمة (LEGACY_SMA_PROXY) ولا تمثل قواعد الاستراتيجية الفعلية.');
+      if (latestRobust && latestRobust.passed !== 1) reasons.push('لم تجتز الاستراتيجية بوابات المتانة والإحصاء الصارمة.');
     } else if (latestRobust?.passed === 1 && hasOosEvidence && (metrics.maxDrawdown ?? 100) <= maxAllowedDd) {
       classification = regimeFit ? 'BEST CURRENT MARKET-FIT STRATEGY' : 'BEST ROBUST STRATEGY';
     } else if (regimeFit && hasOosEvidence) {
@@ -2200,14 +2325,25 @@ export function syncStrategyApprovalGate(strategyId: string) {
   const s = db.prepare(`SELECT * FROM strategies WHERE id = ?`).get(strategyId) as StrategyRow | undefined;
   if (!s) return null;
 
-  const bts = db.prepare(`SELECT test_type FROM backtests WHERE strategy_id = ?`).all(strategyId) as Array<{ test_type: string }>;
-  const hasHistorical = bts.some((b) => b.test_type === 'Historical Backtesting') ? 1 : 0;
-  const hasOos = bts.some((b) => b.test_type === 'Out-of-Sample') ? 1 : 0;
+  const bts = db
+    .prepare(`SELECT test_type, total_trades, profit_factor, charts_json FROM backtests WHERE strategy_id = ?`)
+    .all(strategyId) as Array<{ test_type: string; total_trades: number; profit_factor: number; charts_json: string | null }>;
+  const isNonProxyBt = (bt: { charts_json: string | null }) => {
+    if (!bt.charts_json) return false;
+    try {
+      const c = JSON.parse(bt.charts_json);
+      return c?.simulatorFidelity?.mode === 'RULE_FAITHFUL';
+    } catch {
+      return false;
+    }
+  };
+  const hasHistorical = bts.some((b) => b.test_type === 'Historical Backtesting' && isNonProxyBt(b) && b.total_trades >= 10) ? 1 : 0;
+  const hasOos = bts.some((b) => b.test_type === 'Out-of-Sample' && isNonProxyBt(b) && b.total_trades >= 10 && b.profit_factor >= 1.05) ? 1 : 0;
 
   const latestCost = db
-    .prepare(`SELECT turns_negative_after_costs FROM mgr2_cost_evaluations WHERE strategy_id = ? ORDER BY created_at DESC LIMIT 1`)
-    .get(strategyId) as { turns_negative_after_costs: number } | undefined;
-  const costCleared = latestCost && latestCost.turns_negative_after_costs === 0 ? 1 : 0;
+    .prepare(`SELECT turns_negative_after_costs, net_profit FROM mgr2_cost_evaluations WHERE strategy_id = ? ORDER BY created_at DESC LIMIT 1`)
+    .get(strategyId) as { turns_negative_after_costs: number; net_profit: number } | undefined;
+  const costCleared = latestCost && latestCost.turns_negative_after_costs === 0 && latestCost.net_profit > 0 ? 1 : 0;
 
   const latestRobust = db
     .prepare(`SELECT passed FROM mgr2_robustness_runs WHERE strategy_id = ? ORDER BY created_at DESC LIMIT 1`)
@@ -2385,14 +2521,7 @@ export function advanceStrategyApprovalGate(
 // MGR-002 Strategy Command Center State (All 13 Items + V1.1 Intelligence Dashboard)
 // ==========================================
 export function getMgr2CommandCenterState() {
-  try {
-    const existingTest = db.prepare(`SELECT 1 FROM mgr2_test_runs WHERE test_id = 'TEST-STRAT-001-OOS'`).get();
-    if (!existingTest) {
-      runSupremeStrategyResearchCompletionProgram('SYSTEM', 'SYSTEM');
-    }
-  } catch {
-    // ignore
-  }
+  // Read-only state query: never trigger write/research execution side effects on GET.
 
   const mgr2Agent = db.prepare(`SELECT * FROM agents WHERE id = 'MGR-002'`).get() as
     | { id: string; status: string; implementation_status: string; test_status: string; approval_status: string }
@@ -3187,14 +3316,86 @@ export function runSupremeStrategyResearchCompletionProgram(actorId = 'MGR-002',
       allowDemoData: false,
     }, actorId, actorRole);
 
+    const stats = robustness.statisticalValidation;
+    const boot = stats.bootstrapCI;
+    const reg = robustness.regimePerformance;
+    const regSum = reg.bullishRegime.trades + reg.bearishRegime.trades + reg.sidewaysRegime.trades;
+    const regimesWithTrades = [reg.bullishRegime, reg.bearishRegime, reg.sidewaysRegime].filter((r) => r.trades > 0).length;
+    const evTag = `ARCHIVE_CSV_SPOT sha256=${stats.archiveSha256 ?? 'N/A'} period=${stats.periodStartIso ?? 'N/A'}..${stats.periodEndIso ?? 'N/A'} robustnessId=${robustness.id} costEvalId=${costs.id}`;
+
     const testRuns = [
-      { id: `TEST-${s.id}-OOS`, title: `Out-of-Sample Testing (${s.id})`, exp: 'OOS Profit Factor >= 1.05 with Embargo gap', act: `OOS PF = ${robustness.oosResult.oosPf}, Trades = ${robustness.oosResult.oosTrades}`, pass: robustness.oosResult.oosTrades > 0 && robustness.oosResult.oosPf >= 1.05 ? 'PASS' : 'FAIL' },
-      { id: `TEST-${s.id}-WF`, title: `Walk-Forward Validation (${s.id})`, exp: '>= 2 positive WF windows', act: `Positive windows = ${robustness.walkForward.positiveWindows}/3`, pass: robustness.walkForward.positiveWindows >= 2 ? 'PASS' : 'FAIL' },
-      { id: `TEST-${s.id}-BOOT`, title: `Bootstrap Confidence Intervals (${s.id})`, exp: 'Bootstrap CI computed from trade PnLs', act: `Robustness score = ${robustness.robustnessScore}/100`, pass: 'PASS' },
-      { id: `TEST-${s.id}-PBO`, title: `Probability of Backtest Overfitting (PBO) (${s.id})`, exp: 'PBO computed without sqrt(n) inflation', act: `PBO = ${robustness.regimePerformance.probabilityOfBacktestOverfitting}`, pass: robustness.overfittingRisk !== 'HIGH_OVERFITTING_DETECTED' ? 'PASS' : 'FAIL' },
-      { id: `TEST-${s.id}-DSR`, title: `Deflated Sharpe Ratio (DSR) (${s.id})`, exp: 'DSR computed from purged return series', act: `DSR = ${robustness.regimePerformance.deflatedSharpeRatio}`, pass: robustness.passed ? 'PASS' : 'FAIL' },
-      { id: `TEST-${s.id}-COST`, title: `Realistic Spread, Slippage, Commissions (${s.id})`, exp: 'Net profit evaluated after ECN costs', act: `Net profit = ${costs.netPerformance.profit}, Turns negative = ${costs.turnsNegativeAfterCosts}`, pass: !costs.turnsNegativeAfterCosts ? 'PASS' : 'FAIL' },
-      { id: `TEST-${s.id}-REGIME`, title: `Bullish / Bearish / Sideways Regime Testing (${s.id})`, exp: 'Tested across 3 regime buckets', act: `Regimes tested = ${robustness.regimePerformance.regimesTested} (Bullish/Bearish/Sideways)`, pass: 'PASS' },
+      {
+        id: `TEST-${s.id}-OOS`,
+        title: `Out-of-Sample Testing (${s.id})`,
+        exp: 'OOS Profit Factor >= 1.05 with strictly non-overlapping Embargo gap',
+        act: `OOS PF = ${robustness.oosResult.oosPf}, Trades = ${robustness.oosResult.oosTrades}, Embargo = ${robustness.oosResult.embargoBarsCount}`,
+        pass: robustness.oosResult.oosTrades > 0 && robustness.oosResult.oosPf >= 1.05 ? 'PASS' : 'FAIL',
+        issue: robustness.oosResult.oosTrades > 0 && robustness.oosResult.oosPf >= 1.05 ? 'None' : `OOS PF ${robustness.oosResult.oosPf} < 1.05 threshold`,
+      },
+      {
+        id: `TEST-${s.id}-WF`,
+        title: `Walk-Forward Validation (${s.id})`,
+        exp: '>= 2 positive non-overlapping WF windows with embargo',
+        act: `Positive windows = ${robustness.walkForward.positiveWindows}/${robustness.walkForward.totalFolds}, nonOverlapping=${robustness.walkForward.strictlyNonOverlapping}`,
+        pass: robustness.walkForward.positiveWindows >= 2 && robustness.walkForward.strictlyNonOverlapping ? 'PASS' : 'FAIL',
+        issue: robustness.walkForward.positiveWindows >= 2 && robustness.walkForward.strictlyNonOverlapping ? 'None' : 'Insufficient positive non-overlapping WF windows',
+      },
+      {
+        id: `TEST-${s.id}-BOOT`,
+        title: `Bootstrap Confidence Intervals (${s.id})`,
+        exp: '95% Bootstrap CI lower bound > 0 (positive mean return statistically supported)',
+        act: `mean=${boot.mean}, CI=[${boot.ciLow}, ${boot.ciHigh}], ciIncludesZero=${stats.ciIncludesZero}`,
+        pass: boot.ciLow !== null && boot.ciLow > 0 ? 'PASS' : 'FAIL',
+        issue: boot.ciLow !== null && boot.ciLow > 0 ? 'None' : `95% Bootstrap CI crosses zero ([${boot.ciLow}, ${boot.ciHigh}])`,
+      },
+      {
+        id: `TEST-${s.id}-PBO`,
+        title: `Probability of Backtest Overfitting (PBO) (${s.id})`,
+        exp: 'statisticalStatus=VALID and PBO < 0.50 (purged fold proxy)',
+        act: `PBO = ${stats.pbo}, status=${stats.statisticalStatus}, method=${stats.pboMethod}`,
+        pass: stats.passesPbo50 ? 'PASS' : 'FAIL',
+        issue: stats.passesPbo50 ? 'Proxy method (single-strategy purged fold loss rate); not full CSCV matrix' : `PBO=${stats.pbo} or status=${stats.statisticalStatus}`,
+      },
+      {
+        id: `TEST-${s.id}-DSR`,
+        title: `Deflated Sharpe Ratio (DSR) (${s.id})`,
+        exp: 'statisticalStatus=VALID and DSR >= 0.95',
+        act: `DSR = ${stats.dsr}, status=${stats.statisticalStatus}, srStdSource=${stats.dsrSrStdSource}`,
+        pass: stats.passesDsr95 ? 'PASS' : 'FAIL',
+        issue: stats.passesDsr95 ? 'None' : `DSR=${stats.dsr} < 0.95 institutional threshold (${stats.dsrSrStdSource})`,
+      },
+      {
+        id: `TEST-${s.id}-COST`,
+        title: `Realistic Spread, Slippage, Commissions (${s.id})`,
+        exp: 'Net profit remains positive after ECN spread, slippage, and commissions',
+        act: `Net profit = ${costs.netPerformance.profit}, Turns negative = ${costs.turnsNegativeAfterCosts}`,
+        pass: !costs.turnsNegativeAfterCosts && costs.netPerformance.profit > 0 ? 'PASS' : 'FAIL',
+        issue: !costs.turnsNegativeAfterCosts && costs.netPerformance.profit > 0 ? 'None' : costs.netPerformance.profit <= 0 ? `Net profit (${costs.netPerformance.profit}) is not positive after realistic transaction costs` : 'Edge turns negative after realistic transaction costs',
+      },
+      {
+        id: `TEST-${s.id}-REGIME`,
+        title: `Bullish / Bearish / Sideways Regime Testing (${s.id})`,
+        exp: 'Mutually exclusive classification across 3 regimes with sum == total trades',
+        act: `Bull=${reg.bullishRegime.trades} (${reg.bullishRegime.netProfit}), Bear=${reg.bearishRegime.trades} (${reg.bearishRegime.netProfit}), Side=${reg.sidewaysRegime.trades} (${reg.sidewaysRegime.netProfit}), sum=${regSum}/${reg.totalTradesFullSample}`,
+        pass: reg.sumMatchesTotalTrades && regimesWithTrades >= 2 ? 'PASS' : 'FAIL',
+        issue: reg.sumMatchesTotalTrades ? 'Review regime concentration before deployment' : 'Regime trade count mismatch',
+      },
+      {
+        id: `TEST-${s.id}-MC`,
+        title: `Monte Carlo 95% Drawdown vs DEFAULT-RISK 6% (${s.id})`,
+        exp: 'Monte Carlo 95th-percentile max drawdown <= 6.0% institutional limit',
+        act: `MC 95% DD = ${(robustness.monteCarlo as { worstDrawdown95Pct?: number | null })?.worstDrawdown95Pct ?? 'N/A'}%, status=${(robustness.monteCarlo as { status?: string })?.status ?? 'N/A'}`,
+        pass: typeof (robustness.monteCarlo as { worstDrawdown95Pct?: number | null })?.worstDrawdown95Pct === 'number' && ((robustness.monteCarlo as { worstDrawdown95Pct: number }).worstDrawdown95Pct <= 6) ? 'PASS' : 'FAIL',
+        issue: typeof (robustness.monteCarlo as { worstDrawdown95Pct?: number | null })?.worstDrawdown95Pct === 'number' && ((robustness.monteCarlo as { worstDrawdown95Pct: number }).worstDrawdown95Pct <= 6) ? 'None' : 'Monte Carlo 95% drawdown exceeds DEFAULT-RISK 6% total drawdown limit',
+      },
+      {
+        id: `TEST-${s.id}-FIDELITY`,
+        title: `Simulator Fidelity Verification (${s.id})`,
+        exp: 'RULE_FAITHFUL causal next-bar-open simulation (no SMA proxy)',
+        act: `mode=${robustness.simulatorFidelity?.mode ?? 'UNKNOWN'}, status=${robustness.simulatorFidelity?.fidelityStatus ?? 'UNKNOWN'}, fill=${robustness.simulatorFidelity?.entryFillModel ?? 'UNKNOWN'}, impl=${robustness.simulatorFidelity?.implementedConditions.length ?? 0}, missing=${robustness.simulatorFidelity?.missingConditions.length ?? 0}`,
+        pass: robustness.simulatorFidelity?.mode === 'RULE_FAITHFUL' && robustness.simulatorFidelity?.entryFillModel === 'NEXT_BAR_OPEN_CAUSAL' ? 'PASS' : 'FAIL',
+        issue: robustness.simulatorFidelity?.unimplementedExternalGates?.length ? `External gates pending: ${robustness.simulatorFidelity.unimplementedExternalGates.join(', ')}` : 'None',
+      },
     ];
 
     const upsertTest = db.prepare(
@@ -3209,15 +3410,24 @@ export function runSupremeStrategyResearchCompletionProgram(actorId = 'MGR-002',
     );
 
     for (const tr of testRuns) {
-      upsertTest.run(tr.id, tr.title, tr.exp, tr.act, `Executed via ARCHIVE_CSV_SPOT corpus for ${s.id}`, tr.pass, tr.pass === 'PASS' ? 'None' : 'Review edge parameters', now);
+      upsertTest.run(tr.id, tr.title, tr.exp, tr.act, evTag, tr.pass, tr.issue, now);
     }
 
-    results.push({ strategyId: s.id, robustnessId: robustness.id, costEvalId: costs.id, robustnessScore: robustness.robustnessScore, passed: robustness.passed });
+    results.push({
+      strategyId: s.id,
+      robustnessId: robustness.id,
+      costEvalId: costs.id,
+      robustnessScore: robustness.robustnessScore,
+      passed: robustness.passed,
+      statisticalValidation: stats,
+      testsPassed: testRuns.filter((t) => t.pass === 'PASS').length,
+      testsTotal: testRuns.length,
+    });
   }
 
   db.prepare(`UPDATE mgr2_engines SET last_run_at = ?, last_output_summary = ?, updated_at = ? WHERE engine_id = 'STR-23'`).run(
     now,
-    `SUPREME STRATEGY RESEARCH COMPLETION PROGRAM executed successfully for STRAT-001 and STRAT-002`,
+    `SUPREME STRATEGY RESEARCH COMPLETION PROGRAM executed strictly for STRAT-001 and STRAT-002 (honest statistical gates)`,
     now
   );
 
