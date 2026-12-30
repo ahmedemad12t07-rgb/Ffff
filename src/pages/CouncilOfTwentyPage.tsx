@@ -237,9 +237,20 @@ export const CouncilOfTwentyPage: React.FC<CouncilOfTwentyPageProps> = ({
   useEffect(() => {
     void loadRealTelemetry();
     const timer = window.setInterval(() => {
-      void loadRealTelemetry();
+      if (document.visibilityState === 'visible') {
+        void loadRealTelemetry();
+      }
     }, 30000);
-    return () => window.clearInterval(timer);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void loadRealTelemetry();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [loadRealTelemetry]);
 
   const handleToggleMute = () => {

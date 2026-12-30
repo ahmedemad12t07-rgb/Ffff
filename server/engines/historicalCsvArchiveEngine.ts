@@ -123,19 +123,74 @@ const MAX_CACHED_ARCHIVES = Math.max(
   1,
   Math.min(5, Number(process.env.MAX_CACHED_CSV_ARCHIVES || 2) || 2)
 );
-const archiveCache = new Map<string, CsvArchiveLoadResult>();
-const sampleCache = new Map<string, SupplementarySampleResult>();
+const MAX_CSV_ARCHIVE_CACHE_BYTES = Math.max(
+  8 * 1024 * 1024,
+  Number(process.env.MAX_CSV_ARCHIVE_CACHE_BYTES || 40 * 1024 * 1024) || 40 * 1024 * 1024
+);
+const MAX_SAMPLE_CACHE_ENTRIES = 1;
+const BYTES_PER_CSV_BAR_EST = 260;
 
-function setBoundedCache<T>(cache: Map<string, T>, key: string, value: T, maxEntries: number): void {
+const archiveCache = new Map<string, { value: CsvArchiveLoadResult; estBytes: number }>();
+const sampleCache = new Map<string, { value: SupplementarySampleResult; estBytes: number }>();
+
+export interface CsvArchiveCacheTelemetry {
+  cachedArchives: string[];
+  cachedSamples: string[];
+  estimatedArchiveBytes: number;
+  estimatedSampleBytes: number;
+  estimatedTotalBytes: number;
+  maxCacheBytes: number;
+  maxCachedArchives: number;
+  maxCachedSamples: number;
+}
+
+function setBoundedByteCache<T>(
+  cache: Map<string, { value: T; estBytes: number }>,
+  key: string,
+  value: T,
+  estBytes: number,
+  maxEntries: number,
+  maxBytes: number
+): void {
   if (cache.has(key)) {
     cache.delete(key);
   }
-  cache.set(key, value);
-  while (cache.size > maxEntries) {
+  if (estBytes > maxBytes) {
+    // Entry alone exceeds budget — do not pin in RAM
+    return;
+  }
+  while (cache.size >= maxEntries) {
     const oldestKey = cache.keys().next().value;
     if (oldestKey === undefined) break;
     cache.delete(oldestKey);
   }
+  let totalBytes = estBytes;
+  for (const entry of cache.values()) totalBytes += entry.estBytes;
+  while (totalBytes > maxBytes && cache.size > 0) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const evicted = cache.get(oldestKey);
+    cache.delete(oldestKey);
+    totalBytes -= evicted?.estBytes ?? 0;
+  }
+  cache.set(key, { value, estBytes });
+}
+
+export function getCsvArchiveCacheTelemetry(): CsvArchiveCacheTelemetry {
+  let estimatedArchiveBytes = 0;
+  for (const e of archiveCache.values()) estimatedArchiveBytes += e.estBytes;
+  let estimatedSampleBytes = 0;
+  for (const e of sampleCache.values()) estimatedSampleBytes += e.estBytes;
+  return {
+    cachedArchives: Array.from(archiveCache.keys()),
+    cachedSamples: Array.from(sampleCache.keys()),
+    estimatedArchiveBytes,
+    estimatedSampleBytes,
+    estimatedTotalBytes: estimatedArchiveBytes + estimatedSampleBytes,
+    maxCacheBytes: MAX_CSV_ARCHIVE_CACHE_BYTES,
+    maxCachedArchives: MAX_CACHED_ARCHIVES,
+    maxCachedSamples: MAX_SAMPLE_CACHE_ENTRIES,
+  };
 }
 
 export function clearCsvArchiveCache(): void {
@@ -198,7 +253,7 @@ export function loadExtendedCsvHistoricalArchive(
     // Refresh recency order for LRU eviction
     archiveCache.delete(cacheKey);
     archiveCache.set(cacheKey, hit);
-    return hit;
+    return hit.value;
   }
 
   const lines = rawBuffer.toString('utf8').split(/\r?\n/).filter((l) => l.length > 0);
@@ -314,7 +369,14 @@ export function loadExtendedCsvHistoricalArchive(
     bars,
   };
 
-  setBoundedCache(archiveCache, cacheKey, result, MAX_CACHED_ARCHIVES);
+  setBoundedByteCache(
+    archiveCache,
+    cacheKey,
+    result,
+    bars.length * BYTES_PER_CSV_BAR_EST,
+    MAX_CACHED_ARCHIVES,
+    MAX_CSV_ARCHIVE_CACHE_BYTES
+  );
   return result;
 }
 
@@ -391,7 +453,10 @@ export function loadM1SpotSampleArchive(opts?: { bypassCache?: boolean }): Suppl
   const sha256 = crypto.createHash('sha256').update(rawBuffer).digest('hex');
   const cacheKey = `M1_SAMPLE:${sha256}`;
   if (!opts?.bypassCache && sampleCache.has(cacheKey)) {
-    return sampleCache.get(cacheKey)!;
+    const hit = sampleCache.get(cacheKey)!;
+    sampleCache.delete(cacheKey);
+    sampleCache.set(cacheKey, hit);
+    return hit.value;
   }
 
   const lines = rawBuffer.toString('utf8').split(/\r?\n/).filter((l) => l.length > 0);
@@ -473,7 +538,14 @@ export function loadM1SpotSampleArchive(opts?: { bypassCache?: boolean }): Suppl
     bars,
   };
 
-  sampleCache.set(cacheKey, result);
+  setBoundedByteCache(
+    sampleCache,
+    cacheKey,
+    result,
+    bars.length * BYTES_PER_CSV_BAR_EST,
+    MAX_SAMPLE_CACHE_ENTRIES,
+    4 * 1024 * 1024
+  );
   return result;
 }
 

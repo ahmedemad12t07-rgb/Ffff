@@ -8,6 +8,7 @@ import {
   type CausalMtfContext,
   type CompactHigherTfSeries,
   type DukascopyBidAskBar,
+  type DukascopyIsOosSplit,
   type DukascopyTimeframe,
 } from './dukascopyArchiveAdapter.ts';
 import { evaluateSessionAndLiquidityConditions, type Emp010SessionCode } from './emp010SessionEngine.ts';
@@ -553,10 +554,47 @@ export function normalInvCdf(p: number): number {
     ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
 }
 
-function calcSma(values: number[], period: number): Array<number | null> {
-  const out: Array<number | null> = new Array(values.length).fill(null);
+// ── Typed-Array Causal Indicators (Float64Array + NaN sentinel, zero boxing) ─
+
+const SESSION_CODE_TABLE: readonly Emp010SessionCode[] = [
+  'MARKET_CLOSED_UTC',
+  'ROLLOVER_PACIFIC',
+  'ASIAN_SESSION',
+  'LONDON_SESSION',
+  'LONDON_NEWYORK_OVERLAP',
+  'NEWYORK_PM_SESSION',
+];
+
+function classifySessionCodeFast(tsMs: number): number {
+  const dayMs = ((tsMs % 86_400_000) + 86_400_000) % 86_400_000;
+  const epochDay = Math.floor(tsMs / 86_400_000);
+  // 1970-01-01 was Thursday (4)
+  const day = (((epochDay % 7) + 7 + 4) % 7);
+  const minutesOfDay = Math.floor(dayMs / 60_000);
+
+  // Exact match with isGoldMarketClosedUtc() in freeGoldFeedEngine.ts
+  if (
+    (day === 5 && minutesOfDay >= 21 * 60 + 55) ||
+    day === 6 ||
+    (day === 0 && minutesOfDay < 23 * 60 + 5) ||
+    (day >= 1 && day <= 4 && minutesOfDay >= 21 * 60 + 58 && minutesOfDay < 23 * 60 + 2)
+  ) {
+    return 0; // MARKET_CLOSED_UTC
+  }
+  const hourUtc = Math.floor(minutesOfDay / 60);
+  if (hourUtc >= 21 || hourUtc < 1) return 1; // ROLLOVER_PACIFIC
+  if (hourUtc >= 1 && hourUtc < 7) return 2; // ASIAN_SESSION
+  if (hourUtc >= 7 && hourUtc < 12) return 3; // LONDON_SESSION
+  if (hourUtc >= 12 && hourUtc < 16) return 4; // LONDON_NEWYORK_OVERLAP
+  return 5; // NEWYORK_PM_SESSION
+}
+
+function calcSmaTyped(values: Float64Array, period: number): Float64Array {
+  const n = values.length;
+  const out = new Float64Array(n);
+  out.fill(NaN);
   let sum = 0;
-  for (let i = 0; i < values.length; i++) {
+  for (let i = 0; i < n; i++) {
     sum += values[i];
     if (i >= period) sum -= values[i - period];
     if (i >= period - 1) out[i] = sum / period;
@@ -564,44 +602,56 @@ function calcSma(values: number[], period: number): Array<number | null> {
   return out;
 }
 
-function calcEma(values: number[], period: number): Array<number | null> {
-  const out: Array<number | null> = new Array(values.length).fill(null);
-  if (values.length < period) return out;
+function calcEmaTyped(values: Float64Array, period: number): Float64Array {
+  const n = values.length;
+  const out = new Float64Array(n);
+  out.fill(NaN);
+  if (n < period) return out;
   const alpha = 2 / (period + 1);
   let sum = 0;
   for (let i = 0; i < period; i++) sum += values[i];
   let prev = sum / period;
   out[period - 1] = prev;
-  for (let i = period; i < values.length; i++) {
+  for (let i = period; i < n; i++) {
     prev = values[i] * alpha + prev * (1 - alpha);
     out[i] = prev;
   }
   return out;
 }
 
-function calcWilderAtr(bars: DukascopyBidAskBar[], period = 14): Array<number | null> {
-  const out: Array<number | null> = new Array(bars.length).fill(null);
-  if (bars.length <= period) return out;
-  const tr = new Array<number>(bars.length).fill(0);
-  for (let i = 1; i < bars.length; i++) {
-    const c = bars[i];
-    const pc = bars[i - 1].bidClose;
-    tr[i] = Math.max(c.bidHigh - c.bidLow, Math.abs(c.bidHigh - pc), Math.abs(c.bidLow - pc));
-  }
+function calcWilderAtrSliceTyped(
+  bars: DukascopyBidAskBar[],
+  startIdx: number,
+  n: number,
+  period = 14
+): Float64Array {
+  const out = new Float64Array(n);
+  out.fill(NaN);
+  if (n <= period) return out;
   let sum = 0;
-  for (let i = 1; i <= period; i++) sum += tr[i];
+  for (let i = 1; i <= period; i++) {
+    const c = bars[startIdx + i];
+    const pc = bars[startIdx + i - 1].bidClose;
+    const tr = Math.max(c.bidHigh - c.bidLow, Math.abs(c.bidHigh - pc), Math.abs(c.bidLow - pc));
+    sum += tr;
+  }
   let prev = sum / period;
   out[period] = Math.max(0.5, prev);
-  for (let i = period + 1; i < bars.length; i++) {
-    prev = (prev * (period - 1) + tr[i]) / period;
+  for (let i = period + 1; i < n; i++) {
+    const c = bars[startIdx + i];
+    const pc = bars[startIdx + i - 1].bidClose;
+    const tr = Math.max(c.bidHigh - c.bidLow, Math.abs(c.bidHigh - pc), Math.abs(c.bidLow - pc));
+    prev = (prev * (period - 1) + tr) / period;
     out[i] = Math.max(0.5, prev);
   }
   return out;
 }
 
-function calcWilderRsi(closes: number[], period = 14): Array<number | null> {
-  const out: Array<number | null> = new Array(closes.length).fill(null);
-  if (closes.length <= period) return out;
+function calcWilderRsiTyped(closes: Float64Array, period = 14): Float64Array {
+  const n = closes.length;
+  const out = new Float64Array(n);
+  out.fill(NaN);
+  if (n <= period) return out;
   let gSum = 0;
   let lSum = 0;
   for (let i = 1; i <= period; i++) {
@@ -612,7 +662,7 @@ function calcWilderRsi(closes: number[], period = 14): Array<number | null> {
   let avgG = gSum / period;
   let avgL = lSum / period;
   out[period] = avgL === 0 ? 100 : 100 - 100 / (1 + avgG / avgL);
-  for (let i = period + 1; i < closes.length; i++) {
+  for (let i = period + 1; i < n; i++) {
     const d = closes[i] - closes[i - 1];
     avgG = (avgG * (period - 1) + (d > 0 ? d : 0)) / period;
     avgL = (avgL * (period - 1) + (d < 0 ? Math.abs(d) : 0)) / period;
@@ -621,12 +671,14 @@ function calcWilderRsi(closes: number[], period = 14): Array<number | null> {
   return out;
 }
 
-function calcStd(values: number[], period: number): Array<number | null> {
-  const out: Array<number | null> = new Array(values.length).fill(null);
-  if (values.length < period) return out;
-  const sma = calcSma(values, period);
-  for (let i = period - 1; i < values.length; i++) {
-    const m = sma[i]!;
+function calcStdTyped(values: Float64Array, period: number, precomputedSma?: Float64Array): Float64Array {
+  const n = values.length;
+  const out = new Float64Array(n);
+  out.fill(NaN);
+  if (n < period) return out;
+  const sma = precomputedSma ?? calcSmaTyped(values, period);
+  for (let i = period - 1; i < n; i++) {
+    const m = sma[i];
     let sumSq = 0;
     for (let j = i - period + 1; j <= i; j++) {
       const diff = values[j] - m;
@@ -637,36 +689,16 @@ function calcStd(values: number[], period: number): Array<number | null> {
   return out;
 }
 
-/**
- * Strictly causal Wilder's ADX (Average Directional Index).
- */
-export function calcWilderAdx(bars: DukascopyBidAskBar[], period = 14): Array<number | null> {
-  const n = bars.length;
-  const out: Array<number | null> = new Array(n).fill(null);
+function calcWilderAdxSliceTyped(
+  bars: DukascopyBidAskBar[],
+  startIdx: number,
+  n: number,
+  period = 14
+): Float64Array {
+  const out = new Float64Array(n);
+  out.fill(NaN);
   if (n <= period * 2) return out;
 
-  const tr = new Float64Array(n);
-  const plusDm = new Float64Array(n);
-  const minusDm = new Float64Array(n);
-  for (let i = 1; i < n; i++) {
-    const hiDiff = bars[i].bidHigh - bars[i - 1].bidHigh;
-    const loDiff = bars[i - 1].bidLow - bars[i].bidLow;
-    plusDm[i] = hiDiff > loDiff && hiDiff > 0 ? hiDiff : 0;
-    minusDm[i] = loDiff > hiDiff && loDiff > 0 ? loDiff : 0;
-    const pc = bars[i - 1].bidClose;
-    tr[i] = Math.max(bars[i].bidHigh - bars[i].bidLow, Math.abs(bars[i].bidHigh - pc), Math.abs(bars[i].bidLow - pc));
-  }
-
-  let sTr = 0;
-  let sPlus = 0;
-  let sMinus = 0;
-  for (let i = 1; i <= period; i++) {
-    sTr += tr[i];
-    sPlus += plusDm[i];
-    sMinus += minusDm[i];
-  }
-
-  const dx = new Float64Array(n);
   const calcDx = (t: number, p: number, m: number): number => {
     if (t <= 1e-12) return 0;
     const pdi = (100 * p) / t;
@@ -674,24 +706,128 @@ export function calcWilderAdx(bars: DukascopyBidAskBar[], period = 14): Array<nu
     const denom = pdi + mdi;
     return denom <= 1e-12 ? 0 : (100 * Math.abs(pdi - mdi)) / denom;
   };
-  dx[period] = calcDx(sTr, sPlus, sMinus);
 
-  for (let i = period + 1; i < n; i++) {
-    sTr = sTr - sTr / period + tr[i];
-    sPlus = sPlus - sPlus / period + plusDm[i];
-    sMinus = sMinus - sMinus / period + minusDm[i];
-    dx[i] = calcDx(sTr, sPlus, sMinus);
+  let sTr = 0;
+  let sPlus = 0;
+  let sMinus = 0;
+  for (let i = 1; i <= period; i++) {
+    const cur = bars[startIdx + i];
+    const prev = bars[startIdx + i - 1];
+    const hiDiff = cur.bidHigh - prev.bidHigh;
+    const loDiff = prev.bidLow - cur.bidLow;
+    sPlus += hiDiff > loDiff && hiDiff > 0 ? hiDiff : 0;
+    sMinus += loDiff > hiDiff && loDiff > 0 ? loDiff : 0;
+    const pc = prev.bidClose;
+    sTr += Math.max(cur.bidHigh - cur.bidLow, Math.abs(cur.bidHigh - pc), Math.abs(cur.bidLow - pc));
   }
 
-  let dxSum = 0;
-  for (let i = period; i < period * 2; i++) dxSum += dx[i];
+  let dxSum = calcDx(sTr, sPlus, sMinus);
+  for (let i = period + 1; i < period * 2; i++) {
+    const cur = bars[startIdx + i];
+    const prev = bars[startIdx + i - 1];
+    const hiDiff = cur.bidHigh - prev.bidHigh;
+    const loDiff = prev.bidLow - cur.bidLow;
+    const pDm = hiDiff > loDiff && hiDiff > 0 ? hiDiff : 0;
+    const mDm = loDiff > hiDiff && loDiff > 0 ? loDiff : 0;
+    const pc = prev.bidClose;
+    const tr = Math.max(cur.bidHigh - cur.bidLow, Math.abs(cur.bidHigh - pc), Math.abs(cur.bidLow - pc));
+    sTr = sTr - sTr / period + tr;
+    sPlus = sPlus - sPlus / period + pDm;
+    sMinus = sMinus - sMinus / period + mDm;
+    dxSum += calcDx(sTr, sPlus, sMinus);
+  }
+
   let adx = dxSum / period;
   out[period * 2 - 1] = adx;
   for (let i = period * 2; i < n; i++) {
-    adx = (adx * (period - 1) + dx[i]) / period;
+    const cur = bars[startIdx + i];
+    const prev = bars[startIdx + i - 1];
+    const hiDiff = cur.bidHigh - prev.bidHigh;
+    const loDiff = prev.bidLow - cur.bidLow;
+    const pDm = hiDiff > loDiff && hiDiff > 0 ? hiDiff : 0;
+    const mDm = loDiff > hiDiff && loDiff > 0 ? loDiff : 0;
+    const pc = prev.bidClose;
+    const tr = Math.max(cur.bidHigh - cur.bidLow, Math.abs(cur.bidHigh - pc), Math.abs(cur.bidLow - pc));
+    sTr = sTr - sTr / period + tr;
+    sPlus = sPlus - sPlus / period + pDm;
+    sMinus = sMinus - sMinus / period + mDm;
+    const dx = calcDx(sTr, sPlus, sMinus);
+    adx = (adx * (period - 1) + dx) / period;
     out[i] = adx;
   }
   return out;
+}
+
+/**
+ * Strictly causal Wilder's ADX (Average Directional Index).
+ */
+export function calcWilderAdx(bars: DukascopyBidAskBar[], period = 14): Array<number | null> {
+  const typed = calcWilderAdxSliceTyped(bars, 0, bars.length, period);
+  const out = new Array<number | null>(typed.length);
+  for (let i = 0; i < typed.length; i++) {
+    out[i] = Number.isNaN(typed[i]) ? null : typed[i];
+  }
+  return out;
+}
+
+interface PrecomputedWindowIndicators {
+  startIdx: number;
+  length: number;
+  closes: Float64Array;
+  atr: Float64Array;
+  rsi: Float64Array;
+  adx: Float64Array | null;
+  fastEma: Float64Array | null;
+  slowEma: Float64Array | null;
+  trendEma: Float64Array | null;
+  ema50: Float64Array;
+  ema200: Float64Array;
+  bbSma: Float64Array | null;
+  bbStd: Float64Array | null;
+  sessionCodes: Uint8Array;
+}
+
+function precomputeWindowIndicators(
+  bars: DukascopyBidAskBar[],
+  startIdx: number,
+  endIdx: number,
+  p: Record<string, number>
+): PrecomputedWindowIndicators {
+  const length = Math.max(0, endIdx - startIdx);
+  const closes = new Float64Array(length);
+  const sessionCodes = new Uint8Array(length);
+  for (let i = 0; i < length; i++) {
+    const b = bars[startIdx + i];
+    closes[i] = b.bidClose;
+    sessionCodes[i] = classifySessionCodeFast(b.ts);
+  }
+  const atrPeriod = p.atrPeriod ?? 14;
+  const atr = calcWilderAtrSliceTyped(bars, startIdx, length, atrPeriod);
+  const rsi = calcWilderRsiTyped(closes, p.rsiPeriod ?? 14);
+  const adx = p.adxPeriod !== undefined ? calcWilderAdxSliceTyped(bars, startIdx, length, p.adxPeriod) : null;
+  const fastEma = p.fastMa !== undefined ? calcEmaTyped(closes, p.fastMa) : null;
+  const slowEma = p.slowMa !== undefined ? calcEmaTyped(closes, p.slowMa) : null;
+  const trendEma = p.trendEma !== undefined ? calcEmaTyped(closes, p.trendEma) : null;
+  const ema50 = calcEmaTyped(closes, 50);
+  const ema200 = trendEma ?? calcEmaTyped(closes, 200);
+  const bbSma = p.bbPeriod !== undefined ? calcSmaTyped(closes, p.bbPeriod) : null;
+  const bbStd = p.bbPeriod !== undefined ? calcStdTyped(closes, p.bbPeriod, bbSma ?? undefined) : null;
+  return {
+    startIdx,
+    length,
+    closes,
+    atr,
+    rsi,
+    adx,
+    fastEma,
+    slowEma,
+    trendEma,
+    ema50,
+    ema200,
+    bbSma,
+    bbStd,
+    sessionCodes,
+  };
 }
 
 /**
@@ -704,7 +840,8 @@ export function countRolloverNights(entryTsMs: number, exitTsMs: number): number
   const endDay = Math.floor(exitTsMs / 86_400_000);
   let nights = 0;
   for (let d = startDay + 1; d <= endDay; d++) {
-    const dayOfWeek = new Date(d * 86_400_000).getUTCDay(); // 0=Sun..6=Sat
+    // 1970-01-01 was Thursday (4); pure integer math avoids Date allocation per trade
+    const dayOfWeek = (((d % 7) + 7 + 4) % 7); // 0=Sun..6=Sat
     if (dayOfWeek === 6 || dayOfWeek === 0) continue; // weekend closed
     if (dayOfWeek === 4) nights += 3; // Wed -> Thu UTC triple swap
     else nights += 1;
@@ -712,15 +849,15 @@ export function countRolloverNights(entryTsMs: number, exitTsMs: number): number
   return nights;
 }
 
-function classifyRegimeCausal(
+function classifyRegimeCausalTyped(
   i: number,
-  closes: number[],
-  ema50: Array<number | null>,
-  ema200: Array<number | null>
+  closes: Float64Array,
+  ema50: Float64Array,
+  ema200: Float64Array
 ): 'BULLISH' | 'BEARISH' | 'SIDEWAYS' {
   const e50 = ema50[i];
   const e200 = ema200[i];
-  if (e50 === null || e200 === null) return 'SIDEWAYS';
+  if (Number.isNaN(e50) || Number.isNaN(e200)) return 'SIDEWAYS';
   const rel = (e50 - e200) / Math.max(1, closes[i]);
   if (rel > 0.002) return 'BULLISH';
   if (rel < -0.002) return 'BEARISH';
@@ -979,30 +1116,76 @@ export function runEmp007ExecutionCostAdapter(
 
 // ── Rule-Faithful Bid/Ask Causal Simulation Core (All 9 Strategy Families) ──
 
-function simulateContractOnBidAskBars(
+function computeMetricsFromPnls(
+  pnls: number[],
+  grossSum: number,
+  costsSum: number,
+  netSum: number,
+  wins: number,
+  winSum: number,
+  lossSumAbs: number,
+  maxDd: number,
+  firstOrderTs: number,
+  lastExitTs: number,
+  windowDurationYears?: number
+): CanonicalValidationMetrics {
+  const n = pnls.length;
+  if (n === 0) return computeMetrics([], 10_000, windowDurationYears);
+  const calYears =
+    windowDurationYears && windowDurationYears > 0.05
+      ? windowDurationYears
+      : Math.max(0.05, (lastExitTs - firstOrderTs) / (365.25 * 86_400_000));
+  const tradesPerYear = n / calYears;
+  const annFactor = Math.sqrt(tradesPerYear);
+
+  const mom = computeMoments(pnls);
+  const downVar = pnls.reduce((s, v) => s + (v < 0 ? v * v : 0), 0) / Math.max(1, n);
+  const downStd = Math.sqrt(downVar);
+  const tStat = mom.stdSample > 1e-9 ? mom.srPerTrade * Math.sqrt(n) : 0;
+  const pValue = Math.min(1, Math.max(1e-8, 1 - normalCdf(tStat)));
+  const sharpeAnn = mom.srPerTrade * annFactor;
+  const sortinoAnn = downStd > 1e-9 ? (mom.mean / downStd) * annFactor : 0;
+
+  return {
+    totalTrades: n,
+    wins,
+    losses: n - wins,
+    winRatePct: Number(((wins / n) * 100).toFixed(2)),
+    grossProfitUsd: Number(grossSum.toFixed(2)),
+    totalCostsUsd: Number(costsSum.toFixed(2)),
+    netProfitUsd: Number(netSum.toFixed(2)),
+    profitFactor: Number((lossSumAbs > 0 ? winSum / lossSumAbs : winSum > 0 ? 9.99 : 0).toFixed(3)),
+    expectancyUsd: Number(mom.mean.toFixed(3)),
+    maxDrawdownPct: Number(maxDd.toFixed(2)),
+    sharpePerTrade: Number(mom.srPerTrade.toFixed(5)),
+    sharpeAnnualized: Number(sharpeAnn.toFixed(3)),
+    sortinoAnnualized: Number(sortinoAnn.toFixed(3)),
+    calendarYears: Number(calYears.toFixed(4)),
+    skewness: Number(mom.skewness.toFixed(4)),
+    pearsonKurtosis: Number(mom.pearsonKurtosis.toFixed(4)),
+    pValueOneSided: Number(pValue.toFixed(6)),
+  };
+}
+
+function simulateContractOnBidAskSlice(
   bars: DukascopyBidAskBar[],
+  startIdx: number,
+  endIdx: number,
   contract: CanonicalResearchContract,
   effectiveParams: Record<string, number>,
-  mtfDirs?: { h1Dirs: Int8Array; h4Dirs: Int8Array; offset?: number } | CausalMtfContext[]
-): CanonicalTradeOutcome[] {
-  const n = bars.length;
-  if (n < 60) return [];
+  mtfDirs: { h1Dirs: Int8Array; h4Dirs: Int8Array; offset?: number } | CausalMtfContext[] | undefined,
+  indicators: PrecomputedWindowIndicators | undefined,
+  recordTrades: boolean
+): { trades: CanonicalTradeOutcome[]; metricsOnly: CanonicalValidationMetrics | null } {
+  const n = Math.max(0, endIdx - startIdx);
+  if (n < 60) {
+    return { trades: [], metricsOnly: recordTrades ? null : computeMetrics([]) };
+  }
 
   const p = effectiveParams;
-  const closes = new Array<number>(n);
-  for (let i = 0; i < n; i++) closes[i] = bars[i].bidClose;
-
+  const ind = indicators ?? precomputeWindowIndicators(bars, startIdx, endIdx, p);
+  const { closes, atr, rsi, adx, fastEma, slowEma, trendEma, ema50, ema200, bbSma, bbStd, sessionCodes } = ind;
   const atrPeriod = p.atrPeriod ?? 14;
-  const atr = calcWilderAtr(bars, atrPeriod);
-  const rsi = p.rsiPeriod !== undefined ? calcWilderRsi(closes, p.rsiPeriod) : calcWilderRsi(closes, 14);
-  const adx = p.adxPeriod !== undefined ? calcWilderAdx(bars, p.adxPeriod) : null;
-  const fastEma = p.fastMa !== undefined ? calcEma(closes, p.fastMa) : null;
-  const slowEma = p.slowMa !== undefined ? calcEma(closes, p.slowMa) : null;
-  const trendEma = p.trendEma !== undefined ? calcEma(closes, p.trendEma) : null;
-  const ema50 = calcEma(closes, 50);
-  const ema200 = trendEma ?? calcEma(closes, 200);
-  const bbSma = p.bbPeriod !== undefined ? calcSma(closes, p.bbPeriod) : null;
-  const bbStd = p.bbPeriod !== undefined ? calcStd(closes, p.bbPeriod) : null;
 
   const slAtrMult = p.atrMultSl ?? 1.5;
   const rrRatio = p.rrRatio ?? 2.0;
@@ -1013,7 +1196,16 @@ function simulateContractOnBidAskBars(
   const slipPerSide = contract.costModel.slippagePerSideUsd;
   const swapPerNight = contract.costModel.swapPerNightUsd;
 
-  const sessionSet = contract.allowedSessions ? new Set(contract.allowedSessions) : null;
+  const sessionAllowed = contract.allowedSessions
+    ? new Uint8Array([
+        0,
+        contract.allowedSessions.includes('ROLLOVER_PACIFIC' as Emp010SessionCode) ? 1 : 0,
+        contract.allowedSessions.includes('ASIAN_SESSION') ? 1 : 0,
+        contract.allowedSessions.includes('LONDON_SESSION') ? 1 : 0,
+        contract.allowedSessions.includes('LONDON_NEWYORK_OVERLAP') ? 1 : 0,
+        contract.allowedSessions.includes('NEWYORK_PM_SESSION') ? 1 : 0,
+      ])
+    : null;
   const maxSpread = contract.maxSpreadUsdFilter ?? 1.5;
 
   const warmup = Math.max(
@@ -1026,6 +1218,18 @@ function simulateContractOnBidAskBars(
   );
 
   let equity = 10_000;
+  let metricsEq = 10_000;
+  let metricsPeak = 10_000;
+  let metricsMaxDd = 0;
+  let wins = 0;
+  let winSum = 0;
+  let lossSumAbs = 0;
+  let grossSum = 0;
+  let netSum = 0;
+  let costsSum = 0;
+  let firstOrderTs = 0;
+  let lastExitTs = 0;
+  const pnls: number[] = recordTrades ? [] : [];
   const trades: CanonicalTradeOutcome[] = [];
   let tradeNo = 0;
 
@@ -1033,7 +1237,7 @@ function simulateContractOnBidAskBars(
     direction: 'BUY' | 'SELL';
     signalBarIdx: number;
     atrVal: number;
-    session: Emp010SessionCode;
+    sessionCode: number;
     regime: 'BULLISH' | 'BEARISH' | 'SIDEWAYS';
     mtfAligned: boolean;
   } | null = null;
@@ -1052,7 +1256,7 @@ function simulateContractOnBidAskBars(
     spreadCostUsd: number;
     commCostUsd: number;
     slipCostUsd: number;
-    sessionAtEntry: Emp010SessionCode;
+    sessionCode: number;
     spreadAtEntryUsd: number;
     regimeAtEntry: 'BULLISH' | 'BEARISH' | 'SIDEWAYS';
     mtfAligned: boolean;
@@ -1060,9 +1264,11 @@ function simulateContractOnBidAskBars(
   } | null = null;
 
   const isCompactMtf = mtfDirs !== undefined && !Array.isArray(mtfDirs);
+  const mtfOffset = isCompactMtf ? (mtfDirs.offset ?? 0) : 0;
 
   for (let i = warmup; i < n; i++) {
-    const bar = bars[i];
+    const absIdx = startIdx + i;
+    const bar = bars[absIdx];
 
     // 1) Execute pending signal strictly at next bar open (Bid/Ask aware!)
     if (pending && !open) {
@@ -1082,11 +1288,12 @@ function simulateContractOnBidAskBars(
         const commCostUsd = commPerLot * lots;
         const spreadCostUsd = spreadUsd * contractOz * lots;
         const slipCostUsd = slipPerSide * 2 * contractOz * lots;
+        const sigBar = bars[startIdx + pending.signalBarIdx];
 
         open = {
           direction: pending.direction,
-          signalBarTs: bars[pending.signalBarIdx].ts,
-          featureAvailTs: bars[pending.signalBarIdx].closeTs,
+          signalBarTs: sigBar.ts,
+          featureAvailTs: sigBar.closeTs,
           orderSimTs: bar.ts,
           entryBarIdx: i,
           entryPrice,
@@ -1097,7 +1304,7 @@ function simulateContractOnBidAskBars(
           spreadCostUsd,
           commCostUsd,
           slipCostUsd,
-          sessionAtEntry: pending.session,
+          sessionCode: pending.sessionCode,
           spreadAtEntryUsd: spreadUsd,
           regimeAtEntry: pending.regime,
           mtfAligned: pending.mtfAligned,
@@ -1163,33 +1370,59 @@ function simulateContractOnBidAskBars(
         equity += netPnlUsd;
 
         tradeNo++;
-        trades.push({
-          tradeNo,
-          direction: open.direction,
-          signalTimeUtc: new Date(open.signalBarTs).toISOString(),
-          signalBarTs: open.signalBarTs,
-          featureAvailabilityTs: open.featureAvailTs,
-          orderSimulationTs: open.orderSimTs,
-          entryPrice: Number(open.entryPrice.toFixed(3)),
-          exitPrice: Number(exitPrice.toFixed(3)),
-          exitTimeUtc: bar.tsIsoUtc,
-          exitBarTs: bar.ts,
-          stopLoss: Number(open.stopLoss.toFixed(3)),
-          takeProfit: Number(open.takeProfit.toFixed(3)),
-          lots: open.lots,
-          grossPnlUsd: Number(grossPnlUsd.toFixed(2)),
-          spreadCostUsd: Number(open.spreadCostUsd.toFixed(2)),
-          commissionCostUsd: Number(open.commCostUsd.toFixed(2)),
-          slippageCostUsd: Number(open.slipCostUsd.toFixed(2)),
-          swapCostUsd: Number(swapCostUsd.toFixed(2)),
-          netPnlUsd: Number(netPnlUsd.toFixed(2)),
-          rMultiple: Number((netPnlUsd / Math.max(1, open.slDist * contractOz * open.lots)).toFixed(3)),
-          exitReason,
-          sessionAtEntry: open.sessionAtEntry,
-          spreadAtEntryUsd: Number(open.spreadAtEntryUsd.toFixed(3)),
-          regimeAtEntry: open.regimeAtEntry,
-          mtfAlignedAtEntry: open.mtfAligned,
-        });
+        if (recordTrades) {
+          trades.push({
+            tradeNo,
+            direction: open.direction,
+            signalTimeUtc: new Date(open.signalBarTs).toISOString(),
+            signalBarTs: open.signalBarTs,
+            featureAvailabilityTs: open.featureAvailTs,
+            orderSimulationTs: open.orderSimTs,
+            entryPrice: Number(open.entryPrice.toFixed(3)),
+            exitPrice: Number(exitPrice.toFixed(3)),
+            exitTimeUtc: bar.tsIsoUtc,
+            exitBarTs: bar.ts,
+            stopLoss: Number(open.stopLoss.toFixed(3)),
+            takeProfit: Number(open.takeProfit.toFixed(3)),
+            lots: open.lots,
+            grossPnlUsd: Number(grossPnlUsd.toFixed(2)),
+            spreadCostUsd: Number(open.spreadCostUsd.toFixed(2)),
+            commissionCostUsd: Number(open.commCostUsd.toFixed(2)),
+            slippageCostUsd: Number(open.slipCostUsd.toFixed(2)),
+            swapCostUsd: Number(swapCostUsd.toFixed(2)),
+            netPnlUsd: Number(netPnlUsd.toFixed(2)),
+            rMultiple: Number((netPnlUsd / Math.max(1, open.slDist * contractOz * open.lots)).toFixed(3)),
+            exitReason,
+            sessionAtEntry: SESSION_CODE_TABLE[open.sessionCode],
+            spreadAtEntryUsd: Number(open.spreadAtEntryUsd.toFixed(3)),
+            regimeAtEntry: open.regimeAtEntry,
+            mtfAlignedAtEntry: open.mtfAligned,
+          });
+        } else {
+          // Exact same .toFixed(2) rounding as recordTrades + computeMetrics for bit-for-bit parity
+          const rGross = Number(grossPnlUsd.toFixed(2));
+          const rSpread = Number(open.spreadCostUsd.toFixed(2));
+          const rComm = Number(open.commCostUsd.toFixed(2));
+          const rSlip = Number(open.slipCostUsd.toFixed(2));
+          const rSwap = Number(swapCostUsd.toFixed(2));
+          const rNet = Number(netPnlUsd.toFixed(2));
+          if (tradeNo === 1) firstOrderTs = open.orderSimTs;
+          lastExitTs = bar.ts;
+          pnls.push(rNet);
+          grossSum += rGross;
+          netSum += rNet;
+          costsSum += rSpread + rComm + rSlip + rSwap;
+          if (rNet > 0) {
+            wins++;
+            winSum += rNet;
+          } else {
+            lossSumAbs += Math.abs(rNet);
+          }
+          metricsEq += rNet;
+          if (metricsEq > metricsPeak) metricsPeak = metricsEq;
+          const dd = metricsPeak > 0 ? ((metricsPeak - metricsEq) / metricsPeak) * 100 : 0;
+          if (dd > metricsMaxDd) metricsMaxDd = dd;
+        }
         open = null;
         continue;
       }
@@ -1199,62 +1432,57 @@ function simulateContractOnBidAskBars(
     if (open || pending || i >= n - 1) continue;
     const curAtr = atr[i];
     const curRsi = rsi[i];
-    const curAdx = adx ? adx[i] : null;
-    if (curAtr === null || curRsi === null) continue;
+    const curAdx = adx ? adx[i] : NaN;
+    if (Number.isNaN(curAtr) || Number.isNaN(curRsi)) continue;
 
-    const sessEval = evaluateSessionAndLiquidityConditions({
-      nowMs: bar.ts,
-      spreadUsd: bar.spreadClose || bar.spreadMean,
-      spreadReported: true,
-      maxSpreadUsd: maxSpread,
-      persistSnapshot: false,
-    });
-    if (sessEval.activeSession === 'MARKET_CLOSED_UTC') continue;
-    if (sessionSet && !sessionSet.has(sessEval.activeSession)) continue;
+    const sessCode = sessionCodes[i];
+    if (sessCode === 0) continue; // MARKET_CLOSED_UTC
+    if (sessionAllowed && sessionAllowed[sessCode] === 0) continue;
 
-    const regime = classifyRegimeCausal(i, closes, ema50, ema200);
+    const regime = classifyRegimeCausalTyped(i, closes, ema50, ema200);
     let signal: 'BUY' | 'SELL' | null = null;
 
     switch (contract.family) {
       case 'DONCHIAN_EMA_TREND': {
         const donchianPeriod = p.donchianPeriod;
-        const tE = trendEma?.[i] ?? null;
-        if (i < donchianPeriod + 1 || tE === null) break;
+        const tE = trendEma ? trendEma[i] : NaN;
+        if (i < donchianPeriod + 1 || Number.isNaN(tE)) break;
         let hi = -Infinity;
         let lo = Infinity;
-        for (let k = i - donchianPeriod; k < i; k++) {
-          if (bars[k].bidHigh > hi) hi = bars[k].bidHigh;
-          if (bars[k].bidLow < lo) lo = bars[k].bidLow;
+        for (let k = absIdx - donchianPeriod; k < absIdx; k++) {
+          const bk = bars[k];
+          if (bk.bidHigh > hi) hi = bk.bidHigh;
+          if (bk.bidLow < lo) lo = bk.bidLow;
         }
         if (bar.bidClose > hi && bar.bidClose > tE) signal = 'BUY';
         else if (bar.bidClose < lo && bar.bidClose < tE) signal = 'SELL';
         break;
       }
       case 'EMA_ADX_MTF_TREND': {
-        const fE = fastEma?.[i] ?? null;
-        const sE = slowEma?.[i] ?? null;
-        const pf = fastEma?.[i - 1] ?? null;
-        const ps = slowEma?.[i - 1] ?? null;
-        if (fE === null || sE === null || pf === null || ps === null) break;
-        if (curAdx === null || curAdx < p.adxMin) break;
+        const fE = fastEma ? fastEma[i] : NaN;
+        const sE = slowEma ? slowEma[i] : NaN;
+        const pf = fastEma ? fastEma[i - 1] : NaN;
+        const ps = slowEma ? slowEma[i - 1] : NaN;
+        if (Number.isNaN(fE) || Number.isNaN(sE) || Number.isNaN(pf) || Number.isNaN(ps)) break;
+        if (Number.isNaN(curAdx) || curAdx < p.adxMin) break;
         if (pf <= ps && fE > sE && curRsi >= p.rsiMin && curRsi <= p.rsiMax) signal = 'BUY';
         else if (pf >= ps && fE < sE && curRsi <= 100 - p.rsiMin && curRsi >= 100 - p.rsiMax) signal = 'SELL';
         break;
       }
       case 'ZSCORE_RSI_MEAN_REV': {
-        const m = bbSma?.[i] ?? null;
-        const sd = bbStd?.[i] ?? null;
-        if (m === null || sd === null || sd <= 1e-6) break;
-        if (curAdx === null || curAdx > p.adxMax) break;
+        const m = bbSma ? bbSma[i] : NaN;
+        const sd = bbStd ? bbStd[i] : NaN;
+        if (Number.isNaN(m) || Number.isNaN(sd) || sd <= 1e-6) break;
+        if (Number.isNaN(curAdx) || curAdx > p.adxMax) break;
         const z = (bar.bidClose - m) / sd;
         if (z <= -p.zScoreEntry && curRsi <= p.rsiMin) signal = 'BUY';
         else if (z >= p.zScoreEntry && curRsi >= p.rsiMax) signal = 'SELL';
         break;
       }
       case 'BOLLINGER_RSI_REVERSION': {
-        const m = bbSma?.[i] ?? null;
-        const sd = bbStd?.[i] ?? null;
-        if (m === null || sd === null || sd <= 1e-6) break;
+        const m = bbSma ? bbSma[i] : NaN;
+        const sd = bbStd ? bbStd[i] : NaN;
+        if (Number.isNaN(m) || Number.isNaN(sd) || sd <= 1e-6) break;
         const z = (bar.bidClose - m) / sd;
         if (z <= -p.zScoreEntry && curRsi <= p.rsiMin) signal = 'BUY';
         else if (z >= p.zScoreEntry && curRsi >= p.rsiMax) signal = 'SELL';
@@ -1266,9 +1494,10 @@ function simulateContractOnBidAskBars(
         if (i < lb + 1) break;
         let prevHi = -Infinity;
         let prevLo = Infinity;
-        for (let k = i - lb; k < i; k++) {
-          if (bars[k].bidHigh > prevHi) prevHi = bars[k].bidHigh;
-          if (bars[k].bidLow < prevLo) prevLo = bars[k].bidLow;
+        for (let k = absIdx - lb; k < absIdx; k++) {
+          const bk = bars[k];
+          if (bk.bidHigh > prevHi) prevHi = bk.bidHigh;
+          if (bk.bidLow < prevLo) prevLo = bk.bidLow;
         }
         const body = Math.max(0.05, Math.abs(bar.bidClose - bar.bidOpen));
         const upWick = Math.max(0, bar.bidHigh - Math.max(bar.bidOpen, bar.bidClose));
@@ -1281,8 +1510,8 @@ function simulateContractOnBidAskBars(
         break;
       }
       case 'SUPPLY_DEMAND_MEAN_REV': {
-        const sE = slowEma?.[i] ?? null;
-        if (sE === null) break;
+        const sE = slowEma ? slowEma[i] : NaN;
+        if (Number.isNaN(sE)) break;
         const r = bar.bidHigh - bar.bidLow;
         if (r > curAtr * p.rangeAtrCap) break;
         if (bar.bidClose < sE - curAtr * p.zoneAtrMult && curRsi <= p.rsiMin) signal = 'BUY';
@@ -1290,26 +1519,29 @@ function simulateContractOnBidAskBars(
         break;
       }
       case 'SESSION_OPEN_BREAKOUT': {
-        const hr = new Date(bar.ts).getUTCHours();
-        const mn = new Date(bar.ts).getUTCMinutes();
+        const dayMs = ((bar.ts % 86_400_000) + 86_400_000) % 86_400_000;
+        const hr = Math.floor(dayMs / 3_600_000);
         if (hr !== p.openHourLondon && hr !== p.openHourNy) break;
+        const mn = Math.floor((dayMs % 3_600_000) / 60_000);
         if (mn > p.maxOpenMinute) break;
         const rb = p.rangeBars;
         let asiaHi = -Infinity;
         let asiaLo = Infinity;
-        for (let k = Math.max(0, i - rb); k < i; k++) {
-          if (bars[k].bidHigh > asiaHi) asiaHi = bars[k].bidHigh;
-          if (bars[k].bidLow < asiaLo) asiaLo = bars[k].bidLow;
+        const kStart = startIdx + Math.max(0, i - rb);
+        for (let k = kStart; k < absIdx; k++) {
+          const bk = bars[k];
+          if (bk.bidHigh > asiaHi) asiaHi = bk.bidHigh;
+          if (bk.bidLow < asiaLo) asiaLo = bk.bidLow;
         }
         if (bar.bidClose > asiaHi) signal = 'BUY';
         else if (bar.bidClose < asiaLo) signal = 'SELL';
         break;
       }
       case 'VOLATILITY_EXPANSION_BREAKOUT': {
-        const fE = fastEma?.[i] ?? null;
-        const sE = slowEma?.[i] ?? null;
-        const prevAtr = i >= p.atrLookback ? atr[i - p.atrLookback] : null;
-        if (fE === null || sE === null || prevAtr === null) break;
+        const fE = fastEma ? fastEma[i] : NaN;
+        const sE = slowEma ? slowEma[i] : NaN;
+        const prevAtr = i >= p.atrLookback ? atr[i - p.atrLookback] : NaN;
+        if (Number.isNaN(fE) || Number.isNaN(sE) || Number.isNaN(prevAtr)) break;
         const barRange = bar.bidHigh - bar.bidLow;
         if (barRange > curAtr * p.rangeAtrMult && curAtr > prevAtr * p.expansionMult) {
           if (bar.bidClose > bar.bidOpen && fE > sE) signal = 'BUY';
@@ -1328,7 +1560,7 @@ function simulateContractOnBidAskBars(
     let h4Dir = 0;
     let hasMtf = false;
     if (isCompactMtf) {
-      const idx = i + (mtfDirs.offset ?? 0);
+      const idx = i + mtfOffset;
       if (idx >= 0 && idx < mtfDirs.h1Dirs.length) {
         h1Dir = mtfDirs.h1Dirs[idx];
         h4Dir = mtfDirs.h4Dirs[idx];
@@ -1348,13 +1580,28 @@ function simulateContractOnBidAskBars(
       direction: signal,
       signalBarIdx: i,
       atrVal: curAtr,
-      session: sessEval.activeSession,
+      sessionCode: sessCode,
       regime,
       mtfAligned,
     };
   }
 
-  return trades;
+  return {
+    trades,
+    metricsOnly: recordTrades
+      ? null
+      : computeMetricsFromPnls(pnls, grossSum, costsSum, netSum, wins, winSum, lossSumAbs, metricsMaxDd, firstOrderTs, lastExitTs),
+  };
+}
+
+function simulateContractOnBidAskBars(
+  bars: DukascopyBidAskBar[],
+  contract: CanonicalResearchContract,
+  effectiveParams: Record<string, number>,
+  mtfDirs?: { h1Dirs: Int8Array; h4Dirs: Int8Array; offset?: number } | CausalMtfContext[],
+  indicators?: PrecomputedWindowIndicators
+): CanonicalTradeOutcome[] {
+  return simulateContractOnBidAskSlice(bars, 0, bars.length, contract, effectiveParams, mtfDirs, indicators, true).trades;
 }
 
 // ── Statistical Metrics & Strict Unchanged Governance Gates ─────────────────
@@ -1518,7 +1765,7 @@ export function runMovingBlockBootstrapCi(
   }
 
   const rng = mulberry32(seed);
-  const blockMeans = new Array<number>(iterations);
+  const blockMeans = new Float64Array(iterations);
   for (let b = 0; b < iterations; b++) {
     let sum = 0;
     let filled = 0;
@@ -1531,19 +1778,19 @@ export function runMovingBlockBootstrapCi(
     }
     blockMeans[b] = sum / n;
   }
-  blockMeans.sort((a, b) => a - b);
+  blockMeans.sort();
   const ciLow = Number(blockMeans[Math.floor(iterations * 0.025)].toFixed(3));
   const ciHigh = Number(blockMeans[Math.floor(iterations * 0.975)].toFixed(3));
 
   // Separate IID comparison (never used as primary gate!)
   const rngIid = mulberry32(seed + 7919);
-  const iidMeans = new Array<number>(iterations);
+  const iidMeans = new Float64Array(iterations);
   for (let b = 0; b < iterations; b++) {
     let sum = 0;
     for (let i = 0; i < n; i++) sum += pnls[Math.floor(rngIid() * n)];
     iidMeans[b] = sum / n;
   }
-  iidMeans.sort((a, b) => a - b);
+  iidMeans.sort();
 
   const mean = Number((pnls.reduce((s, v) => s + v, 0) / n).toFixed(3));
   return {
@@ -1586,8 +1833,8 @@ export function runMonteCarloDd(pnls: number[], seed: number, paths = 1000, init
     };
   }
   const rng = mulberry32(seed);
-  const finals = new Array<number>(paths);
-  const dds = new Array<number>(paths);
+  const finals = new Float64Array(paths);
+  const dds = new Float64Array(paths);
   let ruin = 0;
 
   for (let p = 0; p < paths; p++) {
@@ -1604,26 +1851,27 @@ export function runMonteCarloDd(pnls: number[], seed: number, paths = 1000, init
     finals[p] = eq;
     dds[p] = maxDd;
   }
-  finals.sort((a, b) => a - b);
-  dds.sort((a, b) => a - b);
+  finals.sort();
+  dds.sort();
   const dd95Pct = Number(dds[Math.floor(paths * 0.95)].toFixed(2));
   const dd99Pct = Number(dds[Math.floor(paths * 0.99)].toFixed(2));
 
   // Separate permutation without replacement comparison (Fisher-Yates shuffle)
   const rngPerm = mulberry32(seed + 4099);
-  const permDds = new Array<number>(paths);
+  const permDds = new Float64Array(paths);
+  const shuffleBuf = Float64Array.from(pnls);
   let permRuin = 0;
   for (let p = 0; p < paths; p++) {
-    const arr = pnls.slice();
+    for (let i = 0; i < n; i++) shuffleBuf[i] = pnls[i];
     for (let i = n - 1; i > 0; i--) {
       const j = Math.floor(rngPerm() * (i + 1));
-      const tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp;
+      const tmp = shuffleBuf[i]; shuffleBuf[i] = shuffleBuf[j]; shuffleBuf[j] = tmp;
     }
     let eq = initialEquity;
     let peak = initialEquity;
     let maxDd = 0;
     for (let i = 0; i < n; i++) {
-      eq += arr[i];
+      eq += shuffleBuf[i];
       if (eq > peak) peak = eq;
       const dd = peak > 0 ? ((peak - eq) / peak) * 100 : 100;
       if (dd > maxDd) maxDd = dd;
@@ -1631,7 +1879,7 @@ export function runMonteCarloDd(pnls: number[], seed: number, paths = 1000, init
     if (eq <= initialEquity * 0.5) permRuin++;
     permDds[p] = maxDd;
   }
-  permDds.sort((a, b) => a - b);
+  permDds.sort();
 
   return {
     method: 'BOOTSTRAP_WITH_REPLACEMENT_FIXED_EQUITY' as const,
@@ -1924,6 +2172,121 @@ export function buildChronologicalBlockReturns(
   return blocks.map((v) => Number(v.toFixed(2)));
 }
 
+function yieldImmediate(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+function buildWalkForwardCandidates(
+  contract: CanonicalResearchContract,
+  baseParams: Record<string, number>
+): Array<Record<string, number>> {
+  const schema = CANONICAL_FAMILY_PARAM_SCHEMAS[contract.family];
+  const slSpec = schema.find((s) => s.key === 'atrMultSl');
+  const rrSpec = schema.find((s) => s.key === 'rrRatio');
+  const clamp = (v: number, min: number, max: number) => Number(Math.min(max, Math.max(min, v)).toFixed(2));
+  const slBase = baseParams.atrMultSl ?? 1.5;
+  const rrBase = baseParams.rrRatio ?? 2.0;
+
+  // Bounded deterministic 5-candidate local grid around base parameters (train-only selection!)
+  // NOTE: Only atrMultSl and rrRatio vary — ALL indicator arrays remain 100% invariant.
+  return [
+    { ...baseParams },
+    { ...baseParams, atrMultSl: clamp(slBase * 0.85, slSpec?.min ?? 0.5, slSpec?.max ?? 5.0) },
+    { ...baseParams, atrMultSl: clamp(slBase * 1.15, slSpec?.min ?? 0.5, slSpec?.max ?? 5.0) },
+    { ...baseParams, rrRatio: clamp(rrBase * 0.85, rrSpec?.min ?? 0.6, rrSpec?.max ?? 6.0) },
+    { ...baseParams, rrRatio: clamp(rrBase * 1.15, rrSpec?.min ?? 0.6, rrSpec?.max ?? 6.0) },
+  ];
+}
+
+function runWalkForwardFold(
+  bars: DukascopyBidAskBar[],
+  contract: CanonicalResearchContract,
+  candidates: Array<Record<string, number>>,
+  sharedTrainIndicators: PrecomputedWindowIndicators,
+  mtfDirs: { h1Dirs: Int8Array; h4Dirs: Int8Array; offset?: number } | CausalMtfContext[] | undefined,
+  f: number,
+  totalFolds: number,
+  testRegionStart: number,
+  testSpan: number,
+  embargoBars: number
+): { detail: CanonicalWalkForwardFoldDetail; pf: number; pnl: number; positive: boolean } {
+  const n = bars.length;
+  const testStart = testRegionStart + f * testSpan;
+  const testEnd = f === totalFolds - 1 ? n : testStart + testSpan;
+  const trainEnd = Math.max(120, testStart - embargoBars);
+  const trainStart = 0; // Anchored expanding train window strictly before embargo
+
+  const trainMtf =
+    mtfDirs && !Array.isArray(mtfDirs)
+      ? { h1Dirs: mtfDirs.h1Dirs, h4Dirs: mtfDirs.h4Dirs, offset: (mtfDirs.offset ?? 0) + trainStart }
+      : Array.isArray(mtfDirs)
+        ? mtfDirs.slice(trainStart, trainEnd)
+        : undefined;
+  const testMtf =
+    mtfDirs && !Array.isArray(mtfDirs)
+      ? { h1Dirs: mtfDirs.h1Dirs, h4Dirs: mtfDirs.h4Dirs, offset: (mtfDirs.offset ?? 0) + testStart }
+      : Array.isArray(mtfDirs)
+        ? mtfDirs.slice(testStart, testEnd)
+        : undefined;
+
+  // Zero-copy, zero-trade-object metrics-only train grid scoring reusing causal prefix indicators!
+  let bestParams = candidates[0];
+  let bestScore = -Infinity;
+  let bestTrainMetrics = computeMetrics([]);
+  for (const cand of candidates) {
+    const { metricsOnly } = simulateContractOnBidAskSlice(
+      bars,
+      trainStart,
+      trainEnd,
+      contract,
+      cand,
+      trainMtf,
+      sharedTrainIndicators,
+      false
+    );
+    const trMetrics = metricsOnly!;
+    const score = trMetrics.totalTrades >= 15 ? trMetrics.sharpePerTrade : -999;
+    if (score > bestScore) {
+      bestScore = score;
+      bestParams = cand;
+      bestTrainMetrics = trMetrics;
+    }
+  }
+
+  // Evaluate strictly out-of-sample on post-embargo test slice without copying bars[]
+  const testIndicators = precomputeWindowIndicators(bars, testStart, testEnd, bestParams);
+  const { metricsOnly: teMetricsRaw } = simulateContractOnBidAskSlice(
+    bars,
+    testStart,
+    testEnd,
+    contract,
+    bestParams,
+    testMtf,
+    testIndicators,
+    false
+  );
+  const teMetrics = teMetricsRaw!;
+
+  return {
+    pf: teMetrics.profitFactor,
+    pnl: teMetrics.netProfitUsd,
+    positive: teMetrics.netProfitUsd > 0 && teMetrics.profitFactor >= 1.0,
+    detail: {
+      foldIndex: f + 1,
+      trainWindowUtc: `${bars[trainStart].tsIsoUtc}..${bars[trainEnd - 1].tsIsoUtc}`,
+      embargoBars,
+      testWindowUtc: `${bars[testStart].tsIsoUtc}..${bars[testEnd - 1].tsIsoUtc}`,
+      selectedParams: bestParams,
+      trainTrades: bestTrainMetrics.totalTrades,
+      trainProfitFactor: bestTrainMetrics.profitFactor,
+      trainSharpe: bestTrainMetrics.sharpePerTrade,
+      testTrades: teMetrics.totalTrades,
+      testProfitFactor: teMetrics.profitFactor,
+      testNetPnlUsd: teMetrics.netProfitUsd,
+    },
+  };
+}
+
 /**
  * Genuine rolling Walk-Forward Optimization with embargo.
  * In every fold, parameter selection uses ONLY the preceding training slice,
@@ -1935,10 +2298,10 @@ function runRollingWalkForward(
   baseParams: Record<string, number>,
   mtfDirs?: { h1Dirs: Int8Array; h4Dirs: Int8Array; offset?: number } | CausalMtfContext[],
   totalFolds = 3,
-  embargoBars = 24
+  embargoBars = 24,
+  precomputedOosIndicators?: PrecomputedWindowIndicators
 ): CanonicalStatisticalValidation['walkForward'] {
   const n = bars.length;
-  // Minimum layout: train slice (50% of fold span) + embargo + test slice
   if (n < 400 + totalFolds * (embargoBars + 120)) {
     return {
       method: 'INSUFFICIENT_BARS',
@@ -1953,23 +2316,8 @@ function runRollingWalkForward(
     };
   }
 
-  const schema = CANONICAL_FAMILY_PARAM_SCHEMAS[contract.family];
-  const slSpec = schema.find((s) => s.key === 'atrMultSl');
-  const rrSpec = schema.find((s) => s.key === 'rrRatio');
-  const clamp = (v: number, min: number, max: number) => Number(Math.min(max, Math.max(min, v)).toFixed(2));
-  const slBase = baseParams.atrMultSl ?? 1.5;
-  const rrBase = baseParams.rrRatio ?? 2.0;
-
-  // Bounded deterministic 5-candidate local grid around base parameters (train-only selection!)
-  const candidates: Array<Record<string, number>> = [
-    { ...baseParams },
-    { ...baseParams, atrMultSl: clamp(slBase * 0.85, slSpec?.min ?? 0.5, slSpec?.max ?? 5.0) },
-    { ...baseParams, atrMultSl: clamp(slBase * 1.15, slSpec?.min ?? 0.5, slSpec?.max ?? 5.0) },
-    { ...baseParams, rrRatio: clamp(rrBase * 0.85, rrSpec?.min ?? 0.6, rrSpec?.max ?? 6.0) },
-    { ...baseParams, rrRatio: clamp(rrBase * 1.15, rrSpec?.min ?? 0.6, rrSpec?.max ?? 6.0) },
-  ];
-
-  // Reserve initial 40% as minimum rolling train base; partition remaining 60% into 3 non-overlapping test slices
+  const candidates = buildWalkForwardCandidates(contract, baseParams);
+  const sharedTrainIndicators = precomputedOosIndicators ?? precomputeWindowIndicators(bars, 0, n, baseParams);
   const testRegionStart = Math.floor(n * 0.4);
   const testSpan = Math.floor((n - testRegionStart) / totalFolds);
 
@@ -1979,62 +2327,22 @@ function runRollingWalkForward(
   let positiveFolds = 0;
 
   for (let f = 0; f < totalFolds; f++) {
-    const testStart = testRegionStart + f * testSpan;
-    const testEnd = f === totalFolds - 1 ? n : testStart + testSpan;
-    const trainEnd = Math.max(120, testStart - embargoBars);
-    const trainStart = 0; // Anchored expanding train window strictly before embargo
-
-    const trainBars = bars.slice(trainStart, trainEnd);
-    const testBars = bars.slice(testStart, testEnd);
-
-    const trainMtf =
-      mtfDirs && !Array.isArray(mtfDirs)
-        ? { h1Dirs: mtfDirs.h1Dirs, h4Dirs: mtfDirs.h4Dirs, offset: (mtfDirs.offset ?? 0) + trainStart }
-        : Array.isArray(mtfDirs)
-          ? mtfDirs.slice(trainStart, trainEnd)
-          : undefined;
-    const testMtf =
-      mtfDirs && !Array.isArray(mtfDirs)
-        ? { h1Dirs: mtfDirs.h1Dirs, h4Dirs: mtfDirs.h4Dirs, offset: (mtfDirs.offset ?? 0) + testStart }
-        : Array.isArray(mtfDirs)
-          ? mtfDirs.slice(testStart, testEnd)
-          : undefined;
-
-    // Select optimal parameter tuple strictly on training slice
-    let bestParams = candidates[0];
-    let bestScore = -Infinity;
-    let bestTrainMetrics = computeMetrics([]);
-    for (const cand of candidates) {
-      const trTrades = simulateContractOnBidAskBars(trainBars, contract, cand, trainMtf);
-      const trMetrics = computeMetrics(trTrades);
-      const score = trMetrics.totalTrades >= 15 ? trMetrics.sharpePerTrade : -999;
-      if (score > bestScore) {
-        bestScore = score;
-        bestParams = cand;
-        bestTrainMetrics = trMetrics;
-      }
-    }
-
-    // Evaluate strictly out-of-sample on post-embargo test slice
-    const teTrades = simulateContractOnBidAskBars(testBars, contract, bestParams, testMtf);
-    const teMetrics = computeMetrics(teTrades);
-    foldPfs.push(teMetrics.profitFactor);
-    foldPnls.push(teMetrics.netProfitUsd);
-    if (teMetrics.netProfitUsd > 0 && teMetrics.profitFactor >= 1.0) positiveFolds++;
-
-    foldDetails.push({
-      foldIndex: f + 1,
-      trainWindowUtc: `${trainBars[0].tsIsoUtc}..${trainBars[trainBars.length - 1].tsIsoUtc}`,
-      embargoBars,
-      testWindowUtc: `${testBars[0].tsIsoUtc}..${testBars[testBars.length - 1].tsIsoUtc}`,
-      selectedParams: bestParams,
-      trainTrades: bestTrainMetrics.totalTrades,
-      trainProfitFactor: bestTrainMetrics.profitFactor,
-      trainSharpe: bestTrainMetrics.sharpePerTrade,
-      testTrades: teMetrics.totalTrades,
-      testProfitFactor: teMetrics.profitFactor,
-      testNetPnlUsd: teMetrics.netProfitUsd,
-    });
+    const out = runWalkForwardFold(
+      bars,
+      contract,
+      candidates,
+      sharedTrainIndicators,
+      mtfDirs,
+      f,
+      totalFolds,
+      testRegionStart,
+      testSpan,
+      embargoBars
+    );
+    foldPfs.push(out.pf);
+    foldPnls.push(out.pnl);
+    foldDetails.push(out.detail);
+    if (out.positive) positiveFolds++;
   }
 
   return {
@@ -2050,152 +2358,99 @@ function runRollingWalkForward(
   };
 }
 
-/**
- * Executes a CanonicalResearchContract strictly against the 6-year Dukascopy Spot Bid+Ask archive
- * with causal M15/H1/H4 synchronization, historical EMP-010 session/spread filtering,
- * and unchanged strict statistical governance gates.
- */
-export function executeCanonicalResearchOn6YrArchive(
+async function runRollingWalkForwardAsync(
+  bars: DukascopyBidAskBar[],
   contract: CanonicalResearchContract,
-  opts?: {
-    totalFamilyTrials?: number;
-    trialSharpeRatios?: number[];
-    trialSharpeVariance?: number | null;
-    fastPreliminaryOnly?: boolean;
-    mcPaths?: number;
-    bootstrapIterations?: number;
-    preloadedCompactMtf?: { h1: CompactHigherTfSeries; h4: CompactHigherTfSeries };
-    preloadedMtf?: { h1: DukascopyBidAskBar[]; h4: DukascopyBidAskBar[] };
-  }
-): CanonicalEngineResult {
-  const t0 = Date.now();
-  // Strictly validate parameters first — never silently ignore typos or substitute defaults for invalid values
-  const { effectiveParameters, defaultsUsed } = validateAndResolveFamilyParameters(
-    contract.family,
-    contract.parameters
-  );
-
-  const split = getDukascopyStrictIsOosSplit(contract.timeframe);
-  if (!split.strictlyNonOverlapping) {
-    throw new Error(`IS_OOS_OVERLAP_DETECTED for ${contract.timeframe}`);
-  }
-
-  let mtfIsDirs: { h1Dirs: Int8Array; h4Dirs: Int8Array } | undefined;
-  let mtfOosDirs: { h1Dirs: Int8Array; h4Dirs: Int8Array } | undefined;
-  let mtfCausalVerified = true;
-
-  if (contract.timeframe === 'M15' && contract.requireMtfAlignment) {
-    const h1Series = opts?.preloadedCompactMtf?.h1 ?? loadCompactHigherTfCloses('H1');
-    const h4Series = opts?.preloadedCompactMtf?.h4 ?? loadCompactHigherTfCloses('H4');
-    const isRes = computeCausalMtfTrendDirsCompact(split.inSampleBars, h1Series, h4Series);
-    const oosRes = computeCausalMtfTrendDirsCompact(split.outOfSampleBars, h1Series, h4Series);
-    mtfIsDirs = { h1Dirs: isRes.h1Dirs, h4Dirs: isRes.h4Dirs };
-    mtfOosDirs = { h1Dirs: oosRes.h1Dirs, h4Dirs: oosRes.h4Dirs };
-    mtfCausalVerified = isRes.mtfCausalVerified && oosRes.mtfCausalVerified;
-  }
-
-  const isYears = Math.max(0.05, (split.inSampleBars[split.inSampleBars.length - 1].closeTs - split.inSampleBars[0].ts) / (365.25 * 86_400_000));
-  const oosYears = Math.max(0.05, (split.outOfSampleBars[split.outOfSampleBars.length - 1].closeTs - split.outOfSampleBars[0].ts) / (365.25 * 86_400_000));
-
-  const tradesIs = simulateContractOnBidAskBars(split.inSampleBars, contract, effectiveParameters, mtfIsDirs);
-  const isMetrics = computeMetrics(tradesIs, 10_000, isYears);
-
-  // Stage-1 early rejection option for high-throughput research loop
-  if (opts?.fastPreliminaryOnly && (tradesIs.length < 20 || isMetrics.profitFactor < 0.85)) {
-    const emptyOos = computeMetrics([], 10_000, oosYears);
+  baseParams: Record<string, number>,
+  mtfDirs?: { h1Dirs: Int8Array; h4Dirs: Int8Array; offset?: number } | CausalMtfContext[],
+  totalFolds = 3,
+  embargoBars = 24,
+  precomputedOosIndicators?: PrecomputedWindowIndicators
+): Promise<CanonicalStatisticalValidation['walkForward']> {
+  const n = bars.length;
+  if (n < 400 + totalFolds * (embargoBars + 120)) {
     return {
-      contractHash: computeContractConfigHash({ ...contract, parameters: effectiveParameters }),
-      engineId: 'CANONICAL-RESEARCH-ENGINE-V2',
-      engineVersion: '2.0.0',
-      codeVersion: CANONICAL_RESEARCH_CODE_VERSION,
-      effectiveParameters,
-      defaultsUsed,
-      supportedContractParts: [
-        'RULE_FAITHFUL_EXECUTION',
-        'STRICT_PARAMETER_SCHEMA',
-        'BID_ASK_PER_BAR_COSTS',
-        'ROLLOVER_AWARE_TRIPLE_SWAP',
-        'CAUSAL_NEXT_BAR_OPEN',
-        'WILDER_ADX_FILTER',
-        'EMP010_HISTORICAL_SESSION_SPREAD',
-        'COMPACT_CAUSAL_MTF_M15_H1_H4',
-        'FAST_PRELIMINARY_SCREEN',
-      ],
-      dataProvenance: {
-        dataSource: DUKASCOPY_SOURCE_ID,
-        dataCategory: 'HISTORICAL_DUKASCOPY_BID_ASK',
-        timeframe: contract.timeframe,
-        sha256: split.sha256,
-        inSampleWindowUtc: split.inSampleWindowUtc,
-        embargoWindowUtc: split.embargoWindowUtc,
-        outOfSampleWindowUtc: split.outOfSampleWindowUtc,
-        barsInSample: split.inSampleBars.length,
-        barsEmbargo: split.embargoBars.length,
-        barsOutOfSample: split.outOfSampleBars.length,
-        mtfCausalVerified,
-        emp010HistoricalContextApplied: true,
-      },
-      tradesIs,
-      tradesOos: [],
-      validation: {
-        methodologyVersion: '2.0.0',
-        thresholdsApplied: STRICT_GOVERNANCE_THRESHOLDS,
-        isMetrics,
-        oosMetrics: emptyOos,
-        walkForward: {
-          method: 'INSUFFICIENT_BARS',
-          totalFolds: 0,
-          positiveFolds: 0,
-          embargoBars: 0,
-          foldProfitFactors: [],
-          foldNetPnls: [],
-          foldDetails: [],
-          strictlyNonOverlapping: true,
-          passed: false,
-        },
-        bootstrap95Ci: runMovingBlockBootstrapCi([], contract.seed, 0),
-        dsr: computeDeflatedSharpeRatio([], { numTrials: opts?.totalFamilyTrials ?? 1 }),
-        pbo: computeCscvPbo([]),
-        bhFdr: {
-          method: 'INSUFFICIENT_TRADES',
-          rawPValue: null,
-          adjustedQ: null,
-          rankInFamily: null,
-          bonferroniComparison: null,
-          totalTestsInFamily: opts?.totalFamilyTrials ?? 1,
-          passed: false,
-        },
-        monteCarlo: runMonteCarloDd([], contract.seed, 0),
-        newsContextDisclosure: {
-          emp008Status: 'BLOCKED',
-          reason: 'HISTORICAL_NEWS_CONSENSUS_UNAVAILABLE_FREE_SOURCES',
-          syntheticCalendarFabricated: false,
-        },
-        allStrictGatesPassed: false,
-        failureReasons: [
-          tradesIs.length < 20
-            ? `STAGE1_EARLY_REJECT_INSUFFICIENT_IS_TRADES (${tradesIs.length} < 20)`
-            : `STAGE1_EARLY_REJECT_NEGATIVE_IS_PF (${isMetrics.profitFactor} < 0.85)`,
-        ],
-      },
-      executionMs: Math.max(1, Date.now() - t0),
+      method: 'INSUFFICIENT_BARS',
+      totalFolds: 0,
+      positiveFolds: 0,
+      embargoBars,
+      foldProfitFactors: [],
+      foldNetPnls: [],
+      foldDetails: [],
+      strictlyNonOverlapping: true,
+      passed: false,
     };
   }
 
-  const tradesOos = simulateContractOnBidAskBars(split.outOfSampleBars, contract, effectiveParameters, mtfOosDirs);
-  const oosMetrics = computeMetrics(tradesOos, 10_000, oosYears);
+  const candidates = buildWalkForwardCandidates(contract, baseParams);
+  const sharedTrainIndicators = precomputedOosIndicators ?? precomputeWindowIndicators(bars, 0, n, baseParams);
+  const testRegionStart = Math.floor(n * 0.4);
+  const testSpan = Math.floor((n - testRegionStart) / totalFolds);
 
-  // Genuine rolling walk-forward with train-only parameter selection & embargo
-  const wfEmbargoBars = contract.timeframe === 'M15' ? 96 : 24;
-  const walkForward = runRollingWalkForward(
-    split.outOfSampleBars,
-    contract,
-    effectiveParameters,
-    mtfOosDirs,
-    3,
-    wfEmbargoBars
-  );
+  const foldPfs: number[] = [];
+  const foldPnls: number[] = [];
+  const foldDetails: CanonicalWalkForwardFoldDetail[] = [];
+  let positiveFolds = 0;
 
+  for (let f = 0; f < totalFolds; f++) {
+    const out = runWalkForwardFold(
+      bars,
+      contract,
+      candidates,
+      sharedTrainIndicators,
+      mtfDirs,
+      f,
+      totalFolds,
+      testRegionStart,
+      testSpan,
+      embargoBars
+    );
+    foldPfs.push(out.pf);
+    foldPnls.push(out.pnl);
+    foldDetails.push(out.detail);
+    if (out.positive) positiveFolds++;
+    await yieldImmediate();
+  }
+
+  return {
+    method: 'ROLLING_WALK_FORWARD_TRAIN_OPT_WITH_EMBARGO',
+    totalFolds,
+    positiveFolds,
+    embargoBars,
+    foldProfitFactors: foldPfs,
+    foldNetPnls: foldPnls,
+    foldDetails,
+    strictlyNonOverlapping: true,
+    passed: positiveFolds / totalFolds >= STRICT_GOVERNANCE_THRESHOLDS.minWalkForwardPositiveRatio,
+  };
+}
+
+export interface ExecuteCanonicalResearchOptions {
+  totalFamilyTrials?: number;
+  trialSharpeRatios?: number[];
+  trialSharpeVariance?: number | null;
+  fastPreliminaryOnly?: boolean;
+  mcPaths?: number;
+  bootstrapIterations?: number;
+  preloadedCompactMtf?: { h1: CompactHigherTfSeries; h4: CompactHigherTfSeries };
+  preloadedMtf?: { h1: DukascopyBidAskBar[]; h4: DukascopyBidAskBar[] };
+  preloadedSplit?: DukascopyIsOosSplit;
+}
+
+function finalizeCanonicalResult(
+  t0: number,
+  contract: CanonicalResearchContract,
+  effectiveParameters: Record<string, number>,
+  defaultsUsed: string[],
+  split: DukascopyIsOosSplit,
+  mtfCausalVerified: boolean,
+  tradesIs: CanonicalTradeOutcome[],
+  isMetrics: CanonicalValidationMetrics,
+  tradesOos: CanonicalTradeOutcome[],
+  oosMetrics: CanonicalValidationMetrics,
+  walkForward: CanonicalStatisticalValidation['walkForward'],
+  opts?: ExecuteCanonicalResearchOptions
+): CanonicalEngineResult {
   const oosPnls = tradesOos.map((t) => t.netPnlUsd);
   const boot = runMovingBlockBootstrapCi(oosPnls, contract.seed, opts?.bootstrapIterations ?? 1000);
   const mc = runMonteCarloDd(oosPnls, contract.seed + 101, opts?.mcPaths ?? 1000);
@@ -2308,4 +2563,224 @@ export function executeCanonicalResearchOn6YrArchive(
     },
     executionMs: Math.max(1, Date.now() - t0),
   };
+}
+
+function buildStage1RejectResult(
+  t0: number,
+  contract: CanonicalResearchContract,
+  effectiveParameters: Record<string, number>,
+  defaultsUsed: string[],
+  split: DukascopyIsOosSplit,
+  mtfCausalVerified: boolean,
+  tradesIs: CanonicalTradeOutcome[],
+  isMetrics: CanonicalValidationMetrics,
+  oosYears: number,
+  opts?: ExecuteCanonicalResearchOptions
+): CanonicalEngineResult {
+  const emptyOos = computeMetrics([], 10_000, oosYears);
+  return {
+    contractHash: computeContractConfigHash({ ...contract, parameters: effectiveParameters }),
+    engineId: 'CANONICAL-RESEARCH-ENGINE-V2',
+    engineVersion: '2.0.0',
+    codeVersion: CANONICAL_RESEARCH_CODE_VERSION,
+    effectiveParameters,
+    defaultsUsed,
+    supportedContractParts: [
+      'RULE_FAITHFUL_EXECUTION',
+      'STRICT_PARAMETER_SCHEMA',
+      'BID_ASK_PER_BAR_COSTS',
+      'ROLLOVER_AWARE_TRIPLE_SWAP',
+      'CAUSAL_NEXT_BAR_OPEN',
+      'WILDER_ADX_FILTER',
+      'EMP010_HISTORICAL_SESSION_SPREAD',
+      'COMPACT_CAUSAL_MTF_M15_H1_H4',
+      'FAST_PRELIMINARY_SCREEN',
+    ],
+    dataProvenance: {
+      dataSource: DUKASCOPY_SOURCE_ID,
+      dataCategory: 'HISTORICAL_DUKASCOPY_BID_ASK',
+      timeframe: contract.timeframe,
+      sha256: split.sha256,
+      inSampleWindowUtc: split.inSampleWindowUtc,
+      embargoWindowUtc: split.embargoWindowUtc,
+      outOfSampleWindowUtc: split.outOfSampleWindowUtc,
+      barsInSample: split.inSampleBars.length,
+      barsEmbargo: split.embargoBars.length,
+      barsOutOfSample: split.outOfSampleBars.length,
+      mtfCausalVerified,
+      emp010HistoricalContextApplied: true,
+    },
+    tradesIs,
+    tradesOos: [],
+    validation: {
+      methodologyVersion: '2.0.0',
+      thresholdsApplied: STRICT_GOVERNANCE_THRESHOLDS,
+      isMetrics,
+      oosMetrics: emptyOos,
+      walkForward: {
+        method: 'INSUFFICIENT_BARS',
+        totalFolds: 0,
+        positiveFolds: 0,
+        embargoBars: 0,
+        foldProfitFactors: [],
+        foldNetPnls: [],
+        foldDetails: [],
+        strictlyNonOverlapping: true,
+        passed: false,
+      },
+      bootstrap95Ci: runMovingBlockBootstrapCi([], contract.seed, 0),
+      dsr: computeDeflatedSharpeRatio([], { numTrials: opts?.totalFamilyTrials ?? 1 }),
+      pbo: computeCscvPbo([]),
+      bhFdr: {
+        method: 'INSUFFICIENT_TRADES',
+        rawPValue: null,
+        adjustedQ: null,
+        rankInFamily: null,
+        bonferroniComparison: null,
+        totalTestsInFamily: opts?.totalFamilyTrials ?? 1,
+        passed: false,
+      },
+      monteCarlo: runMonteCarloDd([], contract.seed, 0),
+      newsContextDisclosure: {
+        emp008Status: 'BLOCKED',
+        reason: 'HISTORICAL_NEWS_CONSENSUS_UNAVAILABLE_FREE_SOURCES',
+        syntheticCalendarFabricated: false,
+      },
+      allStrictGatesPassed: false,
+      failureReasons: [
+        tradesIs.length < 20
+          ? `STAGE1_EARLY_REJECT_INSUFFICIENT_IS_TRADES (${tradesIs.length} < 20)`
+          : `STAGE1_EARLY_REJECT_NEGATIVE_IS_PF (${isMetrics.profitFactor} < 0.85)`,
+      ],
+    },
+    executionMs: Math.max(1, Date.now() - t0),
+  };
+}
+
+/**
+ * Executes a CanonicalResearchContract strictly against the 6-year Dukascopy Spot Bid+Ask archive
+ * with causal M15/H1/H4 synchronization, historical EMP-010 session/spread filtering,
+ * and unchanged strict statistical governance gates.
+ */
+export function executeCanonicalResearchOn6YrArchive(
+  contract: CanonicalResearchContract,
+  opts?: ExecuteCanonicalResearchOptions
+): CanonicalEngineResult {
+  const t0 = Date.now();
+  const { effectiveParameters, defaultsUsed } = validateAndResolveFamilyParameters(
+    contract.family,
+    contract.parameters
+  );
+
+  const split = opts?.preloadedSplit ?? getDukascopyStrictIsOosSplit(contract.timeframe);
+  if (!split.strictlyNonOverlapping) {
+    throw new Error(`IS_OOS_OVERLAP_DETECTED for ${contract.timeframe}`);
+  }
+
+  let mtfIsDirs: { h1Dirs: Int8Array; h4Dirs: Int8Array } | undefined;
+  let mtfOosDirs: { h1Dirs: Int8Array; h4Dirs: Int8Array } | undefined;
+  let mtfCausalVerified = true;
+
+  if (contract.timeframe === 'M15' && contract.requireMtfAlignment) {
+    const h1Series = opts?.preloadedCompactMtf?.h1 ?? loadCompactHigherTfCloses('H1');
+    const h4Series = opts?.preloadedCompactMtf?.h4 ?? loadCompactHigherTfCloses('H4');
+    const isRes = computeCausalMtfTrendDirsCompact(split.inSampleBars, h1Series, h4Series);
+    const oosRes = computeCausalMtfTrendDirsCompact(split.outOfSampleBars, h1Series, h4Series);
+    mtfIsDirs = { h1Dirs: isRes.h1Dirs, h4Dirs: isRes.h4Dirs };
+    mtfOosDirs = { h1Dirs: oosRes.h1Dirs, h4Dirs: oosRes.h4Dirs };
+    mtfCausalVerified = isRes.mtfCausalVerified && oosRes.mtfCausalVerified;
+  }
+
+  const isYears = Math.max(0.05, (split.inSampleBars[split.inSampleBars.length - 1].closeTs - split.inSampleBars[0].ts) / (365.25 * 86_400_000));
+  const oosYears = Math.max(0.05, (split.outOfSampleBars[split.outOfSampleBars.length - 1].closeTs - split.outOfSampleBars[0].ts) / (365.25 * 86_400_000));
+
+  const tradesIs = simulateContractOnBidAskBars(split.inSampleBars, contract, effectiveParameters, mtfIsDirs);
+  const isMetrics = computeMetrics(tradesIs, 10_000, isYears);
+
+  if (opts?.fastPreliminaryOnly && (tradesIs.length < 20 || isMetrics.profitFactor < 0.85)) {
+    return buildStage1RejectResult(t0, contract, effectiveParameters, defaultsUsed, split, mtfCausalVerified, tradesIs, isMetrics, oosYears, opts);
+  }
+
+  const oosIndicators = precomputeWindowIndicators(split.outOfSampleBars, 0, split.outOfSampleBars.length, effectiveParameters);
+  const tradesOos = simulateContractOnBidAskBars(split.outOfSampleBars, contract, effectiveParameters, mtfOosDirs, oosIndicators);
+  const oosMetrics = computeMetrics(tradesOos, 10_000, oosYears);
+
+  const wfEmbargoBars = contract.timeframe === 'M15' ? 96 : 24;
+  const walkForward = runRollingWalkForward(
+    split.outOfSampleBars,
+    contract,
+    effectiveParameters,
+    mtfOosDirs,
+    3,
+    wfEmbargoBars,
+    oosIndicators
+  );
+
+  return finalizeCanonicalResult(t0, contract, effectiveParameters, defaultsUsed, split, mtfCausalVerified, tradesIs, isMetrics, tradesOos, oosMetrics, walkForward, opts);
+}
+
+/**
+ * Cooperative async variant of executeCanonicalResearchOn6YrArchive that yields to the
+ * Node.js event loop between IS, OOS, and rolling walk-forward folds so HTTP routes such
+ * as /health remain responsive during long M15/H1 research cycles.
+ * Produces bit-for-bit identical numerical results to the sync variant.
+ */
+export async function executeCanonicalResearchOn6YrArchiveAsync(
+  contract: CanonicalResearchContract,
+  opts?: ExecuteCanonicalResearchOptions
+): Promise<CanonicalEngineResult> {
+  const t0 = Date.now();
+  const { effectiveParameters, defaultsUsed } = validateAndResolveFamilyParameters(
+    contract.family,
+    contract.parameters
+  );
+
+  const split = opts?.preloadedSplit ?? getDukascopyStrictIsOosSplit(contract.timeframe);
+  if (!split.strictlyNonOverlapping) {
+    throw new Error(`IS_OOS_OVERLAP_DETECTED for ${contract.timeframe}`);
+  }
+
+  let mtfIsDirs: { h1Dirs: Int8Array; h4Dirs: Int8Array } | undefined;
+  let mtfOosDirs: { h1Dirs: Int8Array; h4Dirs: Int8Array } | undefined;
+  let mtfCausalVerified = true;
+
+  if (contract.timeframe === 'M15' && contract.requireMtfAlignment) {
+    const h1Series = opts?.preloadedCompactMtf?.h1 ?? loadCompactHigherTfCloses('H1');
+    const h4Series = opts?.preloadedCompactMtf?.h4 ?? loadCompactHigherTfCloses('H4');
+    const isRes = computeCausalMtfTrendDirsCompact(split.inSampleBars, h1Series, h4Series);
+    const oosRes = computeCausalMtfTrendDirsCompact(split.outOfSampleBars, h1Series, h4Series);
+    mtfIsDirs = { h1Dirs: isRes.h1Dirs, h4Dirs: isRes.h4Dirs };
+    mtfOosDirs = { h1Dirs: oosRes.h1Dirs, h4Dirs: oosRes.h4Dirs };
+    mtfCausalVerified = isRes.mtfCausalVerified && oosRes.mtfCausalVerified;
+    await yieldImmediate();
+  }
+
+  const isYears = Math.max(0.05, (split.inSampleBars[split.inSampleBars.length - 1].closeTs - split.inSampleBars[0].ts) / (365.25 * 86_400_000));
+  const oosYears = Math.max(0.05, (split.outOfSampleBars[split.outOfSampleBars.length - 1].closeTs - split.outOfSampleBars[0].ts) / (365.25 * 86_400_000));
+
+  const tradesIs = simulateContractOnBidAskBars(split.inSampleBars, contract, effectiveParameters, mtfIsDirs);
+  const isMetrics = computeMetrics(tradesIs, 10_000, isYears);
+  await yieldImmediate();
+
+  if (opts?.fastPreliminaryOnly && (tradesIs.length < 20 || isMetrics.profitFactor < 0.85)) {
+    return buildStage1RejectResult(t0, contract, effectiveParameters, defaultsUsed, split, mtfCausalVerified, tradesIs, isMetrics, oosYears, opts);
+  }
+
+  const oosIndicators = precomputeWindowIndicators(split.outOfSampleBars, 0, split.outOfSampleBars.length, effectiveParameters);
+  const tradesOos = simulateContractOnBidAskBars(split.outOfSampleBars, contract, effectiveParameters, mtfOosDirs, oosIndicators);
+  const oosMetrics = computeMetrics(tradesOos, 10_000, oosYears);
+  await yieldImmediate();
+
+  const wfEmbargoBars = contract.timeframe === 'M15' ? 96 : 24;
+  const walkForward = await runRollingWalkForwardAsync(
+    split.outOfSampleBars,
+    contract,
+    effectiveParameters,
+    mtfOosDirs,
+    3,
+    wfEmbargoBars,
+    oosIndicators
+  );
+
+  return finalizeCanonicalResult(t0, contract, effectiveParameters, defaultsUsed, split, mtfCausalVerified, tradesIs, isMetrics, tradesOos, oosMetrics, walkForward, opts);
 }

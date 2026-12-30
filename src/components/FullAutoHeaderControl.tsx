@@ -165,9 +165,20 @@ export const FullAutoHeaderControl: React.FC<FullAutoHeaderControlProps> = ({
   useEffect(() => {
     void fetchStatus();
     const timer = window.setInterval(() => {
-      void fetchStatus();
+      if (document.visibilityState === 'visible') {
+        void fetchStatus();
+      }
     }, 15_000);
-    return () => window.clearInterval(timer);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchStatus();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [fetchStatus]);
 
   useEffect(() => {

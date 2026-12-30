@@ -24,7 +24,7 @@ import {
   computeContractConfigHash,
   computeCscvPbo,
   computeDeflatedSharpeRatio,
-  executeCanonicalResearchOn6YrArchive,
+  executeCanonicalResearchOn6YrArchiveAsync,
   runEmp006LiquidityLabAdapter,
   runEmp007ExecutionCostAdapter,
   validateAndResolveFamilyParameters,
@@ -33,6 +33,10 @@ import {
   type CanonicalStrategyFamily,
   type CanonicalValidationMetrics,
 } from './canonicalResearchContract.ts';
+import {
+  clearCsvArchiveCache,
+  getCsvArchiveCacheTelemetry,
+} from './historicalCsvArchiveEngine.ts';
 import { evaluateSessionAndLiquidityConditions } from './emp010SessionEngine.ts';
 import { buildAll12PeerContracts } from '../../EMP_007_EXECUTION/backend/governanceReportsContracts.ts';
 import { ensureEmp005Database } from '../../EMP_005_QUANT/database/repositories/sqliteEmp005Repo.ts';
@@ -51,6 +55,40 @@ const EVIDENCE_DIR = path.resolve(process.cwd(), 'data/research_evidence');
 const DEFAULT_BATCH_SIZE = 6;
 const MAX_BATCH_SIZE = 12;
 const getMaxResearchRssMb = () => Number(process.env.MAX_RESEARCH_RSS_MB || 440);
+
+// Single-flight protection: prevents concurrent research cycles from stacking RSS on 512MB hosts.
+let activeResearchCycleId: string | null = null;
+let activeResearchCycleTimeframe: DukascopyTimeframe | null = null;
+let activeResearchCycleStartedAt: string | null = null;
+
+export function getActiveResearchCycleStatus() {
+  return {
+    inFlight: activeResearchCycleId !== null,
+    cycleId: activeResearchCycleId,
+    timeframe: activeResearchCycleTimeframe,
+    startedAt: activeResearchCycleStartedAt,
+  };
+}
+
+export function getUnifiedHistoricalCacheTelemetry() {
+  const dukascopy = getDukascopyCacheTelemetry();
+  const csvArchive = getCsvArchiveCacheTelemetry();
+  return {
+    dukascopy,
+    csvArchive,
+    totalEstimatedBytes: dukascopy.estimatedCacheBytes + csvArchive.estimatedTotalBytes,
+    combinedMaxBudgetBytes: dukascopy.maxCacheBytes + csvArchive.maxCacheBytes,
+  };
+}
+
+export function clearAllHistoricalCaches(): void {
+  clearDukascopyArchiveCache();
+  clearCsvArchiveCache();
+}
+
+function yieldEventLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
 
 function getProcessMemoryMb() {
   const m = process.memoryUsage();
@@ -747,6 +785,14 @@ export interface BoundedResearchCycleOptions {
 
 export async function runBoundedResearchCycle(opts: BoundedResearchCycleOptions = {}) {
   ensureStrategicOrchestratorTables();
+  if (activeResearchCycleId !== null) {
+    const err = new Error(
+      `RESEARCH_CYCLE_IN_FLIGHT: cycleId=${activeResearchCycleId} timeframe=${activeResearchCycleTimeframe} startedAt=${activeResearchCycleStartedAt}`
+    ) as Error & { code?: string };
+    err.code = 'RESEARCH_CYCLE_IN_FLIGHT';
+    throw err;
+  }
+
   const cycleStart = Date.now();
   const nowIso = new Date().toISOString();
   const timeframe: DukascopyTimeframe = opts.timeframe ?? 'H1';
@@ -759,6 +805,11 @@ export async function runBoundedResearchCycle(opts: BoundedResearchCycleOptions 
     throw new Error(`DUKASCOPY_ARCHIVE_UNAVAILABLE for timeframe=${timeframe}`);
   }
 
+  activeResearchCycleId = cycleId;
+  activeResearchCycleTimeframe = timeframe;
+  activeResearchCycleStartedAt = nowIso;
+
+  try {
   const archiveSha256 = getDukascopyFileSha256(timeframe);
   const stageTimings: Record<string, number> = {};
 
@@ -810,7 +861,7 @@ export async function runBoundedResearchCycle(opts: BoundedResearchCycleOptions 
   const tStage2 = Date.now();
   const memBeforeLoad = getProcessMemoryMb();
   if (timeframe === 'M15') {
-    clearDukascopyArchiveCache();
+    clearAllHistoricalCaches();
   }
   const preloadedCompactMtf: { h1: CompactHigherTfSeries; h4: CompactHigherTfSeries } | undefined =
     timeframe === 'M15'
@@ -822,7 +873,7 @@ export async function runBoundedResearchCycle(opts: BoundedResearchCycleOptions 
   let peakRssMb = Math.max(memBeforeLoad.rssMb, memAfterLoad.rssMb);
 
   if (memAfterLoad.rssMb > getMaxResearchRssMb()) {
-    clearDukascopyArchiveCache();
+    clearAllHistoricalCaches();
     db.prepare(
       `UPDATE research_cycles SET status = 'MEMORY_GUARD_BLOCKED', summary_json = ?, completed_at = ? WHERE cycle_id = ?`
     ).run(
@@ -987,10 +1038,11 @@ export async function runBoundedResearchCycle(opts: BoundedResearchCycleOptions 
     let fullValMs = 0;
     let result;
     if (opts.fastScreenBeforeFullValidation ?? true) {
-      const prelim = executeCanonicalResearchOn6YrArchive(contract, {
+      const prelim = await executeCanonicalResearchOn6YrArchiveAsync(contract, {
         totalFamilyTrials: batchSize,
         fastPreliminaryOnly: true,
         preloadedCompactMtf,
+        preloadedSplit: split,
       });
       screenMs = Date.now() - tRunStart;
       screenTimes.push(screenMs);
@@ -999,29 +1051,32 @@ export async function runBoundedResearchCycle(opts: BoundedResearchCycleOptions 
         preliminaryRejected++;
       } else {
         const tFull = Date.now();
-        result = executeCanonicalResearchOn6YrArchive(contract, {
+        result = await executeCanonicalResearchOn6YrArchiveAsync(contract, {
           totalFamilyTrials: batchSize,
           fastPreliminaryOnly: false,
           mcPaths: opts.mcPaths ?? 500,
           bootstrapIterations: opts.bootstrapIterations ?? 500,
           preloadedCompactMtf,
+          preloadedSplit: split,
         });
         fullValMs = Date.now() - tFull;
         fullValTimes.push(fullValMs);
         fullValidationsRun++;
       }
     } else {
-      result = executeCanonicalResearchOn6YrArchive(contract, {
+      result = await executeCanonicalResearchOn6YrArchiveAsync(contract, {
         totalFamilyTrials: batchSize,
         fastPreliminaryOnly: false,
         mcPaths: opts.mcPaths ?? 500,
         bootstrapIterations: opts.bootstrapIterations ?? 500,
         preloadedCompactMtf,
+        preloadedSplit: split,
       });
       fullValMs = Date.now() - tRunStart;
       fullValTimes.push(fullValMs);
       fullValidationsRun++;
     }
+    await yieldEventLoop();
 
     experimentsRun++;
     const isStage1Rejected = result.validation.failureReasons.some((r) => r.startsWith('STAGE1_EARLY_REJECT'));
@@ -1348,7 +1403,7 @@ export async function runBoundedResearchCycle(opts: BoundedResearchCycleOptions 
     });
   }
   if (timeframe === 'M15') {
-    clearDukascopyArchiveCache();
+    clearAllHistoricalCaches();
   }
   stageTimings.emp005ResearchBatchMs = Date.now() - tStage3;
 
@@ -1412,6 +1467,7 @@ export async function runBoundedResearchCycle(opts: BoundedResearchCycleOptions 
       endCycle: getProcessMemoryMb(),
       peakRssMb: Number(Math.max(peakRssMb, getProcessMemoryMb().rssMb).toFixed(2)),
       cache: getDukascopyCacheTelemetry(),
+      unifiedCache: getUnifiedHistoricalCacheTelemetry(),
     },
     governanceThresholdsUnchanged: STRICT_GOVERNANCE_THRESHOLDS,
     emp006Context: emp6Settled.status === 'fulfilled' ? emp6Settled.value : { error: String(emp6Settled.reason) },
@@ -1482,6 +1538,13 @@ export async function runBoundedResearchCycle(opts: BoundedResearchCycleOptions 
   });
 
   return finalSummary;
+  } finally {
+    if (activeResearchCycleId === cycleId) {
+      activeResearchCycleId = null;
+      activeResearchCycleTimeframe = null;
+      activeResearchCycleStartedAt = null;
+    }
+  }
 }
 
 // ── 7. Automatic CEO-001 Strategy Submission (Section 18 — zero auto-approval)
@@ -1740,6 +1803,8 @@ export function getStrategicOrchestratorOverview() {
     strictGovernanceThresholds: STRICT_GOVERNANCE_THRESHOLDS,
     archiveInventory: getDukascopyArchiveInventorySummary(),
     cacheTelemetry: getDukascopyCacheTelemetry(),
+    unifiedCacheTelemetry: getUnifiedHistoricalCacheTelemetry(),
+    activeResearchCycle: getActiveResearchCycleStatus(),
     offlineEvidence: reconcileOfflineEvidenceInventory(),
     employeeCapabilities: {
       'MGR-002': { role: 'STRATEGIC_RESEARCH_ORCHESTRATOR', status: 'ACTIVE', autoApproveAuthority: false },

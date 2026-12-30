@@ -4252,7 +4252,14 @@ export function registerApiRoutes(app: Express): void {
       });
       res.json({ ok: true, ...result });
     } catch (err) {
-      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'فشل تشغيل دورة البحث المحدودة.' });
+      const msg = err instanceof Error ? err.message : 'فشل تشغيل دورة البحث المحدودة.';
+      if (msg.startsWith('RESEARCH_CYCLE_IN_FLIGHT')) {
+        return res.status(409).json({ ok: false, code: 'RESEARCH_CYCLE_IN_FLIGHT', error: msg });
+      }
+      if (msg.startsWith('MEMORY_GUARD_BLOCKED')) {
+        return res.status(503).json({ ok: false, code: 'MEMORY_GUARD_BLOCKED', error: msg });
+      }
+      res.status(500).json({ ok: false, error: msg });
     }
   });
 

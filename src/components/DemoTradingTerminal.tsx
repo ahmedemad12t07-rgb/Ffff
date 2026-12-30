@@ -105,9 +105,20 @@ export const DemoTradingTerminal: React.FC<Props> = ({
   useEffect(() => {
     if (!autoPoll) return;
     const timer = window.setInterval(() => {
-      void loadState(true);
+      if (document.visibilityState === 'visible') {
+        void loadState(true);
+      }
     }, 10000);
-    return () => window.clearInterval(timer);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void loadState(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [autoPoll, loadState]);
 
   const handleRefreshQuote = async () => {

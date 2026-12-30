@@ -1612,12 +1612,17 @@ export async function runMasterAutonomousCycle(
       );
     }
 
-    if (group2ActiveCount < 10) {
+    const EXPECTED_STANDBY_IDLE_UNITS = new Set(['EMP-012', 'EMP-015']);
+    const group2UnexpectedNonActive = group2Values
+      .filter(([id, s]) => s !== 'ACTIVE' && !(s === 'IDLE' && EXPECTED_STANDBY_IDLE_UNITS.has(id)))
+      .map(([id, s]) => `${id}:${s}`);
+
+    if (group2UnexpectedNonActive.length > 0) {
       addSystemEvent(
         'AUTONOMOUS_ENGINE',
         'WARNING',
         `رصد عقول غير نشطة في المجموعة الثانية (${group2ActiveCount}/10)`,
-        `الحالات المرصودة: ${group2NonActive.join(', ')}`,
+        `الحالات غير المتوقعة: ${group2UnexpectedNonActive.join(', ')} · كافة الحالات: ${group2NonActive.join(', ')}`,
         actor.id
       );
     }

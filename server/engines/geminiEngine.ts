@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { db } from '../db.ts';
 import { isOfflineBuildMode, setOfflineBuildMode } from '../offlineMode.ts';
@@ -10,6 +11,65 @@ import {
 
 export const GEMINI_PRIMARY_FLASH_MODEL = 'gemini-4-hydrogen';
 export const GEMINI_FALLBACK_FLASH_MODEL = 'gemini-3.5-flash-lite';
+
+const GEMINI_HTTP_TIMEOUT_MS = 25_000;
+const MAX_CACHED_CLIENTS = 2;
+const MAX_RESPONSE_CACHE_ENTRIES = 32;
+
+const geminiClientPool = new Map<string, GoogleGenAI>();
+const geminiResponseCache = new Map<string, { expiresAt: number; result: InstitutionalGeminiGenerationResult }>();
+let geminiClientCreations = 0;
+let geminiClientReuses = 0;
+let geminiResponseCacheHits = 0;
+let geminiResponseCacheMisses = 0;
+
+function getOrCreateGeminiClient(apiKey: string): GoogleGenAI {
+  const keyHash = crypto.createHash('sha256').update(apiKey).digest('hex');
+  const existing = geminiClientPool.get(keyHash);
+  if (existing) {
+    geminiClientReuses++;
+    // Refresh LRU order
+    geminiClientPool.delete(keyHash);
+    geminiClientPool.set(keyHash, existing);
+    return existing;
+  }
+  while (geminiClientPool.size >= MAX_CACHED_CLIENTS) {
+    const oldest = geminiClientPool.keys().next().value;
+    if (oldest === undefined) break;
+    geminiClientPool.delete(oldest);
+  }
+  const client = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      timeout: GEMINI_HTTP_TIMEOUT_MS,
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+  geminiClientPool.set(keyHash, client);
+  geminiClientCreations++;
+  return client;
+}
+
+export function getGeminiClientTelemetry() {
+  return {
+    cachedClientCount: geminiClientPool.size,
+    maxCachedClients: MAX_CACHED_CLIENTS,
+    clientCreations: geminiClientCreations,
+    clientReuses: geminiClientReuses,
+    responseCacheSize: geminiResponseCache.size,
+    maxResponseCacheEntries: MAX_RESPONSE_CACHE_ENTRIES,
+    responseCacheHits: geminiResponseCacheHits,
+    responseCacheMisses: geminiResponseCacheMisses,
+    defaultResponseCacheEnabled: false,
+  };
+}
+
+export function clearGeminiClientCache(): void {
+  geminiClientPool.clear();
+  geminiResponseCache.clear();
+}
 
 export type GeminiProviderState =
   | 'KEY_MISSING'
@@ -196,6 +256,11 @@ export async function generateInstitutionalGeminiContent(params: {
   respectOfflineMode?: boolean;
   useThinkingConfig?: boolean;
   allowGoogleApiKeyFallback?: boolean;
+  /**
+   * Opt-in short-TTL response cache (ms). Defaults to 0 (DISABLED) so fresh evidence,
+   * governance decisions, approvals, and authorizations are NEVER served from cache.
+   */
+  cacheTtlMs?: number;
 }): Promise<InstitutionalGeminiGenerationResult> {
   const start = Date.now();
   const respectOffline = params.respectOfflineMode !== false;
@@ -247,16 +312,43 @@ export async function generateInstitutionalGeminiContent(params: {
     };
   }
 
+  const cacheTtlMs =
+    typeof params.cacheTtlMs === 'number' && Number.isFinite(params.cacheTtlMs) && params.cacheTtlMs > 0
+      ? Math.min(300_000, Math.floor(params.cacheTtlMs))
+      : 0;
+  const responseCacheKey =
+    cacheTtlMs > 0
+      ? crypto
+          .createHash('sha256')
+          .update(
+            JSON.stringify([
+              GEMINI_PRIMARY_FLASH_MODEL,
+              params.systemInstruction ?? '',
+              params.contents,
+              params.responseMimeType ?? '',
+              Boolean(params.lowLatency),
+              params.useThinkingConfig !== false,
+            ])
+          )
+          .digest('hex')
+      : null;
+
+  if (responseCacheKey) {
+    const cached = geminiResponseCache.get(responseCacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      geminiResponseCacheHits++;
+      geminiResponseCache.delete(responseCacheKey);
+      geminiResponseCache.set(responseCacheKey, cached);
+      return { ...cached.result, latencyMs: Date.now() - start };
+    }
+    if (cached) {
+      geminiResponseCache.delete(responseCacheKey);
+    }
+    geminiResponseCacheMisses++;
+  }
+
   try {
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        timeout: 25_000,
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
+    const ai = getOrCreateGeminiClient(apiKey);
     const result = await generateWithFlashFallback(ai, {
       contents: params.contents,
       systemInstruction: params.systemInstruction,
@@ -267,7 +359,7 @@ export async function generateInstitutionalGeminiContent(params: {
     const latencyMs = Date.now() - start;
     recordServiceSuccess('GEMINI_API', latencyMs, { failureThreshold: 4, cooldownMs: 25_000 });
     clearSystemOfflineIfNeeded();
-    return {
+    const out: InstitutionalGeminiGenerationResult = {
       ok: true,
       configured: true,
       offlineBlocked: false,
@@ -278,6 +370,15 @@ export async function generateInstitutionalGeminiContent(params: {
       text: result.text,
       latencyMs,
     };
+    if (responseCacheKey && cacheTtlMs > 0) {
+      while (geminiResponseCache.size >= MAX_RESPONSE_CACHE_ENTRIES) {
+        const oldest = geminiResponseCache.keys().next().value;
+        if (oldest === undefined) break;
+        geminiResponseCache.delete(oldest);
+      }
+      geminiResponseCache.set(responseCacheKey, { expiresAt: Date.now() + cacheTtlMs, result: out });
+    }
+    return out;
   } catch (err) {
     const latencyMs = Date.now() - start;
     const safeErr = redactUrlAndSecrets(err instanceof Error ? err.message : String(err), apiKey);
