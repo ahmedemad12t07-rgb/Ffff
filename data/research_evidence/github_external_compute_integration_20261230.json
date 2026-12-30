@@ -1,0 +1,195 @@
+{
+  "checkpoint": "CHK-SUPREME-GITHUB-EXTERNAL-COMPUTE-20261230",
+  "missionTitle": "SUPREME GOLD AI INSTITUTION — تكامل الحوسبة البحثية الخارجية (GitHub Actions — مستودع عام مجاني)",
+  "generatedAtUtc": "2026-12-30T18:52:00.000Z",
+  "reportLanguage": "ar",
+  "finalVerdict": "READY WITH LIMITATIONS",
+  "allowedVerdictValues": [
+    "EXTERNAL RESEARCH COMPUTE READY",
+    "READY WITH LIMITATIONS",
+    "BLOCKED — SECURITY OR POLICY",
+    "NOT IMPLEMENTED — INSUFFICIENT EVIDENCE"
+  ],
+  "sectionClassifications": {
+    "A_repositorySecurityAndPublicExposureAudit": "VERIFIED",
+    "B_githubEnvironmentAndActionsDiscovery": "UNVERIFIABLE",
+    "C_externalComputeSuitabilityClassification": "VERIFIED",
+    "D_githubTermsAndFreeTierPolicyCompliance": "VERIFIED",
+    "E_externalExecutionArchitecture": "IMPLEMENTED",
+    "F_secretsAndDataIsolation": "VERIFIED",
+    "G_implementedWorkflowsAndIntegrationModules": "IMPLEMENTED",
+    "H_verifiableExternalResultContract": "IMPLEMENTED",
+    "I_authoritativeStateAndGovernancePreservation": "VERIFIED",
+    "J_verificationResultsLocalVsRemoteCloud": "READY WITH LIMITATIONS",
+    "K_remainingLimitationsAndNextSafeStep": "VERIFIED"
+  },
+  "sections": {
+    "A_فحص_أمن_المستودع_والتعرض_العام": {
+      "status": "VERIFIED",
+      "ملخص": "تم فحص المستودع المحلي بالكامل للتحقق من الأسرار وملفات البيئة وقواعد البيانات والأصول المتتبعة قبل أي تكامل مع GitHub Actions.",
+      "نتائج_الفحص": [
+        {
+          "البند": "ملفات البيئة والأسرار (.env)",
+          "الحالة": "VERIFIED",
+          "الدليل": "ملف .gitignore يستبعد .env* ويسمح فقط بـ !.env.example. ملف .env.example يحتوي قيماً نائبة فارغة فقط (MY_GEMINI_API_KEY, MY_APP_URL) دون أي مفاتيح فعلية."
+        },
+        {
+          "البند": "قواعد البيانات والنسخ الاحتياطية (*.db, SQLite)",
+          "الحالة": "VERIFIED",
+          "الدليل": "ملف .gitignore يستبعد data/supreme_gold.db و data/*.db* و *.sqlite* و data/backups/ و *.pem و *.key و *service-account*.json و *credentials*.json."
+        },
+        {
+          "البند": "فحص الأسرار البرمجية الحرجة (GEMINI_API_KEY / DATABASE_URL / SESSION_SECRET / DERIV_API_TOKEN / B2)",
+          "الحالة": "VERIFIED",
+          "الدليل": "لم يُعثر على أي سر تشغيلي أو مفتاح قاعدة بيانات أو توكن تداول مخزن في الشيفرة المصدرية. السلاسل الاختبارية الموجودة في __tests__ اصطناعية بالكامل."
+        },
+        {
+          "البند": "ملاحظات التعرض العام الموثقة (يجب معالجتها قبل جعل المستودع عاماً)",
+          "الحالة": "VERIFIED",
+          "التفاصيل": [
+            "وجود بريد المالك الشخصي (OWNER_EMAIL / PROTECTED_OWNER_EMAIL) مكتوباً صراحة داخل server/routes.ts و src/pages/SettingsConnectivityAlertsPage.tsx و firestore.rules و EMP_007_EXECUTION/docs/security/security_spec.md — لا يمثل كلمة سر، لكنه يكشف معرف حساب شخصي إذا نُشر المستودع للعامة دون نقله لمتغير بيئة.",
+            "وجود ملف firebase-applet-config.json يتضمن إعدادات عميل الويب القياسية (projectId, appId, apiKey المتصفح) — وهي مفاتيح عميل متصفح وليست مفاتيح خدمة إدارية، لكن يجب التأكد من صرامة firestore.rules عند النشر العام.",
+            "وجود لقطة شاشة في public/assets/aistudio/ وملفات أرشيف تاريخي مضغوطة في data/research_historical/dukascopy_xauusd_m1/ (أكبر ملف مفرد 19 ميجابايت، أقل بكثير من حد GitHub البالغ 100 ميجابايت)."
+          ]
+        }
+      ]
+    },
+    "B_اكتشاف_بيئة_GitHub_وإعدادات_Actions": {
+      "status": "UNVERIFIABLE",
+      "ملخص": "مساحة العمل الحالية (/app/applet) لا تحتوي على مجلد .git أو معلومات remote أو اتصال بواجهة GitHub API.",
+      "العناصر_غير_القابلة_للتحقق_محلياً": [
+        "رؤية المستودع الفعلية على GitHub (public أم private).",
+        "حالة تفعيل GitHub Actions في إعدادات المستودع (Enabled / Disabled / Restricted).",
+        "سياسة صلاحيات GITHUB_TOKEN الافتراضية على مستوى المستودع أو المؤسسة.",
+        "تنفيذ فعلي لـ workflow على خوادم GitHub السحابية."
+      ],
+      "ما_تم_التحقق_منه_محلياً": "لم يكن هناك مجلد .github/workflows مسبقاً، وقد تم إنشاء سير عمل مقيد ومثبت بالـ SHA دون الاعتماد على أي GitHub Secrets."
+    },
+    "C_تصنيف_أحمال_العمل_وملاءمة_الحوسبة_الخارجية": {
+      "status": "VERIFIED",
+      "مؤهلة_للتنفيذ_الخارجي_المعزول": [
+        "فحوص TypeScript (npm run lint) واختبارات Vitest التعاقدية والإحصائية دون قاعدة بيانات حية.",
+        "محاكاة البحث الكمي المعيارية عبر executeCanonicalResearchOn6YrArchiveAsync / runBoundedResearchCycle على أطر M15 و H1 و H4 باستخدام قاعدة SQLite مؤقتة داخل مجلد النظام المؤقت فقط.",
+        "حسابات DSR (Bailey & López de Prado) و CSCV/PBO و BH-FDR و Rolling Walk-Forward و Moving-Block Bootstrap CI و Monte Carlo DD."
+      ],
+      "يجب_أن_تبقى_على_Render_فقط": [
+        "تغذية السوق الحية (Deriv WebSocket, TwelveData, freeGoldFeedEngine).",
+        "حالة المؤسسة المعتمدة وقاعدة البيانات الإنتاجية (data/supreme_gold.db و PostgreSQL و pg_mind_sync_outbox).",
+        "التنفيذ التجريبي / محطة التداول وحالة broker_mode = DISABLED_NO_LIVE_TRADING ومنع MT5.",
+        "قرارات الموافقة والرفض والإرجاع من CEO-001 وبوابات المراجعة MGR-003 و MGR-004 و EMP-011.",
+        "حلقة المزامنة الذاتية واستدعاءات Gemini API (GEMINI_API_KEY)."
+      ]
+    },
+    "D_الامتثال_لشروط_GitHub_والباقة_المجانية": {
+      "status": "VERIFIED",
+      "المراجع_الرسمية_التي_تم_التحقق_منها": "توثيق docs.github.com الرسمي للمستودعات العامة المجانية (GitHub Free).",
+      "حدود_المستودع_العام_المطبقة": [
+        "المشغلات القياسية المجانية (ubuntu-latest) توفر حالياً 4 vCPU و 16 GB RAM و 14 GB SSD في المستودعات العامة بدقائق غير محدودة دون أي رسوم، مع سقف حساب 20 مهمة متزامنة وحد أقصى 6 ساعات لكل مهمة.",
+        "تم تقييد workflow لدينا بـ timeout-minutes: 20 (أو 10 في فحص PR) وتشغيل يدوي مقيد (workflow_dispatch) فقط دون أي جدول زمني مستمر (لا يوجد schedule cron) ودون أي تعدين أو خوادم دائمة أو حوسبة موزعة.",
+        "سعة تخزين المخرجات (Artifacts) على الباقة المجانية 500 MB، لذا تم ضبط حفظ المخرج على ملف JSON إحصائي مختصر واحد فقط وبمدة احتفاظ قصيرة (retention-days: 14)."
+      ]
+    },
+    "E_هندسة_التنفيذ_الخارجي_والعزل": {
+      "status": "IMPLEMENTED",
+      "التدفق": [
+        "1. التحفيز اليدوي المحدود عبر workflow_dispatch (أو فحص العقود فقط على pull_request) بصلاحية contents: read حصراً.",
+        "2. فرض عزل كامل قبل تحميل أي محرك بحث: OFFLINE_BUILD_MODE=true، وحذف DATABASE_URL و GEMINI_API_KEY و DERIV_API_TOKEN و TWELVE_DATA_API_KEY، وتوجيه SUPREME_GOLD_DB_PATH إلى مسار فريد داخل os.tmpdir().",
+        "3. التحقق عبر assertIsolatedExternalExecutionEnv من منع أي كتابة داخل مجلد data/ في المستودع.",
+        "4. تشغيل runBoundedResearchCycle بأحجام مقيدة (batchSize 1..9، mcPaths 100..2000، bootstrap 100..2000، أطر H1/M15/H4 فقط).",
+        "5. إغلاق وتنظيف قاعدة SQLite المؤقتة في كتلة finally وإنتاج غلاف نتيجة إحصائي منزوع البيانات الحساسة ومختوم بـ SHA-256."
+      ]
+    },
+    "F_عزل_الأسرار_والبيانات": {
+      "status": "VERIFIED",
+      "الضوابط": [
+        "لا يحتوي ملف workflow على أي إشارة إلى secrets.* إطلاقاً.",
+        "لا يتم تمرير DATABASE_URL أو SESSION_SECRET أو مفاتيح Gemini أو مفاتيح البروكر.",
+        "ماسح التسريب scanSerializedTextForSecretLeaks يفحص المخرج التسلسلي ضد أنماط PostgreSQL URIs و API keys و Private Keys و Personal Emails قبل الحفظ والرفع.",
+        "يتم تمرير مدخلات workflow_dispatch عبر متغيرات env مع تحقق regex صارم للـ seed لمنع حقن الأوامر."
+      ]
+    },
+    "G_سير_العمل_والوحدات_المنفذة": {
+      "status": "IMPLEMENTED",
+      "الملفات_المضافة": [
+        {
+          "المسار": "server/engines/externalResearchComputeContract.ts",
+          "الدور": "عقد النتائج الخارجية الموثق (SUPREME_EXTERNAL_RESEARCH_RESULT_V1)، دوال حراسة العزل، فحص الحدود، ماسح تسريب الأسرار، وحساب/التحقق من resultSha256 على Render."
+        },
+        {
+          "المسار": "scripts/run-external-research.ts",
+          "الدور": "أداة سطر أوامر معزولة تشغل دورة البحث الكمي في قاعدة مؤقتة داخل tmp ثم تحقق النتيجة وتنظف الملفات المؤقتة، مع دعم --verify-only."
+        },
+        {
+          "المسار": ".github/workflows/external-research-compute.yml",
+          "الدور": "سير عمل GitHub Actions بصلاحية contents: read، مثبت بـ commit SHA لإجراءات checkout/setup-node/upload-artifact، محدد بـ timeout-minutes: 20 دون أي أسرار."
+        },
+        {
+          "المسار": "server/engines/__tests__/githubExternalCompute.test.ts",
+          "الدور": "اختبارات حتمية لتطابق البصمة، رفض التلاعب، منع تصعيد السلطة، قيود العزل، وفحص امتثال ملف YAML."
+        }
+      ],
+      "استمرارية_التطبيق_عند_تعطل_Actions": "التطبيق الرئيسي على Render يعمل بشكل مستقل 100% دون أي اعتماد تشغيلي على توفر GitHub Actions."
+    },
+    "H_عقد_النتائج_الخارجية_القابل_للتحقق": {
+      "status": "IMPLEMENTED",
+      "الحقول_الإلزامية": [
+        "contractType (SUPREME_EXTERNAL_RESEARCH_RESULT_V1)",
+        "authority (EXTERNAL_EVIDENCE_ONLY_NO_APPROVAL)",
+        "executionMode, jobId, sourceCommitSha, workflowRunId",
+        "codeVersion, engineVersion, datasetIdentity, datasetSha256, timeframe, executedAtUtc",
+        "researchParameters, governanceThresholdsSnapshot, safetyState",
+        "summary, outcomes (ملخصات إحصائية منظفة بدون مصفوفات صفقات ضخمة أو بيانات حساسة)",
+        "validationStatus, warnings, errors, resultSha256"
+      ],
+      "آلية_التحقق_على_Render": "الدالة verifyExternalResearchResult تعيد حساب SHA-256 القياسي، وتقارن datasetSha256 مع أرشيف Dukascopy المحلي، وتتحقق من عدم المساس بعتبات STRICT_GOVERNANCE_THRESHOLDS، وترفض أي تصعيد للسلطة أو علامة تداول حي."
+    },
+    "I_الحفاظ_على_السلطة_المؤسسية_والحوكمة": {
+      "status": "VERIFIED",
+      "الضمانات": [
+        "brokerMode ثابت عند DISABLED_NO_LIVE_TRADING ولا يوجد أي تفعيل لـ MT5 أو تداول حقيقي.",
+        "حقل authority في النتيجة الخارجية هو EXTERNAL_EVIDENCE_ONLY_NO_APPROVAL ويرفض الفاحص أي غلاف يدعي موافقة تلقائية.",
+        "لا يطرأ أي تعديل تلقائي على strategies.status أو ceo_strategy_submissions أو بوابات MGR-003/MGR-004 أو قرارات CEO-001.",
+        "جميع العتبات الإحصائية STRICT_GOVERNANCE_THRESHOLDS محفوظة بالكامل (minDsr=0.95, maxPbo=0.5, maxBhFdrQ=0.05, maxMonteCarloDd95Pct=6.0)."
+      ]
+    },
+    "J_نتائج_التحقق_المحلي_مقابل_السحابي": {
+      "status": "READY WITH LIMITATIONS",
+      "التحقق_المحلي_المُنفذ": {
+        "حالة_البناء_والتدقيق": "VERIFIED (compile_applet + lint_applet بدون أخطاء).",
+        "اختبارات_Vitest": "VERIFIED (4 ملفات / 29 اختباراً ناجحاً بما فيها githubExternalCompute.test.ts و resourceEfficiencyMaster.test.ts و postRepairDefectCorrection.test.ts و strategicDivisionFullRepair.test.ts).",
+        "تنفيذ_معزول_H1": {
+          "status": "VERIFIED",
+          "timeframe": "H1",
+          "experimentsRun": 3,
+          "strictGatesPassed": 0,
+          "totalDurationMs": 1166,
+          "resultSha256": "2860cb9fdf5a066d2a7b83f5e4f8e6d6d89d9b886dabeb89b93a0f86fcff7ac3",
+          "verifyOnlyPassed": true
+        },
+        "تنفيذ_معزول_M15": {
+          "status": "VERIFIED",
+          "timeframe": "M15",
+          "experimentsRun": 3,
+          "strictGatesPassed": 0,
+          "totalDurationMs": 2657,
+          "resultSha256": "fa9ac60a594f266eaea2cda1520d5b67b4061fa91f824810cb1a66c3571e9c4d",
+          "verifyOnlyPassed": true
+        },
+        "نظافة_قاعدة_البيانات_الإنتاجية_والملفات_المؤقتة": "VERIFIED — لم يتأثر data/supreme_gold.db ولا توجد ملفات DB مؤقتة متبقية بعد الانتهاء."
+      },
+      "التحقق_على_GitHub_Actions_السحابي": {
+        "status": "UNVERIFIABLE",
+        "السبب": "عدم وجود مستودع .git أو اتصال بـ GitHub في هذه البيئة المعزولة؛ لم يُنفذ الـ workflow بعد على مشغلات GitHub السحابية ولا تُدعى أي قياسات أداء سحابية غير منفذة."
+      }
+    },
+    "K_القيود_المتبقية_والخطوة_التالية_الآمنة": {
+      "status": "VERIFIED",
+      "القيود_المتبقية": [
+        "يلزم التحقق اليدوي من رؤية المستودع (Public vs Private) وإعدادات Actions على GitHub قبل تشغيل الـ workflow.",
+        "يوصى بنقل OWNER_EMAIL المكتوب صراحة في الشيفرة المصدرية ومراجعة لقطة الشاشة في public/assets/aistudio/ قبل جعل المستودع عاماً للجميع.",
+        "استيراد النتائج إلى Render يظل يدوياً/مُتحققاً منه عبر verifyExternalResearchResult ولا يمنح أي اعتماد استراتيجية تلقائي."
+      ],
+      "الخطوة_التالية_الآمنة": "دفع التغييرات إلى مستودع GitHub خاص أولاً أو مستودع عام بعد إزالة البريد الشخصي من الشيفرة، ثم تشغيل سير العمل 'External Research Compute (Isolated)' يدوياً بإعداد timeframe=H1 و batch_size=3 وفحص المخرج عبر scripts/run-external-research.ts --verify-only على Render."
+    }
+  }
+}
