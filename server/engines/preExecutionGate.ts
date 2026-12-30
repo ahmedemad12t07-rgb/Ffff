@@ -66,6 +66,7 @@ export interface UnifiedGateInput {
   timeframe?: string;
   cycleId?: string;
   autonomousMode?: boolean;
+  requireApprovedStrategy?: boolean;
   enforceRegimeAndSignals?: boolean;
   weightsOverride?: Record<LearningMindId, Record<string, number>>;
 }
@@ -110,6 +111,9 @@ export interface UnifiedPreExecutionGateResult {
     liquiditySweep: string;
     priceActionPattern: string;
     strategySelectionVerdict: string;
+    approvedStrategyId: string | null;
+    approvedStrategyVersion: string | null;
+    approvedStrategyRequired: boolean;
     coldStartMode: boolean;
     sizeMultiplier: number;
     confidenceAdjustment: number;
@@ -519,6 +523,20 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
   const ranked = strategySelection.rankedStrategies || [];
   const hasAnyBacktestRuns = ranked.some((r) => r.sufficientTrades);
   const coldStartMode = !hasAnyBacktestRuns && !strategySelection.hasSufficientEvidenceForSelection;
+  const approvedStratCache = db
+    .prepare(
+      `SELECT s.id, s.current_version
+       FROM strategies s
+       JOIN mgr2_approval_gates g ON g.strategy_id = s.id
+       WHERE s.status = 'APPROVED'
+         AND g.demo_trading_eligible = 1
+         AND g.ceo_approval_status = 'APPROVED'
+         AND g.mgr003_risk_review_status = 'APPROVED'
+         AND g.mgr004_quality_review_status = 'APPROVED'
+       ORDER BY s.updated_at DESC
+       LIMIT 1`
+    )
+    .get() as { id: string; current_version: string } | undefined;
 
   if (enforceRegimeAndSignals) {
     if (
@@ -601,6 +619,21 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
       }
     }
 
+    const approvedStrategyRequired = input.requireApprovedStrategy ?? Boolean(input.autonomousMode);
+    if (approvedStrategyRequired && !approvedStratCache && (input.direction === 'BUY' || input.direction === 'SELL')) {
+      mgr2Allowed = false;
+      const msg =
+        'MGR-002 [حوكمة إلزامية]: لا توجد استراتيجية معتمدة رسمياً (APPROVED + demo_trading_eligible=1) بعد موافقات MGR-003 وMGR-004 وCEO-001 — يُحظر تنفيذ أي إشارة خام على الحساب التجريبي.';
+      mgr2Reasons.push(msg);
+      blockReasons.push({
+        code: 'MGR002_NO_APPROVED_STRATEGY',
+        source: 'MGR-002',
+        detail: msg,
+        actualValue: 'NONE',
+        thresholdValue: 'APPROVED_ELIGIBLE_STRATEGY',
+      });
+    }
+
     if (
       hasAnyBacktestRuns &&
       !strategySelection.bestCurrentMarketFit &&
@@ -612,7 +645,7 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
       mgr2Reasons.push(msg);
       blockReasons.push({ code: 'MGR002_STRATEGY_REJECTED', source: 'MGR-002', detail: msg });
     } else if (coldStartMode) {
-      warnings.push('MGR-002 في وضع البداية المنضبط (لا توجد نتائج Out-of-Sample كافية بعد — تطبيق انضباط النظام والسيولة).');
+      warnings.push('MGR-002 في وضع البداية المنضبط (لا توجد نتائج Out-of-Sample كافية بعد — تطبيق انضباط النظام والسيولة والاستراتيجية المعتمدة).');
     }
 
     const conflictScale = Math.max(0.4, Math.min(2.0, (ceoWeights.directorConflictPenaltyWeight ?? 0.25) / 0.25));
@@ -1052,7 +1085,17 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
         ? 'NEUTRAL_WAIT'
         : 'CLEARED_BY_MGR003_EMP011';
 
-  const primaryBlock = blockReasons[0] ?? null;
+  const hardPrimaryBlock = hardGovernanceBlocked
+    ? blockReasons.find(
+        (b) =>
+          b.source === 'MGR-004' ||
+          b.source === 'EMP-014' ||
+          b.source.startsWith('MGR-004/') ||
+          b.source === 'EMP-011' ||
+          b.source === 'MGR-003'
+      )
+    : undefined;
+  const primaryBlock = hardPrimaryBlock ?? blockReasons[0] ?? null;
   const primaryBlockSource = primaryBlock?.source ?? null;
   const blockingSources = Array.from(new Set(blockReasons.map((b) => b.source).filter(Boolean)));
 
@@ -1084,6 +1127,9 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
       liquiditySweep: mgr2Snapshot.liquidity.sweepBehavior,
       priceActionPattern: mgr2Snapshot.priceAction.pattern,
       strategySelectionVerdict: strategySelection.selectionVerdict,
+      approvedStrategyId: approvedStratCache?.id ?? null,
+      approvedStrategyVersion: approvedStratCache?.current_version ?? null,
+      approvedStrategyRequired: input.requireApprovedStrategy ?? Boolean(input.autonomousMode),
       coldStartMode,
       sizeMultiplier: mgr2SizeMultiplier,
       confidenceAdjustment: mgr2ConfidenceAdj,

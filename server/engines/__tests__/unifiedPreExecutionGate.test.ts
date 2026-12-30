@@ -190,6 +190,18 @@ function resetTestGovernanceState(nowMs = LONDON_NY_OVERLAP_MS) {
     reason: 'Reset test fixture',
     verifiedConditions: ['CLEAN_FIXTURE'],
   });
+  // Seed an explicitly APPROVED + eligible strategy fixture in the isolated test DB
+  // so gate-specific tests can isolate MGR-003 / MGR-004 / EMP-008 / quote guards
+  // under the Section 12 mandatory approved-strategy provenance rule.
+  db.prepare(`UPDATE strategies SET status = 'APPROVED', updated_at = ? WHERE id = 'STRAT-001'`).run(nowIso);
+  db.prepare(
+    `INSERT OR REPLACE INTO mgr2_approval_gates (
+      strategy_id, development_done, historical_testing_done, oos_validation_done,
+      realistic_cost_done, robustness_testing_done, mgr003_risk_review_status,
+      mgr004_quality_review_status, ceo_approval_status, demo_trading_eligible,
+      current_gate, blocking_reasons_json, updated_at
+    ) VALUES ('STRAT-001', 1, 1, 1, 1, 1, 'APPROVED', 'APPROVED', 'APPROVED', 1, 'DEMO_TRADING_ELIGIBLE', '[]', ?)`
+  ).run(nowIso);
   setOfflineBuildMode(false, 'SYSTEM');
 }
 

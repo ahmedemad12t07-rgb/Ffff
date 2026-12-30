@@ -198,6 +198,14 @@ import {
   type Mgr2ReportType,
 } from './engines/strategyDirectorEngine.ts';
 import {
+  consumeSubordinateHandoffs,
+  evaluateAndAutoSubmitEligibleStrategies,
+  getStrategicOrchestratorOverview,
+  recordCeoSubmissionDecision,
+  runBoundedResearchCycle,
+} from './engines/strategicResearchOrchestrator.ts';
+import { getDukascopyArchiveInventorySummary, type DukascopyTimeframe } from './engines/dukascopyArchiveAdapter.ts';
+import {
   approveRiskConfigVersion,
   attemptControlledRecovery,
   attemptOverrideRiskReport,
@@ -4209,6 +4217,89 @@ export function registerApiRoutes(app: Express): void {
     db.prepare(`UPDATE mgr2_engines SET lifecycle_state = 'APPROVED', updated_at = ?`).run(now);
     appendAuditLog(req.user!.id, req.user!.role_id, 'INDEPENDENT_APPROVE_MGR2', 'agents', 'MGR-002', { passed, total });
     res.json({ ok: true, approvedBy: req.user!.id, approvedAt: now });
+  });
+
+  // 14B. Integrated Strategic Research Orchestrator & 6Y Bid/Ask Pipeline (MGR-002)
+  app.get('/api/mgr2/orchestrator/overview', requireAuth, (_req: Request, res: Response) => {
+    try {
+      res.json(getStrategicOrchestratorOverview());
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'فشل تحميل حالة منسق الأبحاث.' });
+    }
+  });
+
+  app.get('/api/mgr2/orchestrator/archive-6yr', requireAuth, (_req: Request, res: Response) => {
+    try {
+      res.json(getDukascopyArchiveInventorySummary());
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'فشل فحص الأرشيف التاريخي.' });
+    }
+  });
+
+  app.post('/api/mgr2/orchestrator/run-cycle', requireAuth, requireRole(['DIRECTOR', 'CEO', 'SUPER ADMIN']), async (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const tfRaw = String(body.timeframe ?? 'H1').toUpperCase();
+      const allowedTfs: DukascopyTimeframe[] = ['M5', 'M15', 'M30', 'H1', 'H4', 'D1'];
+      const timeframe: DukascopyTimeframe = allowedTfs.includes(tfRaw as DukascopyTimeframe) ? (tfRaw as DukascopyTimeframe) : 'H1';
+      const batchSize = Math.min(12, Math.max(1, Number(body.batchSize ?? 6)));
+      const result = await runBoundedResearchCycle({
+        timeframe,
+        batchSize,
+        triggerSource: `API:${req.user!.id}`,
+        useCache: body.useCache !== false,
+        fastScreenBeforeFullValidation: body.fastScreenBeforeFullValidation !== false,
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'فشل تشغيل دورة البحث المحدودة.' });
+    }
+  });
+
+  app.post('/api/mgr2/orchestrator/consume-handoffs', requireAuth, requireRole(['DIRECTOR', 'CEO', 'AUDITOR', 'SUPER ADMIN']), (_req: Request, res: Response) => {
+    try {
+      res.json({ ok: true, ...consumeSubordinateHandoffs() });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'فشل استهلاك تقارير التسليم.' });
+    }
+  });
+
+  app.get('/api/mgr2/orchestrator/ceo-submissions', requireAuth, (_req: Request, res: Response) => {
+    try {
+      const overview = getStrategicOrchestratorOverview();
+      res.json({ ok: true, submissions: overview.ceoSubmissions });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'فشل جلب طلبات اعتماد الرئيس.' });
+    }
+  });
+
+  app.post('/api/mgr2/orchestrator/ceo-submissions/evaluate', requireAuth, requireRole(['DIRECTOR', 'CEO', 'SUPER ADMIN']), (req: Request, res: Response) => {
+    try {
+      res.json({ ok: true, ...evaluateAndAutoSubmitEligibleStrategies(req.user!.id) });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'فشل تقييم الأهلية للرفع للرئيس.' });
+    }
+  });
+
+  app.post('/api/mgr2/orchestrator/ceo-submissions/:id/decision', requireAuth, requireRole(['CEO', 'SUPER ADMIN']), (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as { decision?: string; notes?: string };
+      const decision = body.decision;
+      if (!decision || !['CEO_APPROVED', 'CEO_REJECTED', 'CEO_RETURNED_FOR_REVISION'].includes(decision)) {
+        res.status(400).json({ error: 'قرار غير صالح. المسموح: CEO_APPROVED | CEO_REJECTED | CEO_RETURNED_FOR_REVISION.' });
+        return;
+      }
+      const updated = recordCeoSubmissionDecision(
+        String(req.params.id),
+        decision as 'CEO_APPROVED' | 'CEO_REJECTED' | 'CEO_RETURNED_FOR_REVISION',
+        String(body.notes ?? ''),
+        req.user!.id,
+        req.user!.role_id
+      );
+      res.json({ ok: true, submission: updated });
+    } catch (err) {
+      res.status(403).json({ ok: false, error: err instanceof Error ? err.message : 'مرفوض وفق قواعد الحوكمة.' });
+    }
   });
 
   // ==========================

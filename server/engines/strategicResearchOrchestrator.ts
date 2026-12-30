@@ -1,0 +1,1763 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { appendAuditLog, db } from '../db.ts';
+import { sendInterMindMessage } from './interMindBus.ts';
+import {
+  DUKASCOPY_SOURCE_ID,
+  clearDukascopyArchiveCache,
+  getDukascopyArchiveInventorySummary,
+  getDukascopyCacheTelemetry,
+  getDukascopyFileSha256,
+  getDukascopyStrictIsOosSplit,
+  isDukascopyArchiveAvailable,
+  loadCompactHigherTfCloses,
+  loadDukascopyBidAskArchive,
+  type CompactHigherTfSeries,
+  type DukascopyTimeframe,
+} from './dukascopyArchiveAdapter.ts';
+import {
+  CANONICAL_RESEARCH_CODE_VERSION,
+  STRICT_GOVERNANCE_THRESHOLDS,
+  buildChronologicalBlockReturns,
+  computeBenjaminiHochbergFdr,
+  computeContractConfigHash,
+  computeCscvPbo,
+  computeDeflatedSharpeRatio,
+  executeCanonicalResearchOn6YrArchive,
+  runEmp006LiquidityLabAdapter,
+  runEmp007ExecutionCostAdapter,
+  validateAndResolveFamilyParameters,
+  type CanonicalResearchContract,
+  type CanonicalStatisticalValidation,
+  type CanonicalStrategyFamily,
+  type CanonicalValidationMetrics,
+} from './canonicalResearchContract.ts';
+import { evaluateSessionAndLiquidityConditions } from './emp010SessionEngine.ts';
+import { buildAll12PeerContracts } from '../../EMP_007_EXECUTION/backend/governanceReportsContracts.ts';
+import { ensureEmp005Database } from '../../EMP_005_QUANT/database/repositories/sqliteEmp005Repo.ts';
+import { ensureEmp006Database } from '../../EMP_006_LIQUIDITY/backend_ts/db.ts';
+import { ensureEmp007Database } from '../../EMP_007_EXECUTION/backend/db.ts';
+
+// ═════════════════════════════════════════════════════════════════════════════
+// STRATEGIC RESEARCH ORCHESTRATOR (Sections 5, 7, 8, 9, 10, 11 & 18)
+// Connects MGR-002 ↔ EMP-005 ↔ EMP-006 ↔ EMP-007 ↔ EMP-010 ↔ MGR-003 ↔ MGR-004 ↔ CEO-001
+// Bounded autonomous quantitative research loop, real task delegation, handoff
+// consumption, offline evidence reconciliation, throughput metrics, and automatic
+// CEO-001 strategy submission (ZERO auto-approval, ZERO live/broker trading).
+// ═════════════════════════════════════════════════════════════════════════════
+
+const EVIDENCE_DIR = path.resolve(process.cwd(), 'data/research_evidence');
+const DEFAULT_BATCH_SIZE = 6;
+const MAX_BATCH_SIZE = 12;
+const getMaxResearchRssMb = () => Number(process.env.MAX_RESEARCH_RSS_MB || 440);
+
+function getProcessMemoryMb() {
+  const m = process.memoryUsage();
+  return {
+    rssMb: Number((m.rss / (1024 * 1024)).toFixed(2)),
+    heapUsedMb: Number((m.heapUsed / (1024 * 1024)).toFixed(2)),
+    heapTotalMb: Number((m.heapTotal / (1024 * 1024)).toFixed(2)),
+    externalMb: Number((m.external / (1024 * 1024)).toFixed(2)),
+  };
+}
+
+function addColumnIfMissing(tableName: string, columnDef: string, columnName: string): void {
+  const cols = db.prepare(`PRAGMA table_info(${tableName})`).all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === columnName)) {
+    db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnDef}`);
+  }
+}
+
+export function ensureStrategicOrchestratorTables(): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS research_cycles (
+      cycle_id TEXT PRIMARY KEY,
+      trigger_source TEXT NOT NULL,
+      status TEXT NOT NULL,
+      timeframe TEXT NOT NULL,
+      data_source TEXT NOT NULL,
+      archive_sha256 TEXT,
+      batch_size INTEGER NOT NULL,
+      hypotheses_generated INTEGER NOT NULL DEFAULT 0,
+      experiments_run INTEGER NOT NULL DEFAULT 0,
+      cache_hits INTEGER NOT NULL DEFAULT 0,
+      preliminary_rejected INTEGER NOT NULL DEFAULT 0,
+      full_validations_run INTEGER NOT NULL DEFAULT 0,
+      strict_gates_passed INTEGER NOT NULL DEFAULT 0,
+      ceo_submissions_created INTEGER NOT NULL DEFAULT 0,
+      slowest_stage TEXT,
+      stage_timings_json TEXT NOT NULL DEFAULT '{}',
+      summary_json TEXT NOT NULL DEFAULT '{}',
+      started_at TEXT NOT NULL,
+      completed_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS research_hypotheses_queue (
+      hypothesis_id TEXT PRIMARY KEY,
+      cycle_id TEXT,
+      family TEXT NOT NULL,
+      strategy_code TEXT NOT NULL,
+      timeframe TEXT NOT NULL,
+      config_hash TEXT NOT NULL UNIQUE,
+      archive_sha256 TEXT,
+      status TEXT NOT NULL DEFAULT 'QUEUED',
+      assigned_unit TEXT NOT NULL DEFAULT 'EMP-005',
+      task_id TEXT,
+      experiment_id TEXT,
+      is_profit_factor REAL,
+      is_trades INTEGER,
+      oos_profit_factor REAL,
+      oos_trades INTEGER,
+      oos_net_profit REAL,
+      dsr_value REAL,
+      pbo_value REAL,
+      bootstrap_ci_low REAL,
+      mc_dd95_pct REAL,
+      walk_forward_positive INTEGER,
+      walk_forward_total INTEGER,
+      rejection_reason TEXT,
+      screen_ms INTEGER,
+      full_val_ms INTEGER,
+      contract_json TEXT NOT NULL,
+      result_summary_json TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_rhq_status ON research_hypotheses_queue(status);
+    CREATE INDEX IF NOT EXISTS idx_rhq_cycle ON research_hypotheses_queue(cycle_id);
+
+    CREATE TABLE IF NOT EXISTS research_handoff_consumptions (
+      consumption_id TEXT PRIMARY KEY,
+      source_table TEXT NOT NULL,
+      source_record_id TEXT NOT NULL,
+      source_unit TEXT NOT NULL,
+      consumer_unit TEXT NOT NULL DEFAULT 'MGR-002',
+      strategy_id TEXT,
+      review_status TEXT NOT NULL,
+      review_notes TEXT NOT NULL,
+      payload_hash TEXT,
+      consumed_at TEXT NOT NULL,
+      UNIQUE(source_table, source_record_id, consumer_unit)
+    );
+
+    CREATE TABLE IF NOT EXISTS research_throughput_metrics (
+      metric_id TEXT PRIMARY KEY,
+      cycle_id TEXT NOT NULL,
+      window_date TEXT NOT NULL,
+      hypotheses_count INTEGER NOT NULL,
+      experiments_count INTEGER NOT NULL,
+      backtests_count INTEGER NOT NULL,
+      cache_hits INTEGER NOT NULL,
+      median_time_to_screen_ms REAL,
+      median_time_to_full_val_ms REAL,
+      rejection_rate REAL NOT NULL,
+      top_rejection_reason TEXT,
+      slowest_stage TEXT,
+      duration_ms INTEGER NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS ceo_strategy_submissions (
+      submission_id TEXT PRIMARY KEY,
+      strategy_id TEXT NOT NULL,
+      strategy_version TEXT NOT NULL,
+      validation_hash TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'READY_FOR_CEO',
+      dossier_json TEXT NOT NULL,
+      mgr003_status TEXT NOT NULL,
+      mgr004_status TEXT NOT NULL,
+      ceo_decision_by TEXT,
+      ceo_decision_notes TEXT,
+      inter_mind_message_id TEXT,
+      submitted_at TEXT NOT NULL,
+      decided_at TEXT,
+      UNIQUE(strategy_id, strategy_version, validation_hash)
+    );
+
+    -- Append-only non-destructive archive for superseded V1 derived queue rows
+    CREATE TABLE IF NOT EXISTS research_hypotheses_archive (
+      archive_id TEXT PRIMARY KEY,
+      original_hypothesis_id TEXT NOT NULL,
+      original_cycle_id TEXT,
+      family TEXT NOT NULL,
+      strategy_code TEXT NOT NULL,
+      timeframe TEXT NOT NULL,
+      config_hash TEXT NOT NULL,
+      archive_sha256 TEXT,
+      original_status TEXT NOT NULL,
+      original_experiment_id TEXT,
+      original_code_version TEXT,
+      is_profit_factor REAL,
+      is_trades INTEGER,
+      oos_profit_factor REAL,
+      oos_trades INTEGER,
+      oos_net_profit REAL,
+      dsr_value REAL,
+      pbo_value REAL,
+      bootstrap_ci_low REAL,
+      mc_dd95_pct REAL,
+      walk_forward_positive INTEGER,
+      walk_forward_total INTEGER,
+      rejection_reason TEXT,
+      contract_json TEXT NOT NULL,
+      result_summary_json TEXT,
+      archived_reason TEXT NOT NULL,
+      superseded_by_cycle_id TEXT,
+      original_updated_at TEXT,
+      archived_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_rha_code_tf ON research_hypotheses_archive(strategy_code, timeframe);
+  `);
+
+  // Backward-compatible additive columns on research_hypotheses_queue
+  addColumnIfMissing('research_hypotheses_queue', 'methodology_version TEXT', 'methodology_version');
+  addColumnIfMissing('research_hypotheses_queue', 'code_version TEXT', 'code_version');
+  addColumnIfMissing('research_hypotheses_queue', 'effective_params_json TEXT', 'effective_params_json');
+  addColumnIfMissing('research_hypotheses_queue', 'dsr_method TEXT', 'dsr_method');
+  addColumnIfMissing('research_hypotheses_queue', 'pbo_method TEXT', 'pbo_method');
+  addColumnIfMissing('research_hypotheses_queue', 'bh_fdr_q REAL', 'bh_fdr_q');
+  addColumnIfMissing('research_hypotheses_queue', 'bonferroni_p REAL', 'bonferroni_p');
+  addColumnIfMissing('research_hypotheses_queue', 'block_bootstrap_ci_low REAL', 'block_bootstrap_ci_low');
+  addColumnIfMissing('research_hypotheses_queue', 'perm_mc_dd95_pct REAL', 'perm_mc_dd95_pct');
+}
+
+function sha256(input: string): string {
+  return crypto.createHash('sha256').update(input).digest('hex');
+}
+
+function median(values: number[]): number | null {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? Number(((sorted[mid - 1] + sorted[mid]) / 2).toFixed(2)) : sorted[mid];
+}
+
+// ── 1. Real Task Delegation Lifecycle (Section 5) ───────────────────────────
+
+export interface DelegateTaskInput {
+  assignedAgentId: 'EMP-005' | 'EMP-006' | 'EMP-007' | 'EMP-010' | 'MGR-003' | 'MGR-004';
+  supervisorId?: string;
+  title: string;
+  description: string;
+  priority?: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+  acceptanceCriteria: string;
+  attachedData?: Record<string, unknown>;
+  idempotencyKey?: string;
+}
+
+export function delegateResearchTask(input: DelegateTaskInput, actorId = 'MGR-002') {
+  ensureStrategicOrchestratorTables();
+  const now = new Date().toISOString();
+  const deadline = new Date(Date.now() + 24 * 3600_000).toISOString();
+  const taskId = input.idempotencyKey
+    ? `TSK-RES-${sha256(input.idempotencyKey).slice(0, 12).toUpperCase()}`
+    : `TSK-RES-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+
+  const existing = db.prepare(`SELECT * FROM tasks WHERE id = ?`).get(taskId) as Record<string, unknown> | undefined;
+  if (existing) {
+    return { taskId, deduplicated: true, task: existing };
+  }
+
+  const assignmentId = `ASN-${sha256(`${taskId}|${input.assignedAgentId}`).slice(0, 12).toUpperCase()}`;
+  const supervisorId = input.supervisorId ?? 'MGR-002';
+
+  const tx = db.transaction(() => {
+    db.prepare(
+      `INSERT INTO tasks (
+        id, title, description, assigned_agent_id, supervisor_id, priority,
+        deadline, acceptance_criteria, attached_data, status, verification_status,
+        created_by, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'IN_PROGRESS', 'UNVERIFIED', ?, ?, ?)`
+    ).run(
+      taskId,
+      input.title,
+      input.description,
+      input.assignedAgentId,
+      supervisorId,
+      input.priority ?? 'HIGH',
+      deadline,
+      input.acceptanceCriteria,
+      input.attachedData ? JSON.stringify(input.attachedData) : null,
+      actorId,
+      now,
+      now
+    );
+
+    db.prepare(
+      `INSERT OR IGNORE INTO task_assignments (id, task_id, agent_id, assigned_by, assigned_at)
+       VALUES (?, ?, ?, ?, ?)`
+    ).run(assignmentId, taskId, input.assignedAgentId, supervisorId, now);
+  });
+  tx();
+
+  let messageId: string | null = null;
+  try {
+    const res = sendInterMindMessage({
+      senderId: supervisorId,
+      receiverId: input.assignedAgentId,
+      taskId,
+      subject: `Research Task Assignment · ${taskId}`,
+      body: `${input.title}: ${input.description}`,
+      messageType: 'TASK_ASSIGNMENT',
+      priority: input.priority ?? 'HIGH',
+      payload: input.attachedData ?? {},
+      requiredAction: 'EXECUTE_AND_RETURN_VERIFIED_EVIDENCE',
+      idempotencyKey: `tsk-assign-${taskId}`,
+      idPrefix: 'TSKA',
+    });
+    messageId = res.message.id;
+  } catch {
+    // Non-fatal if unit row absent during isolated test
+  }
+
+  appendAuditLog(actorId, 'DIRECTOR', 'RESEARCH_TASK_DELEGATED', 'tasks', taskId, {
+    assignedAgentId: input.assignedAgentId,
+    supervisorId,
+    messageId,
+  });
+
+  return {
+    taskId,
+    assignmentId,
+    messageId,
+    deduplicated: false,
+    task: db.prepare(`SELECT * FROM tasks WHERE id = ?`).get(taskId),
+  };
+}
+
+export function completeResearchTask(
+  taskId: string,
+  assignedAgentId: string,
+  resultSummary: Record<string, unknown>,
+  status: 'COMPLETED' | 'FAILED' = 'COMPLETED',
+  supervisorId = 'MGR-002'
+) {
+  const now = new Date().toISOString();
+  const verStatus = status === 'COMPLETED' ? 'EVIDENCE_RETURNED' : 'FAILED_EXECUTION';
+  const tx = db.transaction(() => {
+    const current = db.prepare(`SELECT status FROM tasks WHERE id = ?`).get(taskId) as { status: string } | undefined;
+    if (!current) return false;
+    db.prepare(
+      `UPDATE tasks SET status = ?, verification_status = ?, attached_data = ?, updated_at = ? WHERE id = ?`
+    ).run(status, verStatus, JSON.stringify(resultSummary), now, taskId);
+
+    // Increment real task_count strictly once on genuine transition to COMPLETED
+    if (status === 'COMPLETED' && current.status !== 'COMPLETED') {
+      db.prepare(
+        `UPDATE agents SET status = 'ACTIVE', task_count = task_count + 1, last_task = ?, last_updated = ? WHERE id = ?`
+      ).run(`${taskId} · ${String(resultSummary.summary ?? 'completed').slice(0, 80)}`, now, assignedAgentId);
+    }
+    return true;
+  });
+  const updated = tx();
+  if (!updated) return { updated: false, taskId };
+
+  try {
+    sendInterMindMessage({
+      senderId: assignedAgentId,
+      receiverId: supervisorId,
+      taskId,
+      subject: `Task Result [${status}] · ${taskId}`,
+      body: JSON.stringify(resultSummary).slice(0, 800),
+      messageType: 'TASK_RESULT',
+      priority: status === 'FAILED' ? 'HIGH' : 'MEDIUM',
+      payload: resultSummary,
+      idempotencyKey: `tsk-result-${taskId}-${status}`,
+      idPrefix: 'TSKR',
+    });
+  } catch {
+    // Non-fatal in minimal test fixtures
+  }
+
+  return { updated: true, taskId, status, verificationStatus: verStatus };
+}
+
+// ── 2. Canonical Strategy Bridge: EMP-005 → MGR-002 (Section 6) ─────────────
+
+export function syncEmp005StrategiesToCanonicalRegistry(actorId = 'MGR-002') {
+  ensureStrategicOrchestratorTables();
+  const now = new Date().toISOString();
+  const definitions = [
+    {
+      id: 'EMP5-STRAT-001',
+      code: 'QSTR-001',
+      name: 'EMP-005 Causal EMA Cross + ATR Trend Continuation (M15/H1)',
+      marketRegime: 'TRENDING',
+      timeframe: 'M15',
+      hypothesis: 'Causal EMA(12)/EMA(26) trend alignment gated by ADX(14)>=18 and H1 slope continuation captures institutional XAUUSD momentum after spread/slippage.',
+      entryRules: 'EMA(fast) > EMA(slow) with ADX(14) >= adxMin and H1 causal slope aligned; fill next bar open Ask (BUY) / Bid (SELL).',
+      exitRules: 'Conservative SL-first intrabar check or opposing EMA cross exit.',
+      stopLossRule: '1.5 * ATR(14) protective stop.',
+      takeProfitRule: '2.0R take profit target.',
+      params: { fastMa: 12, slowMa: 26, atrMultSl: 1.5, rrRatio: 2.0, adxMin: 18 },
+    },
+    {
+      id: 'EMP5-STRAT-002',
+      code: 'QSTR-002',
+      name: 'EMP-005 Volatility-Gated Z-Score Mean Reversion (M15)',
+      marketRegime: 'RANGING',
+      timeframe: 'M15',
+      hypothesis: 'Mean reversion from Z-Score(20) extremes with RSI(14) confirmation during low-ADX ranging regimes yields positive expectancy after Bid/Ask costs.',
+      entryRules: 'Z-Score(20) <= -1.8 & RSI(14) <= 32 (BUY) or >= +1.8 & RSI >= 68 (SELL) while ADX(14) <= 26.',
+      exitRules: 'Conservative SL-first intrabar check or opposing Z-Score mean reversion exit.',
+      stopLossRule: '1.5 * ATR(14) protective stop.',
+      takeProfitRule: '2.0R take profit target.',
+      params: { fastMa: 10, slowMa: 30, atrMultSl: 1.5, rrRatio: 2.0, adxMax: 26, zScoreEntry: 1.8 },
+    },
+  ];
+
+  const synced: string[] = [];
+  const skipped: string[] = [];
+
+  for (const def of definitions) {
+    const existing = db.prepare(`SELECT id, status FROM strategies WHERE id = ? OR code = ?`).get(def.id, def.code) as
+      | { id: string; status: string }
+      | undefined;
+    if (existing) {
+      skipped.push(existing.id);
+      continue;
+    }
+
+    const tx = db.transaction(() => {
+      // Strictly DRAFT / NOT_RUN / NOT_APPROVED — NEVER auto-approved!
+      db.prepare(
+        `INSERT INTO strategies (
+          id, name, code, status, market_regime, timeframe,
+          backtest_status, oos_status, demo_status,
+          hypothesis, entry_rules, exit_rules, stop_loss_rule, take_profit_rule,
+          trade_management, no_trade_conditions, risk_notes,
+          params_json, current_version, created_at, updated_at
+        ) VALUES (?, ?, ?, 'DRAFT', ?, ?, 'NOT_RUN', 'NOT_RUN', 'NOT_RUN', ?, ?, ?, ?, ?, ?, ?, ?, ?, '1.0.0', ?, ?)`
+      ).run(
+        def.id,
+        def.name,
+        def.code,
+        def.marketRegime,
+        def.timeframe,
+        def.hypothesis,
+        def.entryRules,
+        def.exitRules,
+        def.stopLossRule,
+        def.takeProfitRule,
+        'Single open position, strict Bid/Ask next-bar-open execution.',
+        'Avoid rollover hours, abnormal spreads, and unvalidated regimes.',
+        'NO_LIVE_TRADING_RESEARCH_ONLY. Registered from EMP-005 as DRAFT pending full 6Y validation and independent MGR-003/MGR-004/CEO-001 approval.',
+        JSON.stringify(def.params),
+        now,
+        now
+      );
+
+      db.prepare(
+        `INSERT OR IGNORE INTO strategy_versions (
+          id, strategy_id, version, changelog, params_json, created_by, created_at
+        ) VALUES (?, ?, '1.0.0', ?, ?, ?, ?)`
+      ).run(
+        `SVER-${def.code}-100`,
+        def.id,
+        'Initial canonical registration bridged from EMP-005 research registry (DRAFT).',
+        JSON.stringify(def.params),
+        actorId,
+        now
+      );
+
+      db.prepare(
+        `INSERT OR IGNORE INTO mgr2_strategy_protocols (
+          strategy_id, protocol_stages_json, completed_stages_count, overfitting_risk,
+          oos_verified, walk_forward_verified, sent_to_mgr3, sent_to_mgr4, submitted_to_ceo,
+          validation_notes, updated_at
+        ) VALUES (?, '[]', 1, 'NOT_EVALUATED', 0, 0, 0, 0, 0, ?, ?)`
+      ).run(def.id, 'Bridged from EMP-005 into MGR-002 canonical registry; pending validation.', now);
+
+      db.prepare(
+        `INSERT OR IGNORE INTO mgr2_approval_gates (
+          strategy_id, development_done, historical_testing_done, oos_validation_done,
+          realistic_cost_done, robustness_testing_done, mgr003_risk_review_status,
+          mgr004_quality_review_status, ceo_approval_status, demo_trading_eligible,
+          current_gate, blocking_reasons_json, updated_at
+        ) VALUES (?, 1, 0, 0, 0, 0, 'PENDING', 'PENDING', 'PENDING', 0, 'HISTORICAL_TESTING', ?, ?)`
+      ).run(def.id, JSON.stringify(['Pending 6-year Dukascopy Bid+Ask validation and independent reviews']), now);
+    });
+    tx();
+    synced.push(def.id);
+  }
+
+  return { synced, skipped, totalCanonicalStrategies: (db.prepare(`SELECT COUNT(*) AS c FROM strategies`).get() as { c: number }).c };
+}
+
+// ── 3. Real Handoff Consumption Loop (Section 7) ────────────────────────────
+
+export function consumeSubordinateHandoffs() {
+  ensureStrategicOrchestratorTables();
+  ensureEmp005Database();
+  ensureEmp006Database();
+  ensureEmp007Database();
+
+  const now = new Date().toISOString();
+  const consumed: Array<{ sourceTable: string; recordId: string; sourceUnit: string; reviewStatus: string }> = [];
+
+  const insertStmt = db.prepare(
+    `INSERT OR IGNORE INTO research_handoff_consumptions (
+      consumption_id, source_table, source_record_id, source_unit, consumer_unit,
+      strategy_id, review_status, review_notes, payload_hash, consumed_at
+    ) VALUES (?, ?, ?, ?, 'MGR-002', ?, ?, ?, ?, ?)`
+  );
+
+  // EMP-005 handoffs
+  const emp5Rows = db.prepare(`SELECT handoff_id, target_unit, strategy_id, payload_json, status FROM emp005_handoffs`).all() as Array<{
+    handoff_id: string;
+    target_unit: string;
+    strategy_id: string | null;
+    payload_json: string;
+    status: string;
+  }>;
+  for (const r of emp5Rows) {
+    const hash = sha256(r.payload_json);
+    const id = `CONS-E5-${sha256(r.handoff_id).slice(0, 12).toUpperCase()}`;
+    const reviewStatus = r.status === 'BLOCKED' ? 'ACKNOWLEDGED_BLOCKED' : 'CONSUMED_QUEUED_FOR_REVIEW';
+    const info = insertStmt.run(id, 'emp005_handoffs', r.handoff_id, 'EMP-005', r.strategy_id, reviewStatus, `Reviewed EMP-005 handoff targeting ${r.target_unit} (status=${r.status}).`, hash, now);
+    if (info.changes > 0) consumed.push({ sourceTable: 'emp005_handoffs', recordId: r.handoff_id, sourceUnit: 'EMP-005', reviewStatus });
+  }
+
+  // EMP-006 contracts
+  const emp6Rows = db.prepare(`SELECT packet_id, target_employee, contract_type, payload_hash FROM emp006_contracts`).all() as Array<{
+    packet_id: string;
+    target_employee: string;
+    contract_type: string;
+    payload_hash: string;
+  }>;
+  for (const r of emp6Rows) {
+    const id = `CONS-E6-${sha256(r.packet_id).slice(0, 12).toUpperCase()}`;
+    const info = insertStmt.run(id, 'emp006_contracts', r.packet_id, 'EMP-006', null, 'CONSUMED_LIQUIDITY_CONTEXT', `Reviewed EMP-006 ${r.contract_type} contract targeting ${r.target_employee}.`, r.payload_hash, now);
+    if (info.changes > 0) consumed.push({ sourceTable: 'emp006_contracts', recordId: r.packet_id, sourceUnit: 'EMP-006', reviewStatus: 'CONSUMED_LIQUIDITY_CONTEXT' });
+  }
+
+  // EMP-007 peer contracts
+  const emp7Rows = db.prepare(`SELECT contract_id, source_id, destination_id, quality_status, contract_json FROM emp007_peer_contracts`).all() as Array<{
+    contract_id: string;
+    source_id: string;
+    destination_id: string;
+    quality_status: string;
+    contract_json: string;
+  }>;
+  for (const r of emp7Rows) {
+    if (r.source_id !== 'EMP-007' && r.destination_id !== 'MGR-002') continue;
+    const id = `CONS-E7-${sha256(r.contract_id).slice(0, 12).toUpperCase()}`;
+    const info = insertStmt.run(id, 'emp007_peer_contracts', r.contract_id, 'EMP-007', null, r.quality_status === 'VALID' ? 'CONSUMED_COST_MODEL' : 'ACKNOWLEDGED_LIMITED', `Reviewed EMP-007 contract ${r.contract_id} (${r.source_id} -> ${r.destination_id}, quality=${r.quality_status}).`, sha256(r.contract_json), now);
+    if (info.changes > 0) consumed.push({ sourceTable: 'emp007_peer_contracts', recordId: r.contract_id, sourceUnit: 'EMP-007', reviewStatus: r.quality_status });
+  }
+
+  const totalConsumed = (db.prepare(`SELECT COUNT(*) AS c FROM research_handoff_consumptions`).get() as { c: number }).c;
+  return { newlyConsumed: consumed.length, totalConsumed, items: consumed };
+}
+
+// ── 4. Offline Evidence Reconciliation (Section 11 — read-only index) ───────
+
+export function reconcileOfflineEvidenceInventory() {
+  if (!fs.existsSync(EVIDENCE_DIR)) {
+    return { available: false, fileCount: 0, files: [], databaseUrlConfigured: Boolean(process.env.DATABASE_URL) };
+  }
+  const files = fs
+    .readdirSync(EVIDENCE_DIR)
+    .filter((f) => f.endsWith('.json'))
+    .sort()
+    .map((fileName) => {
+      const fullPath = path.join(EVIDENCE_DIR, fileName);
+      const stat = fs.statSync(fullPath);
+      const raw = fs.readFileSync(fullPath, 'utf8');
+      return {
+        fileName,
+        bytes: stat.size,
+        modifiedAtUtc: stat.mtime.toISOString(),
+        sha256: sha256(raw),
+      };
+    });
+  return {
+    available: true,
+    directory: 'data/research_evidence',
+    fileCount: files.length,
+    databaseUrlConfigured: Boolean(process.env.DATABASE_URL),
+    persistenceDisclosure: process.env.DATABASE_URL
+      ? 'POSTGRES_MIRROR_CONFIGURED'
+      : 'LOCAL_SQLITE_ONLY_DATABASE_URL_UNSET',
+    files,
+  };
+}
+
+// ── 5. Bounded High-Throughput Hypothesis Generator (Section 18) ────────────
+
+function generateDiverseHypotheses(
+  timeframe: DukascopyTimeframe,
+  batchSize: number,
+  seedBase: number
+): CanonicalResearchContract[] {
+  const now = new Date().toISOString();
+  const templates: Array<{
+    family: CanonicalStrategyFamily;
+    code: string;
+    params: Record<string, number>;
+    sessions?: Array<'ASIAN_SESSION' | 'LONDON_SESSION' | 'LONDON_NEWYORK_OVERLAP' | 'NEWYORK_PM_SESSION'>;
+    requireMtf?: boolean;
+    maxSpread?: number;
+  }> = [
+    {
+      family: 'DONCHIAN_EMA_TREND',
+      code: 'DONT-001',
+      params: { donchianPeriod: 20, trendEma: 50, atrPeriod: 14, atrMultSl: 1.8, rrRatio: 2.2, maxHoldBars: 72 },
+      sessions: ['LONDON_SESSION', 'LONDON_NEWYORK_OVERLAP', 'NEWYORK_PM_SESSION'],
+      requireMtf: true,
+      maxSpread: 0.9,
+    },
+    {
+      family: 'EMA_ADX_MTF_TREND',
+      code: 'QSTR-001',
+      params: { fastMa: 12, slowMa: 26, adxPeriod: 14, adxMin: 20, rsiPeriod: 14, rsiMin: 45, rsiMax: 72, atrPeriod: 14, atrMultSl: 1.6, rrRatio: 2.1, maxHoldBars: 72 },
+      sessions: ['LONDON_SESSION', 'LONDON_NEWYORK_OVERLAP', 'NEWYORK_PM_SESSION'],
+      requireMtf: true,
+      maxSpread: 0.9,
+    },
+    {
+      family: 'ZSCORE_RSI_MEAN_REV',
+      code: 'QSTR-002',
+      params: { bbPeriod: 20, zScoreEntry: 1.9, rsiPeriod: 14, rsiMin: 32, rsiMax: 68, adxPeriod: 14, adxMax: 25, atrPeriod: 14, atrMultSl: 1.4, rrRatio: 1.8, maxHoldBars: 72 },
+      sessions: ['ASIAN_SESSION', 'LONDON_SESSION'],
+      maxSpread: 0.85,
+    },
+    {
+      family: 'BOLLINGER_RSI_REVERSION',
+      code: 'BBRS-001',
+      params: { bbPeriod: 20, zScoreEntry: 2.0, rsiPeriod: 14, rsiMin: 30, rsiMax: 70, atrPeriod: 14, atrMultSl: 1.5, rrRatio: 1.7, maxHoldBars: 72 },
+      maxSpread: 0.85,
+    },
+    {
+      family: 'LIQUIDITY_SWEEP_REVERSAL',
+      code: 'LQSW-001',
+      params: { swingLookback: 24, wickBodyRatio: 1.2, rsiPeriod: 14, rsiMid: 50, atrPeriod: 14, atrMultSl: 1.3, rrRatio: 2.2, maxHoldBars: 72 },
+      sessions: ['LONDON_SESSION', 'LONDON_NEWYORK_OVERLAP', 'NEWYORK_PM_SESSION'],
+      maxSpread: 0.9,
+    },
+    {
+      family: 'SESSION_OPEN_BREAKOUT',
+      code: 'SESB-001',
+      params: { rangeBars: 8, openHourLondon: 7, openHourNy: 13, maxOpenMinute: 30, atrPeriod: 14, atrMultSl: 1.5, rrRatio: 2.0, maxHoldBars: 72 },
+      sessions: ['LONDON_SESSION', 'LONDON_NEWYORK_OVERLAP'],
+      maxSpread: 0.9,
+    },
+    {
+      family: 'VOLATILITY_EXPANSION_BREAKOUT',
+      code: 'VOLX-001',
+      params: { fastMa: 20, slowMa: 50, atrPeriod: 14, atrLookback: 20, rangeAtrMult: 1.6, expansionMult: 1.35, atrMultSl: 1.6, rrRatio: 2.3, maxHoldBars: 72 },
+      sessions: ['LONDON_SESSION', 'LONDON_NEWYORK_OVERLAP', 'NEWYORK_PM_SESSION'],
+      requireMtf: true,
+      maxSpread: 1.0,
+    },
+    {
+      family: 'BOS_LIQUIDITY',
+      code: 'BOS-LIQ-6Y',
+      params: { swingLookback: 16, wickBodyRatio: 1.2, rsiPeriod: 14, rsiMid: 50, beTriggerR: 1.2, atrPeriod: 14, atrMultSl: 1.5, rrRatio: 2.0, maxHoldBars: 72 },
+      sessions: ['LONDON_SESSION', 'LONDON_NEWYORK_OVERLAP', 'NEWYORK_PM_SESSION'],
+      requireMtf: true,
+      maxSpread: 0.9,
+    },
+    {
+      family: 'SUPPLY_DEMAND_MEAN_REV',
+      code: 'SD-MEAN-6Y',
+      params: { slowMa: 50, zoneAtrMult: 1.2, rangeAtrCap: 2.5, rsiPeriod: 14, rsiMin: 32, rsiMax: 68, atrPeriod: 14, atrMultSl: 1.4, rrRatio: 2.0, maxHoldBars: 72 },
+      maxSpread: 0.85,
+    },
+    {
+      family: 'DONCHIAN_EMA_TREND',
+      code: 'DONT-002',
+      params: { donchianPeriod: 32, trendEma: 60, atrPeriod: 14, atrMultSl: 2.0, rrRatio: 2.5, maxHoldBars: 72 },
+      sessions: ['LONDON_SESSION', 'LONDON_NEWYORK_OVERLAP', 'NEWYORK_PM_SESSION'],
+      requireMtf: true,
+      maxSpread: 0.9,
+    },
+    {
+      family: 'EMA_ADX_MTF_TREND',
+      code: 'EMAX-002',
+      params: { fastMa: 9, slowMa: 21, adxPeriod: 14, adxMin: 22, rsiPeriod: 14, rsiMin: 45, rsiMax: 72, atrPeriod: 14, atrMultSl: 1.5, rrRatio: 2.0, maxHoldBars: 72 },
+      sessions: ['LONDON_SESSION', 'LONDON_NEWYORK_OVERLAP'],
+      requireMtf: true,
+      maxSpread: 0.85,
+    },
+    {
+      family: 'LIQUIDITY_SWEEP_REVERSAL',
+      code: 'LQSW-002',
+      params: { swingLookback: 36, wickBodyRatio: 1.4, rsiPeriod: 14, rsiMid: 50, atrPeriod: 14, atrMultSl: 1.4, rrRatio: 2.4, maxHoldBars: 72 },
+      sessions: ['LONDON_NEWYORK_OVERLAP', 'NEWYORK_PM_SESSION'],
+      maxSpread: 0.9,
+    },
+  ];
+
+  const chosen = templates.slice(0, Math.min(MAX_BATCH_SIZE, Math.max(1, batchSize)));
+  return chosen.map((tpl, idx) => {
+    const { effectiveParameters } = validateAndResolveFamilyParameters(tpl.family, tpl.params);
+    return {
+      strategyId: `HYP-${tpl.code}-${timeframe}`,
+      strategyCode: tpl.code,
+      strategyVersion: '2.0.0',
+      hypothesisId: `HYP-${tpl.code}-${timeframe}-${seedBase}`,
+      family: tpl.family,
+      provenance: {
+        ownerUnit: 'EMP-005',
+        taskId: null,
+        experimentId: null,
+        createdAtUtc: now,
+      },
+      instrument: 'XAUUSD',
+      timeframe,
+      entryRules: [`${tpl.family} causal signal on completed ${timeframe} bar; EMP-010 session/spread filter; fill next bar open Bid/Ask.`],
+      exitRules: ['Conservative SL-first intrabar resolution, TP hit, or max holding horizon.'],
+      stopLossLogic: `${effectiveParameters.atrMultSl ?? 1.5}x ATR(${effectiveParameters.atrPeriod ?? 14}) stop loss`,
+      takeProfitLogic: `${effectiveParameters.rrRatio ?? 2.0}R take profit`,
+      positionSizingAssumptions: {
+        riskPerTradePct: 0.5,
+        contractSizeOz: 100,
+      },
+      costModel: {
+        bidAskTreatment: 'HISTORICAL_PER_BAR_BID_ASK',
+        spreadPipsFallback: 2.2,
+        commissionPerLotUsd: 7.0,
+        slippagePerSideUsd: 0.05,
+        swapPerNightUsd: 3.5,
+      },
+      executionTiming: 'NEXT_BAR_OPEN_CAUSAL',
+      parameters: effectiveParameters,
+      allowedSessions: tpl.sessions,
+      maxSpreadUsdFilter: tpl.maxSpread,
+      requireMtfAlignment: Boolean(tpl.requireMtf),
+      seed: seedBase + idx,
+    };
+  });
+}
+
+// ── 6. Bounded Autonomous Strategic Research Cycle (Section 18) ─────────────
+
+export interface BoundedResearchCycleOptions {
+  timeframe?: DukascopyTimeframe;
+  batchSize?: number;
+  triggerSource?: string;
+  useCache?: boolean;
+  fastScreenBeforeFullValidation?: boolean;
+  mcPaths?: number;
+  bootstrapIterations?: number;
+  seed?: number;
+}
+
+export async function runBoundedResearchCycle(opts: BoundedResearchCycleOptions = {}) {
+  ensureStrategicOrchestratorTables();
+  const cycleStart = Date.now();
+  const nowIso = new Date().toISOString();
+  const timeframe: DukascopyTimeframe = opts.timeframe ?? 'H1';
+  const batchSize = Math.min(MAX_BATCH_SIZE, Math.max(1, opts.batchSize ?? DEFAULT_BATCH_SIZE));
+  const useCache = opts.useCache ?? true;
+  const seedBase = opts.seed ?? 42;
+  const cycleId = `RCY-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+
+  if (!isDukascopyArchiveAvailable(timeframe)) {
+    throw new Error(`DUKASCOPY_ARCHIVE_UNAVAILABLE for timeframe=${timeframe}`);
+  }
+
+  const archiveSha256 = getDukascopyFileSha256(timeframe);
+  const stageTimings: Record<string, number> = {};
+
+  db.prepare(
+    `INSERT INTO research_cycles (
+      cycle_id, trigger_source, status, timeframe, data_source, archive_sha256,
+      batch_size, started_at
+    ) VALUES (?, ?, 'IN_PROGRESS', ?, ?, ?, ?, ?)`
+  ).run(cycleId, opts.triggerSource ?? 'MANUAL_BOUNDED_API', timeframe, DUKASCOPY_SOURCE_ID, archiveSha256, batchSize, nowIso);
+
+  // Stage 1: Sync EMP-005 canonical strategies & delegate real tasks to EMP-005, EMP-006, EMP-007, EMP-010
+  const tStage1 = Date.now();
+  syncEmp005StrategiesToCanonicalRegistry('MGR-002');
+  const taskEmp5 = delegateResearchTask({
+    assignedAgentId: 'EMP-005',
+    title: `Quantitative 6Y Bid/Ask Research Batch (${timeframe}, n=${batchSize})`,
+    description: `Execute bounded multi-family causal research batch on ${DUKASCOPY_SOURCE_ID} ${timeframe} with strict IS/Embargo/OOS split.`,
+    acceptanceCriteria: 'Every candidate has configHash, archive SHA-256, IS/OOS trade counts, and strict governance evaluation.',
+    attachedData: { cycleId, timeframe, batchSize, archiveSha256 },
+    idempotencyKey: `${cycleId}-EMP-005`,
+  });
+  const taskEmp6 = delegateResearchTask({
+    assignedAgentId: 'EMP-006',
+    title: `Liquidity Reference Levels & Sweep Analysis (${timeframe})`,
+    description: `Run EMP-006 liquidity engine over latest Dukascopy ${timeframe} Bid+Ask slice for strategy context.`,
+    acceptanceCriteria: 'Return detected levels count, liquidity events count, and dataset provenance.',
+    attachedData: { cycleId, timeframe, archiveSha256 },
+    idempotencyKey: `${cycleId}-EMP-006`,
+  });
+  const taskEmp7 = delegateResearchTask({
+    assignedAgentId: 'EMP-007',
+    title: `Execution Cost & Peer Contract Refresh (${timeframe})`,
+    description: 'Evaluate E23 Bid/Ask spread and E24 slippage/latency on Dukascopy archive and refresh 12 peer contracts over interMindBus.',
+    acceptanceCriteria: 'Persist E23/E24 results and dispatch outbound peer contracts via agent_messages.',
+    attachedData: { cycleId, timeframe, archiveSha256 },
+    idempotencyKey: `${cycleId}-EMP-007`,
+  });
+  const taskEmp10 = delegateResearchTask({
+    assignedAgentId: 'EMP-010',
+    title: `Historical Session & Spread Context Tagging (${timeframe})`,
+    description: 'Tag historical session distribution and spread suitability without live snapshot leakage.',
+    acceptanceCriteria: 'Verify session classification across archive tail using historical bar timestamps and spreads.',
+    attachedData: { cycleId, timeframe },
+    idempotencyKey: `${cycleId}-EMP-010`,
+  });
+  stageTimings.delegationMs = Date.now() - tStage1;
+
+  // Stage 2: Memory-safe archive load (1 TF LRU cap + compact H1/H4 closes <3 MB for M15)
+  const tStage2 = Date.now();
+  const memBeforeLoad = getProcessMemoryMb();
+  if (timeframe === 'M15') {
+    clearDukascopyArchiveCache();
+  }
+  const preloadedCompactMtf: { h1: CompactHigherTfSeries; h4: CompactHigherTfSeries } | undefined =
+    timeframe === 'M15'
+      ? { h1: loadCompactHigherTfCloses('H1'), h4: loadCompactHigherTfCloses('H4') }
+      : undefined;
+  const archive = loadDukascopyBidAskArchive(timeframe);
+  const split = getDukascopyStrictIsOosSplit(timeframe);
+  const memAfterLoad = getProcessMemoryMb();
+  let peakRssMb = Math.max(memBeforeLoad.rssMb, memAfterLoad.rssMb);
+
+  if (memAfterLoad.rssMb > getMaxResearchRssMb()) {
+    clearDukascopyArchiveCache();
+    db.prepare(
+      `UPDATE research_cycles SET status = 'MEMORY_GUARD_BLOCKED', summary_json = ?, completed_at = ? WHERE cycle_id = ?`
+    ).run(
+      JSON.stringify({
+        error: 'MEMORY_GUARD_BLOCKED',
+        rssMb: memAfterLoad.rssMb,
+        maxResearchRssMb: getMaxResearchRssMb(),
+        timeframe,
+      }),
+      new Date().toISOString(),
+      cycleId
+    );
+    throw new Error(`MEMORY_GUARD_BLOCKED: rssMb=${memAfterLoad.rssMb} exceeds MAX_RESEARCH_RSS_MB=${getMaxResearchRssMb()} for timeframe=${timeframe}`);
+  }
+
+  const [emp6Settled, emp7Settled, emp10Settled] = await Promise.allSettled([
+    Promise.resolve().then(() =>
+      runEmp006LiquidityLabAdapter(archive.bars, timeframe === 'M15' || timeframe === 'H1' || timeframe === 'H4' ? timeframe : 'H1', `DS6-${cycleId}`)
+    ),
+    Promise.resolve().then(() => {
+      const costReport = runEmp007ExecutionCostAdapter(archive.bars, 0.1);
+      const contracts = buildAll12PeerContracts(`DS7-${cycleId}`);
+      return { costReport, peerContractsCount: contracts.length };
+    }),
+    Promise.resolve().then(() => {
+      const tail = archive.bars.slice(-200);
+      const sessionCounts: Record<string, number> = {};
+      let blockedCount = 0;
+      for (const b of tail) {
+        const s = evaluateSessionAndLiquidityConditions({ nowMs: b.ts, spreadUsd: b.spreadMean, spreadReported: true, persistSnapshot: false });
+        sessionCounts[s.activeSession] = (sessionCounts[s.activeSession] ?? 0) + 1;
+        if (s.tradeEligibility === 'BLOCKED') blockedCount++;
+      }
+      return { barsTagged: tail.length, sessionCounts, blockedSpreadOrRolloverBars: blockedCount };
+    }),
+  ]);
+  stageTimings.subordinateContextMs = Date.now() - tStage2;
+
+  if (emp6Settled.status === 'fulfilled') {
+    completeResearchTask(taskEmp6.taskId, 'EMP-006', { summary: `Detected ${emp6Settled.value.levelsCount} levels / ${emp6Settled.value.eventsCount} events`, ...emp6Settled.value }, 'COMPLETED');
+  } else {
+    completeResearchTask(taskEmp6.taskId, 'EMP-006', { error: String(emp6Settled.reason) }, 'FAILED');
+  }
+
+  if (emp7Settled.status === 'fulfilled') {
+    completeResearchTask(taskEmp7.taskId, 'EMP-007', {
+      summary: `Mean spread=$${emp7Settled.value.costReport.meanHistoricalSpreadUsd}, peerContracts=${emp7Settled.value.peerContractsCount}`,
+      meanHistoricalSpreadUsd: emp7Settled.value.costReport.meanHistoricalSpreadUsd,
+      p95HistoricalSpreadUsd: emp7Settled.value.costReport.p95HistoricalSpreadUsd,
+      peerContractsCount: emp7Settled.value.peerContractsCount,
+    }, 'COMPLETED');
+  } else {
+    completeResearchTask(taskEmp7.taskId, 'EMP-007', { error: String(emp7Settled.reason) }, 'FAILED');
+  }
+
+  if (emp10Settled.status === 'fulfilled') {
+    completeResearchTask(taskEmp10.taskId, 'EMP-010', { summary: `Tagged ${emp10Settled.value.barsTagged} historical bars`, ...emp10Settled.value }, 'COMPLETED');
+  } else {
+    completeResearchTask(taskEmp10.taskId, 'EMP-010', { error: String(emp10Settled.reason) }, 'FAILED');
+  }
+
+  // Stage 3: EMP-005 Two-Pass Batch Research (Pass 1 causal sims + WF, Pass 2 exact cross-trial DSR / BH-FDR / CSCV-PBO)
+  const tStage3 = Date.now();
+  const hypotheses = generateDiverseHypotheses(timeframe, batchSize, seedBase);
+  const oosWindowStartMs = split.outOfSampleBars[0]?.ts ?? 0;
+  const oosWindowEndMs = split.outOfSampleBars[split.outOfSampleBars.length - 1]?.closeTs ?? 1;
+
+  let cacheHits = 0;
+  let experimentsRun = 0;
+  let preliminaryRejected = 0;
+  let fullValidationsRun = 0;
+  let strictGatesPassed = 0;
+  const screenTimes: number[] = [];
+  const fullValTimes: number[] = [];
+  const rejectionReasonCounts = new Map<string, number>();
+  const outcomes: Array<Record<string, unknown>> = [];
+
+  interface BatchRunEntry {
+    hypId: string;
+    expId: string;
+    contract: CanonicalResearchContract;
+    configHash: string;
+    effectiveParameters: Record<string, number>;
+    defaultsUsed: string[];
+    codeVersion: string;
+    dataProvenance: {
+      dataSource: string;
+      sha256: string;
+      inSampleWindowUtc: string;
+      embargoWindowUtc: string;
+      outOfSampleWindowUtc: string;
+      mtfCausalVerified: boolean;
+    };
+    isMetrics: CanonicalValidationMetrics;
+    oosMetrics: CanonicalValidationMetrics;
+    walkForward: CanonicalStatisticalValidation['walkForward'];
+    bootstrap95Ci: CanonicalStatisticalValidation['bootstrap95Ci'];
+    dsr: CanonicalStatisticalValidation['dsr'];
+    pbo: CanonicalStatisticalValidation['pbo'];
+    bhFdr: CanonicalStatisticalValidation['bhFdr'];
+    monteCarlo: CanonicalStatisticalValidation['monteCarlo'];
+    newsContextDisclosure: CanonicalStatisticalValidation['newsContextDisclosure'];
+    failureReasons: string[];
+    isStage1Rejected: boolean;
+    screenMs: number;
+    fullValMs: number;
+    oosPnls: number[];
+    blockReturns8: number[];
+  }
+
+  const batchEntries: BatchRunEntry[] = [];
+
+  for (const contract of hypotheses) {
+    const configHash = computeContractConfigHash(contract);
+    const cacheKeyRow = useCache
+      ? (db
+          .prepare(
+            `SELECT hypothesis_id, status, result_summary_json, oos_profit_factor, oos_trades, oos_net_profit, rejection_reason
+             FROM research_hypotheses_queue
+             WHERE config_hash = ? AND archive_sha256 = ? AND code_version = ?
+               AND status IN ('SCREEN_REJECTED', 'VALIDATION_FAILED', 'STRICT_PASSED')`
+          )
+          .get(configHash, archiveSha256, CANONICAL_RESEARCH_CODE_VERSION) as
+          | {
+              hypothesis_id: string;
+              status: string;
+              result_summary_json: string | null;
+              oos_profit_factor: number | null;
+              oos_trades: number | null;
+              oos_net_profit: number | null;
+              rejection_reason: string | null;
+            }
+          | undefined)
+      : undefined;
+
+    if (cacheKeyRow) {
+      cacheHits++;
+      if (cacheKeyRow.status === 'SCREEN_REJECTED') preliminaryRejected++;
+      if (cacheKeyRow.status === 'STRICT_PASSED') strictGatesPassed++;
+      outcomes.push({
+        hypothesisId: cacheKeyRow.hypothesis_id,
+        strategyCode: contract.strategyCode,
+        family: contract.family,
+        configHash,
+        cached: true,
+        status: cacheKeyRow.status,
+        oosProfitFactor: cacheKeyRow.oos_profit_factor,
+        oosTrades: cacheKeyRow.oos_trades,
+        oosNetProfit: cacheKeyRow.oos_net_profit,
+        rejectionReason: cacheKeyRow.rejection_reason,
+      });
+      continue;
+    }
+
+    const tRunStart = Date.now();
+    const hypId = `HQ-${sha256(`${configHash}|${archiveSha256}`).slice(0, 14).toUpperCase()}`;
+    const expId = `EXP-6Y-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    contract.provenance.taskId = taskEmp5.taskId;
+    contract.provenance.experimentId = expId;
+
+    let screenMs = 0;
+    let fullValMs = 0;
+    let result;
+    if (opts.fastScreenBeforeFullValidation ?? true) {
+      const prelim = executeCanonicalResearchOn6YrArchive(contract, {
+        totalFamilyTrials: batchSize,
+        fastPreliminaryOnly: true,
+        preloadedCompactMtf,
+      });
+      screenMs = Date.now() - tRunStart;
+      screenTimes.push(screenMs);
+      if (prelim.validation.failureReasons.some((r) => r.startsWith('STAGE1_EARLY_REJECT'))) {
+        result = prelim;
+        preliminaryRejected++;
+      } else {
+        const tFull = Date.now();
+        result = executeCanonicalResearchOn6YrArchive(contract, {
+          totalFamilyTrials: batchSize,
+          fastPreliminaryOnly: false,
+          mcPaths: opts.mcPaths ?? 500,
+          bootstrapIterations: opts.bootstrapIterations ?? 500,
+          preloadedCompactMtf,
+        });
+        fullValMs = Date.now() - tFull;
+        fullValTimes.push(fullValMs);
+        fullValidationsRun++;
+      }
+    } else {
+      result = executeCanonicalResearchOn6YrArchive(contract, {
+        totalFamilyTrials: batchSize,
+        fastPreliminaryOnly: false,
+        mcPaths: opts.mcPaths ?? 500,
+        bootstrapIterations: opts.bootstrapIterations ?? 500,
+        preloadedCompactMtf,
+      });
+      fullValMs = Date.now() - tRunStart;
+      fullValTimes.push(fullValMs);
+      fullValidationsRun++;
+    }
+
+    experimentsRun++;
+    const isStage1Rejected = result.validation.failureReasons.some((r) => r.startsWith('STAGE1_EARLY_REJECT'));
+    const oosPnls = result.tradesOos.map((t) => t.netPnlUsd);
+    const blockReturns8 = isStage1Rejected
+      ? new Array<number>(8).fill(0)
+      : buildChronologicalBlockReturns(result.tradesOos, oosWindowStartMs, oosWindowEndMs, 8);
+
+    // Release large trade object arrays immediately before storing transient batch entry
+    batchEntries.push({
+      hypId,
+      expId,
+      contract,
+      configHash: result.contractHash,
+      effectiveParameters: result.effectiveParameters,
+      defaultsUsed: result.defaultsUsed,
+      codeVersion: result.codeVersion,
+      dataProvenance: {
+        dataSource: result.dataProvenance.dataSource,
+        sha256: result.dataProvenance.sha256,
+        inSampleWindowUtc: result.dataProvenance.inSampleWindowUtc,
+        embargoWindowUtc: result.dataProvenance.embargoWindowUtc,
+        outOfSampleWindowUtc: result.dataProvenance.outOfSampleWindowUtc,
+        mtfCausalVerified: result.dataProvenance.mtfCausalVerified,
+      },
+      isMetrics: result.validation.isMetrics,
+      oosMetrics: result.validation.oosMetrics,
+      walkForward: result.validation.walkForward,
+      bootstrap95Ci: result.validation.bootstrap95Ci,
+      dsr: result.validation.dsr,
+      pbo: result.validation.pbo,
+      bhFdr: result.validation.bhFdr,
+      monteCarlo: result.validation.monteCarlo,
+      newsContextDisclosure: result.validation.newsContextDisclosure,
+      failureReasons: [...result.validation.failureReasons],
+      isStage1Rejected,
+      screenMs,
+      fullValMs,
+      oosPnls,
+      blockReturns8,
+    });
+
+    peakRssMb = Math.max(peakRssMb, getProcessMemoryMb().rssMb);
+  }
+
+  // Pass 2: Genuine cross-trial DSR, BH-FDR step-up, and 8-block / 70-split CSCV PBO
+  const fullEntries = batchEntries.filter((e) => !e.isStage1Rejected);
+  const totalTrialsCount = batchEntries.length;
+  if (fullEntries.length >= 2) {
+    const trialSharpes = fullEntries
+      .filter((e) => e.oosMetrics.totalTrades >= 2)
+      .map((e) => e.oosMetrics.sharpePerTrade);
+    const blockMatrix = fullEntries.map((e) => e.blockReturns8);
+    const batchCscvPbo = computeCscvPbo(blockMatrix, 8);
+
+    // Build family p-value vector across ALL batch hypotheses (stage-1 rejects count as p=1.0 to avoid selection bias!)
+    const allRawPValues = batchEntries.map((e) => (e.isStage1Rejected ? 1.0 : e.oosMetrics.pValueOneSided));
+    const bhResults = computeBenjaminiHochbergFdr(allRawPValues);
+
+    for (let i = 0; i < batchEntries.length; i++) {
+      const entry = batchEntries[i];
+      if (entry.isStage1Rejected) continue;
+
+      entry.dsr = computeDeflatedSharpeRatio(entry.oosPnls, {
+        numTrials: totalTrialsCount,
+        trialSharpeRatios: trialSharpes,
+        effectiveTrials: totalTrialsCount,
+      });
+      entry.pbo = batchCscvPbo;
+      const bh = bhResults[i];
+      entry.bhFdr = {
+        method: 'BENJAMINI_HOCHBERG_STEP_UP',
+        rawPValue: bh.rawPValue,
+        adjustedQ: bh.adjustedQ,
+        rankInFamily: bh.rank,
+        bonferroniComparison: bh.bonferroniComparison,
+        totalTestsInFamily: totalTrialsCount,
+        passed: bh.passed,
+      };
+
+      // Recompute failure reasons honestly against unchanged strict governance thresholds
+      const reasons: string[] = [];
+      if (entry.oosMetrics.totalTrades < STRICT_GOVERNANCE_THRESHOLDS.minOosTrades) {
+        reasons.push(`OOS_TRADES_BELOW_MIN (${entry.oosMetrics.totalTrades} < ${STRICT_GOVERNANCE_THRESHOLDS.minOosTrades})`);
+      }
+      if (entry.oosMetrics.netProfitUsd <= 0) {
+        reasons.push(`OOS_NET_PROFIT_NOT_POSITIVE ($${entry.oosMetrics.netProfitUsd})`);
+      }
+      if (entry.oosMetrics.profitFactor < STRICT_GOVERNANCE_THRESHOLDS.minOosProfitFactor) {
+        reasons.push(`OOS_PF_BELOW_MIN (${entry.oosMetrics.profitFactor} < ${STRICT_GOVERNANCE_THRESHOLDS.minOosProfitFactor})`);
+      }
+      if (!entry.walkForward.passed) {
+        reasons.push(`WALK_FORWARD_FAILED (${entry.walkForward.positiveFolds}/${entry.walkForward.totalFolds})`);
+      }
+      if (!entry.bootstrap95Ci.passed) {
+        reasons.push(`BLOCK_BOOTSTRAP_CI_CROSSES_ZERO ([${entry.bootstrap95Ci.ciLow}, ${entry.bootstrap95Ci.ciHigh}])`);
+      }
+      if (!entry.dsr.passed) {
+        reasons.push(`DSR_BELOW_THRESHOLD (${entry.dsr.value ?? 'N/A'} < ${STRICT_GOVERNANCE_THRESHOLDS.minDsr})`);
+      }
+      if (!entry.pbo.passed) {
+        reasons.push(`PBO_NOT_CLEARED (${entry.pbo.value ?? entry.pbo.method})`);
+      }
+      if (!entry.bhFdr.passed) {
+        reasons.push(`BH_FDR_NOT_CLEARED (q=${entry.bhFdr.adjustedQ ?? 'N/A'} > ${STRICT_GOVERNANCE_THRESHOLDS.maxBhFdrQ})`);
+      }
+      if (!entry.monteCarlo.passed) {
+        reasons.push(`MC_95_DD_EXCEEDS_6PCT (${entry.monteCarlo.dd95Pct ?? 'N/A'}% > ${STRICT_GOVERNANCE_THRESHOLDS.maxMonteCarloDd95Pct}%)`);
+      }
+      entry.failureReasons = reasons;
+    }
+  }
+
+  // Persist batch entries non-destructively (archive any superseded V1/prior row first!)
+  const archiveStmt = db.prepare(
+    `INSERT OR IGNORE INTO research_hypotheses_archive (
+      archive_id, original_hypothesis_id, original_cycle_id, family, strategy_code, timeframe,
+      config_hash, archive_sha256, original_status, original_experiment_id, original_code_version,
+      is_profit_factor, is_trades, oos_profit_factor, oos_trades, oos_net_profit,
+      dsr_value, pbo_value, bootstrap_ci_low, mc_dd95_pct,
+      walk_forward_positive, walk_forward_total, rejection_reason,
+      contract_json, result_summary_json, archived_reason, superseded_by_cycle_id,
+      original_updated_at, archived_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+
+  for (const entry of batchEntries) {
+    const status = entry.isStage1Rejected
+      ? 'SCREEN_REJECTED'
+      : entry.failureReasons.length === 0
+        ? 'STRICT_PASSED'
+        : 'VALIDATION_FAILED';
+    if (status === 'STRICT_PASSED') strictGatesPassed++;
+
+    const primaryFail = entry.failureReasons[0] ?? null;
+    if (primaryFail) {
+      const key = primaryFail.split(':')[0] || primaryFail;
+      rejectionReasonCounts.set(key, (rejectionReasonCounts.get(key) ?? 0) + 1);
+    }
+
+    const summaryObj = {
+      experimentId: entry.expId,
+      contractHash: entry.configHash,
+      codeVersion: entry.codeVersion,
+      methodologyVersion: '2.0.0',
+      effectiveParameters: entry.effectiveParameters,
+      defaultsUsed: entry.defaultsUsed,
+      dataSource: entry.dataProvenance.dataSource,
+      archiveSha256: entry.dataProvenance.sha256,
+      inSampleWindowUtc: entry.dataProvenance.inSampleWindowUtc,
+      embargoWindowUtc: entry.dataProvenance.embargoWindowUtc,
+      outOfSampleWindowUtc: entry.dataProvenance.outOfSampleWindowUtc,
+      mtfCausalVerified: entry.dataProvenance.mtfCausalVerified,
+      isMetrics: entry.isMetrics,
+      oosMetrics: entry.oosMetrics,
+      walkForward: entry.walkForward,
+      bootstrap95Ci: entry.bootstrap95Ci,
+      dsr: entry.dsr,
+      pbo: entry.pbo,
+      bhFdr: entry.bhFdr,
+      monteCarlo: entry.monteCarlo,
+      newsContextDisclosure: entry.newsContextDisclosure,
+      failureReasons: entry.failureReasons,
+    };
+
+    const nowRow = new Date().toISOString();
+    const existingRow = db
+      .prepare(`SELECT * FROM research_hypotheses_queue WHERE config_hash = ? OR (strategy_code = ? AND timeframe = ? AND COALESCE(code_version, '1.0.0') != ?)`)
+      .get(entry.configHash, entry.contract.strategyCode, timeframe, CANONICAL_RESEARCH_CODE_VERSION) as Record<string, unknown> | undefined;
+
+    if (existingRow) {
+      const archId = `ARCH-${sha256(`${String(existingRow.hypothesis_id)}|${String(existingRow.updated_at)}|${cycleId}`).slice(0, 14).toUpperCase()}`;
+      archiveStmt.run(
+        archId,
+        existingRow.hypothesis_id,
+        existingRow.cycle_id ?? null,
+        existingRow.family,
+        existingRow.strategy_code,
+        existingRow.timeframe,
+        existingRow.config_hash,
+        existingRow.archive_sha256 ?? null,
+        existingRow.status,
+        existingRow.experiment_id ?? null,
+        existingRow.code_version ?? '1.0.0',
+        existingRow.is_profit_factor ?? null,
+        existingRow.is_trades ?? null,
+        existingRow.oos_profit_factor ?? null,
+        existingRow.oos_trades ?? null,
+        existingRow.oos_net_profit ?? null,
+        existingRow.dsr_value ?? null,
+        existingRow.pbo_value ?? null,
+        existingRow.bootstrap_ci_low ?? null,
+        existingRow.mc_dd95_pct ?? null,
+        existingRow.walk_forward_positive ?? null,
+        existingRow.walk_forward_total ?? null,
+        existingRow.rejection_reason ?? null,
+        existingRow.contract_json,
+        existingRow.result_summary_json ?? null,
+        existingRow.code_version === CANONICAL_RESEARCH_CODE_VERSION
+          ? 'SUPERSEDED_BY_NEWER_CYCLE'
+          : 'SUPERSEDED_BY_V2_STATISTICAL_AND_PARAMETER_REPAIR',
+        cycleId,
+        existingRow.updated_at ?? null,
+        nowRow
+      );
+      if (existingRow.config_hash !== entry.configHash && existingRow.code_version !== CANONICAL_RESEARCH_CODE_VERSION) {
+        db.prepare(`UPDATE research_hypotheses_queue SET status = 'SUPERSEDED_BY_V2', updated_at = ? WHERE hypothesis_id = ?`).run(
+          nowRow,
+          existingRow.hypothesis_id
+        );
+      }
+    }
+
+    db.prepare(
+      `INSERT INTO research_hypotheses_queue (
+        hypothesis_id, cycle_id, family, strategy_code, timeframe, config_hash, archive_sha256,
+        status, assigned_unit, task_id, experiment_id,
+        is_profit_factor, is_trades, oos_profit_factor, oos_trades, oos_net_profit,
+        dsr_value, pbo_value, bootstrap_ci_low, mc_dd95_pct,
+        walk_forward_positive, walk_forward_total, rejection_reason,
+        screen_ms, full_val_ms, contract_json, result_summary_json,
+        methodology_version, code_version, effective_params_json,
+        dsr_method, pbo_method, bh_fdr_q, bonferroni_p, block_bootstrap_ci_low, perm_mc_dd95_pct,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'EMP-005', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(config_hash) DO UPDATE SET
+        cycle_id = excluded.cycle_id,
+        status = excluded.status,
+        experiment_id = excluded.experiment_id,
+        is_profit_factor = excluded.is_profit_factor,
+        is_trades = excluded.is_trades,
+        oos_profit_factor = excluded.oos_profit_factor,
+        oos_trades = excluded.oos_trades,
+        oos_net_profit = excluded.oos_net_profit,
+        dsr_value = excluded.dsr_value,
+        pbo_value = excluded.pbo_value,
+        bootstrap_ci_low = excluded.bootstrap_ci_low,
+        mc_dd95_pct = excluded.mc_dd95_pct,
+        walk_forward_positive = excluded.walk_forward_positive,
+        walk_forward_total = excluded.walk_forward_total,
+        rejection_reason = excluded.rejection_reason,
+        screen_ms = excluded.screen_ms,
+        full_val_ms = excluded.full_val_ms,
+        result_summary_json = excluded.result_summary_json,
+        methodology_version = excluded.methodology_version,
+        code_version = excluded.code_version,
+        effective_params_json = excluded.effective_params_json,
+        dsr_method = excluded.dsr_method,
+        pbo_method = excluded.pbo_method,
+        bh_fdr_q = excluded.bh_fdr_q,
+        bonferroni_p = excluded.bonferroni_p,
+        block_bootstrap_ci_low = excluded.block_bootstrap_ci_low,
+        perm_mc_dd95_pct = excluded.perm_mc_dd95_pct,
+        updated_at = excluded.updated_at`
+    ).run(
+      entry.hypId,
+      cycleId,
+      entry.contract.family,
+      entry.contract.strategyCode,
+      timeframe,
+      entry.configHash,
+      archiveSha256,
+      status,
+      taskEmp5.taskId,
+      entry.expId,
+      entry.isMetrics.profitFactor,
+      entry.isMetrics.totalTrades,
+      entry.oosMetrics.profitFactor,
+      entry.oosMetrics.totalTrades,
+      entry.oosMetrics.netProfitUsd,
+      entry.dsr.value,
+      entry.pbo.value,
+      entry.bootstrap95Ci.ciLow,
+      entry.monteCarlo.dd95Pct,
+      entry.walkForward.positiveFolds,
+      entry.walkForward.totalFolds,
+      primaryFail,
+      entry.screenMs,
+      entry.fullValMs,
+      JSON.stringify(entry.contract),
+      JSON.stringify(summaryObj),
+      '2.0.0',
+      entry.codeVersion,
+      JSON.stringify(entry.effectiveParameters),
+      entry.dsr.method,
+      entry.pbo.method,
+      entry.bhFdr.adjustedQ,
+      entry.bhFdr.bonferroniComparison,
+      entry.bootstrap95Ci.ciLow,
+      entry.monteCarlo.permutationComparison?.dd95Pct ?? null,
+      nowRow,
+      nowRow
+    );
+
+    outcomes.push({
+      hypothesisId: entry.hypId,
+      experimentId: entry.expId,
+      strategyCode: entry.contract.strategyCode,
+      family: entry.contract.family,
+      configHash: entry.configHash,
+      codeVersion: entry.codeVersion,
+      effectiveParameters: entry.effectiveParameters,
+      cached: false,
+      status,
+      isTrades: entry.isMetrics.totalTrades,
+      isProfitFactor: entry.isMetrics.profitFactor,
+      oosTrades: entry.oosMetrics.totalTrades,
+      oosProfitFactor: entry.oosMetrics.profitFactor,
+      oosNetProfit: entry.oosMetrics.netProfitUsd,
+      dsr: entry.dsr.value,
+      dsrMethod: entry.dsr.method,
+      pbo: entry.pbo.value,
+      pboMethod: entry.pbo.method,
+      bhFdrQ: entry.bhFdr.adjustedQ,
+      bonferroniP: entry.bhFdr.bonferroniComparison,
+      bootstrapCiLow: entry.bootstrap95Ci.ciLow,
+      bootstrapMethod: entry.bootstrap95Ci.method,
+      iidBootstrapCiLow: entry.bootstrap95Ci.iidComparison?.ciLow ?? null,
+      mcDd95Pct: entry.monteCarlo.dd95Pct,
+      mcPermutationDd95Pct: entry.monteCarlo.permutationComparison?.dd95Pct ?? null,
+      walkForward: `${entry.walkForward.positiveFolds}/${entry.walkForward.totalFolds}`,
+      walkForwardMethod: entry.walkForward.method,
+      failureReasons: entry.failureReasons,
+    });
+  }
+  if (timeframe === 'M15') {
+    clearDukascopyArchiveCache();
+  }
+  stageTimings.emp005ResearchBatchMs = Date.now() - tStage3;
+
+  completeResearchTask(
+    taskEmp5.taskId,
+    'EMP-005',
+    {
+      summary: `Executed ${experimentsRun} experiments (${cacheHits} cache hits, ${preliminaryRejected} screen-rejected, ${fullValidationsRun} full-validated, ${strictGatesPassed} strict-passed)`,
+      experimentsRun,
+      cacheHits,
+      preliminaryRejected,
+      fullValidationsRun,
+      strictGatesPassed,
+    },
+    'COMPLETED'
+  );
+
+  // Stage 4: Consume handoffs + check CEO auto-submission eligibility
+  const tStage4 = Date.now();
+  const handoffStats = consumeSubordinateHandoffs();
+  const ceoSubStats = evaluateAndAutoSubmitEligibleStrategies('MGR-002');
+  stageTimings.handoffsAndGovernanceMs = Date.now() - tStage4;
+
+  const totalDurationMs = Date.now() - cycleStart;
+  const slowestStage = Object.entries(stageTimings).sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'NONE';
+  const topRejectionReason =
+    Array.from(rejectionReasonCounts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  const rejectionRate =
+    hypotheses.length > 0 ? Number((((hypotheses.length - strictGatesPassed) / hypotheses.length) * 100).toFixed(2)) : 0;
+
+  const completedAt = new Date().toISOString();
+  const finalSummary = {
+    cycleId,
+    codeVersion: CANONICAL_RESEARCH_CODE_VERSION,
+    methodologyVersion: '2.0.0',
+    timeframe,
+    dataSource: DUKASCOPY_SOURCE_ID,
+    archiveSha256,
+    barsInSample: split.inSampleBars.length,
+    barsEmbargo: split.embargoBars.length,
+    barsOutOfSample: split.outOfSampleBars.length,
+    strictlyNonOverlappingSplit: split.strictlyNonOverlapping,
+    tasksDelegated: [taskEmp5.taskId, taskEmp6.taskId, taskEmp7.taskId, taskEmp10.taskId],
+    hypothesesGenerated: hypotheses.length,
+    experimentsRun,
+    cacheHits,
+    preliminaryRejected,
+    fullValidationsRun,
+    strictGatesPassed,
+    ceoSubmissionsCreated: ceoSubStats.submittedCount,
+    handoffsConsumed: handoffStats.newlyConsumed,
+    rejectionRatePct: rejectionRate,
+    topRejectionReason,
+    slowestStage,
+    stageTimings,
+    totalDurationMs,
+    memoryTelemetry: {
+      maxResearchRssMb: getMaxResearchRssMb(),
+      beforeLoad: memBeforeLoad,
+      afterLoad: memAfterLoad,
+      endCycle: getProcessMemoryMb(),
+      peakRssMb: Number(Math.max(peakRssMb, getProcessMemoryMb().rssMb).toFixed(2)),
+      cache: getDukascopyCacheTelemetry(),
+    },
+    governanceThresholdsUnchanged: STRICT_GOVERNANCE_THRESHOLDS,
+    emp006Context: emp6Settled.status === 'fulfilled' ? emp6Settled.value : { error: String(emp6Settled.reason) },
+    emp007Context: emp7Settled.status === 'fulfilled' ? { meanSpreadUsd: emp7Settled.value.costReport.meanHistoricalSpreadUsd, p95SpreadUsd: emp7Settled.value.costReport.p95HistoricalSpreadUsd, peerContractsCount: emp7Settled.value.peerContractsCount } : { error: String(emp7Settled.reason) },
+    emp010Context: emp10Settled.status === 'fulfilled' ? emp10Settled.value : { error: String(emp10Settled.reason) },
+    outcomes,
+  };
+
+  db.prepare(
+    `UPDATE research_cycles SET
+      status = 'COMPLETED',
+      hypotheses_generated = ?,
+      experiments_run = ?,
+      cache_hits = ?,
+      preliminary_rejected = ?,
+      full_validations_run = ?,
+      strict_gates_passed = ?,
+      ceo_submissions_created = ?,
+      slowest_stage = ?,
+      stage_timings_json = ?,
+      summary_json = ?,
+      completed_at = ?
+     WHERE cycle_id = ?`
+  ).run(
+    hypotheses.length,
+    experimentsRun,
+    cacheHits,
+    preliminaryRejected,
+    fullValidationsRun,
+    strictGatesPassed,
+    ceoSubStats.submittedCount,
+    slowestStage,
+    JSON.stringify(stageTimings),
+    JSON.stringify(finalSummary),
+    completedAt,
+    cycleId
+  );
+
+  db.prepare(
+    `INSERT INTO research_throughput_metrics (
+      metric_id, cycle_id, window_date, hypotheses_count, experiments_count, backtests_count,
+      cache_hits, median_time_to_screen_ms, median_time_to_full_val_ms,
+      rejection_rate, top_rejection_reason, slowest_stage, duration_ms, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    `MET-${cycleId}`,
+    cycleId,
+    completedAt.slice(0, 10),
+    hypotheses.length,
+    experimentsRun,
+    experimentsRun,
+    cacheHits,
+    median(screenTimes),
+    median(fullValTimes),
+    rejectionRate,
+    topRejectionReason,
+    slowestStage,
+    totalDurationMs,
+    completedAt
+  );
+
+  appendAuditLog('MGR-002', 'DIRECTOR', 'BOUNDED_RESEARCH_CYCLE_COMPLETED', 'research_cycles', cycleId, {
+    timeframe,
+    experimentsRun,
+    cacheHits,
+    strictGatesPassed,
+    totalDurationMs,
+  });
+
+  return finalSummary;
+}
+
+// ── 7. Automatic CEO-001 Strategy Submission (Section 18 — zero auto-approval)
+
+export function evaluateAndAutoSubmitEligibleStrategies(actorId = 'MGR-002') {
+  ensureStrategicOrchestratorTables();
+  const rows = db
+    .prepare(
+      `SELECT s.id, s.name, s.code, s.current_version, s.status, s.params_json,
+              g.historical_testing_done, g.oos_validation_done, g.realistic_cost_done,
+              g.robustness_testing_done, g.mgr003_risk_review_status, g.mgr004_quality_review_status,
+              g.ceo_approval_status
+       FROM strategies s
+       JOIN mgr2_approval_gates g ON g.strategy_id = s.id
+       WHERE g.historical_testing_done = 1
+         AND g.oos_validation_done = 1
+         AND g.realistic_cost_done = 1
+         AND g.robustness_testing_done = 1
+         AND g.mgr003_risk_review_status = 'APPROVED'
+         AND g.mgr004_quality_review_status = 'APPROVED'
+         AND g.ceo_approval_status != 'APPROVED'`
+    )
+    .all() as Array<Record<string, unknown>>;
+
+  const created: string[] = [];
+  const skippedDuplicates: string[] = [];
+  const now = new Date().toISOString();
+
+  for (const row of rows) {
+    const strategyId = String(row.id);
+    const version = String(row.current_version);
+    const dossier = {
+      strategyId,
+      code: row.code,
+      name: row.name,
+      version,
+      governanceThresholds: STRICT_GOVERNANCE_THRESHOLDS,
+      gates: {
+        historicalTesting: true,
+        oosValidation: true,
+        realisticCost: true,
+        robustnessTesting: true,
+        mgr003RiskReview: row.mgr003_risk_review_status,
+        mgr004QualityReview: row.mgr004_quality_review_status,
+        ceoApproval: row.ceo_approval_status,
+      },
+      params: JSON.parse(String(row.params_json || '{}')),
+      limitations: [
+        'EMP-008 historical news consensus unavailable in free sources (BLOCKED).',
+        'NO_LIVE_TRADING: approval activates eligibility only under broker_mode=DISABLED_NO_LIVE_TRADING.',
+      ],
+      submittedBy: actorId,
+      submittedAtUtc: now,
+    };
+    const validationHash = sha256(JSON.stringify({ strategyId, version, gates: dossier.gates, params: dossier.params }));
+    const submissionId = `CSUB-${sha256(`${strategyId}|${version}|${validationHash}`).slice(0, 14).toUpperCase()}`;
+
+    const existing = db.prepare(`SELECT submission_id FROM ceo_strategy_submissions WHERE submission_id = ?`).get(submissionId);
+    if (existing) {
+      skippedDuplicates.push(submissionId);
+      continue;
+    }
+
+    let messageId: string | null = null;
+    try {
+      const msgRes = sendInterMindMessage({
+        senderId: 'MGR-002',
+        receiverId: 'CEO-001',
+        subject: `CEO Approval Submission · ${String(row.code)} v${version}`,
+        body: `Strategy ${strategyId} passed Historical, OOS, Realistic Cost, Robustness, MGR-003, and MGR-004 gates. Submitted for independent CEO-001 review. Zero auto-approval applied.`,
+        messageType: 'CEO_STRATEGY_SUBMISSION',
+        priority: 'HIGH',
+        payload: { submissionId, strategyId, version, validationHash },
+        requiredAction: 'CEO_APPROVE_OR_REJECT_OR_RETURN',
+        idempotencyKey: `ceo-sub-${submissionId}`,
+        idPrefix: 'CSUB',
+      });
+      messageId = msgRes.message.id;
+    } catch {
+      // Non-fatal in minimal test fixtures
+    }
+
+    db.prepare(
+      `INSERT INTO ceo_strategy_submissions (
+        submission_id, strategy_id, strategy_version, validation_hash, status,
+        dossier_json, mgr003_status, mgr004_status, inter_mind_message_id, submitted_at
+      ) VALUES (?, ?, ?, ?, 'CEO_REVIEW_PENDING', ?, ?, ?, ?, ?)`
+    ).run(
+      submissionId,
+      strategyId,
+      version,
+      validationHash,
+      JSON.stringify(dossier),
+      String(row.mgr003_risk_review_status),
+      String(row.mgr004_quality_review_status),
+      messageId,
+      now
+    );
+
+    db.prepare(`UPDATE mgr2_strategy_protocols SET submitted_to_ceo = 1, updated_at = ? WHERE strategy_id = ?`).run(now, strategyId);
+    appendAuditLog(actorId, 'DIRECTOR', 'CEO_STRATEGY_SUBMITTED', 'ceo_strategy_submissions', submissionId, {
+      strategyId,
+      version,
+      validationHash,
+      messageId,
+    });
+    created.push(submissionId);
+  }
+
+  return { eligibleCount: rows.length, submittedCount: created.length, created, skippedDuplicates };
+}
+
+export function recordCeoSubmissionDecision(
+  submissionId: string,
+  decision: 'CEO_APPROVED' | 'CEO_REJECTED' | 'CEO_RETURNED_FOR_REVISION',
+  notes: string,
+  actorId: string,
+  actorRole: string
+) {
+  ensureStrategicOrchestratorTables();
+  if (!['CEO', 'SUPER ADMIN'].includes(actorRole)) {
+    throw new Error('FORBIDDEN: Only CEO-001 or SUPER ADMIN may decide strategy submissions.');
+  }
+
+  const now = new Date().toISOString();
+  const tx = db.transaction(() => {
+    const sub = db.prepare(`SELECT * FROM ceo_strategy_submissions WHERE submission_id = ?`).get(submissionId) as
+      | {
+          submission_id: string;
+          strategy_id: string;
+          strategy_version: string;
+          status: string;
+          mgr003_status: string;
+          mgr004_status: string;
+        }
+      | undefined;
+    if (!sub) throw new Error(`SUBMISSION_NOT_FOUND: ${submissionId}`);
+
+    if (sub.status === 'CEO_APPROVED' || sub.status === 'CEO_REJECTED') {
+      throw new Error(`INVALID_STATE_TRANSITION: Submission ${submissionId} already finalized as ${sub.status}.`);
+    }
+
+    const gateRow = db
+      .prepare(`SELECT * FROM mgr2_approval_gates WHERE strategy_id = ?`)
+      .get(sub.strategy_id) as
+      | {
+          historical_testing_done: number;
+          oos_validation_done: number;
+          realistic_cost_done: number;
+          robustness_testing_done: number;
+          mgr003_risk_review_status: string;
+          mgr004_quality_review_status: string;
+        }
+      | undefined;
+
+    if (decision === 'CEO_APPROVED') {
+      if (sub.mgr003_status !== 'APPROVED' || sub.mgr004_status !== 'APPROVED') {
+        throw new Error('GOVERNANCE_VIOLATION: Cannot approve submission without MGR-003 and MGR-004 APPROVED in submission dossier.');
+      }
+      if (
+        !gateRow ||
+        gateRow.historical_testing_done !== 1 ||
+        gateRow.oos_validation_done !== 1 ||
+        gateRow.realistic_cost_done !== 1 ||
+        gateRow.robustness_testing_done !== 1 ||
+        gateRow.mgr003_risk_review_status !== 'APPROVED' ||
+        gateRow.mgr004_quality_review_status !== 'APPROVED'
+      ) {
+        throw new Error('GOVERNANCE_VIOLATION: Live mgr2_approval_gates record does not satisfy all independent prerequisites for CEO approval.');
+      }
+    }
+
+    // 1. Update ceo_strategy_submissions
+    db.prepare(
+      `UPDATE ceo_strategy_submissions
+       SET status = ?, ceo_decision_by = ?, ceo_decision_notes = ?, decided_at = ?
+       WHERE submission_id = ?`
+    ).run(decision, actorId, notes, now, submissionId);
+
+    // 2. Synchronize mgr2_approval_gates atomically
+    if (decision === 'CEO_APPROVED') {
+      db.prepare(
+        `UPDATE mgr2_approval_gates
+         SET ceo_approval_status = 'APPROVED',
+             current_gate = 'DEMO_TRADING_ELIGIBLE',
+             demo_trading_eligible = 1,
+             blocking_reasons_json = '[]',
+             updated_at = ?
+         WHERE strategy_id = ?`
+      ).run(now, sub.strategy_id);
+    } else if (decision === 'CEO_REJECTED') {
+      db.prepare(
+        `UPDATE mgr2_approval_gates
+         SET ceo_approval_status = 'REJECTED',
+             current_gate = 'CEO_REJECTED',
+             demo_trading_eligible = 0,
+             blocking_reasons_json = ?,
+             updated_at = ?
+         WHERE strategy_id = ?`
+      ).run(JSON.stringify([`CEO_REJECTED: ${notes}`]), now, sub.strategy_id);
+    } else {
+      db.prepare(
+        `UPDATE mgr2_approval_gates
+         SET ceo_approval_status = 'PENDING',
+             current_gate = 'REVISION_REQUIRED',
+             demo_trading_eligible = 0,
+             blocking_reasons_json = ?,
+             updated_at = ?
+         WHERE strategy_id = ?`
+      ).run(JSON.stringify([`CEO_RETURNED_FOR_REVISION: ${notes}`]), now, sub.strategy_id);
+    }
+
+    // 3. Synchronize strategies.status atomically (NEVER authorizes live trading under broker_mode=DISABLED_NO_LIVE_TRADING)
+    const nextStrategyStatus =
+      decision === 'CEO_APPROVED' ? 'APPROVED' : decision === 'CEO_REJECTED' ? 'REJECTED' : 'DRAFT';
+    db.prepare(`UPDATE strategies SET status = ?, updated_at = ? WHERE id = ?`).run(
+      nextStrategyStatus,
+      now,
+      sub.strategy_id
+    );
+
+    return { strategyId: sub.strategy_id, nextStrategyStatus };
+  });
+
+  const synced = tx();
+
+  appendAuditLog(actorId, actorRole, 'CEO_SUBMISSION_DECISION', 'ceo_strategy_submissions', submissionId, {
+    strategyId: synced.strategyId,
+    decision,
+    notes,
+    syncedTables: ['ceo_strategy_submissions', 'mgr2_approval_gates', 'strategies'],
+    nextStrategyStatus: synced.nextStrategyStatus,
+  });
+
+  return db.prepare(`SELECT * FROM ceo_strategy_submissions WHERE submission_id = ?`).get(submissionId);
+}
+
+// ── 8. Read-Only Orchestrator Overview ──────────────────────────────────────
+
+export function getStrategicOrchestratorOverview() {
+  ensureStrategicOrchestratorTables();
+  const cycles = db.prepare(`SELECT * FROM research_cycles ORDER BY started_at DESC LIMIT 20`).all();
+  const metrics = db.prepare(`SELECT * FROM research_throughput_metrics ORDER BY created_at DESC LIMIT 20`).all();
+  const submissions = db.prepare(`SELECT * FROM ceo_strategy_submissions ORDER BY submitted_at DESC LIMIT 30`).all();
+  const tasks = db.prepare(`SELECT * FROM tasks WHERE id LIKE 'TSK-RES-%' ORDER BY created_at DESC LIMIT 30`).all();
+  const queueStats = db
+    .prepare(`SELECT status, COUNT(*) AS cnt FROM research_hypotheses_queue GROUP BY status`)
+    .all() as Array<{ status: string; cnt: number }>;
+  const archivedCount = (db.prepare(`SELECT COUNT(*) AS c FROM research_hypotheses_archive`).get() as { c: number }).c;
+  const consumptionsCount = (db.prepare(`SELECT COUNT(*) AS c FROM research_handoff_consumptions`).get() as { c: number }).c;
+
+  const latestMetric = metrics[0] as Record<string, unknown> | undefined;
+  return {
+    codeVersion: CANONICAL_RESEARCH_CODE_VERSION,
+    methodologyVersion: '2.0.0',
+    strictGovernanceThresholds: STRICT_GOVERNANCE_THRESHOLDS,
+    archiveInventory: getDukascopyArchiveInventorySummary(),
+    cacheTelemetry: getDukascopyCacheTelemetry(),
+    offlineEvidence: reconcileOfflineEvidenceInventory(),
+    employeeCapabilities: {
+      'MGR-002': { role: 'STRATEGIC_RESEARCH_ORCHESTRATOR', status: 'ACTIVE', autoApproveAuthority: false },
+      'EMP-005': { role: 'QUANT_RESEARCH_TS_CORE', status: 'ACTIVE', pythonWorker: process.env.EMP005_PY_WORKER_URL ? 'CONFIGURED' : 'BLOCKED_ENV_UNSET', authority: 'NO_LIVE_TRADING_RESEARCH_ONLY' },
+      'EMP-006': { role: 'LIQUIDITY_LAB_TS_CORE', status: 'ACTIVE', pythonWorker: process.env.EMP006_PY_WORKER_URL ? 'CONFIGURED' : 'BLOCKED_ENV_UNSET' },
+      'EMP-007': { role: 'EXECUTION_COST_RESEARCH_TS_CORE', status: 'ACTIVE', interMindBusDispatch: true },
+      'EMP-008': { role: 'HISTORICAL_NEWS_CONSENSUS', status: 'BLOCKED_UNAVAILABLE_FREE_SOURCES' },
+      'EMP-010': { role: 'SESSION_SPREAD_CONTEXT', status: 'ACTIVE', historicalModeNoLiveLeakage: true },
+      'EMP-012': { role: 'RESERVED_UNIT', status: 'IDLE' },
+      'EMP-015': { role: 'RESERVED_EXTERNAL_GATEWAY', status: 'IDLE' },
+    },
+    queueStats: Object.fromEntries(queueStats.map((r) => [r.status, r.cnt])),
+    archivedHypothesesCount: archivedCount,
+    handoffsConsumedTotal: consumptionsCount,
+    recentCycles: cycles,
+    recentThroughputMetrics: metrics,
+    latestBottleneck: latestMetric?.slowest_stage ?? null,
+    recentTasks: tasks,
+    ceoSubmissions: submissions,
+  };
+}

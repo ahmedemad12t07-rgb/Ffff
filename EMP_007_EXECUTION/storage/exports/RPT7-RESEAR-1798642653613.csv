@@ -1,0 +1,5 @@
+"report_id","category","title","dataset_id","model_version","report_hash","created_at"
+"RPT7-RESEAR-1798642653613","RESEARCH_EVIDENCE_VALIDATION","RESEARCH EVIDENCE & VALIDATION REPORT","DS7-M15-1798642652699","EMP7-ALG-V3.0.0","1e58a744f34059d6a57a8caf8dec5802e30cdd3f2187f4158fae787d48029da3","2026-12-30T14:57:33.613Z"
+
+"experiment_id","type","trades","net_expectancy_r","profit_factor","net_pnl_usd","max_drawdown_pct","reproducibility_hash"
+"EXP7-1798642652943-7c7a","EXECUTION_SIM","11","1.0733","4.5257","1530.85","2.64","4194fe9e8b10759b013d6cb77fe4373f0cf758354e2848f02db98bbe2292c7e6"

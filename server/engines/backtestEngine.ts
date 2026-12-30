@@ -12,6 +12,10 @@ import {
   selectSingleSourceSeries,
   type CandleBar,
 } from './marketEngine.ts';
+import {
+  UnsupportedStrategyRuleError,
+  runEmp005StrategyAdapter,
+} from './canonicalResearchContract.ts';
 
 export type BacktestDataSourceScope = 'AUTO' | 'MARKET_DATA_REAL' | 'ARCHIVE_CSV_SPOT' | 'DEMO';
 
@@ -792,15 +796,114 @@ export function simulateStrategyOnBars(
     fidelityMode?: SimulatorFidelityMode;
   }
 ): SimulationSummary {
-  if (
-    opts.fidelityMode === 'RULE_FAITHFUL' &&
-    opts.strategyCode &&
-    (opts.strategyCode.toUpperCase().includes('BOS-LIQ') || opts.strategyCode.toUpperCase().includes('SD-MEAN'))
-  ) {
-    return simulateRuleFaithfulOnBars(activeBars, params, {
-      ...opts,
-      strategyCode: opts.strategyCode,
-    });
+  if (opts.fidelityMode === 'RULE_FAITHFUL') {
+    const codeUpper = String(opts.strategyCode ?? '').toUpperCase();
+    if (codeUpper.includes('BOS-LIQ') || codeUpper.includes('SD-MEAN')) {
+      return simulateRuleFaithfulOnBars(activeBars, params, {
+        ...opts,
+        strategyCode: opts.strategyCode!,
+      });
+    }
+    if (codeUpper.includes('QSTR-001') || codeUpper.includes('QSTR-002')) {
+      const qCode: 'QSTR-001' | 'QSTR-002' = codeUpper.includes('QSTR-002') ? 'QSTR-002' : 'QSTR-001';
+      const empSim = runEmp005StrategyAdapter(
+        activeBars,
+        qCode,
+        params as unknown as Record<string, number>,
+        {
+          initialEquity: opts.initialBalance,
+          spreadPips: opts.spreadPips,
+          slippagePips: opts.slippagePips,
+          commissionPerLot: opts.commissionPerLot,
+        }
+      );
+      let runningBal = opts.initialBalance;
+      const mappedTrades: TradeSimRecord[] = empSim.trades.map((t, idx) => {
+        runningBal += t.netPnl;
+        const totalCost = t.spreadCost + t.slippageCost + t.commissionCost + t.swapCost;
+        return {
+          trade_no: idx + 1,
+          direction: t.side === 'LONG' ? 'BUY' : 'SELL',
+          entry_ts: Date.parse(t.entryTimeUtc),
+          exit_ts: Date.parse(t.exitTimeUtc),
+          entry_price: t.entryPrice,
+          exit_price: t.exitPrice,
+          stop_loss: null,
+          take_profit: null,
+          lot_size: t.qty,
+          gross_pnl: t.grossPnl,
+          costs: totalCost,
+          spread_cost: t.spreadCost,
+          commission_cost: t.commissionCost,
+          slippage_cost: t.slippageCost,
+          swap_cost: t.swapCost,
+          net_pnl: t.netPnl,
+          balance_after: runningBal,
+          exit_reason: t.exitReason,
+          mae_usd: Math.max(0, t.maePoints * t.qty * 100),
+          mae_pct: opts.initialBalance > 0 ? Math.max(0, (t.maePoints * t.qty * 100) / opts.initialBalance) * 100 : 0,
+        };
+      });
+      const wins = mappedTrades.filter((t) => t.net_pnl > 0);
+      const losses = mappedTrades.filter((t) => t.net_pnl <= 0);
+      const grossWin = wins.reduce((s, t) => s + t.net_pnl, 0);
+      const grossLossAbs = Math.abs(losses.reduce((s, t) => s + t.net_pnl, 0));
+      const grossProfitFactor = empSim.grossPnl > 0 ? Number((empSim.grossPnl / Math.max(0.01, Math.abs(losses.reduce((s, t) => s + t.gross_pnl, 0)))).toFixed(4)) : 0;
+      const profitFactor = grossLossAbs > 0 ? Number((grossWin / grossLossAbs).toFixed(4)) : grossWin > 0 ? 99 : 0;
+      const avgHoldingMinutes = mappedTrades.length > 0
+        ? Math.round(mappedTrades.reduce((s, t) => s + Math.max(0, (t.exit_ts - t.entry_ts) / 60000), 0) / mappedTrades.length)
+        : 0;
+      const monthlyMap = new Map<string, number>();
+      for (const t of mappedTrades) {
+        const m = new Date(t.exit_ts).toISOString().slice(0, 7);
+        monthlyMap.set(m, (monthlyMap.get(m) ?? 0) + t.net_pnl);
+      }
+      return {
+        initialBalance: empSim.initialEquity,
+        finalBalance: empSim.finalEquity,
+        grossProfit: empSim.grossPnl,
+        netProfit: empSim.netPnl,
+        totalCosts: empSim.totalCosts,
+        totalSwapCost: empSim.totalSwapCost,
+        grossProfitFactor,
+        profitFactor,
+        winRate: mappedTrades.length > 0 ? Number(((wins.length / mappedTrades.length) * 100).toFixed(2)) : 0,
+        maxDrawdown: empSim.maxDrawdownPct,
+        maxUnrealizedDrawdownPct: empSim.maxDrawdownPct,
+        intrabarModel: 'CONSERVATIVE_ADVERSE_EXTREME_FIRST',
+        expectancy: mappedTrades.length > 0 ? Number((empSim.netPnl / mappedTrades.length).toFixed(4)) : 0,
+        grossExpectancy: mappedTrades.length > 0 ? Number((empSim.grossPnl / mappedTrades.length).toFixed(4)) : 0,
+        avgWin: wins.length > 0 ? Number((grossWin / wins.length).toFixed(2)) : 0,
+        avgLoss: losses.length > 0 ? Number((losses.reduce((s, t) => s + t.net_pnl, 0) / losses.length).toFixed(2)) : 0,
+        totalTrades: mappedTrades.length,
+        avgHoldingMinutes,
+        trades: mappedTrades,
+        equityCurve: empSim.equityCurve.map((p) => ({ ts: Date.parse(p.timestampUtc), equity: p.equity, label: p.timestampUtc.slice(0, 10) })),
+        drawdownCurve: empSim.equityCurve.map((p) => ({ ts: Date.parse(p.timestampUtc), drawdownPct: p.drawdownPct })),
+        monthlyReturns: Array.from(monthlyMap.entries()).map(([month, pnl]) => ({ month, pnl })),
+        simulatorFidelity: {
+          mode: 'RULE_FAITHFUL',
+          fidelityStatus: 'PARTIAL',
+          strategyCode: qCode,
+          entryFillModel: 'NEXT_BAR_OPEN_CAUSAL',
+          implementedConditions: [
+            'EMP005_EVENT_DRIVEN_SIMULATOR_DISPATCH',
+            'CONSERVATIVE_SL_FIRST_INTRABAR_RESOLUTION',
+            'SPREAD_SLIPPAGE_COMMISSION_SWAP_COST_MODEL',
+          ],
+          partialConditions: ['SINGLE_TIMEFRAME_OHLC_REPLAY'],
+          missingConditions: [],
+          unimplementedExternalGates: ['HISTORICAL_NEWS_CONSENSUS_EMP008'],
+        },
+        partialExitsCount: 0,
+        breakEvenMovesCount: 0,
+        spreadRejectedSignals: 0,
+      };
+    }
+    throw new UnsupportedStrategyRuleError(
+      opts.strategyCode || 'UNKNOWN_STRATEGY',
+      `UNSUPPORTED_STRATEGY_RULES: Strategy "${opts.strategyCode || 'UNKNOWN'}" has no RULE_FAITHFUL implementation in backtestEngine. Silent fallback to LEGACY_SMA_PROXY is strictly prohibited.`
+    );
   }
   const fastPeriod = Math.max(5, params.fastMa ?? 20);
   const slowPeriod = Math.max(fastPeriod + 5, params.slowMa ?? 50);
@@ -1782,9 +1885,9 @@ export function runQuantitativeBacktest(req: BacktestRequest, actorId: string, a
         db.prepare(`UPDATE strategies SET backtest_status = ?, updated_at = ? WHERE id = ?`).run(statusTag, now, strategy.id);
       }
 
-      db.prepare(
-        `UPDATE agents SET status = 'ACTIVE', task_count = task_count + 1, last_task = ?, last_updated = ? WHERE id IN ('MGR-002', 'EMP-007')`
-      ).run(`${req.testType} · ${strategy.id}`, now);
+      // Do NOT artificially inflate agents.task_count on backtest runs without real task delegation.
+      // Real task counts are tracked exclusively through tasks / task_assignments.
+      db.prepare(`UPDATE agents SET last_updated = ? WHERE id = 'MGR-002'`).run(now);
     },
   });
 

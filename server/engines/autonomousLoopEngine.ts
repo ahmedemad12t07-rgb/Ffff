@@ -942,15 +942,19 @@ export async function runMasterAutonomousCycle(
     const nowC = new Date().toISOString();
     decisionId = `DEC-AUTO-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
 
-    const strategyRow = db
-      .prepare(`SELECT id FROM strategies ORDER BY CASE WHEN id = 'STRAT-001' THEN 0 ELSE 1 END, created_at ASC LIMIT 1`)
-      .get() as { id: string } | undefined;
+    const approvedStratId = unifiedGate.mgr002.approvedStrategyId;
+    const strategyRow = approvedStratId
+      ? ({ id: approvedStratId } as { id: string })
+      : (db
+          .prepare(`SELECT id FROM strategies ORDER BY CASE WHEN id = 'STRAT-001' THEN 0 ELSE 1 END, created_at ASC LIMIT 1`)
+          .get() as { id: string } | undefined);
 
     const wasBlockedOrRejected =
       unifiedGate.decisionClass === 'BLOCK' || unifiedGate.decisionClass === 'REJECT';
     const canApproveOpportunity =
       !wasBlockedOrRejected &&
       unifiedGate.allowed &&
+      Boolean(approvedStratId) &&
       (signal === 'BUY' || signal === 'SELL') &&
       openCount < AUTO_MAX_OPEN_POSITIONS;
 
@@ -994,17 +998,21 @@ export async function runMasterAutonomousCycle(
       ? 'BLOCKED'
       : signal === 'WAIT'
         ? 'WAIT_NO_TRADE'
-        : openCount >= AUTO_MAX_OPEN_POSITIONS
-          ? 'DEFERRED_MAX_POSITIONS'
-          : 'APPROVED';
+        : !approvedStratId
+          ? 'UNAPPROVED_STRATEGY_BLOCKED'
+          : openCount >= AUTO_MAX_OPEN_POSITIONS
+            ? 'DEFERRED_MAX_POSITIONS'
+            : 'APPROVED';
 
     const oppRiskAssessment = wasBlockedOrRejected
       ? `${unifiedGate.decisionClass === 'BLOCK' ? 'محظور' : 'مرفوض'} من البوابة الموحدة (${effectiveBlockerActor}): ${unifiedGate.primaryBlockReason || 'حوكمة/مخاطر'}`
       : signal === 'WAIT'
         ? `حياد WAIT — لا توجد فرصة تداول معتمدة للتنفيذ${unifiedGate.primaryBlockReason ? ` (معلومة سوق: ${unifiedGate.primaryBlockReason})` : ''}`
-        : openCount >= AUTO_MAX_OPEN_POSITIONS
-          ? `مؤجل لبلوغ الحد الأقصى للصفقات المفتوحة (${openCount}/${AUTO_MAX_OPEN_POSITIONS})`
-          : `معتمد بعد اجتياز MGR-002 + MGR-003/EMP-011 + MGR-004/EMP-014 (${unifiedGate.finalLots} Lots, SL/TP آلي)`;
+        : !approvedStratId
+          ? 'محظور: لا توجد استراتيجية معتمدة رسمياً (APPROVED + demo_trading_eligible=1) — يُحظر ختم APPROVED على مسودة'
+          : openCount >= AUTO_MAX_OPEN_POSITIONS
+            ? `مؤجل لبلوغ الحد الأقصى للصفقات المفتوحة (${openCount}/${AUTO_MAX_OPEN_POSITIONS})`
+            : `معتمد بالاستراتيجية (${approvedStratId}) بعد اجتياز MGR-002 + MGR-003/EMP-011 + MGR-004/EMP-014 (${unifiedGate.finalLots} Lots, SL/TP آلي)`;
 
     const safeSpreadCost = Number.isFinite(Number(liveQuote.spread))
       ? round2(Math.max(0, Number(liveQuote.spread)))

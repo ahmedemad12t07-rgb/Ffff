@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { db } from '../../server/db.ts';
 import { generateInstitutionalGeminiContent } from '../../server/engines/geminiEngine.ts';
+import { sendInterMindMessage } from '../../server/engines/interMindBus.ts';
 import { isOfflineBuildMode } from '../../server/offlineMode.ts';
 import {
   appendEmp007AuditLog,
@@ -554,6 +555,24 @@ export function buildAll12PeerContracts(datasetId: string): InstitutionalPeerCon
       c.qualityStatus,
       JSON.stringify(c)
     );
+    // Real institutional delivery over interMindBus for outbound registered units
+    if (p.direction === 'OUTBOUND_FROM_EMP007' && ['MGR-002', 'MGR-003', 'MGR-004', 'EMP-005', 'EMP-014', 'EMP-015'].includes(p.peerId)) {
+      try {
+        sendInterMindMessage({
+          senderId: 'EMP-007',
+          receiverId: p.peerId,
+          subject: `EMP-007 Peer Contract · ${c.contractId} (${c.qualityStatus})`,
+          body: `Execution research contract dispatched to ${p.peerId}. Availability=${c.peerAvailability}, dataVersion=${c.dataVersion}, schemaVersion=${c.schemaVersion}.`,
+          messageType: 'EXECUTION_CONTRACT_HANDOFF',
+          priority: 'MEDIUM',
+          payload: { contractId: c.contractId, qualityStatus: c.qualityStatus, peerAvailability: c.peerAvailability, dataVersion: c.dataVersion, ...p.payload },
+          idempotencyKey: `emp007-ctr-${c.contractId}-${c.dataVersion}-${c.ruleVersion}`,
+          idPrefix: 'MSG7',
+        });
+      } catch {
+        // Non-fatal: contract row remains durably persisted in emp007_peer_contracts
+      }
+    }
     return c;
   });
 

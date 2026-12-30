@@ -4,6 +4,7 @@ import {
   isInstitutionalUnitImplemented,
   sendInterMindMessage,
 } from './interMindBus.ts';
+import { evaluateAndAutoSubmitEligibleStrategies } from './strategicResearchOrchestrator.ts';
 import {
   assertNonOverlappingIsOos,
   getExtendedCsvArchiveIsOosSplit,
@@ -2509,6 +2510,13 @@ export function advanceStrategyApprovalGate(
   }
 
   const updated = syncStrategyApprovalGate(input.strategyId);
+  if ((input.gate === 'MGR003_RISK' || input.gate === 'MGR004_QUALITY') && input.decision === 'APPROVED') {
+    try {
+      evaluateAndAutoSubmitEligibleStrategies(actorId);
+    } catch {
+      // Non-fatal: submission can be re-evaluated explicitly via orchestrator
+    }
+  }
   appendAuditLog(actorId, actorRole, 'MGR2_APPROVAL_GATE_UPDATE', 'mgr2_approval_gates', input.strategyId, {
     gate: input.gate,
     decision: input.decision,
@@ -2853,7 +2861,7 @@ export function runMgr2AcceptanceSuite(actorId: string, actorRole: string) {
       remaining_issues: 'لا يوجد',
     });
 
-    // 7, 8, 9, 10: Backtest, Performance Metrics, Compare, OOS
+    // 7, 8, 9, 10: Backtest, Performance Metrics, Compare, OOS (synthetic probe explicitly opts into LEGACY_SMA_PROXY)
     const btA = runQuantitativeBacktest(
       {
         strategyId: probeStratId,
@@ -2866,6 +2874,7 @@ export function runMgr2AcceptanceSuite(actorId: string, actorRole: string) {
         slippagePips: 0.5,
         riskPerTradePct: 0.5,
         allowDemoData: true,
+        fidelityMode: 'LEGACY_SMA_PROXY',
       },
       actorId,
       actorRole
@@ -2882,6 +2891,7 @@ export function runMgr2AcceptanceSuite(actorId: string, actorRole: string) {
         slippagePips: 0.5,
         riskPerTradePct: 0.5,
         allowDemoData: true,
+        fidelityMode: 'LEGACY_SMA_PROXY',
       },
       actorId,
       actorRole
@@ -2898,6 +2908,7 @@ export function runMgr2AcceptanceSuite(actorId: string, actorRole: string) {
         slippagePips: 0.5,
         riskPerTradePct: 0.5,
         allowDemoData: true,
+        fidelityMode: 'LEGACY_SMA_PROXY',
       },
       actorId,
       actorRole
@@ -3093,14 +3104,14 @@ export function runMgr2AcceptanceSuite(actorId: string, actorRole: string) {
       remaining_issues: 'لا يوجد',
     });
 
-    // 20 & 21. احتساب صافي الأداء بعد التكاليف + اكتشاف تأثير السبريد والانزلاق السعري
+    // 20 & 21. احتساب صافي الأداء بعد التكاليف + اكتشاف تأثير السبريد والانزلاق السعري (synthetic probe opts into LEGACY_SMA_PROXY)
     const lowCost = evaluateRealisticTradingCosts(
-      { strategyId: probeStratId, timeframe: 'M15', accountType: 'RAW_SPREAD', spreadPips: 0.3, commissionPerLot: 2.0, slippagePips: 0.1, swapPerNight: 1.0, allowDemoData: true },
+      { strategyId: probeStratId, timeframe: 'M15', accountType: 'RAW_SPREAD', spreadPips: 0.3, commissionPerLot: 2.0, slippagePips: 0.1, swapPerNight: 1.0, allowDemoData: true, fidelityMode: 'LEGACY_SMA_PROXY' },
       actorId,
       actorRole
     );
     const highCost = evaluateRealisticTradingCosts(
-      { strategyId: probeStratId, timeframe: 'M15', accountType: 'CENT_DEMO', spreadPips: 14.0, commissionPerLot: 25.0, slippagePips: 6.0, swapPerNight: 12.0, allowDemoData: true },
+      { strategyId: probeStratId, timeframe: 'M15', accountType: 'CENT_DEMO', spreadPips: 14.0, commissionPerLot: 25.0, slippagePips: 6.0, swapPerNight: 12.0, allowDemoData: true, fidelityMode: 'LEGACY_SMA_PROXY' },
       actorId,
       actorRole
     );
@@ -3162,7 +3173,7 @@ export function runMgr2AcceptanceSuite(actorId: string, actorRole: string) {
     });
 
     // 24 & 25. اختبار حساسية إعدادات الاستراتيجية + اختبار الاستراتيجية في ظروف سوق متعددة (+ Walk-Forward / Stress / MC)
-    const robustRes = runAntiOverfittingRobustnessSuite(probeStratId, 'M15', true, actorId, actorRole);
+    const robustRes = runAntiOverfittingRobustnessSuite(probeStratId, 'M15', true, actorId, actorRole, undefined, { fidelityMode: 'LEGACY_SMA_PROXY' });
     results.push({
       test_id: 'MGR2-TEST-024',
       title: 'اختبار حساسية إعدادات الاستراتيجية',

@@ -1,0 +1,224 @@
+{
+  "missionId": "CHK-POST-REPAIR-VALIDATION-20261230",
+  "checkpointReference": "CHK-STRATEGIC-DIVISION-FULL-REPAIR-20261230",
+  "auditedAtUtc": "2026-12-30T14:46:30.000Z",
+  "mode": "STRICT_READ_ONLY_INDEPENDENT_VALIDATION",
+  "governancePreserved": {
+    "thresholdsModified": false,
+    "brokerMode": "DISABLED_NO_LIVE_TRADING",
+    "liveOrdersCount": 0,
+    "demoOrdersCount": 2,
+    "demoPositionsCount": 2,
+    "approvedStrategiesCount": 0,
+    "liveDbModified": false,
+    "paidInfrastructureEnabled": false
+  },
+  "areaVerdicts": {
+    "1_statisticalCalculationIntegrity": "FAILED",
+    "2_genuineResearchThroughput": "VERIFIED",
+    "3_automaticCeoSubmission": "VERIFIED",
+    "4_persistenceAndRecovery": "VERIFIED",
+    "5_costAndCausalAccounting": "IMPLEMENTED",
+    "6_emp008HistoricalNews": "BLOCKED",
+    "7_parameterKeyAlignment": "FAILED",
+    "8_render512MbHeadroomM15": "FAILED"
+  },
+  "area1_statisticalIntegrity": {
+    "reproducibility": {
+      "all9H1ExactDbMatch": true,
+      "causalViolationsCount": 0,
+      "splitBoundaryViolationsCount": 0,
+      "maxPerTradeAccountingDriftUsd": 0.01,
+      "spreadDoubleCounted": false,
+      "swapRolloverDefect": {
+        "formula": "Math.floor((bar.ts - open.orderSimTs) / 86_400_000)",
+        "location": "server/engines/canonicalResearchContract.ts:790",
+        "issue": "Trades crossing UTC midnight rollover with duration < 24h are charged $0 swap; no Wednesday triple-swap.",
+        "affectedOosTrades": {
+          "SESB-001": "30/152",
+          "VOLX-001": "67/189",
+          "DONT-001": "96/313",
+          "BBRS-001": "76/320",
+          "QSTR-002": "8/144",
+          "QSTR-001": "55/189",
+          "LQSW-001": "89/323",
+          "BOS-LIQ-6Y": "99/344",
+          "SD-MEAN-6Y": "94/429"
+        }
+      }
+    },
+    "dsrRootCause": {
+      "verdict": "BOTH_FORMULA_DEFECT_AND_GENUINE_STATISTICAL_WEAKNESS",
+      "location": "server/engines/canonicalResearchContract.ts:1107-1123",
+      "buggyFormula": "expectedMaxSr = (z1 - z2 * (1 - euler) + euler * z1) * 0.15; srStd = sqrt((1 + 0.5 * sr^2) / (n - 1))",
+      "defects": [
+        "Invents arbitrary multiplier * 0.15 instead of multiplying by cross-trial Sharpe variance sqrt(V[{SR_k}]).",
+        "Uses invalid quantile combination (z1 - z2*(1-gamma) + gamma*z1) instead of Bailey & Lopez de Prado (2014) (1-gamma)*Phi^-1(1-1/N) + gamma*Phi^-1(1-1/(N*e)).",
+        "Omits skewness (gamma3) and Pearson kurtosis (gamma4) in srStd denominator.",
+        "Resulting hurdle expectedMaxSr = 0.44575 per-trade Sharpe (~3.97 annualized on SESB-001), which is 3.33x higher than true N=9 hurdle SR0 = 0.13401."
+      ],
+      "crossTrialStatsH1N9": {
+        "meanSrPerTrade": -0.01714,
+        "varianceSrPerTrade": 0.00777,
+        "stdSrPerTrade": 0.08812,
+        "zStarN9": 1.5208,
+        "trueSr0N9": 0.13401,
+        "zStarN31": 2.0869,
+        "trueSr0N31": 0.1839,
+        "buggyExpectedMaxSrN9": 0.44575
+      },
+      "sesb001Comparison": {
+        "oosTrades": 152,
+        "oosYears": 1.922,
+        "oosNetProfitUsd": 1709.56,
+        "oosProfitFactor": 1.351,
+        "meanUsd": 11.247,
+        "stdUsd": 79.346,
+        "srPerTrade": 0.14175,
+        "skewness": 0.372,
+        "pearsonKurtosis": 1.187,
+        "psrSingleTrialZeroBench": 0.9632,
+        "engineBuggyDsr": 0.0001,
+        "trueBaileyDsrN9": 0.5389,
+        "trueBaileyDsrN31": 0.2974,
+        "threshold": 0.95,
+        "stillFailsAfterFix": true
+      }
+    },
+    "otherStatisticalMethodDefects": [
+      {
+        "metric": "BH-FDR q-value",
+        "location": "server/engines/canonicalResearchContract.ts:1268",
+        "actual": "Bonferroni single-test adjustment: min(1, p * numTrials)",
+        "claimed": "BH_FDR_CONTROL / bhFdr.adjustedQ",
+        "impact": "SESB-001 (rank 1): 0.36243 == 0.36243; VOLX-001 (rank 2): Bonferroni 1.00000 vs true BH-FDR 0.59751; DONT-001 (rank 3): Bonferroni 1.00000 vs true BH-FDR 0.78129. All 9 still fail q <= 0.05."
+      },
+      {
+        "metric": "Bootstrap 95% CI",
+        "location": "server/engines/canonicalResearchContract.ts:1039-1066, 1311",
+        "actual": "i.i.d. single-trade resampling with replacement",
+        "claimed": "BLOCK_BOOTSTRAP_95_CI",
+        "impact": "SESB-001 i.i.d. CI = [0.040, 25.272] (barely passes); true Moving-Block Bootstrap (blockSize=5, 1000 iter) = [-0.892, 23.733] (crosses zero, FAILS)."
+      },
+      {
+        "metric": "PBO",
+        "location": "server/engines/canonicalResearchContract.ts:1125-1143, 1313",
+        "actual": "PURGED_FOLD_LOSS_PROXY (losingFolds / 6 on single strategy OOS trades, no embargo/purging, not CSCV)",
+        "claimed": "PBO_PURGED_FOLDS in supportedContractParts (method field in payload honestly says PURGED_FOLD_LOSS_PROXY)"
+      },
+      {
+        "metric": "Monte Carlo DD95",
+        "location": "server/engines/canonicalResearchContract.ts:1068-1105",
+        "actual": "i.i.d. bootstrap with replacement (fixed $10k, constant $ PnL)",
+        "impact": "SESB-001 bootstrap MC DD95 = 10.02% vs permutation (without replacement) DD95 = 8.39%; both fail <= 6.0%."
+      },
+      {
+        "metric": "Walk-Forward",
+        "location": "server/engines/canonicalResearchContract.ts:1242-1259",
+        "actual": "Fixed-parameter 3-period OOS stability split (no IS re-optimization, no embargo between folds)"
+      },
+      {
+        "metric": "Sharpe/Sortino Annualization",
+        "location": "server/engines/canonicalResearchContract.ts:1019-1020",
+        "actual": "Uses sqrt(min(252, n/2)) instead of sqrt(n / calendarYears)",
+        "impact": "SESB-001 engine Sharpe = 1.236 vs calendar-year (1.922 yrs) = 1.261 (~2% difference)."
+      }
+    ],
+    "all9H1CandidatesRecalculated": [
+      { "code": "SESB-001", "n": 152, "net": 1709.56, "pf": 1.351, "sr": 0.14175, "engDsr": 0.0001, "trueDsrN9": 0.5389, "trueDsrN31": 0.2974, "psr0": 0.9632, "engBonfQ": 0.36243, "trueBhQ": 0.36243, "engBootCi": [0.04, 25.272], "mbb5Ci": [-0.892, 23.733], "engMcDd95": 10.02, "permMcDd95": 8.39 },
+      { "code": "VOLX-001", "n": 189, "net": 1279.29, "pf": 1.192, "sr": 0.08098, "engDsr": 0.0, "trueDsrN9": 0.2279, "trueDsrN31": 0.0739, "psr0": 0.8726, "engBonfQ": 1.0, "trueBhQ": 0.59751, "engBootCi": [-4.601, 20.129], "mbb5Ci": [-4.423, 17.6], "engMcDd95": 15.07, "permMcDd95": 12.2 },
+      { "code": "DONT-001", "n": 313, "net": 861.39, "pf": 1.082, "sr": 0.03629, "engDsr": 0.0, "trueDsrN9": 0.0401, "trueDsrN31": 0.0041, "psr0": 0.742, "engBonfQ": 1.0, "trueBhQ": 0.78129, "engBootCi": [-4.938, 11.017], "mbb5Ci": [-5.228, 10.596], "engMcDd95": 21.11, "permMcDd95": 16.06 },
+      { "code": "BBRS-001", "n": 320, "net": -306.66, "pf": 0.972, "sr": -0.01387, "engDsr": 0.0, "trueDsrN9": 0.0043, "trueDsrN31": 0.0002, "psr0": 0.4025, "engBonfQ": 1.0, "trueBhQ": 0.98838, "engBootCi": [-9.013, 6.763], "mbb5Ci": [-7.958, 6.089], "engMcDd95": 28.95, "permMcDd95": 19.23 },
+      { "code": "QSTR-002", "n": 144, "net": -390.04, "pf": 0.918, "sr": -0.04051, "engDsr": 0.0, "trueDsrN9": 0.0197, "trueDsrN31": 0.0041, "psr0": 0.3163, "engBonfQ": 1.0, "trueBhQ": 0.98838, "engBootCi": [-13.455, 7.528], "mbb5Ci": [-13.524, 8.649], "engMcDd95": 18.53, "permMcDd95": 13.9 },
+      { "code": "QSTR-001", "n": 189, "net": -736.09, "pf": 0.884, "sr": -0.05709, "engDsr": 0.0, "trueDsrN9": 0.0052, "trueDsrN31": 0.0006, "psr0": 0.2222, "engBonfQ": 1.0, "trueBhQ": 0.98838, "engBootCi": [-13.373, 5.935], "mbb5Ci": [-12.421, 5.899], "engMcDd95": 25.85, "permMcDd95": 18.03 },
+      { "code": "LQSW-001", "n": 323, "net": -1531.78, "pf": 0.856, "sr": -0.07185, "engDsr": 0.0, "trueDsrN9": 0.0002, "trueDsrN31": 0.0, "psr0": 0.1062, "engBonfQ": 1.0, "trueBhQ": 0.98838, "engBootCi": [-11.412, 2.773], "mbb5Ci": [-11.85, 2.796], "engMcDd95": 38.27, "permMcDd95": 26.58 },
+      { "code": "BOS-LIQ-6Y", "n": 344, "net": -2295.19, "pf": 0.757, "sr": -0.12237, "engDsr": 0.0, "trueDsrN9": 0.0, "trueDsrN31": 0.0, "psr0": 0.0164, "engBonfQ": 1.0, "trueBhQ": 0.98838, "engBootCi": [-12.485, -1.349], "mbb5Ci": [-12.011, -1.441], "engMcDd95": 41.06, "permMcDd95": 29.74 },
+      { "code": "SD-MEAN-6Y", "n": 429, "net": -2861.98, "pf": 0.795, "sr": -0.10756, "engDsr": 0.0, "trueDsrN9": 0.0, "trueDsrN31": 0.0, "psr0": 0.0171, "engBonfQ": 1.0, "trueBhQ": 0.98838, "engBootCi": [-12.657, -1.038], "mbb5Ci": [-11.806, -1.033], "engMcDd95": 52.34, "permMcDd95": 37.31 }
+    ]
+  },
+  "parameterKeyMismatchDefect": {
+    "severity": "HIGH",
+    "generatorLocation": "server/engines/strategicResearchOrchestrator.ts:529-540",
+    "simulatorLocation": "server/engines/canonicalResearchContract.ts:640-652, 854-935",
+    "proof": {
+      "atrSlMult_2_5_net": 1709.56,
+      "atrMultSl_1_5_default_net": 1709.56,
+      "atrMultSl_2_5_actual_net": 1638.83,
+      "typoSilentlyMatchesDefault": true
+    },
+    "mismatchedKeys": [
+      "atrSlMult -> simulator reads atrMultSl (all 9 templates silently defaulted to 1.5)",
+      "zEntry -> simulator reads zScoreEntry",
+      "rsiLow/rsiHigh -> simulator reads rsiMin/rsiMax",
+      "emaPeriod -> simulator reads trendEma",
+      "swingLookback, wickRatio, rangeBars, atrLookback, expansionMult -> hardcoded in simulator",
+      "adxMin/adxMax -> ADX is never computed"
+    ]
+  },
+  "area2_uncachedThroughput": {
+    "uncachedUniqueContractsTested": 12,
+    "duplicateConfigs": 0,
+    "uncachedTotalMs": 4345,
+    "throughputExperimentsPerHour": 9942.5,
+    "throughputExperimentsPerDay": 238619,
+    "medianScreenMs": 170,
+    "medianFullValMs": 191.5,
+    "coldCycleH1_3hyps": { "ms": 1247, "experimentsRun": 3, "cacheHits": 0, "slowestStage": "emp005ResearchBatchMs" },
+    "warmCycleH1_3hyps": { "ms": 174, "experimentsRun": 0, "cacheHits": 3, "slowestStage": "subordinateContextMs" },
+    "executionConcurrency": "EMP-006/007/010 run via Promise.allSettled; EMP-005 hypotheses execute sequentially in a for-loop.",
+    "parallelRaceTest": {
+      "raceAStatus": "fulfilled",
+      "raceBStatus": "fulfilled",
+      "queueTotalRows": 6,
+      "queueDistinctHashes": 6,
+      "noDuplicates": true
+    },
+    "memoryMb": {
+      "standaloneRssBefore": 281.6,
+      "standaloneRssPeak": 491.68,
+      "standaloneHeapPeak": 263.98,
+      "h1OnlyRss": 267.72,
+      "h1PlusM15Rss": 432.03,
+      "afterEvictH1LoadH4Rss": 436.35,
+      "renderFreeLimitMb": 512,
+      "minHeadroomObservedMb": 20.32,
+      "riskNote": "Loading H1 + M15 simultaneously pushes RSS to 432-492 MB without Express/WS overhead; running M15 cycles inside Render Free 512MB web container risks OOM."
+    },
+    "emp6LiveAdapterCheck": { "barsAnalyzed": 600, "levelsCount": 729, "eventsCount": 675, "sweepsCount": 361, "breakoutsCount": 195, "failedBreakoutsCount": 114 },
+    "employeeUtilizationDisclosure": "No background daemon; EMP-005/006/007/010 run only on explicit cycle trigger. EMP-008=BLOCKED, EMP-012=IDLE, EMP-015=IDLE."
+  },
+  "area3_automaticCeoSubmission": {
+    "ineligibleBlocked": { "eligibleCount": 0, "submittedCount": 0 },
+    "directAutoSubmitVerified": {
+      "submissionId": "CSUB-EEDEA1F965233B",
+      "status": "CEO_REVIEW_PENDING",
+      "hasValidationHash": true,
+      "hasLimitationsDisclosure": true,
+      "interMindMessageId": "CSUB-1798641955905-FEF31F11",
+      "ceoMessageReceiver": "CEO-001",
+      "duplicatePrevented": true
+    },
+    "rbac": {
+      "DIRECTOR": "BLOCKED_FORBIDDEN",
+      "AUDITOR": "BLOCKED_FORBIDDEN",
+      "RISK_OFFICER": "BLOCKED_FORBIDDEN",
+      "VIEWER": "BLOCKED_FORBIDDEN",
+      "CEO_REJECT": "CEO_REJECTED"
+    },
+    "stateSyncDefectNote": "recordCeoSubmissionDecision updates ceo_strategy_submissions only; it does not sync mgr2_approval_gates.ceo_approval_status or strategies.status."
+  },
+  "area4_persistenceAndRecovery": {
+    "journalMode": "WAL",
+    "synchronous": "FULL",
+    "databaseUrlConfigured": false,
+    "persistenceDisclosure": "LOCAL_SQLITE_ONLY_DATABASE_URL_UNSET",
+    "taskIdempotencyVerified": true,
+    "reopenSurvivalExactMatch": true,
+    "countBeforeClose": { "cycles": 4, "queue": 6, "submissions": 0, "tasks": 17, "handoffs": 6 },
+    "countAfterReopen": { "cycles": 4, "queue": 6, "submissions": 0, "tasks": 17, "handoffs": 6 },
+    "handoffIdempotentNewlyConsumed": 0,
+    "offlineEvidenceFilesVerified": 32,
+    "emptyDbFabricatedRowsAfterReconcile": 0,
+    "limitation": "Without DATABASE_URL on Render Free ephemeral filesystem, container redeploys/restarts reset local SQLite DB to clean boot; only committed JSON archives survive unless Postgres is configured."
+  }
+}

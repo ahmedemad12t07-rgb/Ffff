@@ -1,0 +1,265 @@
+{
+  "checkpointId": "CHK-STRATEGIC-DIVISION-BASELINE-20261230",
+  "missionId": "CHK-STRATEGIC-DIVISION-FULL-REPAIR-20261230",
+  "createdAtUtc": "2026-12-30T14:22:55.249Z",
+  "liveSqliteCounts": {
+    "strategies": 2,
+    "strategy_versions": 2,
+    "backtests": 0,
+    "backtest_trades": 0,
+    "market_data": 833,
+    "tasks": 0,
+    "task_assignments": 0,
+    "agent_messages": 0,
+    "opportunities": 4,
+    "decisions": 4,
+    "positions": 1,
+    "autonomous_cycles": 4,
+    "emp005_strategies": 2,
+    "emp005_hypotheses": 2,
+    "emp005_backtests": 0,
+    "emp005_validation_runs": 0,
+    "emp005_handoffs": 0,
+    "emp006_datasets": 0,
+    "emp006_levels": 0,
+    "emp006_events": 0,
+    "emp006_contracts": 0,
+    "emp007_experiments": 0,
+    "emp007_entry_rules": 0,
+    "emp007_exit_rules": 0,
+    "emp007_peer_contracts": 0,
+    "mgr2_experiments": 0,
+    "mgr2_robustness_runs": 0,
+    "mgr2_cost_evaluations": 0,
+    "emp010_session_snapshots": 4
+  },
+  "acceptanceTestStates": {
+    "mgr2": [
+      {
+        "pass_or_fail": "NOT_RUN",
+        "c": 28
+      }
+    ],
+    "emp005": [
+      {
+        "status": "NOT_RUN",
+        "c": 48
+      }
+    ],
+    "emp007": [
+      {
+        "status": "NOT RUN",
+        "c": 40
+      }
+    ]
+  },
+  "riskProfile": [
+    {
+      "id": "DEFAULT-RISK",
+      "max_daily_drawdown_pct": 2,
+      "max_total_drawdown_pct": 6,
+      "max_risk_per_trade_pct": 0.5,
+      "halted": 0
+    }
+  ],
+  "brokerMode": [],
+  "demoPositionAnomaly": [
+    {
+      "id": "POS-DEMO-1798639470437-7825",
+      "direction": "SELL",
+      "lots": 0.02,
+      "open_price": 3545.57,
+      "status": "OPEN",
+      "price_source": "Deriv WebSocket (frxXAUUSD)",
+      "notes": "تنفيذ ذاتي موحد (AUTO-1798639468613-9F53) · اعتماد MGR-002/003/004 (DEC-AUTO-1798639470430-D005)",
+      "opened_at": "2026-12-30T14:04:30.437Z"
+    }
+  ],
+  "demoOpportunityAnomaly": [
+    {
+      "id": "OPP-AUTO-1798639470430-0A81",
+      "strategy_id": "STRAT-001",
+      "direction": "SELL",
+      "status": "APPROVED",
+      "reviewed_by": "MGR-004",
+      "created_at": "2026-12-30T14:04:30.430Z"
+    },
+    {
+      "id": "OPP-AUTO-1798639789697-F0CD",
+      "strategy_id": "STRAT-001",
+      "direction": "WAIT",
+      "status": "WAIT_NO_TRADE",
+      "reviewed_by": "MGR-004",
+      "created_at": "2026-12-30T14:09:49.696Z"
+    },
+    {
+      "id": "OPP-AUTO-1798640089794-3BC2",
+      "strategy_id": "STRAT-001",
+      "direction": "WAIT",
+      "status": "WAIT_NO_TRADE",
+      "reviewed_by": "MGR-004",
+      "created_at": "2026-12-30T14:14:49.794Z"
+    },
+    {
+      "id": "OPP-AUTO-1798640389725-6F95",
+      "strategy_id": "STRAT-001",
+      "direction": "WAIT",
+      "status": "WAIT_NO_TRADE",
+      "reviewed_by": "MGR-004",
+      "created_at": "2026-12-30T14:19:49.725Z"
+    }
+  ],
+  "priorEvidenceFilesCount": 30,
+  "priorEvidenceChecksums": [
+    {
+      "file": "ceo001_v4_research_completion_checkpoint.json",
+      "sizeBytes": 12824,
+      "sha256": "ea080e2c0ace46c8c3ab26881d70953ab4325c29b4c9a4c38006b55dd22accdb"
+    },
+    {
+      "file": "closure_phase13_resolution.json",
+      "sizeBytes": 11878,
+      "sha256": "4ac449cd62e85e00ce67464bd4ddea83ac3f7fa5975c972501a08f97059d0adc"
+    },
+    {
+      "file": "closure_phases5_to_7_audit.json",
+      "sizeBytes": 80676,
+      "sha256": "c1e5b15c5fb79d86458dbbd8e4e021bfbcb072d5d0c121e4cd440d249daed528"
+    },
+    {
+      "file": "closure_quant_31_revalidation.json",
+      "sizeBytes": 187047,
+      "sha256": "bee273670c2c36ee10a5d23dff62ac3e42502de63c6b5cb529aa4fcb63e84bc1"
+    },
+    {
+      "file": "closure_step4_methodology_verification.json",
+      "sizeBytes": 7302,
+      "sha256": "8849807a00cffdb0ef360fffc105680ded4a1fa44f1dd34c64dc519da40d272e"
+    },
+    {
+      "file": "final_master_certification_report.json",
+      "sizeBytes": 9200,
+      "sha256": "0aab5ac57ed7581d61df81677e9c2a49c00a18625ba77696720fb223576966f5"
+    },
+    {
+      "file": "mgr002_full_strategy_forensic_audit_repair_20261229.json",
+      "sizeBytes": 12070,
+      "sha256": "ac954fef89e655bf846d5dcc12abb732ca5af7a61aed15df93094b403170368d"
+    },
+    {
+      "file": "phase10_final_gap_closure.json",
+      "sizeBytes": 25320,
+      "sha256": "d3c6e656ce65f1f3fe7bb15158394ddbd4e48f566a47df9a1b9a027774fc0e38"
+    },
+    {
+      "file": "phase10_research_audit_report.json",
+      "sizeBytes": 1024129,
+      "sha256": "20e3f62607803e74296f3173dd60a4b7496580c744677d1c696d067cb25cb4f4"
+    },
+    {
+      "file": "phase11_final_blocker_resolution.json",
+      "sizeBytes": 20152,
+      "sha256": "cba1b7870eb264d8dc43722a63ad7a613131d054e8cb09e4da4e02bd853726e6"
+    },
+    {
+      "file": "phase11_independent_audit_report.json",
+      "sizeBytes": 7339,
+      "sha256": "3c3e76deef886153d9ff7b3d99508804097984711397cd64a2da5306d8e5f70d"
+    },
+    {
+      "file": "phase11_research_audit_report.json",
+      "sizeBytes": 1024147,
+      "sha256": "9c881a86c8d728bf14e60cc5a2ab4462701ded3b9bb64869bf992611a1730d5e"
+    },
+    {
+      "file": "phase12_csv_deep_forensic_audit.json",
+      "sizeBytes": 39213,
+      "sha256": "de1e0ff58d5374e57f71c869614b8501da74427d9c8a97cf4522f28ad43b0c3d"
+    },
+    {
+      "file": "phase13_dukascopy_pipeline_report.json",
+      "sizeBytes": 12642,
+      "sha256": "1fe305f682fe4badf19d803db5aaf31d603b564c7e621f50501bfc8f48925e49"
+    },
+    {
+      "file": "phase1_csv_data_quality.json",
+      "sizeBytes": 5172,
+      "sha256": "3ec6b1ad0b41bbd64d313f75669ac0c3181fcb49bd9dc36c4bc8f6d6a253de85"
+    },
+    {
+      "file": "phase1_engine_archive_lineage.json",
+      "sizeBytes": 11243,
+      "sha256": "a501870bc1ab7db3578e6e0e6ca899e2fcc81c68af99de2585a01bae1231e7f1"
+    },
+    {
+      "file": "phase2_vitest_engines.json",
+      "sizeBytes": 60309,
+      "sha256": "94e9794a37fdfa0faf01e130d6303df82673160a8f8fe98e7946e8a2780819c4"
+    },
+    {
+      "file": "phase2_vitest_minds.json",
+      "sizeBytes": 65842,
+      "sha256": "fb975a5cf14be63f365a10015e692e4f3eb675098f28edd59d4f65a0ff80fbe2"
+    },
+    {
+      "file": "phase3_scientific_experiments.json",
+      "sizeBytes": 10696,
+      "sha256": "902c2ad5a7b8f8d4a04e080e544dead95cbe73685160e4b535f28b877fdc4b91"
+    },
+    {
+      "file": "phase4_shadow_and_weights_audit.json",
+      "sizeBytes": 4010,
+      "sha256": "a365d46f6aec9c83912db808583ccbeb2edc2feffda2150976c0e34158179e2d"
+    },
+    {
+      "file": "phase5_research_audit_report.json",
+      "sizeBytes": 1055299,
+      "sha256": "cff1225edb6fb18953398252b4b18a6d0bb8a519109b5a1cbb176a9c41462dc3"
+    },
+    {
+      "file": "phase6_official_builtin_suites.json",
+      "sizeBytes": 1404,
+      "sha256": "8b6f36dce9630e582d60ce41abb5ba9ba59b1841f20aceb716bd69286e7dfd39"
+    },
+    {
+      "file": "phase7_continuous_research.json",
+      "sizeBytes": 109251,
+      "sha256": "8dc531fe9fd4a16149f66a579cf86db6279be1cb27e18749c9c2b4e1c02dc947"
+    },
+    {
+      "file": "phase8_research_audit_report.json",
+      "sizeBytes": 1027104,
+      "sha256": "5a769aa6b515ecd56ddacb926567891b5a5a146a79b0a988b732624362138dc0"
+    },
+    {
+      "file": "phase9_reproducibility_audit.json",
+      "sizeBytes": 328500,
+      "sha256": "074432db3137946ed54380d91cfc5c0a58787c9dea749d480fec137a69d89f3e"
+    },
+    {
+      "file": "raw_trade_logging_autonomous_repair_20261229.json",
+      "sizeBytes": 4283,
+      "sha256": "ea3a6d6cbfba7949e1513d44da03faa3b70f4d22d4d9a71af07f9e9d39c57af1"
+    },
+    {
+      "file": "v8_final_gap_closure_report.json",
+      "sizeBytes": 292977,
+      "sha256": "7c61afca6060aba023d1bccc3230eefae47f29a93f0665064ecbd65bb2813793"
+    },
+    {
+      "file": "v8_step4_missing_suites_db.json",
+      "sizeBytes": 2690,
+      "sha256": "b051958b3a93f2e4843c8c0b83115712d5f3d2b86e8e636d7fa19ad4dfbe97b7"
+    },
+    {
+      "file": "v8_tracks1_to_3_audit.json",
+      "sizeBytes": 34897,
+      "sha256": "bfa11b3ee52f6c2a7d5fff232e0364687c548cad769d83ab8db7b9cb8fa2fa3e"
+    },
+    {
+      "file": "v8_vitest_full_run.json",
+      "sizeBytes": 239331,
+      "sha256": "abf6d6ce5409313ce0b9422d57f20fe32752d463d9ec8d6eeb77f19110b03f5a"
+    }
+  ]
+}

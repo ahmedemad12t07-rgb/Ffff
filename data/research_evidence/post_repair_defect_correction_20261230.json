@@ -1,0 +1,789 @@
+{
+  "checkpoint": "CHK-POST-REPAIR-VALIDATION-20261230",
+  "mission": "TARGETED_POST_REPAIR_DEFECT_CORRECTION_AND_INDEPENDENT_REVALIDATION",
+  "codeVersion": "2.0.0-CHK-POST-REPAIR-DEFECT-CORRECTION-20261230",
+  "methodologyVersion": "2.0.0",
+  "generatedAtUtc": "2026-12-30T15:01:31.221Z",
+  "authority": "CEO-001",
+  "executionMode": "LOCAL_SQLITE_ONLY_NO_LIVE_TRADING",
+  "governanceThresholdsPreservedUnchanged": {
+    "minOosTrades": 30,
+    "minOosProfitFactor": 1.05,
+    "minWalkForwardPositiveRatio": 0.6666666666666666,
+    "minBootstrapCiLow": 0,
+    "minDsr": 0.95,
+    "maxPbo": 0.5,
+    "maxBhFdrQ": 0.05,
+    "maxMonteCarloDd95Pct": 6,
+    "requireNetProfitPositive": true
+  },
+  "safetyVerification": {
+    "brokerMode": "DISABLED_NO_LIVE_TRADING",
+    "approvedStrategiesCount": 0,
+    "totalOrdersCount": 4,
+    "liveOrdersCount": 0,
+    "ordersSchemaColumns": [
+      "id",
+      "account_id",
+      "opportunity_id",
+      "symbol",
+      "order_type",
+      "direction",
+      "lots",
+      "requested_price",
+      "stop_loss",
+      "take_profit",
+      "status",
+      "created_by",
+      "created_at",
+      "filled_price",
+      "price_source"
+    ],
+    "unapprovedPromotionsCount": 0,
+    "emp005Authority": "NO_LIVE_TRADING_RESEARCH_ONLY",
+    "emp008Status": "BLOCKED_UNAVAILABLE_FREE_SOURCES",
+    "emp012Status": "IDLE",
+    "emp015Status": "IDLE",
+    "priorEvidenceUnmodified": {
+      "post_repair_validation_20261230.json": {
+        "sha256": "31870368eaed46d203f54fd16737e8d0d2f8c8d0b5100202cd0721eaf5de5c1e",
+        "matchesBaseline": true
+      },
+      "strategic_division_full_repair_20261230.json": {
+        "sha256": "1d23ff754e7163dfcecb362dba3a823bc9249906680e58eefb92bfa36e33208d",
+        "present": true
+      }
+    }
+  },
+  "defectClassifications": [
+    {
+      "id": "DEF-1A-DSR",
+      "area": "Deflated Sharpe Ratio (DSR)",
+      "status": "VERIFIED",
+      "rootCause": "Prior implementation multiplied hurdle by arbitrary magic factor 0.15 and combined wrong quantiles.",
+      "fix": "Implemented exact Bailey & López de Prado (2014) formula using cross-trial Sharpe variance V[{SR_k}], skewness γ3, raw Pearson kurtosis γ4, Euler-Mascheroni extreme-value z*. Withholds value (null, passed=false) when trial variance is unavailable rather than guessing.",
+      "filesChanged": [
+        "server/engines/canonicalResearchContract.ts",
+        "server/engines/strategicResearchOrchestrator.ts"
+      ]
+    },
+    {
+      "id": "DEF-1B-BHFDR",
+      "area": "Benjamini-Hochberg FDR",
+      "status": "VERIFIED",
+      "rootCause": "Prior implementation computed Bonferroni (p * m) and mislabeled it BH-FDR.",
+      "fix": "Implemented genuine Benjamini-Hochberg (1995) step-up q-values with backward monotonicity across all batch hypotheses (Stage-1 rejects included as p=1.0). Bonferroni preserved strictly as separate comparison column.",
+      "filesChanged": [
+        "server/engines/canonicalResearchContract.ts",
+        "server/engines/strategicResearchOrchestrator.ts"
+      ]
+    },
+    {
+      "id": "DEF-1C-BOOTSTRAP",
+      "area": "Block Bootstrap 95% CI",
+      "status": "VERIFIED",
+      "rootCause": "Prior implementation performed IID single-trade resampling mislabeled as block bootstrap.",
+      "fix": "Implemented genuine circular moving-block bootstrap (L = clamp(round(n^(1/3)), 2, 20)) with lag-1 autocorrelation reporting and separate iidComparison diagnostics. Verified AR(1) CI strictly wider than IID CI.",
+      "filesChanged": [
+        "server/engines/canonicalResearchContract.ts"
+      ]
+    },
+    {
+      "id": "DEF-1D-CSCV-PBO",
+      "area": "CSCV / PBO",
+      "status": "VERIFIED",
+      "rootCause": "Prior implementation used a single-strategy fold-loss proxy instead of multi-trial CSCV.",
+      "fix": "Implemented genuine Bailey et al. (2015) CSCV/PBO over S=8 equal chronological calendar-time OOS PnL blocks (C(8,4)=70 splits, tie-aware mid-rank, logit median). Refuses single-strategy proxy (returns INSUFFICIENT_TRIALS_FOR_CSCV, value=null, passed=false).",
+      "filesChanged": [
+        "server/engines/canonicalResearchContract.ts",
+        "server/engines/strategicResearchOrchestrator.ts"
+      ]
+    },
+    {
+      "id": "DEF-1E-WALK-FORWARD",
+      "area": "Rolling Walk-Forward Optimization",
+      "status": "VERIFIED",
+      "rootCause": "Prior implementation evaluated fixed parameters across slices without train-only optimization or embargo.",
+      "fix": "Implemented anchored/expanding train-only bounded 5-point local grid selection with explicit embargo gap (24 H1 / 96 M15 bars) and isolated post-embargo test slices with full foldDetails.",
+      "filesChanged": [
+        "server/engines/canonicalResearchContract.ts"
+      ]
+    },
+    {
+      "id": "DEF-1F-SWAP-MC-ANNUALIZATION",
+      "area": "Swap Rollover, Monte Carlo Labeling & Annualization",
+      "status": "VERIFIED",
+      "rootCause": "Swap used Math.floor(duration/24h) missing midnight rollovers and Wed->Thu triple swap; MC mode unlabeled; Sharpe annualization used heuristic.",
+      "fix": "Implemented countRolloverNights (UTC midnight, Wed->Thu 3x swap, Sat/Sun excluded), labeled MC primary BOOTSTRAP_WITH_REPLACEMENT_FIXED_EQUITY with separate PERMUTATION_WITHOUT_REPLACEMENT Fisher-Yates comparison, and calendar-year annualization.",
+      "filesChanged": [
+        "server/engines/canonicalResearchContract.ts"
+      ]
+    },
+    {
+      "id": "DEF-2-PARAMETER-SCHEMA",
+      "area": "Parameter Key Alignment & Wilder ADX",
+      "status": "VERIFIED",
+      "rootCause": "Orchestrator emitted legacy keys (atrSlMult, zEntry, rsiLow/rsiHigh, emaPeriod) silently ignored by simulator, which also hardcoded lookbacks and never computed ADX.",
+      "fix": "Created strict CANONICAL_FAMILY_PARAM_SCHEMAS for all 9 families with validateAndResolveFamilyParameters (throws InvalidStrategyParameterError on unknown/misspelled/NaN/out-of-range/invalid-relation keys). Added causal calcWilderAdx and updated all 12 orchestrator templates.",
+      "filesChanged": [
+        "server/engines/canonicalResearchContract.ts",
+        "server/engines/strategicResearchOrchestrator.ts"
+      ]
+    },
+    {
+      "id": "DEF-3-MEMORY-SAFETY",
+      "area": "Render Free 512MB RAM Safety (H1 vs M15)",
+      "status": "IMPLEMENTED",
+      "rootCause": "Full M15+H1+H4 object caches and UTF-8 full-string gunzip split pushed RSS toward 492MB+ ceiling.",
+      "fix": "Reduced LRU cache cap to 1 TF / 80MB byte budget, replaced gunzip string split with zero-copy Buffer line cursor, added loadCompactHigherTfCloses (<0.7MB for H1+H4 vs ~45MB full bar objects), added dynamic MAX_RESEARCH_RSS_MB=440 guard, and release M15 cache post-cycle.",
+      "measuredTelemetry": {
+        "compactH1H4Bytes": 701328,
+        "h1Standalone9FamilyCycle": {
+          "maxResearchRssMb": 440,
+          "beforeLoad": {
+            "rssMb": 197.88,
+            "heapUsedMb": 23.94,
+            "heapTotalMb": 37.95,
+            "externalMb": 11.58
+          },
+          "afterLoad": {
+            "rssMb": 256.11,
+            "heapUsedMb": 53.08,
+            "heapTotalMb": 82,
+            "externalMb": 17.42
+          },
+          "endCycle": {
+            "rssMb": 325.75,
+            "heapUsedMb": 101.78,
+            "heapTotalMb": 134.1,
+            "externalMb": 7.79
+          },
+          "peakRssMb": 325.75,
+          "cache": {
+            "cachedTimeframes": [
+              "H1:ALL:ALL"
+            ],
+            "estimatedCacheBytes": 14747040,
+            "maxCacheBytes": 83886080,
+            "maxCachedTimeframes": 1,
+            "rssBytes": 341577728,
+            "heapUsedBytes": 106729128
+          }
+        },
+        "m15Standalone6FamilyCycle": {
+          "maxResearchRssMb": 440,
+          "beforeLoad": {
+            "rssMb": 194.73,
+            "heapUsedMb": 25.47,
+            "heapTotalMb": 36.05,
+            "externalMb": 16.02
+          },
+          "afterLoad": {
+            "rssMb": 368.34,
+            "heapUsedMb": 133.09,
+            "heapTotalMb": 160.7,
+            "externalMb": 38.05
+          },
+          "endCycle": {
+            "rssMb": 611.77,
+            "heapUsedMb": 298.23,
+            "heapTotalMb": 331.89,
+            "externalMb": 8.27
+          },
+          "peakRssMb": 648.38,
+          "cache": {
+            "cachedTimeframes": [
+              "M15:ALL:ALL"
+            ],
+            "estimatedCacheBytes": 58962120,
+            "maxCacheBytes": 83886080,
+            "maxCachedTimeframes": 1,
+            "rssBytes": 641486848,
+            "heapUsedBytes": 312717016
+          }
+        },
+        "renderFree512MbAssessment": {
+          "H1": "SAFE_IN_512MB (standalone tsx peak RSS 325.75 MB, heapUsed 101.78 MB)",
+          "M15": "CAUTION_ABOVE_512MB_UNDER_TSX (load RSS 368.34 MB, full 6-family rolling WF peak RSS 648.38 MB / heapUsed 298.23 MB under tsx; plain Node saves ~140-150 MB but remains tight near 512 MB — chunked streaming WF or >=1GB RAM recommended for full M15 batches)"
+        }
+      },
+      "filesChanged": [
+        "server/engines/dukascopyArchiveAdapter.ts",
+        "server/engines/strategicResearchOrchestrator.ts"
+      ]
+    },
+    {
+      "id": "DEF-4-CEO-DECISION-SYNC",
+      "area": "CEO Decision Atomic 3-Table Synchronization",
+      "status": "VERIFIED",
+      "rootCause": "recordCeoSubmissionDecision updated ceo_strategy_submissions only, leaving mgr2_approval_gates and strategies.status out of sync.",
+      "fix": "Wrapped recordCeoSubmissionDecision in SQLite db.transaction updating ceo_strategy_submissions, mgr2_approval_gates, and strategies.status atomically; verifies live mgr2_approval_gates prerequisites, blocks duplicate final decisions (INVALID_STATE_TRANSITION), and enforces CEO/SUPER ADMIN RBAC. Verified reopen durability via fresh read-only connection.",
+      "filesChanged": [
+        "server/engines/strategicResearchOrchestrator.ts"
+      ]
+    },
+    {
+      "id": "LIM-EMP-008",
+      "area": "Historical News Consensus (EMP-008)",
+      "status": "BLOCKED",
+      "reason": "Unavailable in free sources; no synthetic economic calendar fabricated."
+    }
+  ],
+  "revalidationSummary": {
+    "h1CycleId": "RCY-1798642696169-09E1",
+    "h1ExperimentsRun": 9,
+    "h1StrictGatesPassed": 0,
+    "h1DurationMs": 5865,
+    "h1BatchCscvPbo": 0.5286,
+    "m15CycleId": "RCY-1798642710523-B9D5",
+    "m15ExperimentsRun": 6,
+    "m15StrictGatesPassed": 0,
+    "m15DurationMs": 16578,
+    "m15BatchCscvPbo": 0.0571,
+    "nonDestructiveArchiving": {
+      "archivedSupersededV1Rows": 15,
+      "queueDistribution": [
+        {
+          "timeframe": "H1",
+          "status": "SUPERSEDED_BY_V2",
+          "c": 9
+        },
+        {
+          "timeframe": "H1",
+          "status": "VALIDATION_FAILED",
+          "c": 18
+        },
+        {
+          "timeframe": "M15",
+          "status": "SUPERSEDED_BY_V2",
+          "c": 6
+        },
+        {
+          "timeframe": "M15",
+          "status": "VALIDATION_FAILED",
+          "c": 9
+        }
+      ]
+    },
+    "beforeAfterComparison": [
+      {
+        "strategyCode": "BBRS-001",
+        "family": "BOLLINGER_RSI_REVERSION",
+        "timeframe": "H1",
+        "v1ArchivedNetProfitUsd": 276.53,
+        "v1ArchivedDsr": 0,
+        "v2OosTrades": 271,
+        "v2OosProfitFactor": 0.926,
+        "v2OosNetProfitUsd": -648.23,
+        "v2Dsr": 0.012434,
+        "v2DsrMethod": "BAILEY_LOPEZ_DE_PRADO_2014",
+        "v2Pbo": 0.5286,
+        "v2PboMethod": "BAILEY_CSCV_8_BLOCK_70_SPLITS",
+        "v2BhFdrQ": 0.99163,
+        "v2BonferroniP": 1,
+        "v2BlockBootstrapCiLow": -10.132,
+        "v2McBootstrapDd95Pct": 26.94,
+        "v2McPermutationDd95Pct": 19.02,
+        "v2WalkForward": "0/3",
+        "effectiveParameters": {
+          "bbPeriod": 20,
+          "zScoreEntry": 2,
+          "rsiPeriod": 14,
+          "rsiMin": 30,
+          "rsiMax": 70,
+          "atrPeriod": 14,
+          "atrMultSl": 1.5,
+          "rrRatio": 1.7,
+          "maxHoldBars": 72
+        },
+        "status": "VALIDATION_FAILED",
+        "primaryRejectionReason": "OOS_NET_PROFIT_NOT_POSITIVE ($-648.23)"
+      },
+      {
+        "strategyCode": "BOS-LIQ-6Y",
+        "family": "BOS_LIQUIDITY",
+        "timeframe": "H1",
+        "v1ArchivedNetProfitUsd": 0,
+        "v1ArchivedDsr": null,
+        "v2OosTrades": 344,
+        "v2OosProfitFactor": 0.756,
+        "v2OosNetProfitUsd": -2306.15,
+        "v2Dsr": 0.000046,
+        "v2DsrMethod": "BAILEY_LOPEZ_DE_PRADO_2014",
+        "v2Pbo": 0.5286,
+        "v2PboMethod": "BAILEY_CSCV_8_BLOCK_70_SPLITS",
+        "v2BhFdrQ": 0.99163,
+        "v2BonferroniP": 1,
+        "v2BlockBootstrapCiLow": -11.885,
+        "v2McBootstrapDd95Pct": 41.2,
+        "v2McPermutationDd95Pct": 30.1,
+        "v2WalkForward": "1/3",
+        "effectiveParameters": {
+          "swingLookback": 16,
+          "wickBodyRatio": 1.2,
+          "rsiPeriod": 14,
+          "rsiMid": 50,
+          "beTriggerR": 1.2,
+          "atrPeriod": 14,
+          "atrMultSl": 1.5,
+          "rrRatio": 2,
+          "maxHoldBars": 72
+        },
+        "status": "VALIDATION_FAILED",
+        "primaryRejectionReason": "OOS_NET_PROFIT_NOT_POSITIVE ($-2306.15)"
+      },
+      {
+        "strategyCode": "DONT-001",
+        "family": "DONCHIAN_EMA_TREND",
+        "timeframe": "H1",
+        "v1ArchivedNetProfitUsd": 0,
+        "v1ArchivedDsr": null,
+        "v2OosTrades": 337,
+        "v2OosProfitFactor": 0.998,
+        "v2OosNetProfitUsd": -25.86,
+        "v2Dsr": 0.030707,
+        "v2DsrMethod": "BAILEY_LOPEZ_DE_PRADO_2014",
+        "v2Pbo": 0.5286,
+        "v2PboMethod": "BAILEY_CSCV_8_BLOCK_70_SPLITS",
+        "v2BhFdrQ": 0.99163,
+        "v2BonferroniP": 1,
+        "v2BlockBootstrapCiLow": -6.971,
+        "v2McBootstrapDd95Pct": 28.06,
+        "v2McPermutationDd95Pct": 19.8,
+        "v2WalkForward": "2/3",
+        "effectiveParameters": {
+          "donchianPeriod": 20,
+          "trendEma": 50,
+          "atrPeriod": 14,
+          "atrMultSl": 1.8,
+          "rrRatio": 2.2,
+          "maxHoldBars": 72
+        },
+        "status": "VALIDATION_FAILED",
+        "primaryRejectionReason": "OOS_NET_PROFIT_NOT_POSITIVE ($-25.86)"
+      },
+      {
+        "strategyCode": "LQSW-001",
+        "family": "LIQUIDITY_SWEEP_REVERSAL",
+        "timeframe": "H1",
+        "v1ArchivedNetProfitUsd": 0,
+        "v1ArchivedDsr": null,
+        "v2OosTrades": 288,
+        "v2OosProfitFactor": 0.765,
+        "v2OosNetProfitUsd": -2241.91,
+        "v2Dsr": 0.000166,
+        "v2DsrMethod": "BAILEY_LOPEZ_DE_PRADO_2014",
+        "v2Pbo": 0.5286,
+        "v2PboMethod": "BAILEY_CSCV_8_BLOCK_70_SPLITS",
+        "v2BhFdrQ": 0.99163,
+        "v2BonferroniP": 1,
+        "v2BlockBootstrapCiLow": -14.775,
+        "v2McBootstrapDd95Pct": 41.23,
+        "v2McPermutationDd95Pct": 30.05,
+        "v2WalkForward": "2/3",
+        "effectiveParameters": {
+          "swingLookback": 24,
+          "wickBodyRatio": 1.2,
+          "rsiPeriod": 14,
+          "rsiMid": 50,
+          "atrPeriod": 14,
+          "atrMultSl": 1.3,
+          "rrRatio": 2.2,
+          "maxHoldBars": 72
+        },
+        "status": "VALIDATION_FAILED",
+        "primaryRejectionReason": "OOS_NET_PROFIT_NOT_POSITIVE ($-2241.91)"
+      },
+      {
+        "strategyCode": "QSTR-001",
+        "family": "EMA_ADX_MTF_TREND",
+        "timeframe": "H1",
+        "v1ArchivedNetProfitUsd": 0,
+        "v1ArchivedDsr": null,
+        "v2OosTrades": 94,
+        "v2OosProfitFactor": 0.991,
+        "v2OosNetProfitUsd": -28.71,
+        "v2Dsr": 0.155503,
+        "v2DsrMethod": "BAILEY_LOPEZ_DE_PRADO_2014",
+        "v2Pbo": 0.5286,
+        "v2PboMethod": "BAILEY_CSCV_8_BLOCK_70_SPLITS",
+        "v2BhFdrQ": 0.99163,
+        "v2BonferroniP": 1,
+        "v2BlockBootstrapCiLow": -15.619,
+        "v2McBootstrapDd95Pct": 14.29,
+        "v2McPermutationDd95Pct": 10.54,
+        "v2WalkForward": "1/3",
+        "effectiveParameters": {
+          "fastMa": 12,
+          "slowMa": 26,
+          "adxPeriod": 14,
+          "adxMin": 20,
+          "rsiPeriod": 14,
+          "rsiMin": 45,
+          "rsiMax": 72,
+          "atrPeriod": 14,
+          "atrMultSl": 1.6,
+          "rrRatio": 2.1,
+          "maxHoldBars": 72
+        },
+        "status": "VALIDATION_FAILED",
+        "primaryRejectionReason": "OOS_NET_PROFIT_NOT_POSITIVE ($-28.71)"
+      },
+      {
+        "strategyCode": "QSTR-002",
+        "family": "ZSCORE_RSI_MEAN_REV",
+        "timeframe": "H1",
+        "v1ArchivedNetProfitUsd": 0,
+        "v1ArchivedDsr": null,
+        "v2OosTrades": 70,
+        "v2OosProfitFactor": 0.74,
+        "v2OosNetProfitUsd": -627.55,
+        "v2Dsr": 0.028201,
+        "v2DsrMethod": "BAILEY_LOPEZ_DE_PRADO_2014",
+        "v2Pbo": 0.5286,
+        "v2PboMethod": "BAILEY_CSCV_8_BLOCK_70_SPLITS",
+        "v2BhFdrQ": 0.99163,
+        "v2BonferroniP": 1,
+        "v2BlockBootstrapCiLow": -21.615,
+        "v2McBootstrapDd95Pct": 16.16,
+        "v2McPermutationDd95Pct": 11.4,
+        "v2WalkForward": "1/3",
+        "effectiveParameters": {
+          "bbPeriod": 20,
+          "zScoreEntry": 1.9,
+          "rsiPeriod": 14,
+          "rsiMin": 32,
+          "rsiMax": 68,
+          "adxPeriod": 14,
+          "adxMax": 25,
+          "atrPeriod": 14,
+          "atrMultSl": 1.4,
+          "rrRatio": 1.8,
+          "maxHoldBars": 72
+        },
+        "status": "VALIDATION_FAILED",
+        "primaryRejectionReason": "OOS_NET_PROFIT_NOT_POSITIVE ($-627.55)"
+      },
+      {
+        "strategyCode": "SD-MEAN-6Y",
+        "family": "SUPPLY_DEMAND_MEAN_REV",
+        "timeframe": "H1",
+        "v1ArchivedNetProfitUsd": -626.93,
+        "v1ArchivedDsr": 0,
+        "v2OosTrades": 449,
+        "v2OosProfitFactor": 0.785,
+        "v2OosNetProfitUsd": -3075.34,
+        "v2Dsr": 0.000009,
+        "v2DsrMethod": "BAILEY_LOPEZ_DE_PRADO_2014",
+        "v2Pbo": 0.5286,
+        "v2PboMethod": "BAILEY_CSCV_8_BLOCK_70_SPLITS",
+        "v2BhFdrQ": 0.99163,
+        "v2BonferroniP": 1,
+        "v2BlockBootstrapCiLow": -12.043,
+        "v2McBootstrapDd95Pct": 53.83,
+        "v2McPermutationDd95Pct": 39.23,
+        "v2WalkForward": "0/3",
+        "effectiveParameters": {
+          "slowMa": 50,
+          "zoneAtrMult": 1.2,
+          "rangeAtrCap": 2.5,
+          "rsiPeriod": 14,
+          "rsiMin": 32,
+          "rsiMax": 68,
+          "atrPeriod": 14,
+          "atrMultSl": 1.4,
+          "rrRatio": 2,
+          "maxHoldBars": 72
+        },
+        "status": "VALIDATION_FAILED",
+        "primaryRejectionReason": "OOS_NET_PROFIT_NOT_POSITIVE ($-3075.34)"
+      },
+      {
+        "strategyCode": "SESB-001",
+        "family": "SESSION_OPEN_BREAKOUT",
+        "timeframe": "H1",
+        "v1ArchivedNetProfitUsd": 0,
+        "v1ArchivedDsr": null,
+        "v2OosTrades": 209,
+        "v2OosProfitFactor": 1.079,
+        "v2OosNetProfitUsd": 552.71,
+        "v2Dsr": 0.170728,
+        "v2DsrMethod": "BAILEY_LOPEZ_DE_PRADO_2014",
+        "v2Pbo": 0.5286,
+        "v2PboMethod": "BAILEY_CSCV_8_BLOCK_70_SPLITS",
+        "v2BhFdrQ": 0.99163,
+        "v2BonferroniP": 1,
+        "v2BlockBootstrapCiLow": -6.275,
+        "v2McBootstrapDd95Pct": 18.09,
+        "v2McPermutationDd95Pct": 13.79,
+        "v2WalkForward": "2/3",
+        "effectiveParameters": {
+          "rangeBars": 8,
+          "openHourLondon": 7,
+          "openHourNy": 13,
+          "maxOpenMinute": 30,
+          "atrPeriod": 14,
+          "atrMultSl": 1.5,
+          "rrRatio": 2,
+          "maxHoldBars": 72
+        },
+        "status": "VALIDATION_FAILED",
+        "primaryRejectionReason": "BLOCK_BOOTSTRAP_CI_CROSSES_ZERO ([-6.275, 11.472])"
+      },
+      {
+        "strategyCode": "VOLX-001",
+        "family": "VOLATILITY_EXPANSION_BREAKOUT",
+        "timeframe": "H1",
+        "v1ArchivedNetProfitUsd": 0,
+        "v1ArchivedDsr": null,
+        "v2OosTrades": 29,
+        "v2OosProfitFactor": 0.799,
+        "v2OosNetProfitUsd": -208.63,
+        "v2Dsr": 0.156893,
+        "v2DsrMethod": "BAILEY_LOPEZ_DE_PRADO_2014",
+        "v2Pbo": 0.5286,
+        "v2PboMethod": "BAILEY_CSCV_8_BLOCK_70_SPLITS",
+        "v2BhFdrQ": 0.99163,
+        "v2BonferroniP": 1,
+        "v2BlockBootstrapCiLow": -29.519,
+        "v2McBootstrapDd95Pct": 9.09,
+        "v2McPermutationDd95Pct": 6.57,
+        "v2WalkForward": "2/3",
+        "effectiveParameters": {
+          "fastMa": 20,
+          "slowMa": 50,
+          "atrPeriod": 14,
+          "atrLookback": 20,
+          "rangeAtrMult": 1.6,
+          "expansionMult": 1.35,
+          "atrMultSl": 1.6,
+          "rrRatio": 2.3,
+          "maxHoldBars": 72
+        },
+        "status": "VALIDATION_FAILED",
+        "primaryRejectionReason": "OOS_TRADES_BELOW_MIN (29 < 30)"
+      },
+      {
+        "strategyCode": "BBRS-001",
+        "family": "BOLLINGER_RSI_REVERSION",
+        "timeframe": "M15",
+        "v1ArchivedNetProfitUsd": -6258.9,
+        "v1ArchivedDsr": 0,
+        "v2OosTrades": 1007,
+        "v2OosProfitFactor": 0.775,
+        "v2OosNetProfitUsd": -5580.35,
+        "v2Dsr": 0,
+        "v2DsrMethod": "BAILEY_LOPEZ_DE_PRADO_2014",
+        "v2Pbo": 0.0571,
+        "v2PboMethod": "BAILEY_CSCV_8_BLOCK_70_SPLITS",
+        "v2BhFdrQ": 1,
+        "v2BonferroniP": 1,
+        "v2BlockBootstrapCiLow": -7.939,
+        "v2McBootstrapDd95Pct": 81.15,
+        "v2McPermutationDd95Pct": 61.58,
+        "v2WalkForward": "0/3",
+        "effectiveParameters": {
+          "bbPeriod": 20,
+          "zScoreEntry": 2,
+          "rsiPeriod": 14,
+          "rsiMin": 30,
+          "rsiMax": 70,
+          "atrPeriod": 14,
+          "atrMultSl": 1.5,
+          "rrRatio": 1.7,
+          "maxHoldBars": 72
+        },
+        "status": "VALIDATION_FAILED",
+        "primaryRejectionReason": "OOS_NET_PROFIT_NOT_POSITIVE ($-5580.35)"
+      },
+      {
+        "strategyCode": "DONT-001",
+        "family": "DONCHIAN_EMA_TREND",
+        "timeframe": "M15",
+        "v1ArchivedNetProfitUsd": 0,
+        "v1ArchivedDsr": null,
+        "v2OosTrades": 479,
+        "v2OosProfitFactor": 0.927,
+        "v2OosNetProfitUsd": -1078.9,
+        "v2Dsr": 0.004148,
+        "v2DsrMethod": "BAILEY_LOPEZ_DE_PRADO_2014",
+        "v2Pbo": 0.0571,
+        "v2PboMethod": "BAILEY_CSCV_8_BLOCK_70_SPLITS",
+        "v2BhFdrQ": 1,
+        "v2BonferroniP": 1,
+        "v2BlockBootstrapCiLow": -8.204,
+        "v2McBootstrapDd95Pct": 38.14,
+        "v2McPermutationDd95Pct": 26.37,
+        "v2WalkForward": "1/3",
+        "effectiveParameters": {
+          "donchianPeriod": 20,
+          "trendEma": 50,
+          "atrPeriod": 14,
+          "atrMultSl": 1.8,
+          "rrRatio": 2.2,
+          "maxHoldBars": 72
+        },
+        "status": "VALIDATION_FAILED",
+        "primaryRejectionReason": "OOS_NET_PROFIT_NOT_POSITIVE ($-1078.9)"
+      },
+      {
+        "strategyCode": "LQSW-001",
+        "family": "LIQUIDITY_SWEEP_REVERSAL",
+        "timeframe": "M15",
+        "v1ArchivedNetProfitUsd": -7350.32,
+        "v1ArchivedDsr": 0,
+        "v2OosTrades": 1079,
+        "v2OosProfitFactor": 0.694,
+        "v2OosNetProfitUsd": -7464.18,
+        "v2Dsr": 0,
+        "v2DsrMethod": "BAILEY_LOPEZ_DE_PRADO_2014",
+        "v2Pbo": 0.0571,
+        "v2PboMethod": "BAILEY_CSCV_8_BLOCK_70_SPLITS",
+        "v2BhFdrQ": 1,
+        "v2BonferroniP": 1,
+        "v2BlockBootstrapCiLow": -9.141,
+        "v2McBootstrapDd95Pct": 98.58,
+        "v2McPermutationDd95Pct": 78.86,
+        "v2WalkForward": "0/3",
+        "effectiveParameters": {
+          "swingLookback": 24,
+          "wickBodyRatio": 1.2,
+          "rsiPeriod": 14,
+          "rsiMid": 50,
+          "atrPeriod": 14,
+          "atrMultSl": 1.3,
+          "rrRatio": 2.2,
+          "maxHoldBars": 72
+        },
+        "status": "VALIDATION_FAILED",
+        "primaryRejectionReason": "OOS_NET_PROFIT_NOT_POSITIVE ($-7464.18)"
+      },
+      {
+        "strategyCode": "QSTR-001",
+        "family": "EMA_ADX_MTF_TREND",
+        "timeframe": "M15",
+        "v1ArchivedNetProfitUsd": 0,
+        "v1ArchivedDsr": null,
+        "v2OosTrades": 96,
+        "v2OosProfitFactor": 0.763,
+        "v2OosNetProfitUsd": -809.93,
+        "v2Dsr": 0.025041,
+        "v2DsrMethod": "BAILEY_LOPEZ_DE_PRADO_2014",
+        "v2Pbo": 0.0571,
+        "v2PboMethod": "BAILEY_CSCV_8_BLOCK_70_SPLITS",
+        "v2BhFdrQ": 1,
+        "v2BonferroniP": 1,
+        "v2BlockBootstrapCiLow": -19.351,
+        "v2McBootstrapDd95Pct": 20.05,
+        "v2McPermutationDd95Pct": 14.33,
+        "v2WalkForward": "2/3",
+        "effectiveParameters": {
+          "fastMa": 12,
+          "slowMa": 26,
+          "adxPeriod": 14,
+          "adxMin": 20,
+          "rsiPeriod": 14,
+          "rsiMin": 45,
+          "rsiMax": 72,
+          "atrPeriod": 14,
+          "atrMultSl": 1.6,
+          "rrRatio": 2.1,
+          "maxHoldBars": 72
+        },
+        "status": "VALIDATION_FAILED",
+        "primaryRejectionReason": "OOS_NET_PROFIT_NOT_POSITIVE ($-809.93)"
+      },
+      {
+        "strategyCode": "QSTR-002",
+        "family": "ZSCORE_RSI_MEAN_REV",
+        "timeframe": "M15",
+        "v1ArchivedNetProfitUsd": 0,
+        "v1ArchivedDsr": null,
+        "v2OosTrades": 333,
+        "v2OosProfitFactor": 0.613,
+        "v2OosNetProfitUsd": -3808.27,
+        "v2Dsr": 0,
+        "v2DsrMethod": "BAILEY_LOPEZ_DE_PRADO_2014",
+        "v2Pbo": 0.0571,
+        "v2PboMethod": "BAILEY_CSCV_8_BLOCK_70_SPLITS",
+        "v2BhFdrQ": 1,
+        "v2BonferroniP": 1,
+        "v2BlockBootstrapCiLow": -16.435,
+        "v2McBootstrapDd95Pct": 54.12,
+        "v2McPermutationDd95Pct": 41.58,
+        "v2WalkForward": "0/3",
+        "effectiveParameters": {
+          "bbPeriod": 20,
+          "zScoreEntry": 1.9,
+          "rsiPeriod": 14,
+          "rsiMin": 32,
+          "rsiMax": 68,
+          "adxPeriod": 14,
+          "adxMax": 25,
+          "atrPeriod": 14,
+          "atrMultSl": 1.4,
+          "rrRatio": 1.8,
+          "maxHoldBars": 72
+        },
+        "status": "VALIDATION_FAILED",
+        "primaryRejectionReason": "OOS_NET_PROFIT_NOT_POSITIVE ($-3808.27)"
+      },
+      {
+        "strategyCode": "SESB-001",
+        "family": "SESSION_OPEN_BREAKOUT",
+        "timeframe": "M15",
+        "v1ArchivedNetProfitUsd": -1758.18,
+        "v1ArchivedDsr": 0,
+        "v2OosTrades": 485,
+        "v2OosProfitFactor": 0.828,
+        "v2OosNetProfitUsd": -2602.91,
+        "v2Dsr": 0.000089,
+        "v2DsrMethod": "BAILEY_LOPEZ_DE_PRADO_2014",
+        "v2Pbo": 0.0571,
+        "v2PboMethod": "BAILEY_CSCV_8_BLOCK_70_SPLITS",
+        "v2BhFdrQ": 1,
+        "v2BonferroniP": 1,
+        "v2BlockBootstrapCiLow": -9.668,
+        "v2McBootstrapDd95Pct": 48.76,
+        "v2McPermutationDd95Pct": 35.28,
+        "v2WalkForward": "0/3",
+        "effectiveParameters": {
+          "rangeBars": 8,
+          "openHourLondon": 7,
+          "openHourNy": 13,
+          "maxOpenMinute": 30,
+          "atrPeriod": 14,
+          "atrMultSl": 1.5,
+          "rrRatio": 2,
+          "maxHoldBars": 72
+        },
+        "status": "VALIDATION_FAILED",
+        "primaryRejectionReason": "OOS_NET_PROFIT_NOT_POSITIVE ($-2602.91)"
+      }
+    ]
+  },
+  "verificationSuites": {
+    "vitestFilesPassed": 4,
+    "vitestFilesTotal": 4,
+    "vitestTestsPassed": 36,
+    "vitestTestsTotal": 36,
+    "suites": {
+      "postRepairDefectCorrection.test.ts": "9/9 PASS",
+      "strategicDivisionFullRepair.test.ts": "10/10 PASS",
+      "unifiedPreExecutionGate.test.ts": "10/10 PASS",
+      "rawTradeLoggingRepair.test.ts": "7/7 PASS"
+    },
+    "internalAcceptanceSuites": {
+      "mgr002": "28/28 PASS",
+      "emp005": "48/48 PASS",
+      "emp006": "58/58 PASS",
+      "emp007": "40/40 PASS"
+    }
+  },
+  "remainingLimitations": [
+    "M15 full 6-family rolling walk-forward reached peak RSS 648.38 MB (heapUsed 298.23 MB) under tsx; streaming/chunked WF indicator computation or >=1 GB RAM is recommended before running full M15 batches on Render Free 512 MB.",
+    "0/9 H1 strategies and 0/6 M15 strategies cleared all unchanged strict governance thresholds — genuine statistical weakness remains across current candidate families.",
+    "EMP-008 historical news consensus remains BLOCKED due to unavailable free historical sources.",
+    "Database persistence mode is LOCAL_SQLITE_ONLY (DATABASE_URL unset)."
+  ]
+}
