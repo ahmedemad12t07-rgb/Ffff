@@ -27,10 +27,16 @@ export function getDatabaseFilePath(): string {
 
 const preferredJournalMode = process.env.SQLITE_JOURNAL_MODE?.trim().toUpperCase() === 'DELETE' ? 'DELETE' : 'WAL';
 
+const SQLITE_BUSY_TIMEOUT_MS = Math.max(5_000, Math.min(30_000, Number(process.env.SQLITE_BUSY_TIMEOUT_MS || 15_000) || 15_000));
+const SQLITE_WAL_AUTOCHECKPOINT_PAGES = Math.max(200, Math.min(4000, Number(process.env.SQLITE_WAL_AUTOCHECKPOINT || 1000) || 1000));
+
 function applySafeSqlitePragmas(instance: Database.Database): void {
   const profile = getRuntimeComputeProfile();
   instance.pragma(`journal_mode = ${preferredJournalMode}`);
-  instance.pragma('busy_timeout = 5000');
+  instance.pragma(`busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
+  if (preferredJournalMode === 'WAL') {
+    instance.pragma(`wal_autocheckpoint = ${SQLITE_WAL_AUTOCHECKPOINT_PAGES}`);
+  }
   instance.pragma('synchronous = FULL');
   instance.pragma('foreign_keys = ON');
   instance.pragma(`cache_size = -${profile.recommendedSqliteCacheKb}`);
@@ -39,7 +45,7 @@ function applySafeSqlitePragmas(instance: Database.Database): void {
 }
 
 function openSafeDatabase(targetPath: string): Database.Database {
-  const instance = new Database(targetPath);
+  const instance = new Database(targetPath, { timeout: SQLITE_BUSY_TIMEOUT_MS });
   try {
     applySafeSqlitePragmas(instance);
     return instance;
@@ -54,13 +60,240 @@ function openSafeDatabase(targetPath: string): Database.Database {
     for (const suffix of ['-wal', '-shm']) {
       if (fs.existsSync(`${targetPath}${suffix}`)) fs.unlinkSync(`${targetPath}${suffix}`);
     }
-    const fresh = new Database(targetPath);
+    const fresh = new Database(targetPath, { timeout: SQLITE_BUSY_TIMEOUT_MS });
     applySafeSqlitePragmas(fresh);
     return fresh;
   }
 }
 
 export const db = openSafeDatabase(dbPath);
+
+const sqliteAsyncWriteQueues = new WeakMap<Database.Database, Promise<void>>();
+const sqliteBackupQueues = new WeakMap<Database.Database, Promise<void>>();
+
+const sqliteConcurrencyMetrics = {
+  readConnectionsOpened: 0,
+  activeReadConnections: 0,
+  readConnectionsClosed: 0,
+  readConnectionFallbacks: 0,
+  serializedBackups: 0,
+  asyncWriteLockAcquisitions: 0,
+  asyncWriteLockWaitMsTotal: 0,
+  busyRetries: 0,
+  busyErrorsRecovered: 0,
+  unrecoveredBusyErrors: 0,
+};
+
+export function getSqliteConcurrencyStats() {
+  return {
+    journalMode: preferredJournalMode,
+    busyTimeoutMs: SQLITE_BUSY_TIMEOUT_MS,
+    walAutocheckpointPages: preferredJournalMode === 'WAL' ? SQLITE_WAL_AUTOCHECKPOINT_PAGES : 0,
+    dbPath,
+    open: db.open,
+    inTransaction: db.inTransaction,
+    ...sqliteConcurrencyMetrics,
+  };
+}
+
+export function isRetryableSqliteConcurrencyError(err: unknown): boolean {
+  const code = String((err as { code?: unknown })?.code || '');
+  if (code === 'SQLITE_BUSY' || code === 'SQLITE_LOCKED' || code === 'SQLITE_SCHEMA') {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return /SQLITE_BUSY|SQLITE_LOCKED|database is locked|database table is locked|connection is busy executing a query|statement is busy executing a query|database schema has changed/i.test(
+    msg
+  );
+}
+
+/**
+ * Executes a heavy or streaming SQLite read operation on an isolated short-lived
+ * read-only WAL snapshot connection (when file-backed), ensuring `primaryDb->iterators`
+ * and `primaryDb->busy` never block concurrent writes on the primary connection.
+ * For `:memory:` databases (tests), safely executes against `primaryDb` directly.
+ */
+export async function withSqliteReadConnection<T>(
+  primaryDb: Database.Database,
+  fn: (readDb: Database.Database) => Promise<T> | T
+): Promise<T> {
+  const targetName = primaryDb?.name;
+  const canOpenDedicated =
+    Boolean(primaryDb) &&
+    !primaryDb.memory &&
+    typeof targetName === 'string' &&
+    targetName.length > 0 &&
+    targetName !== ':memory:' &&
+    fs.existsSync(targetName);
+
+  if (!canOpenDedicated) {
+    sqliteConcurrencyMetrics.readConnectionFallbacks += 1;
+    return await fn(primaryDb);
+  }
+
+  let readConn: Database.Database | null = null;
+  try {
+    const DatabaseCtor = primaryDb.constructor as new (
+      p: string,
+      opts?: Database.Options
+    ) => Database.Database;
+    readConn = new DatabaseCtor(targetName, {
+      readonly: true,
+      fileMustExist: true,
+      timeout: SQLITE_BUSY_TIMEOUT_MS,
+    });
+    readConn.pragma(`busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
+    readConn.pragma('query_only = ON');
+    readConn.pragma('temp_store = FILE');
+    sqliteConcurrencyMetrics.readConnectionsOpened += 1;
+    sqliteConcurrencyMetrics.activeReadConnections += 1;
+  } catch {
+    if (readConn) {
+      try {
+        readConn.close();
+      } catch {
+        // ignore close failure
+      }
+      readConn = null;
+    }
+    sqliteConcurrencyMetrics.readConnectionFallbacks += 1;
+    return await fn(primaryDb);
+  }
+
+  try {
+    return await fn(readConn);
+  } finally {
+    sqliteConcurrencyMetrics.activeReadConnections = Math.max(
+      0,
+      sqliteConcurrencyMetrics.activeReadConnections - 1
+    );
+    try {
+      readConn.close();
+      sqliteConcurrencyMetrics.readConnectionsClosed += 1;
+    } catch {
+      // ignore close failure
+    }
+  }
+}
+
+/**
+ * Serializes multi-step async SQLite write workflows (such as streaming PG hydration
+ * or bundle import) per Database handle so foreign_keys toggles and batch commits
+ * never interleave across overlapping async tasks.
+ */
+export async function runWithSqliteAsyncWriteLock<T>(
+  sqliteDb: Database.Database,
+  fn: () => Promise<T> | T
+): Promise<T> {
+  const waitStarted = Date.now();
+  const prev = sqliteAsyncWriteQueues.get(sqliteDb) ?? Promise.resolve();
+  let releaseNext!: () => void;
+  const current = new Promise<void>((resolve) => {
+    releaseNext = resolve;
+  });
+  sqliteAsyncWriteQueues.set(
+    sqliteDb,
+    prev.then(
+      () => current,
+      () => current
+    )
+  );
+  await prev.catch(() => undefined);
+  sqliteConcurrencyMetrics.asyncWriteLockAcquisitions += 1;
+  sqliteConcurrencyMetrics.asyncWriteLockWaitMsTotal += Date.now() - waitStarted;
+  try {
+    return await fn();
+  } finally {
+    releaseNext();
+  }
+}
+
+/**
+ * Serializes `db.backup(destPath)` calls per Database handle so overlapping backup
+ * requests execute cleanly without SQLITE_BUSY or handle contention.
+ */
+export async function runSerializedSqliteBackup(
+  sqliteDb: Database.Database,
+  destPath: string
+): Promise<Database.BackupMetadata> {
+  const prev = sqliteBackupQueues.get(sqliteDb) ?? Promise.resolve();
+  let releaseNext!: () => void;
+  const current = new Promise<void>((resolve) => {
+    releaseNext = resolve;
+  });
+  sqliteBackupQueues.set(
+    sqliteDb,
+    prev.then(
+      () => current,
+      () => current
+    )
+  );
+  await prev.catch(() => undefined);
+  try {
+    sqliteConcurrencyMetrics.serializedBackups += 1;
+    return await withSqliteBusyRetryAsync(() => sqliteDb.backup(destPath), {
+      maxRetries: 4,
+      baseDelayMs: 40,
+    });
+  } finally {
+    releaseNext();
+  }
+}
+
+export function withSqliteBusyRetry<T>(
+  fn: () => T,
+  options?: { maxRetries?: number }
+): T {
+  const maxRetries = Math.max(0, Math.min(8, options?.maxRetries ?? 3));
+  let attempt = 0;
+  for (;;) {
+    try {
+      const res = fn();
+      if (attempt > 0) sqliteConcurrencyMetrics.busyErrorsRecovered += 1;
+      return res;
+    } catch (err) {
+      if (!isRetryableSqliteConcurrencyError(err) || attempt >= maxRetries) {
+        if (isRetryableSqliteConcurrencyError(err)) {
+          sqliteConcurrencyMetrics.unrecoveredBusyErrors += 1;
+        }
+        throw err;
+      }
+      attempt += 1;
+      sqliteConcurrencyMetrics.busyRetries += 1;
+    }
+  }
+}
+
+export async function withSqliteBusyRetryAsync<T>(
+  fn: () => Promise<T> | T,
+  options?: { maxRetries?: number; baseDelayMs?: number }
+): Promise<T> {
+  const maxRetries = Math.max(0, Math.min(10, options?.maxRetries ?? 5));
+  const baseDelayMs = Math.max(5, Math.min(250, options?.baseDelayMs ?? 20));
+  let attempt = 0;
+  for (;;) {
+    try {
+      const res = await fn();
+      if (attempt > 0) sqliteConcurrencyMetrics.busyErrorsRecovered += 1;
+      return res;
+    } catch (err) {
+      if (!isRetryableSqliteConcurrencyError(err) || attempt >= maxRetries) {
+        if (isRetryableSqliteConcurrencyError(err)) {
+          sqliteConcurrencyMetrics.unrecoveredBusyErrors += 1;
+        }
+        throw err;
+      }
+      attempt += 1;
+      sqliteConcurrencyMetrics.busyRetries += 1;
+      const jitter = Math.floor(Math.random() * 12);
+      const delay = Math.min(500, baseDelayMs * Math.pow(2, attempt - 1) + jitter);
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, delay);
+        if (typeof t.unref === 'function') t.unref();
+      });
+    }
+  }
+}
 
 function cleanupIsolatedTestDb(): void {
   try {

@@ -4,6 +4,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import type Database from 'better-sqlite3';
 import type { Pool } from 'pg';
+import { runWithSqliteAsyncWriteLock } from '../db.ts';
 import { processMindSyncOutbox } from './mindLearningPostgres.ts';
 import {
   runPostgresInternalSelfTest,
@@ -418,13 +419,28 @@ export async function applyMigration03Safely(poolOverride?: Pool | null): Promis
   );
   const sqlContent = fs.readFileSync(migrationPath, 'utf8');
   const client = await pool.connect();
+  let released = false;
+  let destroyOnErr = false;
   try {
+    await client.query('BEGIN');
     await client.query(sqlContent);
+    await client.query('COMMIT');
   } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/Connection terminated|timeout|ECONNRESET|ETIMEDOUT|57P01/i.test(msg)) {
+      destroyOnErr = true;
+    }
     await client.query('ROLLBACK').catch(() => undefined);
     throw err;
   } finally {
-    client.release();
+    if (!released) {
+      released = true;
+      try {
+        (client as { release: (err?: Error | boolean) => void }).release(destroyOnErr ? true : undefined);
+      } catch {
+        // ignore double-release
+      }
+    }
   }
 
   const after = await checkMigration03Status(pool);
@@ -561,58 +577,76 @@ export async function importSafeBundleResumably(
       options.expectedSha256
     );
 
-    const existingTables = new Set(
-      (sqliteDb.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all() as Array<{ name: string }>).map(
-        (r) => r.name
-      )
-    );
+    const {
+      extendedTablesTouched,
+      extendedRowsInserted,
+      mindTablesTouched,
+      mindRowsInserted,
+      outboxRowsInserted,
+      remainingPending,
+    } = await runWithSqliteAsyncWriteLock(sqliteDb, () => {
+      const existingTables = new Set(
+        (sqliteDb.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all() as Array<{ name: string }>).map(
+          (r) => r.name
+        )
+      );
 
-    let extendedTablesTouched = 0;
-    let extendedRowsInserted = 0;
-    let mindTablesTouched = 0;
-    let mindRowsInserted = 0;
-    let outboxRowsInserted = 0;
+      let extTables = 0;
+      let extRows = 0;
+      let mTables = 0;
+      let mRows = 0;
+      let obRows = 0;
 
-    const prevFk = Number(sqliteDb.pragma('foreign_keys', { simple: true }) || 0);
-    if (prevFk) sqliteDb.pragma('foreign_keys = OFF');
-    try {
-      const tx = sqliteDb.transaction(() => {
-        for (const [tbl, rows] of Object.entries(payload.extendedTables)) {
-          if (!Array.isArray(rows) || rows.length === 0) continue;
-          const inserted = insertRowsIgnoreIntoSqlite(sqliteDb, tbl, rows, existingTables);
-          if (inserted > 0) {
-            extendedTablesTouched += 1;
-            extendedRowsInserted += inserted;
-          }
-        }
-        if (payload.mindTables && typeof payload.mindTables === 'object') {
-          for (const [tbl, rows] of Object.entries(payload.mindTables)) {
-            if (!(MIND_TABLES_TO_BUNDLE as readonly string[]).includes(tbl) || !Array.isArray(rows)) continue;
+      const prevFk = Number(sqliteDb.pragma('foreign_keys', { simple: true }) || 0);
+      if (prevFk) sqliteDb.pragma('foreign_keys = OFF');
+      try {
+        const tx = sqliteDb.transaction(() => {
+          for (const [tbl, rows] of Object.entries(payload.extendedTables)) {
+            if (!Array.isArray(rows) || rows.length === 0) continue;
             const inserted = insertRowsIgnoreIntoSqlite(sqliteDb, tbl, rows, existingTables);
             if (inserted > 0) {
-              mindTablesTouched += 1;
-              mindRowsInserted += inserted;
+              extTables += 1;
+              extRows += inserted;
             }
           }
-        }
-        if (Array.isArray(payload.outboxPendingRows) && payload.outboxPendingRows.length > 0) {
-          outboxRowsInserted = insertRowsIgnoreIntoSqlite(
-            sqliteDb,
-            'pg_mind_sync_outbox',
-            payload.outboxPendingRows,
-            existingTables
-          );
-        }
-      });
-      tx();
-    } finally {
-      if (prevFk) sqliteDb.pragma('foreign_keys = ON');
-    }
+          if (payload.mindTables && typeof payload.mindTables === 'object') {
+            for (const [tbl, rows] of Object.entries(payload.mindTables)) {
+              if (!(MIND_TABLES_TO_BUNDLE as readonly string[]).includes(tbl) || !Array.isArray(rows)) continue;
+              const inserted = insertRowsIgnoreIntoSqlite(sqliteDb, tbl, rows, existingTables);
+              if (inserted > 0) {
+                mTables += 1;
+                mRows += inserted;
+              }
+            }
+          }
+          if (Array.isArray(payload.outboxPendingRows) && payload.outboxPendingRows.length > 0) {
+            obRows = insertRowsIgnoreIntoSqlite(
+              sqliteDb,
+              'pg_mind_sync_outbox',
+              payload.outboxPendingRows,
+              existingTables
+            );
+          }
+        });
+        tx();
+      } finally {
+        if (prevFk) sqliteDb.pragma('foreign_keys = ON');
+      }
 
-    const remainingPending = Number(
-      (sqliteDb.prepare(`SELECT COUNT(*) AS c FROM pg_mind_sync_outbox WHERE status = 'PENDING'`).get() as { c: number })
-        .c
-    );
+      const pendingCount = Number(
+        (sqliteDb.prepare(`SELECT COUNT(*) AS c FROM pg_mind_sync_outbox WHERE status = 'PENDING'`).get() as { c: number })
+          .c
+      );
+
+      return {
+        extendedTablesTouched: extTables,
+        extendedRowsInserted: extRows,
+        mindTablesTouched: mTables,
+        mindRowsInserted: mRows,
+        outboxRowsInserted: obRows,
+        remainingPending: pendingCount,
+      };
+    });
 
     return {
       ok: true,

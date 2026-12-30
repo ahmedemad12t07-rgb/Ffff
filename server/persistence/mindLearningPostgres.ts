@@ -3,6 +3,40 @@ import type Database from 'better-sqlite3';
 import type { Pool } from 'pg';
 import { db } from '../db.ts';
 
+const PG_TRANSIENT_CONNECTION_RE =
+  /Connection terminated|connection timeout|timeout expired|57P01|ECONNRESET|ETIMEDOUT|ECONNREFUSED|terminating connection/i;
+
+async function runPgClientTransaction<T>(
+  pool: Pool,
+  fn: (client: { query: (sql: string, params?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>>; rowCount?: number | null }> }) => Promise<T>
+): Promise<T> {
+  const client = await pool.connect();
+  let released = false;
+  let destroyConn = false;
+  try {
+    await client.query('BEGIN');
+    const result = await fn(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (PG_TRANSIENT_CONNECTION_RE.test(msg)) {
+      destroyConn = true;
+    }
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw err;
+  } finally {
+    if (!released) {
+      released = true;
+      try {
+        (client as { release: (err?: Error | boolean) => void }).release(destroyConn ? true : undefined);
+      } catch {
+        // ignore double-release or dead client cleanup
+      }
+    }
+  }
+}
+
 export const ALLOWED_LEARNING_MINDS = [
   'CEO-001',
   'MGR-001',
@@ -2699,9 +2733,7 @@ async function processMindSyncOutboxInternal(
         const pgCandidateId =
           (await ensureWeightVersionInPg(pool, String(payload.candidateVersionId), targetDb)) ||
           String(payload.candidateVersionId);
-        const client = await pool.connect();
-        try {
-          await client.query('BEGIN');
+        await runPgClientTransaction(pool, async (client) => {
           await client.query(
             `UPDATE pg_mind_weight_versions
              SET status = 'ARCHIVED',
@@ -2766,13 +2798,7 @@ async function processMindSyncOutboxInternal(
               `PG_OUTBOX_PROMOTION_ZERO_ROWS: لم يتم العثور على الإصدار (${payload.mindId} ${pgCandidateId}) للترقية.`
             );
           }
-          await client.query('COMMIT');
-        } catch (promoErr) {
-          await client.query('ROLLBACK').catch(() => {});
-          throw promoErr;
-        } finally {
-          client.release();
-        }
+        });
       } else if (row.event_type === 'MIND_WEIGHT_ROLLED_BACK') {
         const pgCurrentId =
           (await ensureWeightVersionInPg(pool, String(payload.currentActiveVersionId), targetDb)) ||
@@ -2782,9 +2808,7 @@ async function processMindSyncOutboxInternal(
           String(payload.targetVersionId);
         const rollbackNote = `${String(payload.reason || '')} [Rolled back by ${String(payload.actorId || '')} at ${String(payload.nowIso || '')}]`;
 
-        const client = await pool.connect();
-        try {
-          await client.query('BEGIN');
+        await runPgClientTransaction(pool, async (client) => {
           const rbRes = await client.query(
             `UPDATE pg_mind_weight_versions
              SET status = 'ROLLED_BACK',
@@ -2837,13 +2861,7 @@ async function processMindSyncOutboxInternal(
               `PG_OUTBOX_ROLLBACK_ZERO_ROWS: لم يتم العثور على الإصدار المستهدف (${payload.mindId} ${pgTargetId}) للاستعادة.`
             );
           }
-          await client.query('COMMIT');
-        } catch (rbErr) {
-          await client.query('ROLLBACK').catch(() => {});
-          throw rbErr;
-        } finally {
-          client.release();
-        }
+        });
       } else if (row.event_type === 'MIND_STRESS_SIM_SAVED') {
         await pool.query(
           `INSERT INTO pg_mind_stress_simulations (
@@ -4296,47 +4314,21 @@ export function promoteWeightVersionTransactional(params: {
   mirrorToPostgresNonBlocking(async (pool) => {
     const pgCandidateId =
       (await ensureWeightVersionInPg(pool, params.candidateVersionId)) || params.candidateVersionId;
-    const client = await pool.connect();
     try {
-      await client.query('BEGIN');
-      await client.query(
-        `UPDATE pg_mind_weight_versions
-         SET status = 'ARCHIVED',
-             lifecycle_state = 'ARCHIVED',
-             is_frozen = FALSE
-         WHERE mind_id = $1 AND status = 'ACTIVE' AND id != $2`,
-        [params.mindId, pgCandidateId]
-      );
-      let promoRes = await client.query(
-        `UPDATE pg_mind_weight_versions
-         SET status = 'ACTIVE',
-             lifecycle_state = 'PROMOTED',
-             is_frozen = FALSE,
-             validation_run_id = COALESCE($1, validation_run_id),
-             challenger_run_id = COALESCE($2, challenger_run_id),
-             challenger_verdict = COALESCE($3, challenger_verdict),
-             mgr003_cleared = $4,
-             mgr004_cleared = $5,
-             promoted_by = $6,
-             promoted_at = $7::timestamptz
-         WHERE id = $8 AND mind_id = $9`,
-        [
-          params.validationRunId ?? null,
-          params.challengerRunId ?? null,
-          params.challengerVerdict ?? null,
-          params.mgr003Cleared,
-          params.mgr004Cleared,
-          params.promotedBy,
-          params.promotedAt,
-          pgCandidateId,
-          params.mindId,
-        ]
-      );
-      if ((promoRes.rowCount ?? 0) === 0 && candidateSnapshot) {
-        promoRes = await client.query(
+      await runPgClientTransaction(pool, async (client) => {
+        await client.query(
+          `UPDATE pg_mind_weight_versions
+           SET status = 'ARCHIVED',
+               lifecycle_state = 'ARCHIVED',
+               is_frozen = FALSE
+           WHERE mind_id = $1 AND status = 'ACTIVE' AND id != $2`,
+          [params.mindId, pgCandidateId]
+        );
+        let promoRes = await client.query(
           `UPDATE pg_mind_weight_versions
            SET status = 'ACTIVE',
                lifecycle_state = 'PROMOTED',
+               is_frozen = FALSE,
                validation_run_id = COALESCE($1, validation_run_id),
                challenger_run_id = COALESCE($2, challenger_run_id),
                challenger_verdict = COALESCE($3, challenger_verdict),
@@ -4344,7 +4336,7 @@ export function promoteWeightVersionTransactional(params: {
                mgr004_cleared = $5,
                promoted_by = $6,
                promoted_at = $7::timestamptz
-           WHERE mind_id = $8 AND version_number = $9`,
+           WHERE id = $8 AND mind_id = $9`,
           [
             params.validationRunId ?? null,
             params.challengerRunId ?? null,
@@ -4353,19 +4345,43 @@ export function promoteWeightVersionTransactional(params: {
             params.mgr004Cleared,
             params.promotedBy,
             params.promotedAt,
+            pgCandidateId,
             params.mindId,
-            candidateSnapshot.versionNumber,
           ]
         );
-      }
-      if ((promoRes.rowCount ?? 0) === 0) {
-        throw new Error(
-          `PG_PROMOTION_ZERO_ROWS: لم يتم تحديث أي سجل في PostgreSQL للترقية (${params.mindId} ${pgCandidateId}).`
-        );
-      }
-      await client.query('COMMIT');
+        if ((promoRes.rowCount ?? 0) === 0 && candidateSnapshot) {
+          promoRes = await client.query(
+            `UPDATE pg_mind_weight_versions
+             SET status = 'ACTIVE',
+                 lifecycle_state = 'PROMOTED',
+                 validation_run_id = COALESCE($1, validation_run_id),
+                 challenger_run_id = COALESCE($2, challenger_run_id),
+                 challenger_verdict = COALESCE($3, challenger_verdict),
+                 mgr003_cleared = $4,
+                 mgr004_cleared = $5,
+                 promoted_by = $6,
+                 promoted_at = $7::timestamptz
+             WHERE mind_id = $8 AND version_number = $9`,
+            [
+              params.validationRunId ?? null,
+              params.challengerRunId ?? null,
+              params.challengerVerdict ?? null,
+              params.mgr003Cleared,
+              params.mgr004Cleared,
+              params.promotedBy,
+              params.promotedAt,
+              params.mindId,
+              candidateSnapshot.versionNumber,
+            ]
+          );
+        }
+        if ((promoRes.rowCount ?? 0) === 0) {
+          throw new Error(
+            `PG_PROMOTION_ZERO_ROWS: لم يتم تحديث أي سجل في PostgreSQL للترقية (${params.mindId} ${pgCandidateId}).`
+          );
+        }
+      });
     } catch (err) {
-      await client.query('ROLLBACK').catch(() => {});
       recordLearningMirrorFailure(err, {
         source: 'PROMOTION_MIRROR',
         errorCode: 'PG_PROMOTION_MIRROR_FAILED',
@@ -4373,8 +4389,6 @@ export function promoteWeightVersionTransactional(params: {
         context: { candidateVersionId: params.candidateVersionId },
       });
       console.warn('[MindLearningPostgres] Promotion mirror failed:', err instanceof Error ? err.message : err);
-    } finally {
-      client.release();
     }
   });
 
@@ -4435,64 +4449,62 @@ export function rollbackWeightVersionTransactional(params: {
       (await ensureWeightVersionInPg(pool, params.targetVersionId)) || params.targetVersionId;
     const rollbackNote = `${params.reason} [Rolled back by ${params.actorId} at ${params.nowIso}]`;
 
-    const client = await pool.connect();
     try {
-      await client.query('BEGIN');
-      let rbRes = await client.query(
-        `UPDATE pg_mind_weight_versions
-         SET status = 'ROLLED_BACK',
-             lifecycle_state = 'ROLLED_BACK',
-             change_reason = $1
-         WHERE id = $2 AND mind_id = $3`,
-        [rollbackNote, pgCurrentId, params.mindId]
-      );
-      if ((rbRes.rowCount ?? 0) === 0 && currentLocal) {
-        await client.query(
+      await runPgClientTransaction(pool, async (client) => {
+        const rbRes = await client.query(
           `UPDATE pg_mind_weight_versions
            SET status = 'ROLLED_BACK',
                lifecycle_state = 'ROLLED_BACK',
                change_reason = $1
-           WHERE mind_id = $2 AND version_number = $3`,
-          [rollbackNote, params.mindId, currentLocal.versionNumber]
+           WHERE id = $2 AND mind_id = $3`,
+          [rollbackNote, pgCurrentId, params.mindId]
         );
-      }
+        if ((rbRes.rowCount ?? 0) === 0 && currentLocal) {
+          await client.query(
+            `UPDATE pg_mind_weight_versions
+             SET status = 'ROLLED_BACK',
+                 lifecycle_state = 'ROLLED_BACK',
+                 change_reason = $1
+             WHERE mind_id = $2 AND version_number = $3`,
+            [rollbackNote, params.mindId, currentLocal.versionNumber]
+          );
+        }
 
-      await client.query(
-        `UPDATE pg_mind_weight_versions
-         SET status = 'ARCHIVED',
-             lifecycle_state = 'ARCHIVED'
-         WHERE mind_id = $1 AND status = 'ACTIVE' AND id != $2`,
-        [params.mindId, pgTargetId]
-      );
+        await client.query(
+          `UPDATE pg_mind_weight_versions
+           SET status = 'ARCHIVED',
+               lifecycle_state = 'ARCHIVED'
+           WHERE mind_id = $1 AND status = 'ACTIVE' AND id != $2`,
+          [params.mindId, pgTargetId]
+        );
 
-      let restoreRes = await client.query(
-        `UPDATE pg_mind_weight_versions
-         SET status = 'ACTIVE',
-             lifecycle_state = 'ACTIVE',
-             promoted_by = $1,
-             promoted_at = $2::timestamptz
-         WHERE id = $3 AND mind_id = $4`,
-        [params.actorId, params.nowIso, pgTargetId, params.mindId]
-      );
-      if ((restoreRes.rowCount ?? 0) === 0 && targetLocal) {
-        restoreRes = await client.query(
+        let restoreRes = await client.query(
           `UPDATE pg_mind_weight_versions
            SET status = 'ACTIVE',
                lifecycle_state = 'ACTIVE',
                promoted_by = $1,
                promoted_at = $2::timestamptz
-           WHERE mind_id = $3 AND version_number = $4`,
-          [params.actorId, params.nowIso, params.mindId, targetLocal.versionNumber]
+           WHERE id = $3 AND mind_id = $4`,
+          [params.actorId, params.nowIso, pgTargetId, params.mindId]
         );
-      }
-      if ((restoreRes.rowCount ?? 0) === 0) {
-        throw new Error(
-          `PG_ROLLBACK_ZERO_ROWS: لم يتم العثور على الإصدار المستهدف للاستعادة في PostgreSQL (${params.mindId} ${pgTargetId}).`
-        );
-      }
-      await client.query('COMMIT');
+        if ((restoreRes.rowCount ?? 0) === 0 && targetLocal) {
+          restoreRes = await client.query(
+            `UPDATE pg_mind_weight_versions
+             SET status = 'ACTIVE',
+                 lifecycle_state = 'ACTIVE',
+                 promoted_by = $1,
+                 promoted_at = $2::timestamptz
+             WHERE mind_id = $3 AND version_number = $4`,
+            [params.actorId, params.nowIso, params.mindId, targetLocal.versionNumber]
+          );
+        }
+        if ((restoreRes.rowCount ?? 0) === 0) {
+          throw new Error(
+            `PG_ROLLBACK_ZERO_ROWS: لم يتم العثور على الإصدار المستهدف للاستعادة في PostgreSQL (${params.mindId} ${pgTargetId}).`
+          );
+        }
+      });
     } catch (err) {
-      await client.query('ROLLBACK').catch(() => {});
       recordLearningMirrorFailure(err, {
         source: 'ROLLBACK_MIRROR',
         errorCode: 'PG_ROLLBACK_MIRROR_FAILED',
@@ -4500,8 +4512,6 @@ export function rollbackWeightVersionTransactional(params: {
         context: { currentActiveVersionId: params.currentActiveVersionId, targetVersionId: params.targetVersionId },
       });
       console.warn('[MindLearningPostgres] Rollback mirror failed:', err instanceof Error ? err.message : err);
-    } finally {
-      client.release();
     }
   });
 

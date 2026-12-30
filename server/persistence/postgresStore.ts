@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import zlib from 'node:zlib';
-import pg, { Pool, type PoolConfig } from 'pg';
+import pg, { Pool, type PoolClient, type PoolConfig } from 'pg';
 import type Database from 'better-sqlite3';
+import { runWithSqliteAsyncWriteLock, withSqliteReadConnection } from '../db.ts';
 import { getRuntimeComputeProfile } from '../utils/runtimeProfile.ts';
 import {
   ensureMindLearningPostgresSchema,
@@ -21,12 +22,25 @@ let pgLastError: string | null = null;
 let snapshotTimer: NodeJS.Timeout | null = null;
 let lastScheduledSqliteDb: Database.Database | null = null;
 let activeSnapshotSyncPromise: Promise<boolean> | null = null;
+let queuedSnapshotSyncDb: Database.Database | null = null;
+let queuedSnapshotSyncPromise: Promise<boolean> | null = null;
+let resolveQueuedSnapshotSync: ((ok: boolean) => void) | null = null;
 let pgConnectedLogged = false;
 let pgNextRetryAt = 0;
 let pgBackoffReason: string | null = null;
 let pgLastWarnedDnsHost: string | null = null;
 let pgInternalHostBlocked = false;
 let activeHydrationPromise: Promise<{ hydrated: boolean; restoredCounts: Record<string, number> }> | null = null;
+
+const pgConcurrencyMetrics = {
+  totalClientCheckouts: 0,
+  activeCheckedOutClients: 0,
+  totalTransactionsCommitted: 0,
+  totalTransactionsRolledBack: 0,
+  poolExhaustionOrTimeoutErrors: 0,
+  poolErrorEvents: 0,
+  coalescedSnapshotSyncs: 0,
+};
 
 /**
  * Raw JSON/JSONB type parser override for node-postgres.
@@ -181,6 +195,15 @@ export interface PostgresPoolHealthSnapshot {
   poolTotalCount: number;
   poolIdleCount: number;
   poolWaitingCount: number;
+  concurrencyMetrics: {
+    totalClientCheckouts: number;
+    activeCheckedOutClients: number;
+    totalTransactionsCommitted: number;
+    totalTransactionsRolledBack: number;
+    poolExhaustionOrTimeoutErrors: number;
+    poolErrorEvents: number;
+    coalescedSnapshotSyncs: number;
+  };
 }
 
 export function getPostgresPoolHealth(): PostgresPoolHealthSnapshot {
@@ -197,7 +220,63 @@ export function getPostgresPoolHealth(): PostgresPoolHealthSnapshot {
     poolTotalCount: pgPool?.totalCount ?? 0,
     poolIdleCount: pgPool?.idleCount ?? 0,
     poolWaitingCount: pgPool?.waitingCount ?? 0,
+    concurrencyMetrics: { ...pgConcurrencyMetrics },
   };
+}
+
+export function getPostgresPoolConcurrencyStats() {
+  return {
+    ...pgConcurrencyMetrics,
+    poolTotalCount: pgPool?.totalCount ?? 0,
+    poolIdleCount: pgPool?.idleCount ?? 0,
+    poolWaitingCount: pgPool?.waitingCount ?? 0,
+  };
+}
+
+/**
+ * Acquires a PostgreSQL client from `pool`, executes `fn` inside BEGIN/COMMIT,
+ * rolls back safely if `fn` throws, and guarantees idempotent `client.release()`.
+ */
+export async function withPostgresTransaction<T>(
+  pool: Pool,
+  fn: (client: PoolClient) => Promise<T>
+): Promise<T> {
+  let client: PoolClient | null = null;
+  try {
+    client = await pool.connect();
+  } catch (err) {
+    pgConcurrencyMetrics.poolExhaustionOrTimeoutErrors += 1;
+    throw err;
+  }
+  pgConcurrencyMetrics.totalClientCheckouts += 1;
+  pgConcurrencyMetrics.activeCheckedOutClients += 1;
+  let released = false;
+  let hasFatalError = false;
+  try {
+    await client.query('BEGIN');
+    const result = await fn(client);
+    await client.query('COMMIT');
+    pgConcurrencyMetrics.totalTransactionsCommitted += 1;
+    return result;
+  } catch (err) {
+    pgConcurrencyMetrics.totalTransactionsRolledBack += 1;
+    const msg = err instanceof Error ? err.message : String(err);
+    if (TRANSIENT_TERMINATION_RE.test(msg)) {
+      hasFatalError = true;
+    }
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw err;
+  } finally {
+    pgConcurrencyMetrics.activeCheckedOutClients = Math.max(0, pgConcurrencyMetrics.activeCheckedOutClients - 1);
+    if (!released) {
+      released = true;
+      try {
+        (client as { release: (err?: Error | boolean) => void }).release(hasFatalError ? true : undefined);
+      } catch {
+        // ignore double-release or dead client cleanup
+      }
+    }
+  }
 }
 
 function resetDeadPostgresPool(reasonMsg: string, backoffMs: number, backoffReason: string): void {
@@ -253,8 +332,10 @@ export async function getPostgresPool(): Promise<Pool | null> {
       if (!pgPool) {
         const created = new Pool(cfg);
         created.on('error', (err) => {
+          pgConcurrencyMetrics.poolErrorEvents += 1;
           const msg = err?.message || String(err);
           if (TRANSIENT_TERMINATION_RE.test(msg)) {
+            pgConcurrencyMetrics.poolExhaustionOrTimeoutErrors += 1;
             resetDeadPostgresPool(msg, TRANSIENT_BACKOFF_MS, 'POOL_TRANSIENT_ERROR');
           } else {
             pgLastError = msg;
@@ -788,30 +869,26 @@ export async function deleteUserFromPostgres(userId: string): Promise<{
   if (!pool) {
     return { configured: true, deleted: false, error: pgLastError || 'PostgreSQL pool unavailable' };
   }
-  const client = await pool.connect();
   try {
-    await client.query('BEGIN');
-    await client.query(
-      `DELETE FROM pg_trading_session_operations
-       WHERE user_id = $1
-          OR session_id IN (SELECT id FROM pg_trading_sessions WHERE user_id = $1)`,
-      [userId]
-    );
-    await client.query(`DELETE FROM pg_trading_session_reports WHERE user_id = $1`, [userId]);
-    await client.query(`DELETE FROM pg_trading_sessions WHERE user_id = $1`, [userId]);
-    await client.query(`DELETE FROM pg_institution_transactions WHERE user_id = $1`, [userId]);
-    await client.query(`DELETE FROM pg_user_sessions WHERE user_id = $1`, [userId]);
-    await client.query(`DELETE FROM pg_user_workspace_state WHERE user_id = $1`, [userId]);
-    await client.query(`DELETE FROM pg_institution_users WHERE id = $1`, [userId]);
-    await client.query('COMMIT');
+    await withPostgresTransaction(pool, async (client) => {
+      await client.query(
+        `DELETE FROM pg_trading_session_operations
+         WHERE user_id = $1
+            OR session_id IN (SELECT id FROM pg_trading_sessions WHERE user_id = $1)`,
+        [userId]
+      );
+      await client.query(`DELETE FROM pg_trading_session_reports WHERE user_id = $1`, [userId]);
+      await client.query(`DELETE FROM pg_trading_sessions WHERE user_id = $1`, [userId]);
+      await client.query(`DELETE FROM pg_institution_transactions WHERE user_id = $1`, [userId]);
+      await client.query(`DELETE FROM pg_user_sessions WHERE user_id = $1`, [userId]);
+      await client.query(`DELETE FROM pg_user_workspace_state WHERE user_id = $1`, [userId]);
+      await client.query(`DELETE FROM pg_institution_users WHERE id = $1`, [userId]);
+    });
     return { configured: true, deleted: true };
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => {});
     const msg = err instanceof Error ? err.message : String(err);
     pgLastError = msg;
     return { configured: true, deleted: false, error: msg };
-  } finally {
-    client.release();
   }
 }
 
@@ -1103,23 +1180,49 @@ export async function syncTradingReportToPostgres(rep: {
 }
 
 function runSnapshotSyncTracked(sqliteDb: Database.Database): Promise<boolean> {
-  const promise = pushInstitutionSnapshotToPostgres(sqliteDb)
-    .then((ok) => {
-      if (!ok && pgLastError && !pgInternalHostBlocked && pgNextRetryAt <= Date.now()) {
-        console.warn('[PostgresStore] Snapshot sync finished with section error:', pgLastError);
-      }
-      return ok;
-    })
-    .catch((err) => {
-      pgLastError = err instanceof Error ? err.message : String(err);
-      console.error('[PostgresStore] Snapshot sync failed:', pgLastError);
-      return false;
-    })
-    .finally(() => {
-      if (activeSnapshotSyncPromise === promise) {
-        activeSnapshotSyncPromise = null;
-      }
-    });
+  if (activeSnapshotSyncPromise) {
+    pgConcurrencyMetrics.coalescedSnapshotSyncs += 1;
+    queuedSnapshotSyncDb = sqliteDb;
+    if (!queuedSnapshotSyncPromise) {
+      queuedSnapshotSyncPromise = new Promise<boolean>((resolve) => {
+        resolveQueuedSnapshotSync = resolve;
+      });
+    }
+    return queuedSnapshotSyncPromise;
+  }
+
+  const executeOne = (target: Database.Database): Promise<boolean> =>
+    pushInstitutionSnapshotToPostgres(target)
+      .then((ok) => {
+        if (!ok && pgLastError && !pgInternalHostBlocked && pgNextRetryAt <= Date.now()) {
+          console.warn('[PostgresStore] Snapshot sync finished with section error:', pgLastError);
+        }
+        return ok;
+      })
+      .catch((err) => {
+        pgLastError = err instanceof Error ? err.message : String(err);
+        console.error('[PostgresStore] Snapshot sync failed:', pgLastError);
+        return false;
+      });
+
+  const promise = (async () => {
+    const firstResult = await executeOne(sqliteDb);
+    while (queuedSnapshotSyncDb) {
+      const nextDb = queuedSnapshotSyncDb;
+      const nextResolve = resolveQueuedSnapshotSync;
+      queuedSnapshotSyncDb = null;
+      queuedSnapshotSyncPromise = null;
+      resolveQueuedSnapshotSync = null;
+      const nextOk = await executeOne(nextDb);
+      if (nextResolve) nextResolve(nextOk);
+    }
+    return firstResult;
+  })().finally(() => {
+    if (activeSnapshotSyncPromise === promise) {
+      activeSnapshotSyncPromise = null;
+    }
+  });
+
   activeSnapshotSyncPromise = promise;
   return promise;
 }
@@ -1132,6 +1235,7 @@ export function schedulePostgresSnapshotSync(sqliteDb: Database.Database): void 
     snapshotTimer = null;
     void runSnapshotSyncTracked(sqliteDb);
   }, 1500);
+  if (typeof snapshotTimer.unref === 'function') snapshotTimer.unref();
 }
 
 export async function flushPostgresSync(
@@ -1149,6 +1253,7 @@ export async function flushPostgresSync(
     }
   } else if (activeSnapshotSyncPromise) {
     tasks.push(activeSnapshotSyncPromise);
+    if (queuedSnapshotSyncPromise) tasks.push(queuedSnapshotSyncPromise);
   }
 
   tasks.push(flushMindLearningMirrorQueue(Math.min(2500, Math.max(200, timeoutMs))));
@@ -1325,8 +1430,14 @@ function findEnvelopeDataRange(raw: string): { start: number; end: number } | nu
 }
 
 /**
- * Streams a single SQLite table-by-table gzipped JSON archive using O(1 row) memory.
- * Preserves the exact `gzip-base64-json-v1` envelope format and never buffers the full DB in RAM.
+ * Streams SQLite tables into a gzipped JSON archive using O(chunk) memory.
+ * Concurrency guarantees:
+ * 1. Runs against an isolated short-lived WAL read-only connection via `withSqliteReadConnection`
+ *    when file-backed so live writers on `sqliteDb` are never blocked or contended.
+ * 2. Uses synchronous bounded keyset/page `stmt.all(...)` chunks and NEVER holds an open
+ *    `stmt.iterate()` cursor across any `await` — preventing better-sqlite3's
+ *    `This database connection is busy executing a query` (`db->iterators > 0`) error
+ *    even on `:memory:` databases.
  */
 async function gzipSqliteTablesStreaming(
   sqliteDb: Database.Database,
@@ -1337,70 +1448,119 @@ async function gzipSqliteTablesStreaming(
   totalRows: number;
   tableRowCounts: Record<string, number>;
 }> {
-  const gzip = zlib.createGzip({ level: 6, chunkSize: 16 * 1024 });
-  const chunks: Buffer[] = [];
-  let streamError: Error | null = null;
+  const PAGE_ROWS = 250;
+  return await withSqliteReadConnection(sqliteDb, async (readDb) => {
+    const gzip = zlib.createGzip({ level: 6, chunkSize: 16 * 1024 });
+    const chunks: Buffer[] = [];
+    let streamError: Error | null = null;
 
-  const finishPromise = new Promise<void>((resolve, reject) => {
-    gzip.on('data', (chunk: Buffer) => chunks.push(chunk));
-    gzip.on('end', () => resolve());
-    gzip.on('error', (err) => {
-      streamError = err;
-      reject(err);
+    const finishPromise = new Promise<void>((resolve, reject) => {
+      gzip.on('data', (chunk: Buffer) => chunks.push(chunk));
+      gzip.on('end', () => resolve());
+      gzip.on('error', (err) => {
+        streamError = err;
+        reject(err);
+      });
     });
+
+    const writeChunk = async (str: string): Promise<void> => {
+      if (streamError) throw streamError;
+      if (!gzip.write(str, 'utf8')) {
+        await new Promise<void>((resolve) => gzip.once('drain', resolve));
+      }
+    };
+
+    const tableRowCounts: Record<string, number> = {};
+    let tableCount = 0;
+    let totalRows = 0;
+    let wroteFirstTable = false;
+
+    await writeChunk('{');
+    for (const name of tableNames) {
+      try {
+        const countRow = readDb.prepare(`SELECT COUNT(*) AS c FROM "${name}"`).get() as { c?: number } | undefined;
+        const rowCount = Number(countRow?.c || 0);
+        tableRowCounts[name] = rowCount;
+        if (rowCount === 0) continue;
+
+        let useRowIdKeyset = false;
+        try {
+          readDb.prepare(`SELECT rowid AS "__pg_exp_rid__" FROM "${name}" LIMIT 1`).get();
+          useRowIdKeyset = true;
+        } catch {
+          useRowIdKeyset = false;
+        }
+
+        const keysetStmt = useRowIdKeyset
+          ? readDb.prepare(`SELECT rowid AS "__pg_exp_rid__", * FROM "${name}" WHERE rowid > ? ORDER BY rowid ASC LIMIT ?`)
+          : null;
+        const offsetStmt = !useRowIdKeyset
+          ? readDb.prepare(`SELECT * FROM "${name}" LIMIT ? OFFSET ?`)
+          : null;
+
+        if (wroteFirstTable) await writeChunk(',');
+        wroteFirstTable = true;
+        await writeChunk(`${JSON.stringify(name)}:[`);
+
+        let firstRow = true;
+        let actualRows = 0;
+        let lastRowId = Number.MIN_SAFE_INTEGER;
+        let offset = 0;
+
+        for (;;) {
+          // Fetch the batch SYNCHRONOUSLY before awaiting writeChunk so no SQLite cursor stays open across await
+          const pageRows = keysetStmt
+            ? (keysetStmt.all(lastRowId, PAGE_ROWS) as Array<Record<string, unknown>>)
+            : (offsetStmt!.all(PAGE_ROWS, offset) as Array<Record<string, unknown>>);
+
+          if (pageRows.length === 0) break;
+
+          if (keysetStmt) {
+            const tailRid = pageRows[pageRows.length - 1].__pg_exp_rid__;
+            if (typeof tailRid === 'number' || typeof tailRid === 'bigint') {
+              lastRowId = Number(tailRid);
+            } else {
+              break;
+            }
+          } else {
+            offset += pageRows.length;
+          }
+
+          let batchJson = '';
+          for (let idx = 0; idx < pageRows.length; idx++) {
+            const row = pageRows[idx];
+            if (useRowIdKeyset && Object.prototype.hasOwnProperty.call(row, '__pg_exp_rid__')) {
+              delete row.__pg_exp_rid__;
+            }
+            if (!firstRow) batchJson += ',';
+            firstRow = false;
+            batchJson += JSON.stringify(row);
+            actualRows += 1;
+          }
+          if (batchJson) {
+            await writeChunk(batchJson);
+          }
+          if (pageRows.length < PAGE_ROWS) break;
+        }
+
+        await writeChunk(']');
+        tableRowCounts[name] = actualRows;
+        if (actualRows > 0) {
+          tableCount += 1;
+          totalRows += actualRows;
+        }
+      } catch {
+        // Skip unreadable virtual/transient tables
+      }
+    }
+    await writeChunk('}');
+    gzip.end();
+    await finishPromise;
+
+    const gzipBuffer = Buffer.concat(chunks);
+    chunks.length = 0;
+    return { gzipBuffer, tableCount, totalRows, tableRowCounts };
   });
-
-  const writeChunk = async (str: string): Promise<void> => {
-    if (streamError) throw streamError;
-    if (!gzip.write(str, 'utf8')) {
-      await new Promise<void>((resolve) => gzip.once('drain', resolve));
-    }
-  };
-
-  const tableRowCounts: Record<string, number> = {};
-  let tableCount = 0;
-  let totalRows = 0;
-  let wroteFirstTable = false;
-
-  await writeChunk('{');
-  for (const name of tableNames) {
-    try {
-      const countRow = sqliteDb.prepare(`SELECT COUNT(*) AS c FROM "${name}"`).get() as { c?: number } | undefined;
-      const rowCount = Number(countRow?.c || 0);
-      tableRowCounts[name] = rowCount;
-      if (rowCount === 0) continue;
-
-      const stmt = sqliteDb.prepare(`SELECT * FROM "${name}"`);
-      if (wroteFirstTable) await writeChunk(',');
-      wroteFirstTable = true;
-      await writeChunk(`${JSON.stringify(name)}:[`);
-
-      let firstRow = true;
-      let actualRows = 0;
-      for (const row of stmt.iterate() as IterableIterator<Record<string, unknown>>) {
-        if (!firstRow) await writeChunk(',');
-        firstRow = false;
-        await writeChunk(JSON.stringify(row));
-        actualRows += 1;
-      }
-
-      await writeChunk(']');
-      tableRowCounts[name] = actualRows;
-      if (actualRows > 0) {
-        tableCount += 1;
-        totalRows += actualRows;
-      }
-    } catch {
-      // Skip unreadable virtual/transient tables
-    }
-  }
-  await writeChunk('}');
-  gzip.end();
-  await finishPromise;
-
-  const gzipBuffer = Buffer.concat(chunks);
-  chunks.length = 0;
-  return { gzipBuffer, tableCount, totalRows, tableRowCounts };
 }
 
 export async function pushExtendedSqliteSnapshotToPostgres(
@@ -1420,30 +1580,36 @@ export async function pushExtendedSqliteSnapshotToPostgres(
     return { pushed: false, skippedReason: 'PG_UNAVAILABLE', tableCount: 0, totalRows: 0, tableRowCounts: {}, gzipBytes: 0 };
   }
 
-  const allTables = (
-    sqliteDb.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`).all() as Array<{ name: string }>
-  )
-    .map((t) => t.name)
-    .filter(shouldIncludeInExtendedSnapshot);
+  const { allTables, tableRowCounts, tableCount, totalRows, nonEmptyTables } = await withSqliteReadConnection(
+    sqliteDb,
+    (readDb) => {
+      const tables = (
+        readDb.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`).all() as Array<{ name: string }>
+      )
+        .map((t) => t.name)
+        .filter(shouldIncludeInExtendedSnapshot);
 
-  // Fast row-count pass (zero row data loaded into RAM)
-  const tableRowCounts: Record<string, number> = {};
-  let tableCount = 0;
-  let totalRows = 0;
-  const nonEmptyTables: string[] = [];
-  for (const name of allTables) {
-    try {
-      const cnt = Number((sqliteDb.prepare(`SELECT COUNT(*) AS c FROM "${name}"`).get() as { c?: number } | undefined)?.c || 0);
-      tableRowCounts[name] = cnt;
-      if (cnt > 0) {
-        tableCount += 1;
-        totalRows += cnt;
-        nonEmptyTables.push(name);
+      const counts: Record<string, number> = {};
+      let tCount = 0;
+      let rowsSum = 0;
+      const nonEmpty: string[] = [];
+      for (const name of tables) {
+        try {
+          const cnt = Number((readDb.prepare(`SELECT COUNT(*) AS c FROM "${name}"`).get() as { c?: number } | undefined)?.c || 0);
+          counts[name] = cnt;
+          if (cnt > 0) {
+            tCount += 1;
+            rowsSum += cnt;
+            nonEmpty.push(name);
+          }
+        } catch {
+          // Skip unreadable virtual/transient tables
+        }
       }
-    } catch {
-      // Skip unreadable virtual/transient tables
+      return { allTables: tables, tableRowCounts: counts, tableCount: tCount, totalRows: rowsSum, nonEmptyTables: nonEmpty };
     }
-  }
+  );
+  void allTables;
 
   if (totalRows === 0) {
     return { pushed: false, skippedReason: 'LOCAL_EMPTY', tableCount: 0, totalRows: 0, tableRowCounts, gzipBytes: 0 };
@@ -1568,6 +1734,7 @@ async function streamRestoreExtendedSnapshotTables(
   skippedMissingTables: string[];
   tableCounts: Record<string, number>;
 }> {
+  return await runWithSqliteAsyncWriteLock(sqliteDb, async () => {
   const existingTables = new Set(
     (sqliteDb.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all() as Array<{ name: string }>).map(
       (r) => r.name
@@ -2015,6 +2182,7 @@ async function streamRestoreExtendedSnapshotTables(
   });
 
   return { tablesRestored, rowsRestored, skippedMissingTables, tableCounts };
+  });
 }
 
 export async function hydrateExtendedSqliteSnapshotFromPostgres(
@@ -3013,165 +3181,171 @@ async function runHydrateFromPostgresOnDemandImpl(
 
   let anySectionSucceeded = false;
 
-  // Existing auth/workspace/session tables
+  // Existing auth/workspace/session tables (batched inside synchronous SQLite transaction after PG queries)
   try {
-    const usersRes = await pool.query(`SELECT * FROM pg_institution_users`);
-    const insUser = sqliteDb.prepare(
-      `INSERT OR IGNORE INTO users (id, email, full_name, password_hash, role_id, status, firebase_uid, created_at, last_login_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-    for (const u of usersRes.rows) {
-      const info = insUser.run(
-        u.id,
-        u.email,
-        u.full_name,
-        u.password_hash,
-        u.role_id,
-        u.status,
-        u.firebase_uid ?? null,
-        toIsoTimestamp(u.created_at),
-        toOptionalIsoTimestamp(u.last_login_at)
-      );
-      restoredCounts.users += info.changes;
-    }
+    const [usersRes, sessRes, wsRes, txRes, tsRes, opRes, repRes] = await Promise.all([
+      pool.query(`SELECT * FROM pg_institution_users`),
+      pool.query(`SELECT * FROM pg_user_sessions ORDER BY last_active_at DESC LIMIT 500`),
+      pool.query(`SELECT * FROM pg_user_workspace_state`),
+      pool.query(`SELECT * FROM pg_institution_transactions ORDER BY updated_at DESC LIMIT 500`),
+      pool.query(`SELECT * FROM pg_trading_sessions`),
+      pool.query(`SELECT * FROM pg_trading_session_operations ORDER BY created_at DESC LIMIT 500`),
+      pool.query(`SELECT * FROM pg_trading_session_reports ORDER BY created_at DESC LIMIT 250`),
+    ]);
 
-    const sessRes = await pool.query(`SELECT * FROM pg_user_sessions ORDER BY last_active_at DESC LIMIT 500`);
-    const insSess = sqliteDb.prepare(
-      `INSERT OR IGNORE INTO user_sessions (id, user_id, refresh_token_hash, access_jti, remember_me, user_agent, expires_at, last_active_at, revoked_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-    for (const s of sessRes.rows) {
-      const info = insSess.run(
-        s.id,
-        s.user_id,
-        s.refresh_token_hash,
-        s.access_jti,
-        toIntFlag(s.remember_me, 1),
-        s.user_agent ?? null,
-        toIsoTimestamp(s.expires_at),
-        toIsoTimestamp(s.last_active_at),
-        toOptionalIsoTimestamp(s.revoked_at),
-        toIsoTimestamp(s.created_at)
+    const applyAuthAndSessionBatch = sqliteDb.transaction(() => {
+      const insUser = sqliteDb.prepare(
+        `INSERT OR IGNORE INTO users (id, email, full_name, password_hash, role_id, status, firebase_uid, created_at, last_login_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
-      restoredCounts.sessions += info.changes;
-    }
+      for (const u of usersRes.rows) {
+        const info = insUser.run(
+          u.id,
+          u.email,
+          u.full_name,
+          u.password_hash,
+          u.role_id,
+          u.status,
+          u.firebase_uid ?? null,
+          toIsoTimestamp(u.created_at),
+          toOptionalIsoTimestamp(u.last_login_at)
+        );
+        restoredCounts.users += info.changes;
+      }
 
-    const wsRes = await pool.query(`SELECT * FROM pg_user_workspace_state`);
-    const insWs = sqliteDb.prepare(
-      `INSERT OR IGNORE INTO user_workspace_state (user_id, last_page, active_filters_json, draft_state_json, preferences_json, last_transaction_id, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    );
-    for (const w of wsRes.rows) {
-      const info = insWs.run(
-        w.user_id,
-        w.last_page,
-        toJsonText(w.active_filters_json, '{}'),
-        toJsonText(w.draft_state_json, '{}'),
-        toJsonText(w.preferences_json, '{}'),
-        w.last_transaction_id ?? null,
-        toIsoTimestamp(w.updated_at)
+      const insSess = sqliteDb.prepare(
+        `INSERT OR IGNORE INTO user_sessions (id, user_id, refresh_token_hash, access_jti, remember_me, user_agent, expires_at, last_active_at, revoked_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
-      restoredCounts.workspaces += info.changes;
-    }
+      for (const s of sessRes.rows) {
+        const info = insSess.run(
+          s.id,
+          s.user_id,
+          s.refresh_token_hash,
+          s.access_jti,
+          toIntFlag(s.remember_me, 1),
+          s.user_agent ?? null,
+          toIsoTimestamp(s.expires_at),
+          toIsoTimestamp(s.last_active_at),
+          toOptionalIsoTimestamp(s.revoked_at),
+          toIsoTimestamp(s.created_at)
+        );
+        restoredCounts.sessions += info.changes;
+      }
 
-    const txRes = await pool.query(`SELECT * FROM pg_institution_transactions ORDER BY updated_at DESC LIMIT 500`);
-    const insTx = sqliteDb.prepare(
-      `INSERT OR IGNORE INTO institution_transactions (id, user_id, user_email, user_role, tx_type, symbol, title, summary, payload_json, status, page_context, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-    for (const t of txRes.rows) {
-      const info = insTx.run(
-        t.id,
-        t.user_id,
-        t.user_email,
-        t.user_role,
-        t.tx_type,
-        t.symbol,
-        t.title,
-        t.summary,
-        toJsonText(t.payload_json, '{}'),
-        t.status,
-        t.page_context,
-        toIsoTimestamp(t.created_at),
-        toIsoTimestamp(t.updated_at)
+      const insWs = sqliteDb.prepare(
+        `INSERT OR IGNORE INTO user_workspace_state (user_id, last_page, active_filters_json, draft_state_json, preferences_json, last_transaction_id, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
       );
-      restoredCounts.transactions += info.changes;
-    }
+      for (const w of wsRes.rows) {
+        const info = insWs.run(
+          w.user_id,
+          w.last_page,
+          toJsonText(w.active_filters_json, '{}'),
+          toJsonText(w.draft_state_json, '{}'),
+          toJsonText(w.preferences_json, '{}'),
+          w.last_transaction_id ?? null,
+          toIsoTimestamp(w.updated_at)
+        );
+        restoredCounts.workspaces += info.changes;
+      }
 
-    const tsRes = await pool.query(`SELECT * FROM pg_trading_sessions`);
-    const insTs = sqliteDb.prepare(
-      `INSERT OR IGNORE INTO trading_sessions (id, user_id, user_email, account_ref, symbol, mode, opening_balance, current_balance, closing_balance, realized_pnl, operations_count, status, opened_at, closed_at, notes, closing_report_id, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-    for (const r of tsRes.rows) {
-      const info = insTs.run(
-        r.id,
-        r.user_id,
-        r.user_email,
-        r.account_ref,
-        r.symbol,
-        r.mode,
-        Number(r.opening_balance),
-        Number(r.current_balance),
-        toNullableNumber(r.closing_balance),
-        Number(r.realized_pnl ?? 0),
-        Number(r.operations_count ?? 0),
-        r.status,
-        toIsoTimestamp(r.opened_at),
-        toOptionalIsoTimestamp(r.closed_at),
-        r.notes ?? null,
-        r.closing_report_id ?? null,
-        toIsoTimestamp(r.updated_at)
+      const insTx = sqliteDb.prepare(
+        `INSERT OR IGNORE INTO institution_transactions (id, user_id, user_email, user_role, tx_type, symbol, title, summary, payload_json, status, page_context, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
-      restoredCounts.tradingSessions += info.changes;
-    }
+      for (const t of txRes.rows) {
+        const info = insTx.run(
+          t.id,
+          t.user_id,
+          t.user_email,
+          t.user_role,
+          t.tx_type,
+          t.symbol,
+          t.title,
+          t.summary,
+          toJsonText(t.payload_json, '{}'),
+          t.status,
+          t.page_context,
+          toIsoTimestamp(t.created_at),
+          toIsoTimestamp(t.updated_at)
+        );
+        restoredCounts.transactions += info.changes;
+      }
 
-    const opRes = await pool.query(`SELECT * FROM pg_trading_session_operations ORDER BY created_at DESC LIMIT 500`);
-    const insOp = sqliteDb.prepare(
-      `INSERT OR IGNORE INTO trading_session_operations (id, session_id, user_id, side, symbol, volume, entry_price, exit_price, pnl, balance_after, notes, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-    for (const op of opRes.rows) {
-      const info = insOp.run(
-        op.id,
-        op.session_id,
-        op.user_id,
-        op.side,
-        op.symbol,
-        Number(op.volume),
-        Number(op.entry_price),
-        toNullableNumber(op.exit_price),
-        Number(op.pnl ?? 0),
-        Number(op.balance_after),
-        op.notes ?? null,
-        op.status,
-        toIsoTimestamp(op.created_at)
+      const insTs = sqliteDb.prepare(
+        `INSERT OR IGNORE INTO trading_sessions (id, user_id, user_email, account_ref, symbol, mode, opening_balance, current_balance, closing_balance, realized_pnl, operations_count, status, opened_at, closed_at, notes, closing_report_id, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
-      restoredCounts.tradingOperations += info.changes;
-    }
+      for (const r of tsRes.rows) {
+        const info = insTs.run(
+          r.id,
+          r.user_id,
+          r.user_email,
+          r.account_ref,
+          r.symbol,
+          r.mode,
+          Number(r.opening_balance),
+          Number(r.current_balance),
+          toNullableNumber(r.closing_balance),
+          Number(r.realized_pnl ?? 0),
+          Number(r.operations_count ?? 0),
+          r.status,
+          toIsoTimestamp(r.opened_at),
+          toOptionalIsoTimestamp(r.closed_at),
+          r.notes ?? null,
+          r.closing_report_id ?? null,
+          toIsoTimestamp(r.updated_at)
+        );
+        restoredCounts.tradingSessions += info.changes;
+      }
 
-    const repRes = await pool.query(`SELECT * FROM pg_trading_session_reports ORDER BY created_at DESC LIMIT 250`);
-    const insRep = sqliteDb.prepare(
-      `INSERT OR IGNORE INTO trading_session_reports (id, session_id, user_id, opening_balance, closing_balance, total_pnl, total_operations, buy_count, sell_count, summary_json, report_hash, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-    for (const rep of repRes.rows) {
-      const info = insRep.run(
-        rep.id,
-        rep.session_id,
-        rep.user_id,
-        Number(rep.opening_balance),
-        Number(rep.closing_balance),
-        Number(rep.total_pnl),
-        Number(rep.total_operations),
-        Number(rep.buy_count),
-        Number(rep.sell_count),
-        toJsonText(rep.summary_json, '{}'),
-        rep.report_hash,
-        toIsoTimestamp(rep.created_at)
+      const insOp = sqliteDb.prepare(
+        `INSERT OR IGNORE INTO trading_session_operations (id, session_id, user_id, side, symbol, volume, entry_price, exit_price, pnl, balance_after, notes, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
-      restoredCounts.tradingReports += info.changes;
-    }
+      for (const op of opRes.rows) {
+        const info = insOp.run(
+          op.id,
+          op.session_id,
+          op.user_id,
+          op.side,
+          op.symbol,
+          Number(op.volume),
+          Number(op.entry_price),
+          toNullableNumber(op.exit_price),
+          Number(op.pnl ?? 0),
+          Number(op.balance_after),
+          op.notes ?? null,
+          op.status,
+          toIsoTimestamp(op.created_at)
+        );
+        restoredCounts.tradingOperations += info.changes;
+      }
+
+      const insRep = sqliteDb.prepare(
+        `INSERT OR IGNORE INTO trading_session_reports (id, session_id, user_id, opening_balance, closing_balance, total_pnl, total_operations, buy_count, sell_count, summary_json, report_hash, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const rep of repRes.rows) {
+        const info = insRep.run(
+          rep.id,
+          rep.session_id,
+          rep.user_id,
+          Number(rep.opening_balance),
+          Number(rep.closing_balance),
+          Number(rep.total_pnl),
+          Number(rep.total_operations),
+          Number(rep.buy_count),
+          Number(rep.sell_count),
+          toJsonText(rep.summary_json, '{}'),
+          rep.report_hash,
+          toIsoTimestamp(rep.created_at)
+        );
+        restoredCounts.tradingReports += info.changes;
+      }
+    });
+    applyAuthAndSessionBatch();
     anySectionSucceeded = true;
   } catch (err) {
     pgLastError = err instanceof Error ? err.message : String(err);

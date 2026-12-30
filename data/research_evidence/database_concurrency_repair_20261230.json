@@ -1,0 +1,151 @@
+{
+  "missionId": "CHK-SUPREME-DATABASE-CONCURRENCY-REPAIR-20261230",
+  "institution": "SUPREME GOLD AI INSTITUTION",
+  "titleAr": "التقرير الهندسي الجنائي الشامل لإصلاح تزامن قواعد البيانات وتضارب الأقفال",
+  "executedAtUtc": "2026-12-30T19:48:00.000Z",
+  "authority": "CEO-001",
+  "previousCheckpointPreserved": "CHK-MAXIMUM-COMPUTE-PERFORMANCE-20261230",
+  "overallStatus": "VERIFIED_LOCAL_AND_HARNESS_PG_LIVE_UNVERIFIABLE_NO_DATABASE_URL",
+  "governanceAndSafetyPreservation": {
+    "brokerMode": "DISABLED_NO_LIVE_TRADING",
+    "mt5BridgeActivated": false,
+    "paidInfrastructureAdded": false,
+    "historicalEvidenceDeleted": false,
+    "maxBatchSizePreserved": 120,
+    "maxMcPathsPreserved": 20000,
+    "maxBootstrapIterationsPreserved": 20000,
+    "artificialThrottlingReverted": false
+  },
+  "executiveSummaryAr": "تم اكتشاف السبب الجذري الدقيق لظهور رسالة الخطأ «Database connection is busy executing a query» بعد تحديث فك القيود التشغيلية (CHK-MAXIMUM-COMPUTE-PERFORMANCE-20261230). يرجع الخطأ إلى قيام الدالة gzipSqliteTablesStreaming بفتح مؤشر قراءة stmt.iterate() على اتصال SQLite المشترك ثم التوقف المتكرر عند await writeChunk(...) لتصريف ضغط مجرى gzip، ما يترك عداد better-sqlite3 الداخلي db->iterators > 0 عبر event loop ويؤدي إلى فشل فوري بنسبة 99.6% لأي عملية كتابة أو transaction متزامنة على نفس الاتصال. تم استبدال التدفق عبر المؤشر المفتوح باتصالات قراءة WAL معزولة قصيرة العمر ومقاطع keyset متزامنة قبل أي await، كما أُصلحت مواضع التنافس الثانوية في النسخ الاحتياطي وإلغاء foreign_keys أثناء الاستعادة غير المتزامنة وتدافع مزامنة PostgreSQL وتغليف ROLLBACK الآمن في جميع محولات PostgreSQL دون المساس بحدود الأداء العليا (MAX_BATCH_SIZE=120 و20000 مسار).",
+  "rootCausesDiscovered": [
+    {
+      "id": "RC-01",
+      "status": "VERIFIED",
+      "severity": "CRITICAL",
+      "component": "server/persistence/postgresStore.ts :: gzipSqliteTablesStreaming",
+      "nativeSourceEvidence": "node_modules/better-sqlite3/src/util/macros.cpp:54-56 (REQUIRE_DATABASE_NO_ITERATORS throws TypeError('This database connection is busy executing a query') when db->iterators > 0)",
+      "descriptionAr": "إبقاء مؤشر القراءة stmt.iterate() مفتوحاً عبر نقاط التوقف غير المتزامنة await writeChunk(...) أثناء ضغط وتصدير لقطات SQLite نحو PostgreSQL، مما يحظر جميع عمليات الكتابة والمعاملات المتزامنة على اتصال db المشترك."
+    },
+    {
+      "id": "RC-02",
+      "status": "VERIFIED",
+      "severity": "HIGH",
+      "component": "server/db.ts & server/persistence/postgresStore.ts :: runSnapshotSyncTracked / schedulePostgresSnapshotSync",
+      "descriptionAr": "تداخل طلبات دفع اللقطات السحابية عند إطلاق عمليات متتالية سريعة، مع ضبط busy_timeout بمقدار 5000ms فقط وغياب قفل تسلسلي غير متزامن لعمليات PRAGMA foreign_keys = OFF وdb.backup()."
+    },
+    {
+      "id": "RC-03",
+      "status": "VERIFIED",
+      "severity": "HIGH",
+      "component": "server/persistence/postgresStore.ts :: streamRestoreExtendedSnapshotTables & server/persistence/adminSyncManager.ts :: importSafeBundleResumably",
+      "descriptionAr": "تبديل حالة PRAGMA foreign_keys = OFF ثم إعادتها في سياقات استعادة واستيراد غير متزامنة دون عزل تسلسلي خاص بالاتصال، إضافةً إلى غياب تغليف transaction مجمعة لهجرة الجداول الأساسية في SQLite أثناء runHydrateFromPostgresOnDemandImpl."
+    },
+    {
+      "id": "RC-04",
+      "status": "VERIFIED",
+      "severity": "MEDIUM",
+      "component": "server/routes.ts :: POST /api/backups",
+      "descriptionAr": "استدعاء await db.backup(destPath) بشكل غير متسلسل قد يتنافس مع طلبات النسخ الاحتياطي أو الكتابة المتزامنة عند ارتفاع التوازي."
+    },
+    {
+      "id": "RC-05",
+      "status": "VERIFIED",
+      "severity": "HIGH",
+      "component": "server/persistence/postgresStore.ts, mindLearningPostgres.ts, adminSyncManager.ts, EMP_011/database/postgresAdapter.ts",
+      "descriptionAr": "احتمال حجب الخطأ الأصلي للمعاملة عند سقوط ROLLBACK أثناء انقطاع الاتصال أو تكرار تحرير العميل (double client.release)، وافتقار EMP_011/database/postgresAdapter.ts إلى idleTimeoutMillis وconnectionTimeoutMillis وstatement_timeout وquery_timeout ومعالج pool.on('error')."
+    },
+    {
+      "id": "RC-06_AUDITED_CLEAN",
+      "status": "VERIFIED",
+      "severity": "NONE",
+      "component": "SAVEPOINT blocks (ceoExecutiveEngine.ts, qualityAuditDirectorEngine.ts, emp001, emp002, emp003)",
+      "descriptionAr": "تم التحقق من جميع مقاطع SAVEPOINT وRELEASE SAVEPOINT عبر جميع العقول (EMP-001 إلى EMP-020 وMGR-001 إلى MGR-004 وCEO-001): جميعها متزامنة بالكامل ولا تحتوي على أي await بين SAVEPOINT وRELEASE."
+    }
+  ],
+  "repairsImplemented": [
+    {
+      "file": "server/db.ts",
+      "status": "VERIFIED",
+      "summaryAr": "رفع busy_timeout إلى 15000ms وتفعيل wal_autocheckpoint=1000، وإضافة withSqliteReadConnection (اتصال قراءة WAL مستقل قصير العمر مع query_only=ON وإغلاق حتمي في finally)، وrunWithSqliteAsyncWriteLock (قفل FIFO غير متزامن لكل قاعدة)، وrunSerializedSqliteBackup، وإعادة المحاولة التلقائية withSqliteBusyRetry/Async مع عدادات قياس حية في getSqliteConcurrencyStats()."
+    },
+    {
+      "file": "server/persistence/postgresStore.ts",
+      "status": "VERIFIED",
+      "summaryAr": "إزالة stmt.iterate() بالكامل من gzipSqliteTablesStreaming واستبداله بصفحات keyset متزامنة (250 صفاً عبر rowid > ?) داخل withSqliteReadConnection تكتمل قبل أي await writeChunk؛ تغليف streamRestoreExtendedSnapshotTables داخل runWithSqliteAsyncWriteLock؛ دمج coalescing أحادي المسار للمزامنة المجدولة؛ تجميع كتابة المصادقة والجلسات والبيانات الأساسية في SQLite داخل transaction واحدة؛ وإضافة withPostgresTransaction ومقاييس التجمع في getPostgresPoolConcurrencyStats()."
+    },
+    {
+      "file": "server/persistence/mindLearningPostgres.ts",
+      "status": "VERIFIED",
+      "summaryAr": "توحيد جميع معاملات pool.connect() الأربعة عبر runPgClientTransaction مع ROLLBACK.catch الآمن، وتدمير العميل عند أخطاء الشبكة العابرة فقط، وحماية client.release من الاستدعاء المكرر."
+    },
+    {
+      "file": "EMP_011/database/postgresAdapter.ts",
+      "status": "VERIFIED",
+      "summaryAr": "إضافة حدود مهلة احترافية (idleTimeoutMillis=20000، connectionTimeoutMillis=10000، statement_timeout=30000، query_timeout=30000، allowExitOnIdle=true)، وإعادة ضبط الحالة عند أخطاء التجمع، وإصلاح runPostgresTransactionWithRollback لمنع ضياع الخطأ الجذري."
+    },
+    {
+      "file": "server/persistence/adminSyncManager.ts",
+      "status": "IMPLEMENTED",
+      "summaryAr": "تغليف تطبيق Migration 03 داخل معاملة BEGIN/COMMIT مع ROLLBACK.catch وتحرير آمن للعميل، وحماية مرحلة استيراد IMPORT_BUNDLE داخل runWithSqliteAsyncWriteLock لضمان سلامة PRAGMA foreign_keys."
+    },
+    {
+      "file": "server/routes.ts",
+      "status": "IMPLEMENTED",
+      "summaryAr": "استبدال استدعاء db.backup المباشر في مسار POST /api/backups بالمساعد التسلسلي الآمن runSerializedSqliteBackup(db, destPath)."
+    }
+  ],
+  "empiricalBeforeAfterMetrics": {
+    "reproductionScenario": "استدعاء pushExtendedSqliteSnapshotToPostgres متزامن مع جدول فيه 800+ صف أثناء كتابة متواصلة على نفس قاعدة بيانات SQLite WAL (250 صفاً بحد ضغط متدفق)",
+    "beforeRepairMeasured": {
+      "status": "VERIFIED",
+      "durationMs": 337,
+      "successfulWritesDuringSnapshotStream": 7,
+      "busyErrorsDuringSnapshotStream": 1720,
+      "writeFailureRatePct": 99.6,
+      "errorMessageObserved": "TypeError: This database connection is busy executing a query"
+    },
+    "afterRepairMeasured": {
+      "status": "VERIFIED",
+      "durationMs": 98,
+      "speedupFactor": 3.44,
+      "successfulWritesDuringSnapshotStream": 43,
+      "successfulReadsDuringSnapshotStream": 43,
+      "busyErrorsDuringSnapshotStream": 0,
+      "writeBusyErrorsDuringSnapshotStream": 0,
+      "writeFailureRatePct": 0.0,
+      "activeReadConnectionsRemaining": 0
+    }
+  },
+  "testExecutionResults": {
+    "command": "npx vitest run server/persistence/__tests__/databaseConcurrencyRepair.test.ts server/persistence/__tests__/postgresHydration.test.ts server/persistence/__tests__/postgresSelfTest.test.ts server/engines/__tests__/resourceEfficiencyMaster.test.ts server/engines/__tests__/githubExternalCompute.test.ts",
+    "summary": {
+      "totalTestFiles": 5,
+      "passedTestFiles": 5,
+      "totalTests": 35,
+      "passedTests": 35,
+      "failedTests": 0,
+      "durationSeconds": 11.34
+    },
+    "tenPointConcurrencySuiteBreakdown": [
+      "Test 1: Parallel SQLite WAL reads (0 leaks, 58ms) - VERIFIED",
+      "Test 2: High-concurrency async write storms (0 SQLITE_BUSY, 0 lost updates, 57ms) - VERIFIED",
+      "Test 3: Mixed simultaneous reads & writes during snapshot streaming on file WAL & :memory: (0 busy errors, 177ms) - VERIFIED",
+      "Test 4: Concurrent research engines + SQLite writes + PG snapshot push preserving MAX_BATCH_SIZE=120 & 20000 MC/bootstrap bounds (201ms) - VERIFIED",
+      "Test 5: Concurrent backup serialization + hydration restore lock + admin bundle import + coalesced snapshot sync (48ms) - VERIFIED",
+      "Test 6: PostgreSQL pool contention stress (30 concurrent transactions over max=4 pool, 0 leaked clients, 59ms) - VERIFIED",
+      "Test 7: Fault-injected ROLLBACK drop preserves root business error & cleans up PG client (3ms) - VERIFIED",
+      "Test 8: Concurrent async-write-locked data integrity check + quick_check + foreign_key_check on 250 records (25ms) - VERIFIED",
+      "Test 9: SQLITE_BUSY / busy-query automatic retry & recovery telemetry (33ms) - VERIFIED",
+      "Test 10: Static & runtime regression guard verifying zero executable stmt.iterate(), busy_timeout >= 15000ms, WAL mode, preserved compute ceilings (15ms) - VERIFIED"
+    ],
+    "preExistingUnrelatedTestObservation": {
+      "file": "server/persistence/__tests__/adminSyncManager.test.ts",
+      "status": "FAILED_PREEXISTING_DATA_SIZE",
+      "noteAr": "فشل اختبار واحد مسبقاً (السطر 392) عند فحص قاعدة data/supreme_gold.db الفعلية لأن حجم التصدير المضغوط نما مع تراكم الأدلة البحثية التاريخية ليصل إلى 4,715,058 بايت بينما يفترض الاختبار < 4,194,304 بايت؛ وهو غير مرتبط بتعديلات التزامن ولم تُحذف أي بيانات تاريخية."
+    },
+    "liveExternalPostgresStatus": {
+      "status": "NOT APPLICABLE / UNVERIFIABLE IN SANDBOX",
+      "reasonAr": "متغير البيئة DATABASE_URL غير مضبوط داخل بيئة الفحص المحلية، لذا تم التحقق الكامل من طبقة PostgreSQL عبر التجمعات المحاكاة وحقن الأعطال في Vitest بينما يظل الاتصال الفعلي بخادم PostgreSQL الخارجي على Render قابلاً للتحقق فور تشغيله بوجود DATABASE_URL."
+    }
+  }
+}

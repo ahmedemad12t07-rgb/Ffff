@@ -32,24 +32,35 @@ export function isPostgresConfigured(): boolean {
 export function getPostgresPool(): Pool | null {
   if (!isPostgresConfigured()) return null;
   if (!cachedPool) {
+    const sharedOpts = {
+      max: 12,
+      idleTimeoutMillis: 20_000,
+      connectionTimeoutMillis: 10_000,
+      statement_timeout: 30_000,
+      query_timeout: 30_000,
+      allowExitOnIdle: true,
+    };
     if (process.env.SQL_HOST?.trim()) {
       cachedPool = new Pool({
+        ...sharedOpts,
         host: process.env.SQL_HOST,
         user: process.env.SQL_USER,
         password: process.env.SQL_PASSWORD,
         database: process.env.SQL_DB_NAME,
-        max: 10,
-        connectionTimeoutMillis: 4000,
       });
     } else {
       cachedPool = new Pool({
+        ...sharedOpts,
         connectionString: process.env.DATABASE_URL,
-        max: 10,
-        connectionTimeoutMillis: 4000,
       });
     }
     cachedPool.on('error', (err) => {
       console.error('EMP-011 PostgreSQL pool error:', err.message);
+      const stale = cachedPool;
+      cachedPool = null;
+      if (stale) {
+        void stale.end().catch(() => undefined);
+      }
     });
   }
   return cachedPool;
@@ -111,15 +122,28 @@ export async function runPostgresTransactionWithRollback<T>(
     throw new Error('POSTGRES_UNAVAILABLE_BLOCKED: Cannot start PostgreSQL transaction without provisioned database.');
   }
   const client = await pool.connect();
+  let released = false;
+  let destroyOnErr = false;
   try {
     await client.query('BEGIN');
     const result = await fn(client);
     await client.query('COMMIT');
     return result;
   } catch (err) {
-    await client.query('ROLLBACK');
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/Connection terminated|timeout|ECONNRESET|ETIMEDOUT|57P01/i.test(msg)) {
+      destroyOnErr = true;
+    }
+    await client.query('ROLLBACK').catch(() => undefined);
     throw err;
   } finally {
-    client.release();
+    if (!released) {
+      released = true;
+      try {
+        (client as { release: (err?: Error | boolean) => void }).release(destroyOnErr ? true : undefined);
+      } catch {
+        // ignore double-release
+      }
+    }
   }
 }

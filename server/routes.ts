@@ -8,6 +8,7 @@ import {
   createAlert,
   db,
   getDatabaseFilePath,
+  runSerializedSqliteBackup,
 } from './db.ts';
 import { getTwelveDataKeyInfo } from './engines/twelveDataEngine.ts';
 import {
@@ -3427,8 +3428,8 @@ export function registerApiRoutes(app: Express): void {
       if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir, { recursive: true });
       const fileName = `supreme_gold_backup_${Date.now()}.db`;
       const destPath = path.join(backupDir, fileName);
-      // Atomic online SQLite backup prevents torn/corrupt snapshots during concurrent writes
-      await db.backup(destPath);
+      // Atomic online SQLite backup serialized cleanly to prevent overlapping backup/query contention
+      await runSerializedSqliteBackup(db, destPath);
       const DatabaseCtor = db.constructor as new (p: string, opts?: { readonly?: boolean }) => typeof db;
       const verifyConn = new DatabaseCtor(destPath, { readonly: true });
       let checkOk = false;
