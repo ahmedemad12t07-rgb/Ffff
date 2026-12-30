@@ -16,18 +16,18 @@ import {
 export const EXTERNAL_RESEARCH_CONTRACT_TYPE = 'SUPREME_EXTERNAL_RESEARCH_RESULT_V1' as const;
 export const EXTERNAL_RESEARCH_AUTHORITY = 'EXTERNAL_EVIDENCE_ONLY_NO_APPROVAL' as const;
 
-export type SupportedExternalTimeframe = Extract<DukascopyTimeframe, 'H1' | 'M15' | 'H4'>;
+export type SupportedExternalTimeframe = DukascopyTimeframe;
 export type ExternalExecutionMode = 'GITHUB_ACTIONS_ISOLATED_RUNNER' | 'LOCAL_ISOLATED_SANDBOX';
 export type ExternalValidationStatus = 'VALID' | 'INVALID' | 'ERROR';
 
 export const EXTERNAL_EXECUTION_BOUNDS = Object.freeze({
-  allowedTimeframes: ['H1', 'M15', 'H4'] as const,
+  allowedTimeframes: ['M5', 'M15', 'M30', 'H1', 'H4', 'D1'] as const,
   minBatchSize: 1,
-  maxBatchSize: 9,
+  maxBatchSize: 120,
   minMcPaths: 100,
-  maxMcPaths: 2000,
+  maxMcPaths: 20_000,
   minBootstrapIterations: 100,
-  maxBootstrapIterations: 2000,
+  maxBootstrapIterations: 20_000,
   minSeed: 1,
   maxSeed: 99_999_999,
 });
@@ -322,6 +322,9 @@ export interface CycleSummaryLike {
   topRejectionReason: string | null;
   totalDurationMs: number;
   memoryTelemetry?: {
+    cpuCount?: number;
+    workersUsed?: number;
+    effectiveMemoryMb?: number;
     peakRssMb?: number;
   };
   outcomes: Array<Record<string, unknown>>;

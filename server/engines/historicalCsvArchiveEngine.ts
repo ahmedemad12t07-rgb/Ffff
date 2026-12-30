@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { getRuntimeComputeProfile } from '../utils/runtimeProfile.ts';
 import { isGoldMarketClosedUtc } from './freeGoldFeedEngine.ts';
 import type { CandleBar } from './marketEngine.ts';
 
@@ -119,14 +120,13 @@ export interface SupplementarySampleResult {
   bars: CandleBar[];
 }
 
-const MAX_CACHED_ARCHIVES = Math.max(
-  1,
-  Math.min(5, Number(process.env.MAX_CACHED_CSV_ARCHIVES || 2) || 2)
-);
-const MAX_CSV_ARCHIVE_CACHE_BYTES = Math.max(
-  8 * 1024 * 1024,
-  Number(process.env.MAX_CSV_ARCHIVE_CACHE_BYTES || 40 * 1024 * 1024) || 40 * 1024 * 1024
-);
+function getCsvCacheLimits() {
+  const profile = getRuntimeComputeProfile();
+  return {
+    maxCachedArchives: profile.recommendedCsvCacheArchives,
+    maxCacheBytes: profile.recommendedCsvCacheBytes,
+  };
+}
 const MAX_SAMPLE_CACHE_ENTRIES = 1;
 const BYTES_PER_CSV_BAR_EST = 260;
 
@@ -177,6 +177,7 @@ function setBoundedByteCache<T>(
 }
 
 export function getCsvArchiveCacheTelemetry(): CsvArchiveCacheTelemetry {
+  const { maxCachedArchives, maxCacheBytes } = getCsvCacheLimits();
   let estimatedArchiveBytes = 0;
   for (const e of archiveCache.values()) estimatedArchiveBytes += e.estBytes;
   let estimatedSampleBytes = 0;
@@ -187,8 +188,8 @@ export function getCsvArchiveCacheTelemetry(): CsvArchiveCacheTelemetry {
     estimatedArchiveBytes,
     estimatedSampleBytes,
     estimatedTotalBytes: estimatedArchiveBytes + estimatedSampleBytes,
-    maxCacheBytes: MAX_CSV_ARCHIVE_CACHE_BYTES,
-    maxCachedArchives: MAX_CACHED_ARCHIVES,
+    maxCacheBytes,
+    maxCachedArchives,
     maxCachedSamples: MAX_SAMPLE_CACHE_ENTRIES,
   };
 }
@@ -369,13 +370,14 @@ export function loadExtendedCsvHistoricalArchive(
     bars,
   };
 
+  const { maxCachedArchives, maxCacheBytes } = getCsvCacheLimits();
   setBoundedByteCache(
     archiveCache,
     cacheKey,
     result,
     bars.length * BYTES_PER_CSV_BAR_EST,
-    MAX_CACHED_ARCHIVES,
-    MAX_CSV_ARCHIVE_CACHE_BYTES
+    maxCachedArchives,
+    maxCacheBytes
   );
   return result;
 }

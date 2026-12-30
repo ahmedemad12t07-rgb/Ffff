@@ -1,0 +1,126 @@
+{
+  "checkpoint": "CHK-MAXIMUM-COMPUTE-PERFORMANCE-20261230",
+  "missionTitle": "SUPREME GOLD AI INSTITUTION — إزالة القيود التشغيلية والحسابية وتعظيم الأداء على Render وGitHub Actions",
+  "generatedAtUtc": "2026-12-30T19:22:00.000Z",
+  "reportLanguage": "ar",
+  "removedOrLiftedArtificialLimits": [
+    {
+      "file": "package.json",
+      "before": "node --max-old-space-size=320 dist/server.mjs",
+      "after": "node dist/server.mjs (دون سقف مصطنع عالمي؛ وإضافة حزمة dist/canonicalResearchWorker.mjs للبناء)",
+      "impact": "إزالة تقليص V8 heap إلى 320MB في جميع البيئات واستخدام الذاكرة الحقيقية المتاحة للمضيف تلقائياً."
+    },
+    {
+      "file": "render.yaml",
+      "before": "يعتمد على سقف 320MB داخل package.json",
+      "after": "NODE_OPTIONS=\"--max-old-space-size=400\" مخصص لخطة Render Free (512MB)",
+      "impact": "رفع مساحة V8 القابلة للاستخدام على Render Free بنسبة +25% مع ترك هامش أمان للنظام الأصلي ضمن حد المنصة الحقيقي 512MB."
+    },
+    {
+      "file": "server.ts",
+      "before": "تأخيرات إقلاع مصطنعة متسلسلة (500ms + 1500ms + 2000ms = 4000ms) وتشغيل تسلسلي لتحديث السوق وفحص Gemini",
+      "after": "إلغاء الانتظارات الميتة وتشغيل تغذية السوق والمزامنة وفحص Gemini بالتوازي عبر Promise.allSettled",
+      "impact": "إزالة أكثر من 4000ms من زمن التوقف المصطنع أثناء الإقلاع."
+    },
+    {
+      "file": "server/db.ts",
+      "before": "SQLite cache_size=4000KB مقيد بحد أقصى 16384KB و mmap_size=0 للجميع",
+      "after": "cache_size و mmap_size ديناميكيان عبر runtimeProfile.ts (65536KB cache و 256MB mmap على الخوادم ذات >=2GB، و 12288KB ضمن حاويات 512MB)",
+      "impact": "تقليل عمليات القراءة من القرص وتسريع استعلامات البحث والتخزين."
+    },
+    {
+      "file": "server/persistence/postgresStore.ts",
+      "before": "حجم مجمع اتصالات PostgreSQL مقيد افتراضياً بـ 2 وبحد أقصى 8",
+      "after": "توسيع ديناميكي عبر recommendedPgPoolMax (5 افتراضياً على 512MB، وحتى 20 حسب أنوية المعالج على الخوادم الأكبر)",
+      "impact": "منع اختناق طابور استعلامات PostgreSQL المتزامنة."
+    },
+    {
+      "file": "server/engines/dukascopyArchiveAdapter.ts & server/engines/historicalCsvArchiveEngine.ts",
+      "before": "MAX_CACHED_TIMEFRAMES=1 و MAX_ARCHIVE_CACHE_BYTES=80MB و MAX_CSV_ARCHIVE_CACHE_BYTES=40MB",
+      "after": "توسع ديناميكي عبر runtimeProfile.ts حتى 6 أطر زمنية و 35% من ذاكرة المضيف (مثلاً ~1.43GB على مضيف 4GB) مع منع إخلاء كاش M15 على البيئات غير المقيدة",
+      "impact": "إلغاء إعادة فك ضغط وتحليل الأرشيف المتكرر عند التنقل بين الأطر الزمنية."
+    },
+    {
+      "file": "server/engines/strategicResearchOrchestrator.ts & server/routes.ts",
+      "before": "MAX_BATCH_SIZE=12 و MAX_RESEARCH_RSS_MB=440 و mcPaths=500 وتنفيذ أحادي النواة فقط",
+      "after": "MAX_BATCH_SIZE=120، رفع سقف RSS إلى 90% من ذاكرة cgroup/المضيف الحقيقية (3686MB هنا و ~14.7GB على GitHub Actions)، دعم worker_threads مع عزل DB لكل عامل، و mcPaths=1000 افتراضياً",
+      "impact": "إتاحة تجارب M5 الضخمة ودفعات 36+ استراتيجية دون رفض مصطنع."
+    },
+    {
+      "file": "server/engines/externalResearchComputeContract.ts & scripts/run-external-research.ts & .github/workflows/external-research-compute.yml",
+      "before": "أطر مقتصرة على H1/M15/H4، batch_size<=9، mcPaths<=2000، RSS=2048MB، timeout-minutes=20، إطار زمني واحد لكل تشغيل",
+      "after": "إتاحة كافة الأطر M5..D1، مصفوفة متوازية لتشغيل 6 أطر بالتوازي عبر GitHub Runners، إزالة سقف 2048MB RSS، تعيين NODE_OPTIONS=\"--max-old-space-size=12288\"، رفع timeout-minutes=350 (قرب حد GitHub البالغ 360 دقيقة)، batch_size<=120، mcPaths/bootstrap<=20000",
+      "impact": "الاستفادة الكاملة من 4 vCPU و 16GB RAM وسقف 6 ساعات والتشغيل المتوازي للمصفوفة على GitHub Actions."
+    }
+  ],
+  "measuredBenchmarksLocalSandbox": {
+    "hostHardware": {
+      "cpuCount": 2,
+      "effectiveMemoryMb": 4096,
+      "platformProfileBefore": {
+        "maxResearchRssMb": 440,
+        "maxBatchSize": 12,
+        "externalMaxBatchSize": 9,
+        "sqliteCacheKb": 4000,
+        "sqliteMmapBytes": 0,
+        "dukascopyMaxTimeframes": 1,
+        "dukascopyMaxBytes": 83886080
+      },
+      "platformProfileAfter": {
+        "maxResearchRssMb": 3686,
+        "maxBatchSize": 120,
+        "externalMaxBatchSize": 120,
+        "sqliteCacheKb": 65536,
+        "sqliteMmapBytes": 268435456,
+        "dukascopyMaxTimeframes": 6,
+        "dukascopyMaxBytes": 1502609408,
+        "pgPoolMax": 6
+      }
+    },
+    "runs": [
+      {
+        "scenario": "H1 batchSize=9 mcPaths=500 bootstrap=500 fastScreen=false",
+        "beforeMs": 1976,
+        "afterMs": 1788,
+        "speedupPct": 9.51,
+        "peakRssMbAfter": 284.41
+      },
+      {
+        "scenario": "H1 batchSize=24 mcPaths=1000 bootstrap=1000 (workers=1 vs parallel workers=2 on 2-vCPU)",
+        "workers1Ms": 2176,
+        "workers1PeakRssMb": 265.42,
+        "workers2Note": "توجيه المهام المتوسطة تلقائياً إلى التنفيذ الداخلي (in-process) يتجنب كلفة تشغيل worker و فك ضغط الأرشيف المتكرر (~2.2s)، مع تفعيل worker_threads تلقائياً للأحمال الضخمة فقط أو عبر --workers",
+        "bitForBitParityVerified": true
+      },
+      {
+        "scenario": "H1 batchSize=36 mcPaths=1000 bootstrap=1000 fastScreen=true (كان محظوراً سابقاً بسقف 9/12)",
+        "afterMs": 2684,
+        "experimentsRun": 36,
+        "peakRssMb": 274.74
+      },
+      {
+        "scenario": "M15 batchSize=18 mcPaths=1000 bootstrap=1000 fastScreen=false",
+        "workers1Ms": 5375,
+        "workers1PeakRssMb": 420.86,
+        "workers2Ms": 9019,
+        "workers2PeakRssMb": 884.5
+      },
+      {
+        "scenario": "M5 batchSize=6 mcPaths=1000 bootstrap=1000 (كان مرفوضاً سابقاً بـ INVALID_EXTERNAL_TIMEFRAME و MEMORY_GUARD_BLOCKED 440MB)",
+        "afterMs": 6398,
+        "experimentsRun": 6,
+        "peakRssMb": 714.38
+      }
+    ]
+  },
+  "realPlatformLimitsOutsideCodeControl": [
+    "Render Free Plan: سقف فعلي صارم 512MB RAM و ~0.1 CPU مشترك وإيقاف الخمول بعد 15 دقيقة من Render نفسه.",
+    "GitHub Actions Free Public Runners (ubuntu-latest): سقف فعلي 4 vCPU و 16GB RAM و 14GB SSD و 6 ساعات (360 دقيقة) لكل مهمة و 20 مهمة متزامنة على مستوى الحساب و 500MB تخزين Artifacts.",
+    "التنفيذ الفعلي على سحابة Render و GitHub Actions غير قابل للقياس المباشر من بيئة sandbox المحلية بدون نشر أو مستودع git بعيد (UNVERIFIABLE سحابياً هنا، وتم التحقق من المنطق والأداء محلياً بالكامل)."
+  ],
+  "verification": {
+    "compileApplet": "PASSED",
+    "lintApplet": "PASSED",
+    "vitestTargetedSuites": "4 files / 30 tests PASSED"
+  }
+}

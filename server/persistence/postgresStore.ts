@@ -3,6 +3,7 @@ import { StringDecoder } from 'node:string_decoder';
 import zlib from 'node:zlib';
 import pg, { Pool, type PoolConfig } from 'pg';
 import type Database from 'better-sqlite3';
+import { getRuntimeComputeProfile } from '../utils/runtimeProfile.ts';
 import {
   ensureMindLearningPostgresSchema,
   flushMindLearningMirrorQueue,
@@ -95,8 +96,8 @@ function buildPostgresConfig(): PoolConfig | null {
       10_000,
       Math.min(120_000, Number(process.env.PG_STATEMENT_TIMEOUT_MS || 30_000))
     );
-    const defaultPoolMax = process.env.RENDER === 'true' ? 2 : 2;
-    const poolMax = Math.max(1, Math.min(8, Number(process.env.PG_POOL_MAX || defaultPoolMax) || defaultPoolMax));
+    const runtimeProfile = getRuntimeComputeProfile();
+    const poolMax = runtimeProfile.recommendedPgPoolMax;
     return {
       connectionString: databaseUrl,
       ssl: needsSsl ? { rejectUnauthorized: strictSsl } : undefined,
@@ -144,8 +145,8 @@ function buildPostgresConfig(): PoolConfig | null {
     Math.min(120_000, Number(process.env.PG_STATEMENT_TIMEOUT_MS || 30_000))
   );
 
-  const defaultHostPoolMax = process.env.RENDER === 'true' ? 2 : 2;
-  const hostPoolMax = Math.max(1, Math.min(8, Number(process.env.PG_POOL_MAX || defaultHostPoolMax) || defaultHostPoolMax));
+  const runtimeProfile = getRuntimeComputeProfile();
+  const hostPoolMax = runtimeProfile.recommendedPgPoolMax;
   return {
     host,
     user,

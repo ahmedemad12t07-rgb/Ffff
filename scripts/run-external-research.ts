@@ -23,6 +23,7 @@ interface CliArgs {
   jobId: string;
   sourceCommitSha: string;
   workflowRunId: string | null;
+  workerThreads: number | null;
 }
 
 function parseCliArgs(argv: string[]): CliArgs {
@@ -49,18 +50,22 @@ function parseCliArgs(argv: string[]): CliArgs {
       ? `GHA-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT ?? '1'}`
       : `EXT-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
 
+  const workersRaw = map.get('workers') ?? process.env.RESEARCH_WORKER_THREADS;
+  const workerThreads = workersRaw && Number.isFinite(Number(workersRaw)) ? Math.max(1, Math.floor(Number(workersRaw))) : null;
+
   return {
     timeframe: map.get('timeframe') ?? process.env.EXT_RESEARCH_TIMEFRAME ?? 'H1',
-    batchSize: Number(map.get('batch-size') ?? process.env.EXT_RESEARCH_BATCH_SIZE ?? 3),
+    batchSize: Number(map.get('batch-size') ?? process.env.EXT_RESEARCH_BATCH_SIZE ?? 9),
     seed: Number(map.get('seed') ?? process.env.EXT_RESEARCH_SEED ?? 42),
-    mcPaths: Number(map.get('mc-paths') ?? process.env.EXT_RESEARCH_MC_PATHS ?? 500),
-    bootstrapIterations: Number(map.get('bootstrap') ?? process.env.EXT_RESEARCH_BOOTSTRAP ?? 500),
+    mcPaths: Number(map.get('mc-paths') ?? process.env.EXT_RESEARCH_MC_PATHS ?? 1000),
+    bootstrapIterations: Number(map.get('bootstrap') ?? process.env.EXT_RESEARCH_BOOTSTRAP ?? 1000),
     fastScreenBeforeFullValidation: (map.get('fast-screen') ?? 'true').toLowerCase() !== 'false',
     outPath: path.resolve(map.get('out') ?? path.join(os.tmpdir(), 'external_research_result.json')),
     verifyOnlyPath: map.get('verify-only') ? path.resolve(map.get('verify-only')!) : null,
     jobId: map.get('job-id') ?? defaultJobId,
     sourceCommitSha: map.get('source-commit') ?? process.env.GITHUB_SHA ?? 'LOCAL_UNCOMMITTED_SNAPSHOT',
     workflowRunId: map.get('workflow-run-id') ?? process.env.GITHUB_RUN_ID ?? null,
+    workerThreads,
   };
 }
 
@@ -116,9 +121,6 @@ async function main(): Promise<void> {
   process.env.DISABLE_HMR = 'true';
   process.env.SUPREME_GOLD_DB_PATH = tempDbPath;
   process.env.SQLITE_JOURNAL_MODE = 'DELETE';
-  if (!process.env.MAX_RESEARCH_RSS_MB) {
-    process.env.MAX_RESEARCH_RSS_MB = process.env.GITHUB_ACTIONS === 'true' ? '2048' : '440';
-  }
   // Never pass live credentials or PostgreSQL URLs into isolated research runs
   delete process.env.DATABASE_URL;
   delete process.env.GEMINI_API_KEY;
@@ -148,6 +150,7 @@ async function main(): Promise<void> {
       fastScreenBeforeFullValidation: args.fastScreenBeforeFullValidation,
       useCache: false,
       triggerSource: executionMode,
+      workerThreads: args.workerThreads ?? undefined,
     });
 
     clearAllHistoricalCaches();
@@ -192,6 +195,9 @@ async function main(): Promise<void> {
           experimentsRun: envelope.summary.experimentsRun,
           strictGatesPassed: envelope.summary.strictGatesPassed,
           totalDurationMs: envelope.summary.totalDurationMs,
+          peakRssMb: envelope.summary.peakRssMb,
+          cpuCount: cycleSummary.memoryTelemetry?.cpuCount ?? null,
+          workersUsed: cycleSummary.memoryTelemetry?.workersUsed ?? 1,
           resultSha256: envelope.resultSha256,
           verification,
         },

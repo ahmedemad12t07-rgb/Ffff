@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { getRuntimeComputeProfile } from '../utils/runtimeProfile.ts';
 import { isGoldMarketClosedUtc } from './freeGoldFeedEngine.ts';
 import type { CandleBar } from './marketEngine.ts';
 
@@ -125,10 +126,14 @@ export interface CausalMtfContext {
   alignedCausal: boolean;
 }
 
-// Strict bounded memory cache (Render 512MB safe): keep at most 1 timeframe decoded in RAM
-// and never exceed the estimated decoded object byte budget.
-const MAX_CACHED_TIMEFRAMES = 1;
-const MAX_ARCHIVE_CACHE_BYTES = 80 * 1024 * 1024;
+function getArchiveCacheLimits() {
+  const profile = getRuntimeComputeProfile();
+  return {
+    maxCachedTimeframes: profile.recommendedDukascopyCacheTimeframes,
+    maxCacheBytes: profile.recommendedDukascopyCacheBytes,
+  };
+}
+
 const BYTES_PER_DECODED_BAR_EST = 420;
 const decodedCache = new Map<string, { result: DukascopyLoadResult; estBytes: number }>();
 const sha256Cache = new Map<string, string>();
@@ -144,13 +149,14 @@ export interface DukascopyCacheTelemetry {
 
 export function getDukascopyCacheTelemetry(): DukascopyCacheTelemetry {
   const mem = process.memoryUsage();
+  const { maxCacheBytes, maxCachedTimeframes } = getArchiveCacheLimits();
   let estimatedCacheBytes = 0;
   for (const v of decodedCache.values()) estimatedCacheBytes += v.estBytes;
   return {
     cachedTimeframes: Array.from(decodedCache.keys()),
     estimatedCacheBytes,
-    maxCacheBytes: MAX_ARCHIVE_CACHE_BYTES,
-    maxCachedTimeframes: MAX_CACHED_TIMEFRAMES,
+    maxCacheBytes,
+    maxCachedTimeframes,
     rssBytes: mem.rss,
     heapUsedBytes: mem.heapUsed,
   };
@@ -194,21 +200,22 @@ function percentile(sorted: number[], p: number): number | null {
 }
 
 function cacheSet(key: string, val: DukascopyLoadResult): void {
+  const { maxCacheBytes, maxCachedTimeframes } = getArchiveCacheLimits();
   if (decodedCache.has(key)) decodedCache.delete(key);
   const estBytes = val.bars.length * BYTES_PER_DECODED_BAR_EST;
-  if (estBytes > MAX_ARCHIVE_CACHE_BYTES) {
-    // Archive exceeds cache budget (e.g., M15/M5): never pin in RAM long-term
+  if (estBytes > maxCacheBytes) {
+    // Archive exceeds current container cache budget: keep transient only
     decodedCache.clear();
     return;
   }
-  while (decodedCache.size >= MAX_CACHED_TIMEFRAMES) {
+  while (decodedCache.size >= maxCachedTimeframes) {
     const oldestKey = decodedCache.keys().next().value;
     if (!oldestKey) break;
     decodedCache.delete(oldestKey);
   }
   let totalBytes = estBytes;
   for (const v of decodedCache.values()) totalBytes += v.estBytes;
-  while (totalBytes > MAX_ARCHIVE_CACHE_BYTES && decodedCache.size > 0) {
+  while (totalBytes > maxCacheBytes && decodedCache.size > 0) {
     const oldestKey = decodedCache.keys().next().value;
     if (!oldestKey) break;
     const evicted = decodedCache.get(oldestKey);

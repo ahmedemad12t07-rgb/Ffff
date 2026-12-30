@@ -243,28 +243,9 @@ async function startServer() {
   const PORT = portFromArg ?? (Number.isFinite(envPort) && envPort > 0 ? envPort : 3000);
   let retriesLeft = 20;
 
-  let activeDelayTimer: ReturnType<typeof setTimeout> | null = null;
   const clearStartupTimers = () => {
-    if (activeDelayTimer) {
-      clearTimeout(activeDelayTimer);
-      activeDelayTimer = null;
-    }
+    // Immediate cooperative startup requires no artificial delay timers
   };
-
-  const settleDelay = (ms: number): Promise<void> =>
-    new Promise((resolve) => {
-      if (isShuttingDown || ms <= 0) {
-        resolve();
-        return;
-      }
-      activeDelayTimer = setTimeout(() => {
-        activeDelayTimer = null;
-        resolve();
-      }, ms);
-      if (typeof activeDelayTimer.unref === 'function') {
-        activeDelayTimer.unref();
-      }
-    });
 
   const runDeferredHydration = async () => {
     if (!isPostgresConfigured() || isShuttingDown) return;
@@ -294,13 +275,9 @@ async function startServer() {
     }
   };
 
-  // Dependency-aware sequential startup pipeline:
-  // Stage 1 (PostgreSQL hydration) MUST settle before Stage 2 (market feed sync),
-  // which MUST settle before Stage 3 (Gemini probe + autonomous loops).
-  // Eliminates overlapping ~10s / ~20s boot spikes that caused heap OOM under 512MB RAM.
-  const runSequentialStartupPipeline = async () => {
+  const runStartupPipeline = async () => {
     try {
-      await settleDelay(500);
+      await new Promise<void>((resolve) => setImmediate(resolve));
       if (isShuttingDown) {
         if (resolveHydrationBarrier) {
           resolveHydrationBarrier();
@@ -309,7 +286,7 @@ async function startServer() {
         return;
       }
 
-      // Stage 1: PostgreSQL streaming hydration
+      // Stage 1: PostgreSQL streaming hydration (when configured) so API requests see restored state
       if (isPostgresConfigured()) {
         await runDeferredHydration();
       } else if (resolveHydrationBarrier) {
@@ -318,16 +295,19 @@ async function startServer() {
       }
       if (isShuttingDown) return;
 
-      // Allow GC and SQLite WAL flush to settle before starting network/market sync
-      await settleDelay(1_500);
-      if (isShuttingDown) return;
-
-      // Stage 2: Market feed sync
+      // Stage 2 & Stage 3 readiness: execute market feed quote, MTF candle sync, and Gemini check concurrently
       marketFeedStatus = 'RUNNING';
-      try {
-        const quote = await getUnifiedXauusdQuote({ forceRefresh: true });
-        const mtfSync = await syncUnifiedXauusdTimeframes({ timeframes: ['M15', 'H1', 'H4'], count: 200 });
-        const importedSummary = mtfSync.results
+      autonomousStatus = 'RUNNING';
+
+      const [quoteRes, mtfSyncRes, geminiRes] = await Promise.allSettled([
+        getUnifiedXauusdQuote({ forceRefresh: true }),
+        syncUnifiedXauusdTimeframes({ timeframes: ['M15', 'H1', 'H4'], count: 200 }),
+        probeGeminiConnectivity(),
+      ]);
+
+      if (quoteRes.status === 'fulfilled' && mtfSyncRes.status === 'fulfilled') {
+        const quote = quoteRes.value;
+        const importedSummary = mtfSyncRes.value.results
           .map((r) => `${r.timeframe}:${r.candlesImported}`)
           .join(',');
         console.log(
@@ -337,25 +317,20 @@ async function startServer() {
           startUnifiedMarketAutoRefresh(60_000);
         }
         marketFeedStatus = 'COMPLETED';
-      } catch (err) {
+      } else {
         marketFeedStatus = 'FAILED';
-        console.warn('[MarketFeed] Startup auto-sync skipped:', err instanceof Error ? err.message : err);
+        const reason = quoteRes.status === 'rejected' ? quoteRes.reason : (mtfSyncRes as PromiseRejectedResult).reason;
+        console.warn('[MarketFeed] Startup auto-sync skipped:', reason instanceof Error ? reason.message : reason);
       }
+
       if (isShuttingDown) return;
 
-      // Allow market sync allocations to settle before autonomous loop initialization
-      await settleDelay(2_000);
-      if (isShuttingDown) return;
+      const gemini = geminiRes.status === 'fulfilled' ? geminiRes.value : null;
+      console.log(`[Startup] Gemini=${gemini?.connected ? `CONNECTED(${gemini.model})` : 'STANDBY'}.`);
 
-      // Stage 3: Gemini connectivity check and autonomous background loops
-      autonomousStatus = 'RUNNING';
       try {
-        const gemini = await probeGeminiConnectivity().catch(() => null);
-        console.log(`[Startup] Gemini=${gemini?.connected ? `CONNECTED(${gemini.model})` : 'STANDBY'}.`);
-        if (!isShuttingDown) {
-          initAutonomousSystem();
-          autonomousStatus = 'COMPLETED';
-        }
+        initAutonomousSystem();
+        autonomousStatus = 'COMPLETED';
       } catch (err) {
         autonomousStatus = 'FAILED';
         console.warn('[Startup] Autonomous initialization warning:', err instanceof Error ? err.message : err);
@@ -368,7 +343,7 @@ async function startServer() {
       );
     } catch (err) {
       startupCompletedAtMs = Date.now();
-      console.warn('[Startup] Sequential startup pipeline error:', err instanceof Error ? err.message : err);
+      console.warn('[Startup] Startup pipeline error:', err instanceof Error ? err.message : err);
     }
   };
 
@@ -378,7 +353,7 @@ async function startServer() {
       console.log(`SUPREME GOLD AI INSTITUTION server running on http://0.0.0.0:${PORT}`);
       if (startupScheduled) return;
       startupScheduled = true;
-      void runSequentialStartupPipeline();
+      void runStartupPipeline();
     });
   };
 

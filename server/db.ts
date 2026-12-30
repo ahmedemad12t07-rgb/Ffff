@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { getRuntimeComputeProfile } from './utils/runtimeProfile.ts';
 
 const explicitDbPath = process.env.SUPREME_GOLD_DB_PATH?.trim();
 const isVitestRuntime = process.env.VITEST === 'true';
@@ -27,15 +28,14 @@ export function getDatabaseFilePath(): string {
 const preferredJournalMode = process.env.SQLITE_JOURNAL_MODE?.trim().toUpperCase() === 'DELETE' ? 'DELETE' : 'WAL';
 
 function applySafeSqlitePragmas(instance: Database.Database): void {
+  const profile = getRuntimeComputeProfile();
   instance.pragma(`journal_mode = ${preferredJournalMode}`);
   instance.pragma('busy_timeout = 5000');
   instance.pragma('synchronous = FULL');
   instance.pragma('foreign_keys = ON');
-  // Keep native SQLite allocations tightly bounded for 512MB production containers (4MB page cache, no mmap)
-  const cacheKb = Math.max(1024, Math.min(16384, Number(process.env.SQLITE_CACHE_KB || 4000) || 4000));
-  instance.pragma(`cache_size = -${cacheKb}`);
+  instance.pragma(`cache_size = -${profile.recommendedSqliteCacheKb}`);
   instance.pragma('temp_store = FILE');
-  instance.pragma('mmap_size = 0');
+  instance.pragma(`mmap_size = ${profile.recommendedSqliteMmapBytes}`);
 }
 
 function openSafeDatabase(targetPath: string): Database.Database {

@@ -4,39 +4,33 @@ on:
   workflow_dispatch:
     inputs:
       timeframe:
-        description: Historical research timeframe
+        description: Timeframe to compute (or ALL for parallel 6-timeframe runner matrix)
         type: choice
         required: true
-        default: H1
+        default: ALL
         options:
-          - H1
+          - ALL
+          - M5
           - M15
+          - M30
+          - H1
           - H4
+          - D1
       batch_size:
-        description: Bounded candidate batch size (1-9)
-        type: choice
+        description: Hypotheses batch size per timeframe (1..120)
+        type: string
         required: true
-        default: "3"
-        options:
-          - "3"
-          - "6"
-          - "9"
+        default: "12"
       mc_paths:
-        description: Bounded Monte Carlo simulation paths
-        type: choice
+        description: Monte Carlo paths (100..20000)
+        type: string
         required: true
-        default: "500"
-        options:
-          - "500"
-          - "1000"
+        default: "1000"
       bootstrap_iterations:
-        description: Bounded moving-block bootstrap iterations
-        type: choice
+        description: Moving-block bootstrap iterations (100..20000)
+        type: string
         required: true
-        default: "500"
-        options:
-          - "500"
-          - "1000"
+        default: "1000"
       seed:
         description: Deterministic integer RNG seed (1..99999999)
         type: string
@@ -50,9 +44,11 @@ on:
   pull_request:
     paths:
       - "server/engines/canonicalResearchContract.ts"
+      - "server/engines/canonicalResearchWorker.ts"
       - "server/engines/externalResearchComputeContract.ts"
       - "server/engines/strategicResearchOrchestrator.ts"
       - "server/engines/dukascopyArchiveAdapter.ts"
+      - "server/utils/runtimeProfile.ts"
       - "scripts/run-external-research.ts"
       - ".github/workflows/external-research-compute.yml"
 
@@ -67,13 +63,13 @@ env:
   NODE_ENV: test
   OFFLINE_BUILD_MODE: "true"
   DISABLE_HMR: "true"
-  MAX_RESEARCH_RSS_MB: "2048"
+  NODE_OPTIONS: "--max-old-space-size=12288"
 
 jobs:
   pr-validation:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -92,21 +88,67 @@ jobs:
       - name: TypeScript typecheck
         run: npm run lint
 
-      - name: Run external compute & governance contract tests
+      - name: Run full performance, external compute & governance contract tests
         run: >-
           npx vitest run
           server/engines/__tests__/githubExternalCompute.test.ts
           server/engines/__tests__/resourceEfficiencyMaster.test.ts
           server/engines/__tests__/postRepairDefectCorrection.test.ts
+          server/engines/__tests__/strategicDivisionFullRepair.test.ts
+
+  external-research-prepare:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      timeframes: ${{ steps.plan.outputs.timeframes }}
+    env:
+      INPUT_TF: ${{ inputs.timeframe }}
+      INPUT_BATCH: ${{ inputs.batch_size }}
+      INPUT_MC: ${{ inputs.mc_paths }}
+      INPUT_BOOT: ${{ inputs.bootstrap_iterations }}
+      INPUT_SEED: ${{ inputs.seed }}
+    steps:
+      - name: Validate inputs and compute parallel timeframe matrix
+        id: plan
+        run: |
+          if ! [[ "$INPUT_BATCH" =~ ^[0-9]{1,3}$ ]] || [ "$INPUT_BATCH" -lt 1 ] || [ "$INPUT_BATCH" -gt 120 ]; then
+            echo "Invalid batch_size ($INPUT_BATCH); expected 1..120"
+            exit 1
+          fi
+          if ! [[ "$INPUT_MC" =~ ^[0-9]{1,5}$ ]] || [ "$INPUT_MC" -lt 100 ] || [ "$INPUT_MC" -gt 20000 ]; then
+            echo "Invalid mc_paths ($INPUT_MC); expected 100..20000"
+            exit 1
+          fi
+          if ! [[ "$INPUT_BOOT" =~ ^[0-9]{1,5}$ ]] || [ "$INPUT_BOOT" -lt 100 ] || [ "$INPUT_BOOT" -gt 20000 ]; then
+            echo "Invalid bootstrap_iterations ($INPUT_BOOT); expected 100..20000"
+            exit 1
+          fi
+          if ! [[ "$INPUT_SEED" =~ ^[0-9]{1,8}$ ]] || [ "$INPUT_SEED" -lt 1 ]; then
+            echo "Invalid seed ($INPUT_SEED); expected 1..99999999"
+            exit 1
+          fi
+          if [ "$INPUT_TF" = "ALL" ]; then
+            echo 'timeframes=["M5","M15","M30","H1","H4","D1"]' >> "$GITHUB_OUTPUT"
+          else
+            echo "timeframes=[\"$INPUT_TF\"]" >> "$GITHUB_OUTPUT"
+          fi
 
   external-research-job:
     if: github.event_name == 'workflow_dispatch'
+    needs: external-research-prepare
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 350
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        timeframe: ${{ fromJson(needs.external-research-prepare.outputs.timeframes) }}
     env:
-      EXT_RESEARCH_TIMEFRAME: ${{ inputs.timeframe }}
+      EXT_RESEARCH_TIMEFRAME: ${{ matrix.timeframe }}
       EXT_RESEARCH_BATCH_SIZE: ${{ inputs.batch_size }}
       EXT_RESEARCH_MC_PATHS: ${{ inputs.mc_paths }}
       EXT_RESEARCH_BOOTSTRAP: ${{ inputs.bootstrap_iterations }}
@@ -115,13 +157,6 @@ jobs:
       - name: Checkout repository (read-only)
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - name: Validate bounded dispatch inputs
-        run: |
-          if ! [[ "$EXT_RESEARCH_SEED" =~ ^[0-9]{1,8}$ ]] || [ "$EXT_RESEARCH_SEED" -lt 1 ]; then
-            echo "Invalid seed input; expected integer between 1 and 99999999"
-            exit 1
-          fi
-
       - name: Setup Node.js 22
         uses: actions/setup-node@1d0ff469b7ec7b3cb9d8673fde0c81c44821de2a # v4.0.2
         with:
@@ -132,18 +167,18 @@ jobs:
         run: npm ci --include=dev --legacy-peer-deps
 
       - name: TypeScript typecheck
-        if: ${{ inputs.run_unit_tests }}
+        if: ${{ inputs.run_unit_tests && matrix.timeframe == 'H1' }}
         run: npm run lint
 
       - name: Run contract & statistical integrity tests
-        if: ${{ inputs.run_unit_tests }}
+        if: ${{ inputs.run_unit_tests && matrix.timeframe == 'H1' }}
         run: >-
           npx vitest run
           server/engines/__tests__/githubExternalCompute.test.ts
           server/engines/__tests__/resourceEfficiencyMaster.test.ts
           server/engines/__tests__/postRepairDefectCorrection.test.ts
 
-      - name: Execute bounded isolated canonical research cycle
+      - name: Execute full multi-core isolated canonical research cycle
         run: |
           npx tsx scripts/run-external-research.ts \
             --timeframe "$EXT_RESEARCH_TIMEFRAME" \
@@ -151,18 +186,18 @@ jobs:
             --mc-paths "$EXT_RESEARCH_MC_PATHS" \
             --bootstrap "$EXT_RESEARCH_BOOTSTRAP" \
             --seed "$EXT_RESEARCH_SEED" \
-            --out "${RUNNER_TEMP}/external_research_result.json"
+            --out "${RUNNER_TEMP}/external_research_result_${EXT_RESEARCH_TIMEFRAME}.json"
 
       - name: Independently verify generated result envelope & scan for leaks
         run: |
           npx tsx scripts/run-external-research.ts \
-            --verify-only "${RUNNER_TEMP}/external_research_result.json"
+            --verify-only "${RUNNER_TEMP}/external_research_result_${EXT_RESEARCH_TIMEFRAME}.json"
 
       - name: Upload sanitized statistical result artifact only
         if: always()
         uses: actions/upload-artifact@65462800fd760344b1a7b4382951275a0abb4808 # v4.6.2
         with:
-          name: external-research-result-${{ inputs.timeframe }}-${{ github.run_id }}
-          path: ${{ runner.temp }}/external_research_result.json
+          name: external-research-result-${{ matrix.timeframe }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/external_research_result_${{ matrix.timeframe }}.json
           retention-days: 14
           if-no-files-found: warn

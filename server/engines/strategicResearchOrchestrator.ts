@@ -1,8 +1,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import { appendAuditLog, db } from '../db.ts';
+import { getRuntimeComputeProfile } from '../utils/runtimeProfile.ts';
 import { sendInterMindMessage } from './interMindBus.ts';
+import type { WorkerInputPayload, WorkerResearchOutputItem, WorkerResearchTask, WorkerResultMessage } from './canonicalResearchWorker.ts';
 import {
   DUKASCOPY_SOURCE_ID,
   clearDukascopyArchiveCache,
@@ -17,6 +22,7 @@ import {
   type DukascopyTimeframe,
 } from './dukascopyArchiveAdapter.ts';
 import {
+  CANONICAL_FAMILY_PARAM_SCHEMAS,
   CANONICAL_RESEARCH_CODE_VERSION,
   STRICT_GOVERNANCE_THRESHOLDS,
   buildChronologicalBlockReturns,
@@ -53,8 +59,8 @@ import { ensureEmp007Database } from '../../EMP_007_EXECUTION/backend/db.ts';
 
 const EVIDENCE_DIR = path.resolve(process.cwd(), 'data/research_evidence');
 const DEFAULT_BATCH_SIZE = 6;
-const MAX_BATCH_SIZE = 12;
-const getMaxResearchRssMb = () => Number(process.env.MAX_RESEARCH_RSS_MB || 440);
+const MAX_BATCH_SIZE = 120;
+const getMaxResearchRssMb = () => getRuntimeComputeProfile().maxResearchRssMb;
 
 // Single-flight protection: prevents concurrent research cycles from stacking RSS on 512MB hosts.
 let activeResearchCycleId: string | null = null;
@@ -728,7 +734,31 @@ function generateDiverseHypotheses(
     },
   ];
 
-  const chosen = templates.slice(0, Math.min(MAX_BATCH_SIZE, Math.max(1, batchSize)));
+  const boundedCount = Math.min(MAX_BATCH_SIZE, Math.max(1, batchSize));
+  const chosen: typeof templates = [];
+  for (let i = 0; i < boundedCount; i++) {
+    const base = templates[i % templates.length];
+    const variantRound = Math.floor(i / templates.length);
+    if (variantRound === 0) {
+      chosen.push(base);
+    } else {
+      const schema = CANONICAL_FAMILY_PARAM_SCHEMAS[base.family];
+      const variedParams: Record<string, number> = { ...base.params };
+      const factor = variantRound % 2 === 1 ? 1 + variantRound * 0.12 : Math.max(0.65, 1 - variantRound * 0.08);
+      for (const spec of schema) {
+        if (!(spec.key in variedParams)) continue;
+        if (spec.key === 'fastMa' || spec.key === 'slowMa' || spec.key === 'rsiMin' || spec.key === 'rsiMax') continue;
+        const scaled = variedParams[spec.key] * factor;
+        const clamped = Math.min(spec.max, Math.max(spec.min, scaled));
+        variedParams[spec.key] = spec.integer ? Math.round(clamped) : Number(clamped.toFixed(2));
+      }
+      chosen.push({
+        ...base,
+        code: `${base.code}-V${variantRound + 1}`,
+        params: variedParams,
+      });
+    }
+  }
   return chosen.map((tpl, idx) => {
     const { effectiveParameters } = validateAndResolveFamilyParameters(tpl.family, tpl.params);
     return {
@@ -781,6 +811,7 @@ export interface BoundedResearchCycleOptions {
   mcPaths?: number;
   bootstrapIterations?: number;
   seed?: number;
+  workerThreads?: number;
 }
 
 export async function runBoundedResearchCycle(opts: BoundedResearchCycleOptions = {}) {
@@ -857,10 +888,11 @@ export async function runBoundedResearchCycle(opts: BoundedResearchCycleOptions 
   });
   stageTimings.delegationMs = Date.now() - tStage1;
 
-  // Stage 2: Memory-safe archive load (1 TF LRU cap + compact H1/H4 closes <3 MB for M15)
+  // Stage 2: Memory-adaptive archive load (retains full multi-TF cache on >=2GB hosts; stays compact on 512MB)
+  const runtimeProfile = getRuntimeComputeProfile();
   const tStage2 = Date.now();
   const memBeforeLoad = getProcessMemoryMb();
-  if (timeframe === 'M15') {
+  if (timeframe === 'M15' && runtimeProfile.isMemoryConstrained512) {
     clearAllHistoricalCaches();
   }
   const preloadedCompactMtf: { h1: CompactHigherTfSeries; h4: CompactHigherTfSeries } | undefined =
@@ -984,9 +1016,15 @@ export async function runBoundedResearchCycle(opts: BoundedResearchCycleOptions 
     blockReturns8: number[];
   }
 
-  const batchEntries: BatchRunEntry[] = [];
+  const effectiveMcPaths = opts.mcPaths ?? (runtimeProfile.isMemoryConstrained512 ? 500 : 1000);
+  const effectiveBootstrap = opts.bootstrapIterations ?? (runtimeProfile.isMemoryConstrained512 ? 500 : 1000);
+  const fastScreen = opts.fastScreenBeforeFullValidation ?? true;
 
-  for (const contract of hypotheses) {
+  const batchEntries: BatchRunEntry[] = [];
+  const pendingTasks: Array<{ task: WorkerResearchTask; contract: CanonicalResearchContract }> = [];
+
+  for (let i = 0; i < hypotheses.length; i++) {
+    const contract = hypotheses[i];
     const configHash = computeContractConfigHash(contract);
     const cacheKeyRow = useCache
       ? (db
@@ -1028,98 +1066,249 @@ export async function runBoundedResearchCycle(opts: BoundedResearchCycleOptions 
       continue;
     }
 
-    const tRunStart = Date.now();
     const hypId = `HQ-${sha256(`${configHash}|${archiveSha256}`).slice(0, 14).toUpperCase()}`;
-    const expId = `EXP-6Y-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const expId = `EXP-6Y-${Date.now()}-${i}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
     contract.provenance.taskId = taskEmp5.taskId;
     contract.provenance.experimentId = expId;
 
-    let screenMs = 0;
-    let fullValMs = 0;
-    let result;
-    if (opts.fastScreenBeforeFullValidation ?? true) {
-      const prelim = await executeCanonicalResearchOn6YrArchiveAsync(contract, {
+    pendingTasks.push({
+      task: {
+        index: i,
+        hypId,
+        expId,
+        contract,
+        fastScreenBeforeFullValidation: fastScreen,
         totalFamilyTrials: batchSize,
-        fastPreliminaryOnly: true,
-        preloadedCompactMtf,
-        preloadedSplit: split,
+        mcPaths: effectiveMcPaths,
+        bootstrapIterations: effectiveBootstrap,
+      },
+      contract,
+    });
+  }
+
+  const isExplicitWorkerCount = typeof opts.workerThreads === 'number' && Number.isFinite(opts.workerThreads) && opts.workerThreads >= 1;
+  const heavyWorkloadThresholdMet =
+    (timeframe === 'M5' && pendingTasks.length >= 24)
+    || pendingTasks.length >= 48
+    || effectiveMcPaths * pendingTasks.length >= 80_000;
+  const requestedWorkers = isExplicitWorkerCount
+    ? Math.floor(opts.workerThreads!)
+    : heavyWorkloadThresholdMet
+      ? runtimeProfile.recommendedResearchWorkerThreads
+      : 1;
+  const workerCount = Math.min(pendingTasks.length, Math.max(1, requestedWorkers));
+
+  const runParallelWithWorkers = async (): Promise<{ items: WorkerResearchOutputItem[]; workerPeakRssMb: number }> => {
+    const thisFile = fileURLToPath(import.meta.url);
+    const isRunningTs = thisFile.endsWith('.ts');
+    const tsWorkerPath = path.resolve(path.dirname(thisFile), 'canonicalResearchWorker.ts');
+    const compiledWorkerPath = path.resolve(process.cwd(), 'dist', 'canonicalResearchWorker.mjs');
+    const workerPath = !isRunningTs && fs.existsSync(compiledWorkerPath) ? compiledWorkerPath : tsWorkerPath;
+    if (!fs.existsSync(workerPath)) {
+      throw new Error(`WORKER_FILE_MISSING: ${workerPath}`);
+    }
+
+    const safeExecArgv = isRunningTs
+      ? process.execArgv.filter((arg, idx, arr) => arg !== '-e' && arg !== '--eval' && arr[idx - 1] !== '-e' && arr[idx - 1] !== '--eval')
+      : [];
+
+    if (isRunningTs && !safeExecArgv.some((a) => a.includes('tsx'))) {
+      const tsxLoader = path.resolve(process.cwd(), 'node_modules', 'tsx', 'dist', 'loader.mjs');
+      if (fs.existsSync(tsxLoader)) {
+        safeExecArgv.push('--import', `file://${tsxLoader}`);
+      }
+    }
+
+    const buckets: WorkerResearchTask[][] = Array.from({ length: workerCount }, () => []);
+    for (let i = 0; i < pendingTasks.length; i++) {
+      buckets[i % workerCount].push(pendingTasks[i].task);
+    }
+
+    const results = await Promise.all(
+      buckets.map(
+        (tasks, bucketIdx) =>
+          new Promise<WorkerResultMessage>((resolve, reject) => {
+            const isolatedWorkerDbPath = path.join(
+              os.tmpdir(),
+              `supreme_worker_${process.pid}_${Date.now()}_${bucketIdx}_${crypto.randomBytes(2).toString('hex')}.db`
+            );
+            const payload: WorkerInputPayload = { timeframe, tasks, isolatedWorkerDbPath };
+            const worker = new Worker(workerPath, {
+              workerData: payload,
+              execArgv: safeExecArgv,
+              env: {
+                ...process.env,
+                SUPREME_GOLD_DB_PATH: isolatedWorkerDbPath,
+                SQLITE_JOURNAL_MODE: 'DELETE',
+                OFFLINE_BUILD_MODE: 'true',
+              },
+            });
+            let settled = false;
+            worker.once('message', (msg: WorkerResultMessage) => {
+              settled = true;
+              resolve(msg);
+            });
+            worker.once('error', (err) => {
+              if (!settled) {
+                settled = true;
+                reject(err);
+              }
+            });
+            worker.once('exit', (code) => {
+              if (!settled && code !== 0) {
+                settled = true;
+                reject(new Error(`RESEARCH_WORKER_EXITED_WITH_CODE_${code}`));
+              }
+            });
+          })
+      )
+    );
+
+    const allItems = results.flatMap((r) => r.items).sort((a, b) => a.index - b.index);
+    const workerPeakRssMb = results.reduce((mx, r) => Math.max(mx, r.peakRssMb), 0);
+    return { items: allItems, workerPeakRssMb };
+  };
+
+  let workersUsed = 1;
+  let workerOutputs: WorkerResearchOutputItem[] | null = null;
+
+  if (workerCount >= 2) {
+    try {
+      const res = await runParallelWithWorkers();
+      workerOutputs = res.items;
+      workersUsed = workerCount;
+      peakRssMb = Math.max(peakRssMb, res.workerPeakRssMb);
+    } catch (workerErr) {
+      console.warn('[StrategicOrchestrator] Multi-core worker fallback to in-process async:', workerErr instanceof Error ? workerErr.message : workerErr);
+      workerOutputs = null;
+      workersUsed = 1;
+    }
+  }
+
+  if (workerOutputs) {
+    const contractByIndex = new Map(pendingTasks.map((p) => [p.task.index, p.contract]));
+    for (const item of workerOutputs) {
+      const contract = contractByIndex.get(item.index)!;
+      if (item.screenMs > 0) screenTimes.push(item.screenMs);
+      if (item.fullValMs > 0) fullValTimes.push(item.fullValMs);
+      if (item.isStage1Rejected) preliminaryRejected++;
+      else fullValidationsRun++;
+      experimentsRun++;
+      batchEntries.push({
+        hypId: item.hypId,
+        expId: item.expId,
+        contract,
+        configHash: item.configHash,
+        effectiveParameters: item.effectiveParameters,
+        defaultsUsed: item.defaultsUsed,
+        codeVersion: item.codeVersion,
+        dataProvenance: item.dataProvenance,
+        isMetrics: item.isMetrics,
+        oosMetrics: item.oosMetrics,
+        walkForward: item.walkForward,
+        bootstrap95Ci: item.bootstrap95Ci,
+        dsr: item.dsr,
+        pbo: item.pbo,
+        bhFdr: item.bhFdr,
+        monteCarlo: item.monteCarlo,
+        newsContextDisclosure: item.newsContextDisclosure,
+        failureReasons: item.failureReasons,
+        isStage1Rejected: item.isStage1Rejected,
+        screenMs: item.screenMs,
+        fullValMs: item.fullValMs,
+        oosPnls: item.oosPnls,
+        blockReturns8: item.blockReturns8,
       });
-      screenMs = Date.now() - tRunStart;
-      screenTimes.push(screenMs);
-      if (prelim.validation.failureReasons.some((r) => r.startsWith('STAGE1_EARLY_REJECT'))) {
-        result = prelim;
-        preliminaryRejected++;
-      } else {
-        const tFull = Date.now();
-        result = await executeCanonicalResearchOn6YrArchiveAsync(contract, {
+    }
+  } else {
+    for (const { task, contract } of pendingTasks) {
+      const tRunStart = Date.now();
+      let screenMs = 0;
+      let fullValMs = 0;
+      let result;
+      if (fastScreen) {
+        const prelim = await executeCanonicalResearchOn6YrArchiveAsync(contract, {
           totalFamilyTrials: batchSize,
-          fastPreliminaryOnly: false,
-          mcPaths: opts.mcPaths ?? 500,
-          bootstrapIterations: opts.bootstrapIterations ?? 500,
+          fastPreliminaryOnly: true,
           preloadedCompactMtf,
           preloadedSplit: split,
         });
-        fullValMs = Date.now() - tFull;
+        screenMs = Date.now() - tRunStart;
+        screenTimes.push(screenMs);
+        if (prelim.validation.failureReasons.some((r) => r.startsWith('STAGE1_EARLY_REJECT'))) {
+          result = prelim;
+          preliminaryRejected++;
+        } else {
+          const tFull = Date.now();
+          result = await executeCanonicalResearchOn6YrArchiveAsync(contract, {
+            totalFamilyTrials: batchSize,
+            fastPreliminaryOnly: false,
+            mcPaths: effectiveMcPaths,
+            bootstrapIterations: effectiveBootstrap,
+            preloadedCompactMtf,
+            preloadedSplit: split,
+          });
+          fullValMs = Date.now() - tFull;
+          fullValTimes.push(fullValMs);
+          fullValidationsRun++;
+        }
+      } else {
+        result = await executeCanonicalResearchOn6YrArchiveAsync(contract, {
+          totalFamilyTrials: batchSize,
+          fastPreliminaryOnly: false,
+          mcPaths: effectiveMcPaths,
+          bootstrapIterations: effectiveBootstrap,
+          preloadedCompactMtf,
+          preloadedSplit: split,
+        });
+        fullValMs = Date.now() - tRunStart;
         fullValTimes.push(fullValMs);
         fullValidationsRun++;
       }
-    } else {
-      result = await executeCanonicalResearchOn6YrArchiveAsync(contract, {
-        totalFamilyTrials: batchSize,
-        fastPreliminaryOnly: false,
-        mcPaths: opts.mcPaths ?? 500,
-        bootstrapIterations: opts.bootstrapIterations ?? 500,
-        preloadedCompactMtf,
-        preloadedSplit: split,
+      await yieldEventLoop();
+
+      experimentsRun++;
+      const isStage1Rejected = result.validation.failureReasons.some((r) => r.startsWith('STAGE1_EARLY_REJECT'));
+      const oosPnls = result.tradesOos.map((t) => t.netPnlUsd);
+      const blockReturns8 = isStage1Rejected
+        ? new Array<number>(8).fill(0)
+        : buildChronologicalBlockReturns(result.tradesOos, oosWindowStartMs, oosWindowEndMs, 8);
+
+      batchEntries.push({
+        hypId: task.hypId,
+        expId: task.expId,
+        contract,
+        configHash: result.contractHash,
+        effectiveParameters: result.effectiveParameters,
+        defaultsUsed: result.defaultsUsed,
+        codeVersion: result.codeVersion,
+        dataProvenance: {
+          dataSource: result.dataProvenance.dataSource,
+          sha256: result.dataProvenance.sha256,
+          inSampleWindowUtc: result.dataProvenance.inSampleWindowUtc,
+          embargoWindowUtc: result.dataProvenance.embargoWindowUtc,
+          outOfSampleWindowUtc: result.dataProvenance.outOfSampleWindowUtc,
+          mtfCausalVerified: result.dataProvenance.mtfCausalVerified,
+        },
+        isMetrics: result.validation.isMetrics,
+        oosMetrics: result.validation.oosMetrics,
+        walkForward: result.validation.walkForward,
+        bootstrap95Ci: result.validation.bootstrap95Ci,
+        dsr: result.validation.dsr,
+        pbo: result.validation.pbo,
+        bhFdr: result.validation.bhFdr,
+        monteCarlo: result.validation.monteCarlo,
+        newsContextDisclosure: result.validation.newsContextDisclosure,
+        failureReasons: [...result.validation.failureReasons],
+        isStage1Rejected,
+        screenMs,
+        fullValMs,
+        oosPnls,
+        blockReturns8,
       });
-      fullValMs = Date.now() - tRunStart;
-      fullValTimes.push(fullValMs);
-      fullValidationsRun++;
+
+      peakRssMb = Math.max(peakRssMb, getProcessMemoryMb().rssMb);
     }
-    await yieldEventLoop();
-
-    experimentsRun++;
-    const isStage1Rejected = result.validation.failureReasons.some((r) => r.startsWith('STAGE1_EARLY_REJECT'));
-    const oosPnls = result.tradesOos.map((t) => t.netPnlUsd);
-    const blockReturns8 = isStage1Rejected
-      ? new Array<number>(8).fill(0)
-      : buildChronologicalBlockReturns(result.tradesOos, oosWindowStartMs, oosWindowEndMs, 8);
-
-    // Release large trade object arrays immediately before storing transient batch entry
-    batchEntries.push({
-      hypId,
-      expId,
-      contract,
-      configHash: result.contractHash,
-      effectiveParameters: result.effectiveParameters,
-      defaultsUsed: result.defaultsUsed,
-      codeVersion: result.codeVersion,
-      dataProvenance: {
-        dataSource: result.dataProvenance.dataSource,
-        sha256: result.dataProvenance.sha256,
-        inSampleWindowUtc: result.dataProvenance.inSampleWindowUtc,
-        embargoWindowUtc: result.dataProvenance.embargoWindowUtc,
-        outOfSampleWindowUtc: result.dataProvenance.outOfSampleWindowUtc,
-        mtfCausalVerified: result.dataProvenance.mtfCausalVerified,
-      },
-      isMetrics: result.validation.isMetrics,
-      oosMetrics: result.validation.oosMetrics,
-      walkForward: result.validation.walkForward,
-      bootstrap95Ci: result.validation.bootstrap95Ci,
-      dsr: result.validation.dsr,
-      pbo: result.validation.pbo,
-      bhFdr: result.validation.bhFdr,
-      monteCarlo: result.validation.monteCarlo,
-      newsContextDisclosure: result.validation.newsContextDisclosure,
-      failureReasons: [...result.validation.failureReasons],
-      isStage1Rejected,
-      screenMs,
-      fullValMs,
-      oosPnls,
-      blockReturns8,
-    });
-
-    peakRssMb = Math.max(peakRssMb, getProcessMemoryMb().rssMb);
   }
 
   // Pass 2: Genuine cross-trial DSR, BH-FDR step-up, and 8-block / 70-split CSCV PBO
@@ -1402,7 +1591,7 @@ export async function runBoundedResearchCycle(opts: BoundedResearchCycleOptions 
       failureReasons: entry.failureReasons,
     });
   }
-  if (timeframe === 'M15') {
+  if (timeframe === 'M15' && runtimeProfile.isMemoryConstrained512) {
     clearAllHistoricalCaches();
   }
   stageTimings.emp005ResearchBatchMs = Date.now() - tStage3;
@@ -1461,6 +1650,9 @@ export async function runBoundedResearchCycle(opts: BoundedResearchCycleOptions 
     stageTimings,
     totalDurationMs,
     memoryTelemetry: {
+      cpuCount: runtimeProfile.cpuCount,
+      workersUsed,
+      effectiveMemoryMb: runtimeProfile.effectiveMemoryMb,
       maxResearchRssMb: getMaxResearchRssMb(),
       beforeLoad: memBeforeLoad,
       afterLoad: memAfterLoad,

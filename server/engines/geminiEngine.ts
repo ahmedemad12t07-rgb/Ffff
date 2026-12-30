@@ -14,7 +14,7 @@ export const GEMINI_FALLBACK_FLASH_MODEL = 'gemini-3.5-flash-lite';
 
 const GEMINI_HTTP_TIMEOUT_MS = 25_000;
 const MAX_CACHED_CLIENTS = 2;
-const MAX_RESPONSE_CACHE_ENTRIES = 32;
+const MAX_RESPONSE_CACHE_ENTRIES = 64;
 
 const geminiClientPool = new Map<string, GoogleGenAI>();
 const geminiResponseCache = new Map<string, { expiresAt: number; result: InstitutionalGeminiGenerationResult }>();

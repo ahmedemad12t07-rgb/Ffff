@@ -6,7 +6,9 @@ import {
   CANONICAL_RESEARCH_CODE_VERSION,
   STRICT_GOVERNANCE_THRESHOLDS,
 } from '../canonicalResearchContract.ts';
-import { DUKASCOPY_SOURCE_ID, getDukascopyFileSha256 } from '../dukascopyArchiveAdapter.ts';
+import { isDukascopyArchiveAvailable, DUKASCOPY_SOURCE_ID, getDukascopyFileSha256 } from '../dukascopyArchiveAdapter.ts';
+import { getRuntimeComputeProfile } from '../../utils/runtimeProfile.ts';
+import { runBoundedResearchCycle } from '../strategicResearchOrchestrator.ts';
 import {
   EXTERNAL_RESEARCH_AUTHORITY,
   EXTERNAL_RESEARCH_CONTRACT_TYPE,
@@ -146,7 +148,18 @@ describe('External Research Compute Contract & Governance Boundaries', () => {
     expect(leaks).toContain('GOOGLE_API_KEY');
   });
 
-  it('enforces bounded parameters and strict temp-DB isolation guards', () => {
+  it('enforces lifted platform bounds and strict temp-DB isolation guards', () => {
+    const validLarge = validateBoundedExternalParameters({
+      timeframe: 'M5',
+      batchSize: 24,
+      seed: 42,
+      mcPaths: 5000,
+      bootstrapIterations: 5000,
+    });
+    expect(validLarge.timeframe).toBe('M5');
+    expect(validLarge.batchSize).toBe(24);
+    expect(validLarge.mcPaths).toBe(5000);
+
     expect(() =>
       validateBoundedExternalParameters({
         timeframe: 'M1',
@@ -160,7 +173,7 @@ describe('External Research Compute Contract & Governance Boundaries', () => {
     expect(() =>
       validateBoundedExternalParameters({
         timeframe: 'H1',
-        batchSize: 25,
+        batchSize: 200,
         seed: 42,
         mcPaths: 500,
         bootstrapIterations: 500,
@@ -191,7 +204,7 @@ describe('External Research Compute Contract & Governance Boundaries', () => {
     expect(goodEnv.errors).toEqual([]);
   });
 
-  it('enforces security & policy compliance in .github/workflows/external-research-compute.yml', () => {
+  it('enforces security & unlocked capacity in .github/workflows/external-research-compute.yml', () => {
     const workflowPath = path.resolve(process.cwd(), '.github', 'workflows', 'external-research-compute.yml');
     expect(fs.existsSync(workflowPath)).toBe(true);
     const yaml = fs.readFileSync(workflowPath, 'utf8');
@@ -201,14 +214,67 @@ describe('External Research Compute Contract & Governance Boundaries', () => {
     expect(yaml).not.toMatch(/contents:\s*write/i);
     expect(yaml).not.toMatch(/secrets\./i);
     expect(yaml).toContain('OFFLINE_BUILD_MODE: "true"');
-    expect(yaml).toContain('timeout-minutes: 20');
+    expect(yaml).toContain('NODE_OPTIONS: "--max-old-space-size=12288"');
+    expect(yaml).not.toContain('MAX_RESEARCH_RSS_MB: "2048"');
+    expect(yaml).toContain('timeout-minutes: 350');
+    expect(yaml).toContain('matrix:');
     expect(yaml).toContain('retention-days: 14');
 
     // Every action reference must be pinned to a 40-char commit SHA
     const usesMatches = [...yaml.matchAll(/uses:\s*([^\s#]+)/g)].map((m) => m[1]);
-    expect(usesMatches.length).toBeGreaterThanOrEqual(3);
+    expect(usesMatches.length).toBeGreaterThanOrEqual(4);
     for (const ref of usesMatches) {
       expect(ref).toMatch(/@[a-f0-9]{40}$/i);
     }
   });
+
+  it('exposes adaptive runtime profile and produces bit-for-bit identical results between multi-core workers and single-thread execution', async () => {
+    const profile = getRuntimeComputeProfile();
+    expect(profile.cpuCount).toBeGreaterThanOrEqual(1);
+    expect(profile.effectiveMemoryMb).toBeGreaterThanOrEqual(256);
+    if (!profile.isMemoryConstrained512) {
+      expect(profile.maxResearchRssMb).toBeGreaterThan(440);
+      expect(profile.recommendedSqliteCacheKb).toBeGreaterThan(4000);
+    }
+
+    if (!isDukascopyArchiveAvailable('H1')) return;
+
+    const single = await runBoundedResearchCycle({
+      timeframe: 'H1',
+      batchSize: 4,
+      useCache: false,
+      fastScreenBeforeFullValidation: false,
+      mcPaths: 300,
+      bootstrapIterations: 300,
+      seed: 101,
+      workerThreads: 1,
+      triggerSource: 'TEST_PARITY_SINGLE',
+    });
+
+    const parallel = await runBoundedResearchCycle({
+      timeframe: 'H1',
+      batchSize: 4,
+      useCache: false,
+      fastScreenBeforeFullValidation: false,
+      mcPaths: 300,
+      bootstrapIterations: 300,
+      seed: 101,
+      workerThreads: 2,
+      triggerSource: 'TEST_PARITY_PARALLEL',
+    });
+
+    expect(parallel.memoryTelemetry.workersUsed).toBe(2);
+    expect(parallel.outcomes.length).toBe(single.outcomes.length);
+    for (let i = 0; i < single.outcomes.length; i++) {
+      const s = single.outcomes[i] as Record<string, unknown>;
+      const p = parallel.outcomes[i] as Record<string, unknown>;
+      expect(p.configHash).toBe(s.configHash);
+      expect(p.oosTrades).toBe(s.oosTrades);
+      expect(p.oosNetProfit).toBe(s.oosNetProfit);
+      expect(p.dsr).toBe(s.dsr);
+      expect(p.pbo).toBe(s.pbo);
+      expect(p.bhFdrQ).toBe(s.bhFdrQ);
+      expect(p.mcDd95Pct).toBe(s.mcDd95Pct);
+    }
+  }, 45000);
 });

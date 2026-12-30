@@ -4242,7 +4242,7 @@ export function registerApiRoutes(app: Express): void {
       const tfRaw = String(body.timeframe ?? 'H1').toUpperCase();
       const allowedTfs: DukascopyTimeframe[] = ['M5', 'M15', 'M30', 'H1', 'H4', 'D1'];
       const timeframe: DukascopyTimeframe = allowedTfs.includes(tfRaw as DukascopyTimeframe) ? (tfRaw as DukascopyTimeframe) : 'H1';
-      const batchSize = Math.min(12, Math.max(1, Number(body.batchSize ?? 6)));
+      const batchSize = Math.min(120, Math.max(1, Number(body.batchSize ?? 6)));
       const result = await runBoundedResearchCycle({
         timeframe,
         batchSize,

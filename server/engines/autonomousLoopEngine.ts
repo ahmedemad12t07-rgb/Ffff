@@ -2147,7 +2147,7 @@ export function initAutonomousSystem(): void {
   }
 
   startMasterLoopTimer();
-  scheduleCatchupCycleIfStale(6000);
+  scheduleCatchupCycleIfStale(1500);
 
   console.log('[AutonomousLoop] FULL AUTO active: 5-min Master Cycle + 15-sec SL/TP Protection Monitor.');
 }
