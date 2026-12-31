@@ -186,6 +186,7 @@ import {
   evaluateRealisticTradingCosts,
   generateMgr2Report,
   getMgr2CommandCenterState,
+  getStrategyLifecycleStageProgress,
   optimizeStrategySafely,
   recordStrategyVersionSnapshot,
   revertExperiment,
@@ -3887,6 +3888,14 @@ export function registerApiRoutes(app: Express): void {
       res.json(result);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'تعذر فحص الاستراتيجية.' });
+    }
+  });
+
+  app.get('/api/mgr2/strategies/:id/lifecycle', requireAuth, requirePermission('view_market'), (req: Request, res: Response) => {
+    try {
+      res.json(getStrategyLifecycleStageProgress(String(req.params.id)));
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'تعذر استرجاع مرحلة دورة الحياة.' });
     }
   });
 

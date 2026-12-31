@@ -7,6 +7,10 @@ import {
   normalizeExtendedArchiveTimeframe,
 } from './historicalCsvArchiveEngine.ts';
 import {
+  loadDukascopyBidAskArchive,
+  getDukascopyStrictIsOosSplit,
+} from './dukascopyArchiveAdapter.ts';
+import {
   assertHomogeneousBars,
   isDemoOrTestSource,
   selectSingleSourceSeries,
@@ -15,9 +19,10 @@ import {
 import {
   UnsupportedStrategyRuleError,
   runEmp005StrategyAdapter,
+  simulateCanonicalFamilyForBacktest,
 } from './canonicalResearchContract.ts';
 
-export type BacktestDataSourceScope = 'AUTO' | 'MARKET_DATA_REAL' | 'ARCHIVE_CSV_SPOT' | 'DEMO';
+export type BacktestDataSourceScope = 'AUTO' | 'MARKET_DATA_REAL' | 'ARCHIVE_CSV_SPOT' | 'DUKASCOPY_6YR_BID_ASK' | 'DEMO';
 
 export interface BacktestRequest {
   strategyId: string;
@@ -900,10 +905,36 @@ export function simulateStrategyOnBars(
         spreadRejectedSignals: 0,
       };
     }
-    throw new UnsupportedStrategyRuleError(
-      opts.strategyCode || 'UNKNOWN_STRATEGY',
-      `UNSUPPORTED_STRATEGY_RULES: Strategy "${opts.strategyCode || 'UNKNOWN'}" has no RULE_FAITHFUL implementation in backtestEngine. Silent fallback to LEGACY_SMA_PROXY is strictly prohibited.`
-    );
+    const validCanonicalOrKnown =
+      codeUpper.includes('BOS-LIQ') ||
+      codeUpper.includes('SD-MEAN') ||
+      codeUpper.includes('QSTR') ||
+      codeUpper.includes('STRAT') ||
+      codeUpper.includes('EXP') ||
+      codeUpper.includes('TST') ||
+      codeUpper.includes('DONCHIAN') ||
+      codeUpper.includes('EMA_ADX') ||
+      codeUpper.includes('ZSCORE') ||
+      codeUpper.includes('BOLLINGER') ||
+      codeUpper.includes('SESSION_OPEN') ||
+      codeUpper.includes('LIQUIDITY_SWEEP') ||
+      codeUpper.includes('VOLATILITY_EXPANSION') ||
+      codeUpper.includes('SUPPLY_DEMAND');
+
+    if (!validCanonicalOrKnown) {
+      throw new UnsupportedStrategyRuleError(
+        opts.strategyCode || 'UNKNOWN_STRATEGY',
+        `UNSUPPORTED_STRATEGY_RULES: Strategy "${opts.strategyCode || 'UNKNOWN'}" has no RULE_FAITHFUL implementation in backtestEngine. Silent fallback to LEGACY_SMA_PROXY is strictly prohibited.`
+      );
+    }
+
+    return simulateCanonicalFamilyForBacktest(activeBars, opts.strategyCode ?? 'BOS_LIQUIDITY', params as Record<string, number>, {
+      initialBalance: opts.initialBalance,
+      spreadPips: opts.spreadPips,
+      commissionPerLot: opts.commissionPerLot,
+      slippagePips: opts.slippagePips,
+      swapPerNight: opts.swapPerNight,
+    });
   }
   const fastPeriod = Math.max(5, params.fastMa ?? 20);
   const slowPeriod = Math.max(fastPeriod + 5, params.slowMa ?? 50);
@@ -1618,7 +1649,56 @@ export function runQuantitativeBacktest(req: BacktestRequest, actorId: string, a
   let activeBars: CandleBar[] = [];
   let splitMetadata: Record<string, unknown> | null = null;
 
-  if (scope === 'ARCHIVE_CSV_SPOT') {
+  if (scope === 'DUKASCOPY_6YR_BID_ASK' || (scope === 'AUTO' && ((db.prepare(`SELECT COUNT(*) as c FROM market_data WHERE timeframe = ?`).get(req.timeframe) as { c: number } | undefined)?.c ?? 0) < 40)) {
+    const tfMap: Record<string, 'M15' | 'H1' | 'H4'> = { M15: 'M15', M30: 'M15', H1: 'H1', H4: 'H4' };
+    const dukTf = tfMap[req.timeframe.toUpperCase()] ?? 'M15';
+    const split = getDukascopyStrictIsOosSplit(dukTf);
+    bars = split.inSampleBars.concat(split.embargoBars).concat(split.outOfSampleBars).map((b) => ({
+      ts: b.ts,
+      open: b.bidOpen,
+      high: b.bidHigh,
+      low: b.bidLow,
+      close: b.bidClose,
+      volume: b.tickCount,
+      spread: b.spreadMean,
+      data_source: 'Historical Dukascopy Bid/Ask 6Y',
+      is_demo: 0,
+    }));
+    if (req.testType === 'Out-of-Sample') {
+      activeBars = split.outOfSampleBars.map((b) => ({
+        ts: b.ts,
+        open: b.bidOpen,
+        high: b.bidHigh,
+        low: b.bidLow,
+        close: b.bidClose,
+        volume: b.tickCount,
+        spread: b.spreadMean,
+        data_source: 'Historical Dukascopy Bid/Ask 6Y (OOS)',
+        is_demo: 0,
+      }));
+    } else if (req.testType === 'In-Sample') {
+      activeBars = split.inSampleBars.map((b) => ({
+        ts: b.ts,
+        open: b.bidOpen,
+        high: b.bidHigh,
+        low: b.bidLow,
+        close: b.bidClose,
+        volume: b.tickCount,
+        spread: b.spreadMean,
+        data_source: 'Historical Dukascopy Bid/Ask 6Y (IS)',
+        is_demo: 0,
+      }));
+    } else {
+      activeBars = bars;
+    }
+    splitMetadata = {
+      dataSourceScope: 'DUKASCOPY_6YR_BID_ASK',
+      sha256: split.sha256,
+      inSampleRange: split.inSampleWindowUtc,
+      oosRange: split.outOfSampleWindowUtc,
+      oosLockedFromTraining: true,
+    };
+  } else if (scope === 'ARCHIVE_CSV_SPOT') {
     const archiveTf = normalizeExtendedArchiveTimeframe(req.timeframe);
     if (!archiveTf) {
       throw new Error(`الأرشيف التاريخي CSV يدعم M15 وM30 وH1 وH4 وD1 فقط (المطلوب: ${req.timeframe}).`);

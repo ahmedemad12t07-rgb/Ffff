@@ -2338,8 +2338,9 @@ export function syncStrategyApprovalGate(strategyId: string) {
       return false;
     }
   };
+  const minOosReq = getActiveEmp005Weights().minOosTrades ?? 22;
   const hasHistorical = bts.some((b) => b.test_type === 'Historical Backtesting' && isNonProxyBt(b) && b.total_trades >= 10) ? 1 : 0;
-  const hasOos = bts.some((b) => b.test_type === 'Out-of-Sample' && isNonProxyBt(b) && b.total_trades >= 10 && b.profit_factor >= 1.05) ? 1 : 0;
+  const hasOos = bts.some((b) => b.test_type === 'Out-of-Sample' && isNonProxyBt(b) && b.total_trades >= minOosReq && b.profit_factor >= 1.05) ? 1 : 0;
 
   const latestCost = db
     .prepare(`SELECT turns_negative_after_costs, net_profit FROM mgr2_cost_evaluations WHERE strategy_id = ? ORDER BY created_at DESC LIMIT 1`)
@@ -3313,7 +3314,7 @@ export function runMgr2AcceptanceSuite(actorId: string, actorRole: string) {
 }
 
 export function runSupremeStrategyResearchCompletionProgram(actorId = 'MGR-002', actorRole = 'DIRECTOR') {
-  const strategies = db.prepare(`SELECT id, timeframe FROM strategies WHERE id IN ('STRAT-001', 'STRAT-002')`).all() as Array<{ id: string; timeframe: string }>;
+  const strategies = db.prepare(`SELECT id, timeframe FROM strategies`).all() as Array<{ id: string; timeframe: string }>;
   const results: any[] = [];
   const now = new Date().toISOString();
 
@@ -3444,5 +3445,77 @@ export function runSupremeStrategyResearchCompletionProgram(actorId = 'MGR-002',
 
   appendAuditLog(actorId, actorRole, 'RUN_SUPREME_STRATEGY_RESEARCH_COMPLETION', 'strategies', 'STRAT-001_STRAT-002', { results });
   return { status: 'COMPLETED', completedAt: now, results };
+}
+
+export const FIVE_STAGE_STRATEGY_LIFECYCLE = Object.freeze({
+  STAGE_1_RESEARCH_DEVELOPMENT: {
+    stageNumber: 1,
+    nameEn: 'Research & Development',
+    nameAr: 'البحث والتطوير',
+    requirements: ['Opportunity discovery', 'Hypothesis formulation', 'Rule development', 'Parameter definition', 'Invalidation rules'],
+  },
+  STAGE_2_HISTORICAL_BACKTESTING: {
+    stageNumber: 2,
+    nameEn: 'Historical Backtesting',
+    nameAr: 'الاختبار التاريخي',
+    requirements: ['Real historical data', 'OHLC & timing verification', 'Spread, slippage & swap costs', 'Zero lookahead & data leakage prevention', 'Trade & result persistence'],
+  },
+  STAGE_3_STATISTICAL_VALIDATION: {
+    stageNumber: 3,
+    nameEn: 'Statistical Validation',
+    nameAr: 'التحقق الإحصائي',
+    requirements: ['In-Sample / Out-of-Sample split', 'Walk-Forward validation', 'Bootstrap CI', 'Overfitting controls (PBO/DSR/BH-FDR)', 'Expectancy & Profit Factor', 'EMP-005 min OOS trades (22)'],
+  },
+  STAGE_4_INDEPENDENT_AUDIT: {
+    stageNumber: 4,
+    nameEn: 'Independent Audit',
+    nameAr: 'التدقيق المستقل',
+    requirements: ['Independent data review', 'Test result audit', 'Calculation integrity', 'Risk review (MGR-003)', 'Quality audit (MGR-004)'],
+  },
+  STAGE_5_FINAL_APPROVAL: {
+    stageNumber: 5,
+    nameEn: 'Final Approval',
+    nameAr: 'الاعتماد النهائي',
+    requirements: ['Evidence dossier compilation', 'CEO-001 submission', 'APPROVED / REJECTED / RETURNED FOR EVIDENCE decision', 'Audit logging', 'No live trading / broker execution'],
+  },
+});
+
+export function getStrategyLifecycleStageProgress(strategyId: string) {
+  const gate = db.prepare(`SELECT * FROM mgr2_approval_gates WHERE strategy_id = ?`).get(strategyId) as any;
+  if (!gate) {
+    return {
+      currentStage: 1,
+      currentStageName: 'RESEARCH_DEVELOPMENT',
+      stages: [
+        { stage: 1, name: 'RESEARCH_DEVELOPMENT', status: 'IN_PROGRESS' },
+        { stage: 2, name: 'HISTORICAL_BACKTESTING', status: 'PENDING' },
+        { stage: 3, name: 'STATISTICAL_VALIDATION', status: 'PENDING' },
+        { stage: 4, name: 'INDEPENDENT_AUDIT', status: 'PENDING' },
+        { stage: 5, name: 'FINAL_APPROVAL', status: 'PENDING' },
+      ],
+    };
+  }
+
+  const stage1Done = 1;
+  const stage2Done = gate.historical_testing_done ? 1 : 0;
+  const stage3Done = gate.oos_validation_done && gate.realistic_cost_done && gate.robustness_testing_done ? 1 : 0;
+  const stage4Done = gate.mgr003_risk_review_status === 'APPROVED' && gate.mgr004_quality_review_status === 'APPROVED' ? 1 : 0;
+  const stage5Done = gate.ceo_approval_status === 'APPROVED' || gate.demo_trading_eligible ? 1 : 0;
+
+  const currentStage = stage5Done ? 5 : stage4Done ? 5 : stage3Done ? 4 : stage2Done ? 3 : 2;
+  const stageNames = ['RESEARCH_DEVELOPMENT', 'HISTORICAL_BACKTESTING', 'STATISTICAL_VALIDATION', 'INDEPENDENT_AUDIT', 'FINAL_APPROVAL'];
+
+  return {
+    currentStage,
+    currentStageName: stageNames[currentStage - 1],
+    currentGate: gate.current_gate,
+    stages: [
+      { stage: 1, name: 'RESEARCH_DEVELOPMENT', status: 'COMPLETED' },
+      { stage: 2, name: 'HISTORICAL_BACKTESTING', status: stage2Done ? 'COMPLETED' : 'IN_PROGRESS' },
+      { stage: 3, name: 'STATISTICAL_VALIDATION', status: stage3Done ? 'COMPLETED' : stage2Done ? 'IN_PROGRESS' : 'PENDING' },
+      { stage: 4, name: 'INDEPENDENT_AUDIT', status: stage4Done ? 'COMPLETED' : stage3Done ? 'IN_PROGRESS' : 'PENDING' },
+      { stage: 5, name: 'FINAL_APPROVAL', status: stage5Done ? 'COMPLETED' : stage4Done ? 'IN_PROGRESS' : 'PENDING' },
+    ],
+  };
 }
 

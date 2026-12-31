@@ -1,0 +1,25 @@
+{
+  "mission": "SUPREME GOLD AI INSTITUTION — RAPID HISTORICAL BACKTESTING DIAGNOSIS & REPAIR",
+  "checkpoint": "CHK-HISTORICAL-BACKTESTING-REPAIR-20261230",
+  "executedAtUtc": "2026-12-30T18:40:00.000Z",
+  "authority": "CEO-001",
+  "participants": ["MGR-002", "MGR-001", "MGR-003", "MGR-004", "EMP-005"],
+  "diagnosisFindings": [
+    "STRAT-001 and active DB showed 0 trades / PF 0 because default scope 'AUTO' queried live sqlite market_data containing only shallow recent session candles (< 40 bars), causing OOS split evaluation to fail or yield zero active bars.",
+    "EMP-005 specification had pointValue: 1.0 instead of 100.0 and cost assumptions scaled points incorrectly, leading to incorrect USD price subtraction and division in eventDrivenSimulator.",
+    "backtestEngine RULE_FAITHFUL simulation mode restricted dispatch to only 2 strategy families, throwing UnsupportedStrategyRuleError for other canonical families."
+  ],
+  "repairsExecuted": [
+    "Added DUKASCOPY_6YR_BID_ASK data source scope and automatic deep archive fallback when market_data depth is insufficient.",
+    "Corrected DEFAULT_EMP005_XAUUSD_SPEC pointValue to 100.0 and spread/slippage unit calculation in runEmp005StrategyAdapter.",
+    "Implemented simulateCanonicalFamilyForBacktest bridging all 9 canonical research families into backtestEngine RULE_FAITHFUL mode.",
+    "Aligned syncStrategyApprovalGate OOS trade floor with active EMP-005 minOosTrades (22)."
+  ],
+  "verificationStatus": {
+    "historicalBacktestingRepairTests": "PASSED (4/4)",
+    "experimentalDashboardActivationTests": "PASSED (5/5)",
+    "strategicDivisionFullRepairTests": "PASSED (10/10)",
+    "buildCompilation": "SUCCESS",
+    "linting": "SUCCESS"
+  }
+}
