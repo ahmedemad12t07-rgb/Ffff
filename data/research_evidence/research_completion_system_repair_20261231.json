@@ -1,0 +1,102 @@
+{
+  "evidenceId": "CHK-RESEARCH-COMPLETION-SYSTEM-REPAIR-20261231",
+  "project": "SUPREME GOLD AI INSTITUTION",
+  "authority": "CEO-001",
+  "generatedAtUtc": "2026-12-31T16:14:00.000Z",
+  "safetyState": {
+    "brokerMode": "DISABLED_NO_LIVE_TRADING",
+    "autoApprovalEnabled": false,
+    "productionDbUntouched": true,
+    "strictGovernanceThresholdsPreserved": true,
+    "emp005MinOosTrades": 22
+  },
+  "targetStrategiesAudit": {
+    "presentInLiveDb": ["STRAT-001", "STRAT-002"],
+    "missingFromLiveDb": ["STRAT-1798471339520", "STRAT-1798492845656", "STRAT-1798492802143"],
+    "missingRecreated": false
+  },
+  "dukascopyArchiveVerified": {
+    "M15": {
+      "file": "data/research_historical/dukascopy_xauusd_m1/derived/xauusd_m15_bid_ask_2020-01-01_2025-12-09.csv.gz",
+      "sha256": "b41472ffe62fe557a34f87cac2beaee70b73b83a7e6e40db9c1a401ee9ddb84d",
+      "validBars": 140386,
+      "firstIso": "2020-01-01T23:00:00.000Z",
+      "lastIso": "2025-12-09T23:45:00.000Z",
+      "excludedInvalidOhlc": 0,
+      "excludedNegativeSpread": 0,
+      "excludedDuplicateTs": 0
+    },
+    "H1": {
+      "file": "data/research_historical/dukascopy_xauusd_m1/derived/xauusd_h1_bid_ask_2020-01-01_2025-12-09.csv.gz",
+      "sha256": "ffdbede5731b4d02ff2a6ccd029a6623afbdd6f92f2bca4a835b624c1a067ed9",
+      "validBars": 35112,
+      "firstIso": "2020-01-01T23:00:00.000Z",
+      "lastIso": "2025-12-09T23:00:00.000Z",
+      "excludedInvalidOhlc": 0,
+      "excludedNegativeSpread": 0,
+      "excludedDuplicateTs": 0
+    },
+    "H4": {
+      "file": "data/research_historical/dukascopy_xauusd_m1/derived/xauusd_h4_policy_classified_2020-01-01_2025-12-09.csv.gz",
+      "sha256": "2400338b752cfd4668b3e10fb3474eaabef52f80f62ea1d179471bf2108b39be",
+      "validBars": 8721,
+      "excludedPolicyPartial": 784,
+      "firstIso": "2020-01-02T08:00:00.000Z",
+      "lastIso": "2025-12-09T20:00:00.000Z",
+      "excludedInvalidOhlc": 0,
+      "excludedNegativeSpread": 0,
+      "excludedDuplicateTs": 0
+    }
+  },
+  "filesChanged": [
+    "server/engines/canonicalResearchContract.ts",
+    "server/engines/backtestEngine.ts",
+    "server/engines/externalResearchComputeContract.ts",
+    "scripts/run-external-research.ts",
+    "server/engines/strategyDirectorEngine.ts",
+    "server/routes.ts",
+    "server/engines/__tests__/researchCompletionSystemRepair.test.ts"
+  ],
+  "newDatabaseTablesAdditive": [
+    "strategy_research_runs",
+    "strategy_research_stage_checkpoints",
+    "strategy_research_locks",
+    "external_research_ingestions"
+  ],
+  "externalComputeSmokeTest": {
+    "command": "npx tsx scripts/run-external-research.ts --strategy-id STRAT-001 --timeframe H4 --stages 1,5 --mc-paths 100 --bootstrap 100",
+    "ok": true,
+    "jobId": "EXT-1798733614677-A023",
+    "resultSha256": "4a64786ce8292e0d87ad21b3861f8a69dc10f2d9a6ddd22fbf2e3167d659784a",
+    "hashVerified": true,
+    "datasetSha256Match": true,
+    "thresholdsVerified": true,
+    "secretScanClean": true,
+    "approvalGranted": false,
+    "peakRssMb": 510.25,
+    "totalDurationMs": 7594,
+    "remoteGithubWorkflowDispatched": false,
+    "remoteGithubNote": "BLOCKED locally: no .git remote or GitHub credentials in container; workflow file .github/workflows/external-research-compute.yml verified intact by tests."
+  },
+  "vitestResults": {
+    "testFilesPassed": 7,
+    "testFilesFailed": 0,
+    "testsPassed": 48,
+    "testsFailed": 0,
+    "suites": [
+      "server/engines/__tests__/researchCompletionSystemRepair.test.ts (11/11)",
+      "server/engines/__tests__/githubExternalCompute.test.ts (5/5)",
+      "server/engines/__tests__/historicalBacktestingRepair.test.ts (4/4)",
+      "server/engines/__tests__/fiveStageLifecycle.test.ts (2/2)",
+      "server/engines/__tests__/rawTradeLoggingRepair.test.ts (7/7)",
+      "server/engines/__tests__/strategicDivisionFullRepair.test.ts (10/10)",
+      "server/engines/__tests__/postRepairDefectCorrection.test.ts (9/9)"
+    ]
+  },
+  "remainingBlockers": [
+    "No .git remote / GitHub runner dispatch access in local container — remote execution of .github/workflows/external-research-compute.yml must be triggered from GitHub itself.",
+    "STRAT-1798471339520, STRAT-1798492845656, and STRAT-1798492802143 do not exist in ./data/supreme_gold.db and were intentionally NOT recreated.",
+    "STRAT-001 (M15, 140k bars) reached ~510 MB peak RSS during local targeted smoke execution, empirically confirming Render Free should execute COORDINATOR_ONLY and delegate heavy stages to GitHub Actions.",
+    "EMP-008 historical news consensus feed remains unavailable for backtest replay (honestly disclosed as simulatorFidelity.fidelityStatus='PARTIAL')."
+  ]
+}

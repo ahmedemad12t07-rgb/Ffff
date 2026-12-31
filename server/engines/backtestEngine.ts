@@ -799,6 +799,7 @@ export function simulateStrategyOnBars(
     regimeCostMultiplier?: number;
     strategyCode?: string;
     fidelityMode?: SimulatorFidelityMode;
+    timeframe?: string;
   }
 ): SimulationSummary {
   if (opts.fidelityMode === 'RULE_FAITHFUL') {
@@ -928,12 +929,15 @@ export function simulateStrategyOnBars(
       );
     }
 
+    const normTf: 'M15' | 'H1' | 'H4' =
+      opts.timeframe?.toUpperCase() === 'H4' ? 'H4' : opts.timeframe?.toUpperCase() === 'H1' ? 'H1' : 'M15';
     return simulateCanonicalFamilyForBacktest(activeBars, opts.strategyCode ?? 'BOS_LIQUIDITY', params as Record<string, number>, {
       initialBalance: opts.initialBalance,
       spreadPips: opts.spreadPips,
       commissionPerLot: opts.commissionPerLot,
       slippagePips: opts.slippagePips,
       swapPerNight: opts.swapPerNight,
+      timeframe: normTf,
     });
   }
   const fastPeriod = Math.max(5, params.fastMa ?? 20);
@@ -1653,7 +1657,10 @@ export function runQuantitativeBacktest(req: BacktestRequest, actorId: string, a
     const tfMap: Record<string, 'M15' | 'H1' | 'H4'> = { M15: 'M15', M30: 'M15', H1: 'H1', H4: 'H4' };
     const dukTf = tfMap[req.timeframe.toUpperCase()] ?? 'M15';
     const split = getDukascopyStrictIsOosSplit(dukTf);
-    bars = split.inSampleBars.concat(split.embargoBars).concat(split.outOfSampleBars).map((b) => ({
+    const rawMaxBars = (req as BacktestRequest & { maxBarsSlice?: number }).maxBarsSlice;
+    const sliceTail = <T,>(arr: T[], maxLen?: number): T[] =>
+      typeof maxLen === 'number' && maxLen > 0 && arr.length > maxLen ? arr.slice(arr.length - maxLen) : arr;
+    const mapBar = (b: (typeof split.inSampleBars)[number], label: string): CandleBar => ({
       ts: b.ts,
       open: b.bidOpen,
       high: b.bidHigh,
@@ -1661,42 +1668,29 @@ export function runQuantitativeBacktest(req: BacktestRequest, actorId: string, a
       close: b.bidClose,
       volume: b.tickCount,
       spread: b.spreadMean,
-      data_source: 'Historical Dukascopy Bid/Ask 6Y',
+      data_source: label,
       is_demo: 0,
-    }));
+    });
+    const isSlice = sliceTail(split.inSampleBars, rawMaxBars);
+    const oosSlice = sliceTail(split.outOfSampleBars, rawMaxBars);
+    bars = isSlice.concat(split.embargoBars).concat(oosSlice).map((b) => mapBar(b, 'Historical Dukascopy Bid/Ask 6Y'));
     if (req.testType === 'Out-of-Sample') {
-      activeBars = split.outOfSampleBars.map((b) => ({
-        ts: b.ts,
-        open: b.bidOpen,
-        high: b.bidHigh,
-        low: b.bidLow,
-        close: b.bidClose,
-        volume: b.tickCount,
-        spread: b.spreadMean,
-        data_source: 'Historical Dukascopy Bid/Ask 6Y (OOS)',
-        is_demo: 0,
-      }));
+      activeBars = oosSlice.map((b) => mapBar(b, 'Historical Dukascopy Bid/Ask 6Y (OOS)'));
     } else if (req.testType === 'In-Sample') {
-      activeBars = split.inSampleBars.map((b) => ({
-        ts: b.ts,
-        open: b.bidOpen,
-        high: b.bidHigh,
-        low: b.bidLow,
-        close: b.bidClose,
-        volume: b.tickCount,
-        spread: b.spreadMean,
-        data_source: 'Historical Dukascopy Bid/Ask 6Y (IS)',
-        is_demo: 0,
-      }));
+      activeBars = isSlice.map((b) => mapBar(b, 'Historical Dukascopy Bid/Ask 6Y (IS)'));
     } else {
-      activeBars = bars;
+      activeBars = typeof rawMaxBars === 'number' && rawMaxBars > 0 ? sliceTail(bars, rawMaxBars) : bars;
     }
     splitMetadata = {
       dataSourceScope: 'DUKASCOPY_6YR_BID_ASK',
       sha256: split.sha256,
+      archiveSha256: split.sha256,
       inSampleRange: split.inSampleWindowUtc,
       oosRange: split.outOfSampleWindowUtc,
+      embargoCount: split.embargoBars.length,
+      strictlyNonOverlapping: split.strictlyNonOverlapping,
       oosLockedFromTraining: true,
+      maxBarsSlice: typeof rawMaxBars === 'number' && rawMaxBars > 0 ? rawMaxBars : null,
     };
   } else if (scope === 'ARCHIVE_CSV_SPOT') {
     const archiveTf = normalizeExtendedArchiveTimeframe(req.timeframe);
@@ -1808,6 +1802,7 @@ export function runQuantitativeBacktest(req: BacktestRequest, actorId: string, a
     riskPerTradePct: req.riskPerTradePct ?? 0.5,
     strategyCode: strategy.code,
     fidelityMode: (req as BacktestRequest & { fidelityMode?: SimulatorFidelityMode }).fidelityMode ?? 'RULE_FAITHFUL',
+    timeframe: req.timeframe,
   };
 
   const sim =

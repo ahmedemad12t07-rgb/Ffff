@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { appendAuditLog, db } from '../db.ts';
 import {
   generateInterMindMessageId,
@@ -12,6 +13,14 @@ import {
   normalizeExtendedArchiveTimeframe,
 } from './historicalCsvArchiveEngine.ts';
 import {
+  DUKASCOPY_SOURCE_ID,
+  getDukascopyFileSha256,
+  getDukascopyStrictIsOosSplit,
+  isDukascopyArchiveAvailable,
+  loadDukascopyBidAskArchive,
+  type DukascopyTimeframe,
+} from './dukascopyArchiveAdapter.ts';
+import {
   analyzeTimeframeStructure,
   assertHomogeneousBars,
   extractContiguousPrimarySourceBars,
@@ -25,6 +34,7 @@ import {
   runQuantitativeBacktest,
   runRollingWalkForwardOnBars,
   simulateStrategyOnBars,
+  verifyRawTradeLogReadback,
   type SimulatorFidelityMode,
   type StrategyParams,
 } from './backtestEngine.ts';
@@ -38,6 +48,12 @@ import {
 } from './marketIntelligenceEngine.ts';
 import { getFastActiveWeightsSnapshot } from './mindShadowLearningEngine.ts';
 import { computeBootstrapCI, computePurgedDsrAndPbo } from './learningStatisticalValidator.ts';
+import {
+  buildTargetedExternalDispatchManifest,
+  verifyExternalResearchResult,
+  type ExternalResearchResultEnvelope,
+  type TargetedExternalDispatchManifest,
+} from './externalResearchComputeContract.ts';
 
 const DEFAULT_EMP005_WEIGHTS = {
   fastMaPeriod: 20,
@@ -1188,8 +1204,9 @@ export function evaluateRealisticTradingCosts(
     slippagePips?: number;
     swapPerNight?: number;
     allowDemoData?: boolean;
-    dataSourceScope?: 'AUTO' | 'MARKET_DATA_REAL' | 'ARCHIVE_CSV_SPOT' | 'DEMO';
+    dataSourceScope?: 'AUTO' | 'MARKET_DATA_REAL' | 'ARCHIVE_CSV_SPOT' | 'DUKASCOPY_6YR_BID_ASK' | 'DEMO';
     fidelityMode?: SimulatorFidelityMode;
+    backtestId?: string;
   },
   actorId: string,
   actorRole: string
@@ -1225,22 +1242,47 @@ export function evaluateRealisticTradingCosts(
   const allowDemo = input.allowDemoData ?? false;
   const scope = input.dataSourceScope ?? 'AUTO';
   let bars: CandleBar[] = [];
+  let linkedBacktestId: string | null = input.backtestId ?? null;
 
-  if (scope === 'ARCHIVE_CSV_SPOT') {
-    const archiveTf = normalizeExtendedArchiveTimeframe(tf);
-    if (!archiveTf) throw new Error(`الأرشيف التاريخي CSV يدعم M15 وM30 وH1 وH4 وD1 فقط (${tf}).`);
-    bars = loadExtendedCsvHistoricalArchive(archiveTf, { excludeClosedMarketFlatBars: true }).bars;
-  } else {
-    const allBars = db
-      .prepare(
-        `SELECT ts, open, high, low, close, volume, spread, data_source, is_demo
-         FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = ? ORDER BY ts ASC`
-      )
-      .all(tf) as CandleBar[];
-    bars = selectSingleSourceSeries(allBars, {
-      allowDemoData: scope === 'DEMO' ? true : allowDemo,
-      preferDemoOnly: scope === 'DEMO',
-    }).bars;
+  if (!linkedBacktestId) {
+    if (scope === 'ARCHIVE_CSV_SPOT') {
+      const archiveTf = normalizeExtendedArchiveTimeframe(tf);
+      if (!archiveTf) throw new Error(`الأرشيف التاريخي CSV يدعم M15 وM30 وH1 وH4 وD1 فقط (${tf}).`);
+      bars = loadExtendedCsvHistoricalArchive(archiveTf, { excludeClosedMarketFlatBars: true }).bars;
+    } else if (scope === 'DUKASCOPY_6YR_BID_ASK') {
+      // Prefer persisted backtest trades for Dukascopy to keep coordinator memory-safe
+      const latestBt = db
+        .prepare(`SELECT id FROM backtests WHERE strategy_id = ? ORDER BY created_at DESC LIMIT 1`)
+        .get(strategy.id) as { id: string } | undefined;
+      if (latestBt) {
+        linkedBacktestId = latestBt.id;
+      } else {
+        const tfMap: Record<string, DukascopyTimeframe> = { M15: 'M15', M30: 'M15', H1: 'H1', H4: 'H4', D1: 'D1' };
+        const dukTf = tfMap[tf.toUpperCase()] ?? 'M15';
+        bars = loadDukascopyBidAskArchive(dukTf, { useCache: false }).bars.map((b) => ({
+          ts: b.ts,
+          open: b.bidOpen,
+          high: b.bidHigh,
+          low: b.bidLow,
+          close: b.bidClose,
+          volume: b.tickCount,
+          spread: b.spreadMean,
+          data_source: DUKASCOPY_SOURCE_ID,
+          is_demo: 0,
+        }));
+      }
+    } else {
+      const allBars = db
+        .prepare(
+          `SELECT ts, open, high, low, close, volume, spread, data_source, is_demo
+           FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = ? ORDER BY ts ASC`
+        )
+        .all(tf) as CandleBar[];
+      bars = selectSingleSourceSeries(allBars, {
+        allowDemoData: scope === 'DEMO' ? true : allowDemo,
+        preferDemoOnly: scope === 'DEMO',
+      }).bars;
+    }
   }
 
   let grossProfit = 0;
@@ -1274,13 +1316,14 @@ export function evaluateRealisticTradingCosts(
     netProfitFactor = sim.profitFactor;
     totalTrades = sim.totalTrades;
   } else {
-    // Evaluate directly from latest persisted backtest trades if candle feed isn't currently populated
-    const latestBt = db
-      .prepare(`SELECT * FROM backtests WHERE strategy_id = ? ORDER BY created_at DESC LIMIT 1`)
-      .get(strategy.id) as BacktestRow | undefined;
+    // Evaluate directly from specified or latest persisted backtest trades
+    const latestBt = (linkedBacktestId
+      ? db.prepare(`SELECT * FROM backtests WHERE id = ? AND strategy_id = ?`).get(linkedBacktestId, strategy.id)
+      : db.prepare(`SELECT * FROM backtests WHERE strategy_id = ? ORDER BY created_at DESC LIMIT 1`).get(strategy.id)) as BacktestRow | undefined;
     if (!latestBt) {
       throw new Error(`لا تتوفر شموع كافية (${bars.length}/40) أو سجل اختبار مسبق لحساب التكاليف الحقيقية.`);
     }
+    linkedBacktestId = latestBt.id;
     const btTrades = db
       .prepare(`SELECT gross_pnl, costs, net_pnl, lot_size, entry_ts, exit_ts FROM backtest_trades WHERE backtest_id = ?`)
       .all(latestBt.id) as Array<{ gross_pnl: number; costs: number; net_pnl: number; lot_size: number; entry_ts: number; exit_ts: number }>;
@@ -1338,9 +1381,10 @@ export function evaluateRealisticTradingCosts(
       spread_pips, commission_per_lot, slippage_pips, swap_per_night,
       gross_profit, total_costs, net_profit, gross_profit_factor, net_profit_factor,
       turns_negative_after_costs, is_estimated, disclosure_note, created_by, created_at
-    ) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
+    linkedBacktestId,
     strategy.id,
     accountType,
     brokerName,
@@ -3313,138 +3357,1786 @@ export function runMgr2AcceptanceSuite(actorId: string, actorRole: string) {
   return results;
 }
 
-export function runSupremeStrategyResearchCompletionProgram(actorId = 'MGR-002', actorRole = 'DIRECTOR') {
-  const strategies = db.prepare(`SELECT id, timeframe FROM strategies`).all() as Array<{ id: string; timeframe: string }>;
-  const results: any[] = [];
-  const now = new Date().toISOString();
+export const TWELVE_RESEARCH_STAGES = Object.freeze([
+  { stageNumber: 1, stageCode: 'HISTORICAL_DATA_VALIDATION', title: 'Historical Data Validation', heavyCompute: false },
+  { stageNumber: 2, stageCode: 'HISTORICAL_BACKTESTING', title: 'Historical Backtesting', heavyCompute: false },
+  { stageNumber: 3, stageCode: 'OUT_OF_SAMPLE_VALIDATION', title: 'Out-of-Sample Validation', heavyCompute: false },
+  { stageNumber: 4, stageCode: 'WALK_FORWARD_VALIDATION', title: 'Walk-Forward Validation', heavyCompute: true },
+  { stageNumber: 5, stageCode: 'CAUSAL_LOOKAHEAD_PREVENTION', title: 'Causal Processing and Look-Ahead Prevention', heavyCompute: false },
+  { stageNumber: 6, stageCode: 'OVERFITTING_ANALYSIS', title: 'Overfitting Analysis', heavyCompute: true },
+  { stageNumber: 7, stageCode: 'PBO_AND_DSR', title: 'PBO and DSR', heavyCompute: true },
+  { stageNumber: 8, stageCode: 'MONTE_CARLO_AND_BOOTSTRAP', title: 'Monte Carlo and Bootstrap', heavyCompute: true },
+  { stageNumber: 9, stageCode: 'TRANSACTION_COSTS_AND_SLIPPAGE', title: 'Transaction Costs and Slippage', heavyCompute: false },
+  { stageNumber: 10, stageCode: 'ROBUSTNESS_AND_STRESS_TESTING', title: 'Robustness and Stress Testing', heavyCompute: true },
+  { stageNumber: 11, stageCode: 'INDEPENDENT_VALIDATION', title: 'Independent Validation', heavyCompute: false },
+  { stageNumber: 12, stageCode: 'FINAL_RESEARCH_READINESS_REVIEW', title: 'Final Research Readiness Review', heavyCompute: false },
+] as const);
 
-  for (const s of strategies) {
-    const robustness = runAntiOverfittingRobustnessSuite(s.id, s.timeframe || 'M15', false, actorId, actorRole, undefined, { dataSourceScope: 'ARCHIVE_CSV_SPOT' });
-    const costs = evaluateRealisticTradingCosts({
-      strategyId: s.id,
-      timeframe: s.timeframe || 'M15',
-      accountType: 'ECN',
-      dataSourceScope: 'ARCHIVE_CSV_SPOT',
-      allowDemoData: false,
-    }, actorId, actorRole);
+export type ResearchStageStatus =
+  | 'PENDING'
+  | 'RUNNING'
+  | 'PASS'
+  | 'FAIL'
+  | 'BLOCKED'
+  | 'BLOCKED_DATA_UNAVAILABLE'
+  | 'DISPATCHED_EXTERNAL';
 
-    const stats = robustness.statisticalValidation;
-    const boot = stats.bootstrapCI;
-    const reg = robustness.regimePerformance;
-    const regSum = reg.bullishRegime.trades + reg.bearishRegime.trades + reg.sidewaysRegime.trades;
-    const regimesWithTrades = [reg.bullishRegime, reg.bearishRegime, reg.sidewaysRegime].filter((r) => r.trades > 0).length;
-    const evTag = `ARCHIVE_CSV_SPOT sha256=${stats.archiveSha256 ?? 'N/A'} period=${stats.periodStartIso ?? 'N/A'}..${stats.periodEndIso ?? 'N/A'} robustnessId=${robustness.id} costEvalId=${costs.id}`;
+export type ResearchExecutionMode =
+  | 'COORDINATOR_ONLY'
+  | 'TARGETED_LOCAL_LIGHT'
+  | 'INGEST_EXTERNAL';
 
-    const testRuns = [
-      {
-        id: `TEST-${s.id}-OOS`,
-        title: `Out-of-Sample Testing (${s.id})`,
-        exp: 'OOS Profit Factor >= 1.05 with strictly non-overlapping Embargo gap',
-        act: `OOS PF = ${robustness.oosResult.oosPf}, Trades = ${robustness.oosResult.oosTrades}, Embargo = ${robustness.oosResult.embargoBarsCount}`,
-        pass: robustness.oosResult.oosTrades > 0 && robustness.oosResult.oosPf >= 1.05 ? 'PASS' : 'FAIL',
-        issue: robustness.oosResult.oosTrades > 0 && robustness.oosResult.oosPf >= 1.05 ? 'None' : `OOS PF ${robustness.oosResult.oosPf} < 1.05 threshold`,
-      },
-      {
-        id: `TEST-${s.id}-WF`,
-        title: `Walk-Forward Validation (${s.id})`,
-        exp: '>= 2 positive non-overlapping WF windows with embargo',
-        act: `Positive windows = ${robustness.walkForward.positiveWindows}/${robustness.walkForward.totalFolds}, nonOverlapping=${robustness.walkForward.strictlyNonOverlapping}`,
-        pass: robustness.walkForward.positiveWindows >= 2 && robustness.walkForward.strictlyNonOverlapping ? 'PASS' : 'FAIL',
-        issue: robustness.walkForward.positiveWindows >= 2 && robustness.walkForward.strictlyNonOverlapping ? 'None' : 'Insufficient positive non-overlapping WF windows',
-      },
-      {
-        id: `TEST-${s.id}-BOOT`,
-        title: `Bootstrap Confidence Intervals (${s.id})`,
-        exp: '95% Bootstrap CI lower bound > 0 (positive mean return statistically supported)',
-        act: `mean=${boot.mean}, CI=[${boot.ciLow}, ${boot.ciHigh}], ciIncludesZero=${stats.ciIncludesZero}`,
-        pass: boot.ciLow !== null && boot.ciLow > 0 ? 'PASS' : 'FAIL',
-        issue: boot.ciLow !== null && boot.ciLow > 0 ? 'None' : `95% Bootstrap CI crosses zero ([${boot.ciLow}, ${boot.ciHigh}])`,
-      },
-      {
-        id: `TEST-${s.id}-PBO`,
-        title: `Probability of Backtest Overfitting (PBO) (${s.id})`,
-        exp: 'statisticalStatus=VALID and PBO < 0.50 (purged fold proxy)',
-        act: `PBO = ${stats.pbo}, status=${stats.statisticalStatus}, method=${stats.pboMethod}`,
-        pass: stats.passesPbo50 ? 'PASS' : 'FAIL',
-        issue: stats.passesPbo50 ? 'Proxy method (single-strategy purged fold loss rate); not full CSCV matrix' : `PBO=${stats.pbo} or status=${stats.statisticalStatus}`,
-      },
-      {
-        id: `TEST-${s.id}-DSR`,
-        title: `Deflated Sharpe Ratio (DSR) (${s.id})`,
-        exp: 'statisticalStatus=VALID and DSR >= 0.95',
-        act: `DSR = ${stats.dsr}, status=${stats.statisticalStatus}, srStdSource=${stats.dsrSrStdSource}`,
-        pass: stats.passesDsr95 ? 'PASS' : 'FAIL',
-        issue: stats.passesDsr95 ? 'None' : `DSR=${stats.dsr} < 0.95 institutional threshold (${stats.dsrSrStdSource})`,
-      },
-      {
-        id: `TEST-${s.id}-COST`,
-        title: `Realistic Spread, Slippage, Commissions (${s.id})`,
-        exp: 'Net profit remains positive after ECN spread, slippage, and commissions',
-        act: `Net profit = ${costs.netPerformance.profit}, Turns negative = ${costs.turnsNegativeAfterCosts}`,
-        pass: !costs.turnsNegativeAfterCosts && costs.netPerformance.profit > 0 ? 'PASS' : 'FAIL',
-        issue: !costs.turnsNegativeAfterCosts && costs.netPerformance.profit > 0 ? 'None' : costs.netPerformance.profit <= 0 ? `Net profit (${costs.netPerformance.profit}) is not positive after realistic transaction costs` : 'Edge turns negative after realistic transaction costs',
-      },
-      {
-        id: `TEST-${s.id}-REGIME`,
-        title: `Bullish / Bearish / Sideways Regime Testing (${s.id})`,
-        exp: 'Mutually exclusive classification across 3 regimes with sum == total trades',
-        act: `Bull=${reg.bullishRegime.trades} (${reg.bullishRegime.netProfit}), Bear=${reg.bearishRegime.trades} (${reg.bearishRegime.netProfit}), Side=${reg.sidewaysRegime.trades} (${reg.sidewaysRegime.netProfit}), sum=${regSum}/${reg.totalTradesFullSample}`,
-        pass: reg.sumMatchesTotalTrades && regimesWithTrades >= 2 ? 'PASS' : 'FAIL',
-        issue: reg.sumMatchesTotalTrades ? 'Review regime concentration before deployment' : 'Regime trade count mismatch',
-      },
-      {
-        id: `TEST-${s.id}-MC`,
-        title: `Monte Carlo 95% Drawdown vs DEFAULT-RISK 6% (${s.id})`,
-        exp: 'Monte Carlo 95th-percentile max drawdown <= 6.0% institutional limit',
-        act: `MC 95% DD = ${(robustness.monteCarlo as { worstDrawdown95Pct?: number | null })?.worstDrawdown95Pct ?? 'N/A'}%, status=${(robustness.monteCarlo as { status?: string })?.status ?? 'N/A'}`,
-        pass: typeof (robustness.monteCarlo as { worstDrawdown95Pct?: number | null })?.worstDrawdown95Pct === 'number' && ((robustness.monteCarlo as { worstDrawdown95Pct: number }).worstDrawdown95Pct <= 6) ? 'PASS' : 'FAIL',
-        issue: typeof (robustness.monteCarlo as { worstDrawdown95Pct?: number | null })?.worstDrawdown95Pct === 'number' && ((robustness.monteCarlo as { worstDrawdown95Pct: number }).worstDrawdown95Pct <= 6) ? 'None' : 'Monte Carlo 95% drawdown exceeds DEFAULT-RISK 6% total drawdown limit',
-      },
-      {
-        id: `TEST-${s.id}-FIDELITY`,
-        title: `Simulator Fidelity Verification (${s.id})`,
-        exp: 'RULE_FAITHFUL causal next-bar-open simulation (no SMA proxy)',
-        act: `mode=${robustness.simulatorFidelity?.mode ?? 'UNKNOWN'}, status=${robustness.simulatorFidelity?.fidelityStatus ?? 'UNKNOWN'}, fill=${robustness.simulatorFidelity?.entryFillModel ?? 'UNKNOWN'}, impl=${robustness.simulatorFidelity?.implementedConditions.length ?? 0}, missing=${robustness.simulatorFidelity?.missingConditions.length ?? 0}`,
-        pass: robustness.simulatorFidelity?.mode === 'RULE_FAITHFUL' && robustness.simulatorFidelity?.entryFillModel === 'NEXT_BAR_OPEN_CAUSAL' ? 'PASS' : 'FAIL',
-        issue: robustness.simulatorFidelity?.unimplementedExternalGates?.length ? `External gates pending: ${robustness.simulatorFidelity.unimplementedExternalGates.join(', ')}` : 'None',
-      },
-    ];
+export type ResearchDataSourceScope =
+  | 'DUKASCOPY_6YR_BID_ASK'
+  | 'ARCHIVE_CSV_SPOT'
+  | 'AUTO'
+  | 'MARKET_DATA_REAL'
+  | 'DEMO';
 
-    const upsertTest = db.prepare(
-      `INSERT INTO mgr2_test_runs (test_id, title, expected_result, actual_result, evidence, pass_or_fail, remaining_issues, executed_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(test_id) DO UPDATE SET
-         actual_result = excluded.actual_result,
-         evidence = excluded.evidence,
-         pass_or_fail = excluded.pass_or_fail,
-         remaining_issues = excluded.remaining_issues,
-         executed_at = excluded.executed_at`
+export interface StrategyResearchCheckpointView {
+  stageNumber: number;
+  stageCode: string;
+  title: string;
+  status: ResearchStageStatus;
+  reusedFromCheckpoint: boolean;
+  executionEnv: string;
+  externalJobId: string | null;
+  externalWorkflowRunId: string | null;
+  externalResultSha256: string | null;
+  backtestId: string | null;
+  robustnessId: string | null;
+  costEvalId: string | null;
+  metrics: Record<string, unknown> | null;
+  evidenceRef: Record<string, unknown> | null;
+  reason: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+}
+
+export interface StrategyResearchCompletionOptions {
+  strategyId?: string;
+  executionMode?: ResearchExecutionMode;
+  dataSourceScope?: ResearchDataSourceScope;
+  forceRerun?: boolean;
+  resume?: boolean;
+  stages?: number[];
+  lockOwner?: string;
+  lockTtlMs?: number;
+  maxBarsSlice?: number;
+  mcPaths?: number;
+  bootstrapIterations?: number;
+  wfFoldCount?: number;
+  customBars?: CandleBar[];
+  datasetSha256Override?: string;
+  externalEnvelope?: unknown;
+}
+
+export function ensureStrategyResearchCheckpointTables(): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS strategy_research_runs (
+      run_id TEXT PRIMARY KEY,
+      strategy_id TEXT NOT NULL,
+      strategy_version TEXT NOT NULL,
+      dataset_identity TEXT NOT NULL,
+      dataset_sha256 TEXT NOT NULL,
+      config_hash TEXT NOT NULL,
+      execution_mode TEXT NOT NULL,
+      execution_env TEXT NOT NULL,
+      status TEXT NOT NULL,
+      current_stage INTEGER NOT NULL DEFAULT 0,
+      summary_json TEXT NOT NULL DEFAULT '{}',
+      started_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      completed_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_srr_strategy ON strategy_research_runs(strategy_id, started_at);
+
+    CREATE TABLE IF NOT EXISTS strategy_research_stage_checkpoints (
+      strategy_id TEXT NOT NULL,
+      strategy_version TEXT NOT NULL,
+      dataset_sha256 TEXT NOT NULL,
+      config_hash TEXT NOT NULL,
+      stage_code TEXT NOT NULL,
+      stage_number INTEGER NOT NULL,
+      status TEXT NOT NULL,
+      execution_env TEXT NOT NULL,
+      external_job_id TEXT,
+      external_workflow_run_id TEXT,
+      external_result_sha256 TEXT,
+      backtest_id TEXT,
+      robustness_id TEXT,
+      cost_eval_id TEXT,
+      metrics_json TEXT,
+      evidence_ref_json TEXT,
+      reason TEXT,
+      started_at TEXT,
+      completed_at TEXT,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (strategy_id, strategy_version, dataset_sha256, config_hash, stage_code)
+    );
+    CREATE INDEX IF NOT EXISTS idx_srsc_strategy ON strategy_research_stage_checkpoints(strategy_id, stage_number);
+
+    CREATE TABLE IF NOT EXISTS strategy_research_locks (
+      strategy_id TEXT PRIMARY KEY,
+      lock_owner TEXT NOT NULL,
+      run_id TEXT NOT NULL,
+      acquired_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL
     );
 
-    for (const tr of testRuns) {
-      upsertTest.run(tr.id, tr.title, tr.exp, tr.act, evTag, tr.pass, tr.issue, now);
+    CREATE TABLE IF NOT EXISTS external_research_ingestions (
+      job_id TEXT PRIMARY KEY,
+      workflow_run_id TEXT,
+      strategy_id TEXT,
+      strategy_version TEXT,
+      timeframe TEXT NOT NULL,
+      dataset_identity TEXT NOT NULL,
+      dataset_sha256 TEXT NOT NULL,
+      result_sha256 TEXT NOT NULL,
+      source_commit_sha TEXT NOT NULL,
+      execution_mode TEXT NOT NULL,
+      validation_status TEXT NOT NULL,
+      verification_json TEXT NOT NULL,
+      envelope_json TEXT NOT NULL,
+      ingested_by TEXT NOT NULL,
+      ingested_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_eri_strategy ON external_research_ingestions(strategy_id, strategy_version, dataset_sha256);
+  `);
+}
+
+function sha256Hex(input: string): string {
+  return crypto.createHash('sha256').update(input, 'utf8').digest('hex');
+}
+
+function computeBarsSha256(bars: CandleBar[]): string {
+  if (bars.length === 0) return sha256Hex('EMPTY_BARS');
+  const first = bars[0];
+  const last = bars[bars.length - 1];
+  return sha256Hex(
+    `${bars.length}:${first.ts}:${first.open}:${first.close}:${last.ts}:${last.open}:${last.close}:${last.data_source ?? ''}`
+  );
+}
+
+function normalizeResearchTf(raw: string | null | undefined): DukascopyTimeframe {
+  const up = String(raw || 'M15').trim().toUpperCase();
+  if (up === 'M5' || up === 'M15' || up === 'M30' || up === 'H1' || up === 'H4' || up === 'D1') return up;
+  return 'M15';
+}
+
+export function acquireStrategyResearchLock(
+  strategyId: string,
+  runId: string,
+  lockOwner: string,
+  ttlMs = 15 * 60_000
+): { acquired: boolean; holder?: { lock_owner: string; run_id: string; expires_at: string } } {
+  ensureStrategyResearchCheckpointTables();
+  const tx = db.transaction(() => {
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const expiresIso = new Date(nowMs + Math.max(1000, ttlMs)).toISOString();
+    const existing = db
+      .prepare(`SELECT lock_owner, run_id, expires_at FROM strategy_research_locks WHERE strategy_id = ?`)
+      .get(strategyId) as { lock_owner: string; run_id: string; expires_at: string } | undefined;
+
+    if (existing && Date.parse(existing.expires_at) > nowMs && existing.run_id !== runId) {
+      return { acquired: false, holder: existing };
     }
 
-    results.push({
-      strategyId: s.id,
-      robustnessId: robustness.id,
-      costEvalId: costs.id,
-      robustnessScore: robustness.robustnessScore,
-      passed: robustness.passed,
-      statisticalValidation: stats,
-      testsPassed: testRuns.filter((t) => t.pass === 'PASS').length,
-      testsTotal: testRuns.length,
-    });
+    db.prepare(
+      `INSERT INTO strategy_research_locks (strategy_id, lock_owner, run_id, acquired_at, expires_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(strategy_id) DO UPDATE SET
+         lock_owner = excluded.lock_owner,
+         run_id = excluded.run_id,
+         acquired_at = excluded.acquired_at,
+         expires_at = excluded.expires_at`
+    ).run(strategyId, lockOwner, runId, nowIso, expiresIso);
+
+    return { acquired: true };
+  });
+  return tx.immediate();
+}
+
+export function releaseStrategyResearchLock(strategyId: string, runId: string): void {
+  ensureStrategyResearchCheckpointTables();
+  db.prepare(`DELETE FROM strategy_research_locks WHERE strategy_id = ? AND run_id = ?`).run(strategyId, runId);
+}
+
+function isCheckpointEvidenceValid(row: {
+  status: string;
+  stage_code: string;
+  backtest_id: string | null;
+  robustness_id: string | null;
+  cost_eval_id: string | null;
+  external_result_sha256: string | null;
+}): boolean {
+  if (row.status !== 'PASS') return false;
+  if (row.external_result_sha256) {
+    const ext = db
+      .prepare(`SELECT job_id FROM external_research_ingestions WHERE result_sha256 = ? LIMIT 1`)
+      .get(row.external_result_sha256);
+    if (!ext) return false;
+  }
+  if (row.backtest_id) {
+    const bt = db
+      .prepare(`SELECT id, total_trades FROM backtests WHERE id = ?`)
+      .get(row.backtest_id) as { id: string; total_trades: number } | undefined;
+    if (!bt) return false;
+    const rawCount = (
+      db.prepare(`SELECT COUNT(*) as c FROM backtest_trades WHERE backtest_id = ?`).get(row.backtest_id) as { c: number }
+    ).c;
+    if (rawCount !== bt.total_trades) return false;
+  }
+  if (row.cost_eval_id) {
+    const ce = db.prepare(`SELECT id FROM mgr2_cost_evaluations WHERE id = ?`).get(row.cost_eval_id);
+    if (!ce) return false;
+  }
+  if (row.robustness_id) {
+    const rb = db.prepare(`SELECT id FROM mgr2_robustness_runs WHERE id = ?`).get(row.robustness_id);
+    if (!rb) return false;
+  }
+  return true;
+}
+
+function upsertResearchCheckpoint(input: {
+  strategyId: string;
+  strategyVersion: string;
+  datasetSha256: string;
+  configHash: string;
+  stageNumber: number;
+  stageCode: string;
+  status: ResearchStageStatus;
+  executionEnv: string;
+  externalJobId?: string | null;
+  externalWorkflowRunId?: string | null;
+  externalResultSha256?: string | null;
+  backtestId?: string | null;
+  robustnessId?: string | null;
+  costEvalId?: string | null;
+  metrics?: Record<string, unknown> | null;
+  evidenceRef?: Record<string, unknown> | null;
+  reason?: string | null;
+  startedAt?: string | null;
+  completedAt?: string | null;
+}): void {
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO strategy_research_stage_checkpoints (
+      strategy_id, strategy_version, dataset_sha256, config_hash, stage_code, stage_number,
+      status, execution_env, external_job_id, external_workflow_run_id, external_result_sha256,
+      backtest_id, robustness_id, cost_eval_id, metrics_json, evidence_ref_json, reason,
+      started_at, completed_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(strategy_id, strategy_version, dataset_sha256, config_hash, stage_code) DO UPDATE SET
+      status = excluded.status,
+      execution_env = excluded.execution_env,
+      external_job_id = COALESCE(excluded.external_job_id, strategy_research_stage_checkpoints.external_job_id),
+      external_workflow_run_id = COALESCE(excluded.external_workflow_run_id, strategy_research_stage_checkpoints.external_workflow_run_id),
+      external_result_sha256 = COALESCE(excluded.external_result_sha256, strategy_research_stage_checkpoints.external_result_sha256),
+      backtest_id = COALESCE(excluded.backtest_id, strategy_research_stage_checkpoints.backtest_id),
+      robustness_id = COALESCE(excluded.robustness_id, strategy_research_stage_checkpoints.robustness_id),
+      cost_eval_id = COALESCE(excluded.cost_eval_id, strategy_research_stage_checkpoints.cost_eval_id),
+      metrics_json = COALESCE(excluded.metrics_json, strategy_research_stage_checkpoints.metrics_json),
+      evidence_ref_json = COALESCE(excluded.evidence_ref_json, strategy_research_stage_checkpoints.evidence_ref_json),
+      reason = excluded.reason,
+      started_at = COALESCE(excluded.started_at, strategy_research_stage_checkpoints.started_at),
+      completed_at = excluded.completed_at,
+      updated_at = excluded.updated_at`
+  ).run(
+    input.strategyId,
+    input.strategyVersion,
+    input.datasetSha256,
+    input.configHash,
+    input.stageCode,
+    input.stageNumber,
+    input.status,
+    input.executionEnv,
+    input.externalJobId ?? null,
+    input.externalWorkflowRunId ?? null,
+    input.externalResultSha256 ?? null,
+    input.backtestId ?? null,
+    input.robustnessId ?? null,
+    input.costEvalId ?? null,
+    input.metrics ? JSON.stringify(input.metrics) : null,
+    input.evidenceRef ? JSON.stringify(input.evidenceRef) : null,
+    input.reason ?? null,
+    input.startedAt ?? now,
+    input.completedAt ?? null,
+    now
+  );
+}
+
+function computeStrategyConfigHash(input: {
+  strategyId: string;
+  strategyVersion: string;
+  strategyCode: string;
+  timeframe: string;
+  paramsJson: string;
+  dataSourceScope: string;
+  datasetSha256: string;
+  maxBarsSlice: number | null;
+}): string {
+  return sha256Hex(
+    JSON.stringify({
+      strategyId: input.strategyId,
+      strategyVersion: input.strategyVersion,
+      strategyCode: input.strategyCode,
+      timeframe: input.timeframe,
+      paramsJson: input.paramsJson,
+      dataSourceScope: input.dataSourceScope,
+      datasetSha256: input.datasetSha256,
+      maxBarsSlice: input.maxBarsSlice,
+      protocolVersion: 'TWELVE_STAGE_V2',
+    })
+  );
+}
+
+function runSeededMonteCarloBounded(
+  pnls: number[],
+  initialBalance: number,
+  pathsRequested: number
+): {
+  status: string;
+  simulations: number;
+  worstDrawdown95Pct: number | null;
+  medianProfit: number | null;
+  positivePathRatePct: number | null;
+  exceedsInstitutional6PctLimit: boolean | null;
+} {
+  if (pnls.length < 4) {
+    return {
+      status: 'INSUFFICIENT_TRADES_FOR_MC',
+      simulations: 0,
+      worstDrawdown95Pct: null,
+      medianProfit: null,
+      positivePathRatePct: null,
+      exceedsInstitutional6PctLimit: null,
+    };
+  }
+  const paths = Math.min(20_000, Math.max(50, Math.trunc(pathsRequested)));
+  const finalProfits: number[] = [];
+  const maxDds: number[] = [];
+  let seed = 42197;
+  const nextRand = () => {
+    seed = (seed * 1664525 + 1013904223) % 4294967296;
+    return seed / 4294967296;
+  };
+  for (let p = 0; p < paths; p++) {
+    let eq = initialBalance;
+    let pk = initialBalance;
+    let dd = 0;
+    for (let k = 0; k < pnls.length; k++) {
+      const idx = Math.floor(nextRand() * pnls.length);
+      eq += pnls[idx];
+      if (eq > pk) pk = eq;
+      const curDd = pk > 0 ? ((pk - eq) / pk) * 100 : 0;
+      if (curDd > dd) dd = curDd;
+    }
+    finalProfits.push(Number((eq - initialBalance).toFixed(2)));
+    maxDds.push(Number(dd.toFixed(2)));
+  }
+  finalProfits.sort((a, b) => a - b);
+  maxDds.sort((a, b) => a - b);
+  const worstDd95 = maxDds[Math.min(paths - 1, Math.floor(paths * 0.95))];
+  return {
+    status: 'COMPLETED',
+    simulations: paths,
+    worstDrawdown95Pct: worstDd95,
+    medianProfit: finalProfits[Math.floor(paths * 0.5)],
+    positivePathRatePct: Number(((finalProfits.filter((v) => v > 0).length / paths) * 100).toFixed(1)),
+    exceedsInstitutional6PctLimit: worstDd95 > 6,
+  };
+}
+
+function buildSeparatedStrategyStatuses(
+  strategy: StrategyRow,
+  checkpoints: StrategyResearchCheckpointView[],
+  gateRow: Record<string, any> | null
+) {
+  const byCode = new Map(checkpoints.map((c) => [c.stageCode, c]));
+  const execDone = checkpoints.filter((c) => c.status === 'PASS' || c.status === 'FAIL').length;
+  const hasBlockedData = checkpoints.some((c) => c.status === 'BLOCKED_DATA_UNAVAILABLE');
+  const hasExternalPending = checkpoints.some((c) => c.status === 'DISPATCHED_EXTERNAL');
+  const hasFailedExec = checkpoints.some((c) => c.status === 'FAIL');
+
+  const statStages = ['OUT_OF_SAMPLE_VALIDATION', 'WALK_FORWARD_VALIDATION', 'OVERFITTING_ANALYSIS', 'PBO_AND_DSR', 'MONTE_CARLO_AND_BOOTSTRAP', 'ROBUSTNESS_AND_STRESS_TESTING'];
+  const statStatuses = statStages.map((code) => byCode.get(code)?.status ?? 'PENDING');
+  const statisticalValidationStatus = statStatuses.every((s) => s === 'PASS')
+    ? 'STATISTICAL_GATES_PASSED'
+    : statStatuses.some((s) => s === 'FAIL')
+      ? 'STATISTICAL_GATES_FAILED'
+      : statStatuses.some((s) => s === 'DISPATCHED_EXTERNAL')
+        ? 'AWAITING_EXTERNAL_COMPUTE'
+        : hasBlockedData
+          ? 'BLOCKED_DATA_UNAVAILABLE'
+          : 'NOT_COMPLETED';
+
+  const mgr3 = String(gateRow?.mgr003_risk_review_status ?? 'PENDING');
+  const mgr4 = String(gateRow?.mgr004_quality_review_status ?? 'PENDING');
+  const ceo = String(gateRow?.ceo_approval_status ?? 'PENDING');
+
+  const independentAuditStatus =
+    mgr3 === 'APPROVED' && mgr4 === 'APPROVED'
+      ? 'APPROVED_BY_MGR003_AND_MGR004'
+      : mgr3 === 'REJECTED' || mgr4 === 'REJECTED'
+        ? 'REJECTED_BY_AUDIT'
+        : byCode.get('INDEPENDENT_VALIDATION')?.status === 'PASS'
+          ? 'EVIDENCE_READBACK_VERIFIED_PENDING_HUMAN_REVIEW'
+          : 'PENDING';
+
+  const finalApprovalStatus =
+    ceo === 'APPROVED' && gateRow?.demo_trading_eligible === 1
+      ? 'APPROVED_DEMO_ELIGIBLE'
+      : ceo === 'REJECTED'
+        ? 'REJECTED_BY_CEO'
+        : 'PENDING_CEO_APPROVAL';
+
+  const testExecutionStatus = hasBlockedData
+    ? 'BLOCKED_DATA_UNAVAILABLE'
+    : execDone === 0 && hasExternalPending
+      ? 'DISPATCHED_EXTERNAL'
+      : execDone === TWELVE_RESEARCH_STAGES.length && !hasFailedExec
+        ? 'ALL_STAGES_EXECUTED_PASS'
+        : hasFailedExec
+          ? 'EXECUTED_WITH_FAILURES'
+          : execDone > 0
+            ? hasExternalPending
+              ? 'PARTIAL_AWAITING_EXTERNAL_COMPUTE'
+              : 'PARTIAL_EXECUTED'
+            : 'NOT_RUN';
+
+  const verifiedPassCount = checkpoints.filter((c) => c.status === 'PASS').length;
+  return {
+    strategyLifecycleStatus: strategy.status,
+    researchProtocolStage: `${verifiedPassCount}/${TWELVE_RESEARCH_STAGES.length}`,
+    testExecutionStatus,
+    statisticalValidationStatus,
+    independentAuditStatus,
+    finalApprovalStatus,
+  };
+}
+
+export function buildStrategyExternalComputeDispatchManifest(
+  strategyId: string,
+  opts?: { stagesRequested?: number[]; mcPaths?: number; bootstrapIterations?: number; seed?: number }
+): TargetedExternalDispatchManifest {
+  ensureStrategyResearchCheckpointTables();
+  const s = db.prepare(`SELECT * FROM strategies WHERE id = ?`).get(strategyId) as StrategyRow | undefined;
+  if (!s) throw new Error(`STRATEGY_NOT_FOUND: ${strategyId}`);
+  return buildTargetedExternalDispatchManifest({
+    strategyId: s.id,
+    strategyVersion: s.current_version,
+    strategyCode: s.code,
+    timeframe: s.timeframe || 'M15',
+    stagesRequested: opts?.stagesRequested ?? [4, 6, 7, 8, 10],
+    mcPaths: opts?.mcPaths ?? 1000,
+    bootstrapIterations: opts?.bootstrapIterations ?? 1000,
+    seed: opts?.seed ?? 42,
+  });
+}
+
+export function ingestExternalResearchResultForStrategy(
+  strategyId: string,
+  rawEnvelope: unknown,
+  actorId = 'MGR-002',
+  actorRole = 'DIRECTOR'
+) {
+  ensureStrategyResearchCheckpointTables();
+  const s = db.prepare(`SELECT * FROM strategies WHERE id = ?`).get(strategyId) as StrategyRow | undefined;
+  if (!s) throw new Error(`STRATEGY_NOT_FOUND: ${strategyId}`);
+
+  const verification = verifyExternalResearchResult(rawEnvelope, {
+    requireMatchingCodeVersion: true,
+    requireLocalDatasetVerification: true,
+    expectedStrategyId: s.id,
+    expectedStrategyVersion: s.current_version,
+  });
+  if (!verification.valid) {
+    throw new Error(`EXTERNAL_RESULT_VERIFICATION_FAILED: ${verification.errors.join(' | ')}`);
   }
 
-  db.prepare(`UPDATE mgr2_engines SET last_run_at = ?, last_output_summary = ?, updated_at = ? WHERE engine_id = 'STR-23'`).run(
-    now,
-    `SUPREME STRATEGY RESEARCH COMPLETION PROGRAM executed strictly for STRAT-001 and STRAT-002 (honest statistical gates)`,
+  const envelope = rawEnvelope as ExternalResearchResultEnvelope;
+  const now = new Date().toISOString();
+
+  // Persist verified external envelope idempotently (keyed by job_id)
+  db.prepare(
+    `INSERT INTO external_research_ingestions (
+      job_id, workflow_run_id, strategy_id, strategy_version, timeframe, dataset_identity,
+      dataset_sha256, result_sha256, source_commit_sha, execution_mode, validation_status,
+      verification_json, envelope_json, ingested_by, ingested_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(job_id) DO UPDATE SET
+      verification_json = excluded.verification_json,
+      ingested_at = excluded.ingested_at`
+  ).run(
+    envelope.jobId,
+    envelope.workflowRunId ?? null,
+    s.id,
+    s.current_version,
+    envelope.timeframe,
+    envelope.datasetIdentity,
+    envelope.datasetSha256,
+    envelope.resultSha256,
+    envelope.sourceCommitSha,
+    envelope.executionMode,
+    envelope.validationStatus,
+    JSON.stringify(verification),
+    JSON.stringify(envelope),
+    actorId,
     now
   );
 
-  appendAuditLog(actorId, actorRole, 'RUN_SUPREME_STRATEGY_RESEARCH_COMPLETION', 'strategies', 'STRAT-001_STRAT-002', { results });
-  return { status: 'COMPLETED', completedAt: now, results };
+  // Align configHash with current strategy configuration for DUKASCOPY_6YR_BID_ASK
+  const configHash = computeStrategyConfigHash({
+    strategyId: s.id,
+    strategyVersion: s.current_version,
+    strategyCode: s.code,
+    timeframe: s.timeframe || 'M15',
+    paramsJson: s.params_json,
+    dataSourceScope: 'DUKASCOPY_6YR_BID_ASK',
+    datasetSha256: envelope.datasetSha256,
+    maxBarsSlice: null,
+  });
+
+  const stageResults = envelope.stageResults ?? [];
+  const appliedStages: Array<{ stageNumber: number; stageCode: string; status: string }> = [];
+  for (const sr of stageResults) {
+    const def = TWELVE_RESEARCH_STAGES.find((t) => t.stageCode === sr.stageCode || t.stageNumber === sr.stageNumber);
+    if (!def) continue;
+    // Never allow external ingestion to directly self-complete Independent Audit or Final Approval
+    if (def.stageNumber === 11 || def.stageNumber === 12) continue;
+    upsertResearchCheckpoint({
+      strategyId: s.id,
+      strategyVersion: s.current_version,
+      datasetSha256: envelope.datasetSha256,
+      configHash,
+      stageNumber: def.stageNumber,
+      stageCode: def.stageCode,
+      status: sr.status,
+      executionEnv: envelope.executionMode,
+      externalJobId: envelope.jobId,
+      externalWorkflowRunId: envelope.workflowRunId ?? null,
+      externalResultSha256: envelope.resultSha256,
+      metrics: sr.metrics ?? null,
+      evidenceRef: {
+        ...(sr.evidenceRef ?? {}),
+        source: 'EXTERNAL_VERIFIED_ENVELOPE',
+        jobId: envelope.jobId,
+        workflowRunId: envelope.workflowRunId ?? null,
+        resultSha256: envelope.resultSha256,
+        datasetSha256: envelope.datasetSha256,
+      },
+      reason: sr.reason ?? null,
+      completedAt: envelope.executedAtUtc,
+    });
+    appliedStages.push({ stageNumber: def.stageNumber, stageCode: def.stageCode, status: sr.status });
+  }
+
+  // Sync mgr2_test_runs honestly for applied external stages
+  const upsertTest = db.prepare(
+    `INSERT INTO mgr2_test_runs (test_id, title, expected_result, actual_result, evidence, pass_or_fail, remaining_issues, executed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(test_id) DO UPDATE SET
+       actual_result = excluded.actual_result,
+       evidence = excluded.evidence,
+       pass_or_fail = excluded.pass_or_fail,
+       remaining_issues = excluded.remaining_issues,
+       executed_at = excluded.executed_at`
+  );
+  for (const st of appliedStages) {
+    const rawSr = stageResults.find((x) => x.stageCode === st.stageCode || x.stageNumber === st.stageNumber);
+    upsertTest.run(
+      `TEST-${s.id}-S${String(st.stageNumber).padStart(2, '0')}-${st.stageCode}`,
+      `${st.stageCode} (${s.id})`,
+      'Verified external compute result passing strict governance thresholds',
+      `status=${st.status} metrics=${JSON.stringify(rawSr?.metrics ?? {})}`,
+      `EXT jobId=${envelope.jobId} runId=${envelope.workflowRunId ?? 'N/A'} resultSha256=${envelope.resultSha256} datasetSha256=${envelope.datasetSha256}`,
+      st.status === 'PASS' ? 'PASS' : 'FAIL',
+      rawSr?.reason ?? 'None',
+      envelope.executedAtUtc
+    );
+  }
+
+  const gate = syncStrategyApprovalGate(s.id);
+  appendAuditLog(actorId, actorRole, 'INGEST_EXTERNAL_RESEARCH_RESULT', 'external_research_ingestions', envelope.jobId, {
+    strategyId: s.id,
+    strategyVersion: s.current_version,
+    resultSha256: envelope.resultSha256,
+    datasetSha256: envelope.datasetSha256,
+    appliedStages,
+    approvalGranted: false,
+  });
+
+  return {
+    ingested: true,
+    approvalGranted: false,
+    strategyId: s.id,
+    jobId: envelope.jobId,
+    workflowRunId: envelope.workflowRunId ?? null,
+    resultSha256: envelope.resultSha256,
+    appliedStages,
+    verification,
+    gate,
+  };
+}
+
+export function getStrategyResearchCompletionStatus(strategyId: string) {
+  ensureStrategyResearchCheckpointTables();
+  const s = db.prepare(`SELECT * FROM strategies WHERE id = ?`).get(strategyId) as StrategyRow | undefined;
+  if (!s) return null;
+
+  const lockRow = db
+    .prepare(`SELECT lock_owner, run_id, acquired_at, expires_at FROM strategy_research_locks WHERE strategy_id = ?`)
+    .get(strategyId) as { lock_owner: string; run_id: string; acquired_at: string; expires_at: string } | undefined;
+  const lockActive = Boolean(lockRow && Date.parse(lockRow.expires_at) > Date.now());
+
+  const latestRun = db
+    .prepare(`SELECT * FROM strategy_research_runs WHERE strategy_id = ? ORDER BY started_at DESC LIMIT 1`)
+    .get(strategyId) as Record<string, any> | undefined;
+
+  const rawCheckpoints = db
+    .prepare(
+      latestRun
+        ? `SELECT * FROM strategy_research_stage_checkpoints WHERE strategy_id = ? AND strategy_version = ? AND dataset_sha256 = ? AND config_hash = ? ORDER BY stage_number ASC`
+        : `SELECT * FROM strategy_research_stage_checkpoints WHERE strategy_id = ? ORDER BY updated_at DESC, stage_number ASC`
+    )
+    .all(
+      ...(latestRun
+        ? [strategyId, latestRun.strategy_version, latestRun.dataset_sha256, latestRun.config_hash]
+        : [strategyId])
+    ) as Array<Record<string, any>>;
+
+  const cpMap = new Map<string, StrategyResearchCheckpointView>();
+  for (const r of rawCheckpoints) {
+    if (cpMap.has(r.stage_code)) continue;
+    cpMap.set(r.stage_code, {
+      stageNumber: r.stage_number,
+      stageCode: r.stage_code,
+      title: TWELVE_RESEARCH_STAGES.find((t) => t.stageCode === r.stage_code)?.title ?? r.stage_code,
+      status: r.status as ResearchStageStatus,
+      reusedFromCheckpoint: false,
+      executionEnv: r.execution_env,
+      externalJobId: r.external_job_id ?? null,
+      externalWorkflowRunId: r.external_workflow_run_id ?? null,
+      externalResultSha256: r.external_result_sha256 ?? null,
+      backtestId: r.backtest_id ?? null,
+      robustnessId: r.robustness_id ?? null,
+      costEvalId: r.cost_eval_id ?? null,
+      metrics: r.metrics_json ? JSON.parse(r.metrics_json) : null,
+      evidenceRef: r.evidence_ref_json ? JSON.parse(r.evidence_ref_json) : null,
+      reason: r.reason ?? null,
+      startedAt: r.started_at ?? null,
+      completedAt: r.completed_at ?? null,
+    });
+  }
+
+  const checkpoints: StrategyResearchCheckpointView[] = TWELVE_RESEARCH_STAGES.map(
+    (def) =>
+      cpMap.get(def.stageCode) ?? {
+        stageNumber: def.stageNumber,
+        stageCode: def.stageCode,
+        title: def.title,
+        status: 'PENDING',
+        reusedFromCheckpoint: false,
+        executionEnv: 'UNEXECUTED',
+        externalJobId: null,
+        externalWorkflowRunId: null,
+        externalResultSha256: null,
+        backtestId: null,
+        robustnessId: null,
+        costEvalId: null,
+        metrics: null,
+        evidenceRef: null,
+        reason: null,
+        startedAt: null,
+        completedAt: null,
+      }
+  );
+
+  const gateRow = db.prepare(`SELECT * FROM mgr2_approval_gates WHERE strategy_id = ?`).get(strategyId) as Record<string, any> | null;
+  const protoRow = db.prepare(`SELECT * FROM mgr2_strategy_protocols WHERE strategy_id = ?`).get(strategyId) as Record<string, any> | null;
+  const latestIngestion = db
+    .prepare(
+      `SELECT job_id, workflow_run_id, dataset_sha256, result_sha256, execution_mode, validation_status, ingested_at
+       FROM external_research_ingestions WHERE strategy_id = ? ORDER BY ingested_at DESC LIMIT 1`
+    )
+    .get(strategyId) ?? null;
+
+  return {
+    strategyId: s.id,
+    strategyCode: s.code,
+    strategyVersion: s.current_version,
+    timeframe: s.timeframe,
+    statuses: buildSeparatedStrategyStatuses(s, checkpoints, gateRow),
+    lock: {
+      active: lockActive,
+      holder: lockActive ? lockRow : null,
+    },
+    latestRun: latestRun ?? null,
+    checkpoints,
+    protocol: protoRow ?? null,
+    approvalGate: gateRow ?? null,
+    latestExternalIngestion: latestIngestion,
+  };
+}
+
+export function runSupremeStrategyResearchCompletionProgram(
+  actorId = 'MGR-002',
+  actorRole = 'DIRECTOR',
+  opts?: StrategyResearchCompletionOptions
+) {
+  ensureStrategyResearchCheckpointTables();
+  const executionMode: ResearchExecutionMode = opts?.executionMode ?? 'COORDINATOR_ONLY';
+  const requestedScope: ResearchDataSourceScope = opts?.dataSourceScope ?? 'DUKASCOPY_6YR_BID_ASK';
+  const resumeEnabled = opts?.resume !== false;
+  const forceRerun = Boolean(opts?.forceRerun);
+  const selectedStagesSet = new Set(
+    opts?.stages?.length ? opts.stages.filter((n) => n >= 1 && n <= 12) : TWELVE_RESEARCH_STAGES.map((t) => t.stageNumber)
+  );
+  const mcPaths = Math.min(20_000, Math.max(50, Math.trunc(opts?.mcPaths ?? 200)));
+  const wfFoldCount = Math.min(6, Math.max(2, Math.trunc(opts?.wfFoldCount ?? 3)));
+  const maxBarsSlice = typeof opts?.maxBarsSlice === 'number' && opts.maxBarsSlice > 0 ? Math.trunc(opts.maxBarsSlice) : null;
+  const executionEnv =
+    process.env.GITHUB_ACTIONS === 'true'
+      ? 'GITHUB_ACTIONS_ISOLATED_RUNNER'
+      : executionMode === 'TARGETED_LOCAL_LIGHT'
+        ? 'LOCAL_ISOLATED_RUNNER'
+        : 'RENDER_COORDINATOR';
+
+  const strategies = (
+    opts?.strategyId
+      ? db.prepare(`SELECT * FROM strategies WHERE id = ?`).all(opts.strategyId)
+      : db.prepare(`SELECT * FROM strategies ORDER BY id ASC`).all()
+  ) as StrategyRow[];
+
+  if (opts?.strategyId && strategies.length === 0) {
+    throw new Error(`STRATEGY_NOT_FOUND: ${opts.strategyId}`);
+  }
+
+  const results: Array<Record<string, any>> = [];
+  const programStartedAt = new Date().toISOString();
+
+  for (const s of strategies) {
+    const runId = `SRUN-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const lockOwner = opts?.lockOwner ?? `${actorId}:${runId}`;
+    const lockAcquire = acquireStrategyResearchLock(s.id, runId, lockOwner, opts?.lockTtlMs ?? 15 * 60_000);
+    if (!lockAcquire.acquired) {
+      throw new Error(
+        `STRATEGY_RUN_LOCKED: Strategy ${s.id} is already being executed by ${lockAcquire.holder?.lock_owner ?? 'another worker'} (runId=${lockAcquire.holder?.run_id ?? 'unknown'}, expiresAt=${lockAcquire.holder?.expires_at ?? 'unknown'}).`
+      );
+    }
+
+    try {
+      if (executionMode === 'INGEST_EXTERNAL') {
+        if (!opts?.externalEnvelope) {
+          throw new Error('EXTERNAL_ENVELOPE_REQUIRED: executionMode=INGEST_EXTERNAL requires externalEnvelope.');
+        }
+        const ingested = ingestExternalResearchResultForStrategy(s.id, opts.externalEnvelope, actorId, actorRole);
+        results.push({
+          strategyId: s.id,
+          strategyCode: s.code,
+          strategyVersion: s.current_version,
+          runId,
+          executionMode,
+          ingested,
+          status: getStrategyResearchCompletionStatus(s.id),
+        });
+        continue;
+      }
+
+      const tf = s.timeframe || 'M15';
+      const dukTf = normalizeResearchTf(tf);
+      const effectiveScope: ResearchDataSourceScope =
+        opts?.customBars
+          ? 'MARKET_DATA_REAL'
+          : requestedScope === 'DUKASCOPY_6YR_BID_ASK' && !isDukascopyArchiveAvailable(dukTf)
+            ? 'ARCHIVE_CSV_SPOT'
+            : requestedScope;
+
+      // Resolve dataset identity & cryptographic SHA-256 without loading huge files twice
+      let datasetIdentity = effectiveScope === 'DUKASCOPY_6YR_BID_ASK' ? DUKASCOPY_SOURCE_ID : effectiveScope;
+      let datasetSha256 = opts?.datasetSha256Override ?? '';
+      let dataAvailable = true;
+      let dataUnavailableReason: string | null = null;
+      let dukascopyIntegrity: ReturnType<typeof loadDukascopyBidAskArchive>['report'] | null = null;
+      let loadedBars: CandleBar[] | null = null;
+      let isBarsForEval: CandleBar[] = [];
+      let oosBarsForEval: CandleBar[] = [];
+      let embargoCount = 0;
+
+      try {
+        if (opts?.customBars) {
+          loadedBars = opts.customBars;
+          datasetIdentity = loadedBars[0]?.data_source ?? 'CUSTOM_BARS';
+          if (!datasetSha256) datasetSha256 = computeBarsSha256(loadedBars);
+          if (loadedBars.length < 60) {
+            dataAvailable = false;
+            dataUnavailableReason = `INSUFFICIENT_BARS: ${loadedBars.length}/60 bars available`;
+          } else {
+            embargoCount = Math.max(2, Math.min(8, Math.floor(loadedBars.length * 0.03)));
+            const splitIdx = Math.floor(loadedBars.length * 0.6);
+            isBarsForEval = loadedBars.slice(0, Math.max(20, splitIdx - Math.floor(embargoCount / 2)));
+            oosBarsForEval = loadedBars.slice(Math.min(loadedBars.length - 10, splitIdx + Math.ceil(embargoCount / 2)));
+          }
+        } else if (effectiveScope === 'DUKASCOPY_6YR_BID_ASK') {
+          if (!isDukascopyArchiveAvailable(dukTf)) {
+            dataAvailable = false;
+            datasetSha256 = datasetSha256 || sha256Hex(`MISSING:${DUKASCOPY_SOURCE_ID}:${dukTf}`);
+            dataUnavailableReason = `DUKASCOPY_ARCHIVE_MISSING: ${dukTf}`;
+          } else {
+            const loaded = loadDukascopyBidAskArchive(dukTf, { useCache: false });
+            dukascopyIntegrity = loaded.report;
+            datasetSha256 = datasetSha256 || loaded.report.sha256;
+            const split = getDukascopyStrictIsOosSplit(dukTf);
+            const sliceTail = <T,>(arr: T[]): T[] =>
+              maxBarsSlice && arr.length > maxBarsSlice ? arr.slice(arr.length - maxBarsSlice) : arr;
+            const mapBar = (b: (typeof split.inSampleBars)[number], label: string): CandleBar => ({
+              ts: b.ts,
+              open: b.bidOpen,
+              high: b.bidHigh,
+              low: b.bidLow,
+              close: b.bidClose,
+              volume: b.tickCount,
+              spread: b.spreadMean,
+              data_source: label,
+              is_demo: 0,
+            });
+            isBarsForEval = sliceTail(split.inSampleBars).map((b) => mapBar(b, DUKASCOPY_SOURCE_ID));
+            oosBarsForEval = sliceTail(split.outOfSampleBars).map((b) => mapBar(b, DUKASCOPY_SOURCE_ID));
+            loadedBars = isBarsForEval
+              .concat(split.embargoBars.map((b) => mapBar(b, DUKASCOPY_SOURCE_ID)))
+              .concat(oosBarsForEval);
+            embargoCount = split.embargoBars.length;
+            if (loaded.report.validBarsCount < 60) {
+              dataAvailable = false;
+              dataUnavailableReason = `DUKASCOPY_INSUFFICIENT_BARS: ${loaded.report.validBarsCount}/60`;
+            }
+          }
+        } else if (effectiveScope === 'ARCHIVE_CSV_SPOT') {
+          const archiveTf = normalizeExtendedArchiveTimeframe(tf);
+          if (!archiveTf) {
+            dataAvailable = false;
+            datasetSha256 = datasetSha256 || sha256Hex(`UNSUPPORTED_ARCHIVE_TF:${tf}`);
+            dataUnavailableReason = `ARCHIVE_CSV_UNSUPPORTED_TIMEFRAME: ${tf}`;
+          } else {
+            const archive = loadExtendedCsvHistoricalArchive(archiveTf, { excludeClosedMarketFlatBars: true });
+            const split = getExtendedCsvArchiveIsOosSplit(archiveTf);
+            datasetIdentity = 'ARCHIVE_CSV_SPOT';
+            datasetSha256 = datasetSha256 || archive.sha256;
+            const sliceTail = (arr: CandleBar[]): CandleBar[] =>
+              maxBarsSlice && arr.length > maxBarsSlice ? arr.slice(arr.length - maxBarsSlice) : arr;
+            isBarsForEval = sliceTail(split.inSampleBars);
+            oosBarsForEval = sliceTail(split.outOfSampleBars);
+            loadedBars = sliceTail(archive.bars);
+            embargoCount = split.embargoCount;
+            if (archive.bars.length < 60) {
+              dataAvailable = false;
+              dataUnavailableReason = `ARCHIVE_CSV_INSUFFICIENT_BARS: ${archive.bars.length}/60`;
+            }
+          }
+        } else {
+          const rawDbBars = db
+            .prepare(
+              `SELECT ts, open, high, low, close, volume, spread, data_source, is_demo
+               FROM market_data WHERE symbol = 'XAUUSD' AND timeframe = ? ORDER BY ts ASC`
+            )
+            .all(tf) as CandleBar[];
+          const selected = selectSingleSourceSeries(rawDbBars, {
+            allowDemoData: effectiveScope === 'DEMO',
+            preferDemoOnly: effectiveScope === 'DEMO',
+          });
+          loadedBars = selected.bars;
+          datasetIdentity = selected.sourceFamily || effectiveScope;
+          datasetSha256 = datasetSha256 || computeBarsSha256(loadedBars);
+          if (loadedBars.length < 60) {
+            dataAvailable = false;
+            dataUnavailableReason = `INSUFFICIENT_MARKET_DATA_BARS: ${loadedBars.length}/60 for ${tf}`;
+          } else {
+            embargoCount = Math.max(2, Math.min(8, Math.floor(loadedBars.length * 0.03)));
+            const splitIdx = Math.floor(loadedBars.length * 0.6);
+            isBarsForEval = loadedBars.slice(0, Math.max(20, splitIdx - Math.floor(embargoCount / 2)));
+            oosBarsForEval = loadedBars.slice(Math.min(loadedBars.length - 10, splitIdx + Math.ceil(embargoCount / 2)));
+          }
+        }
+      } catch (dataErr) {
+        dataAvailable = false;
+        datasetSha256 = datasetSha256 || sha256Hex(`DATA_ERROR:${effectiveScope}:${tf}`);
+        dataUnavailableReason = dataErr instanceof Error ? dataErr.message : String(dataErr);
+      }
+
+      const configHash = computeStrategyConfigHash({
+        strategyId: s.id,
+        strategyVersion: s.current_version,
+        strategyCode: s.code,
+        timeframe: tf,
+        paramsJson: s.params_json,
+        dataSourceScope: effectiveScope,
+        datasetSha256,
+        maxBarsSlice,
+      });
+
+      const runStartedAt = new Date().toISOString();
+      db.prepare(
+        `INSERT INTO strategy_research_runs (
+          run_id, strategy_id, strategy_version, dataset_identity, dataset_sha256, config_hash,
+          execution_mode, execution_env, status, current_stage, summary_json, started_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'RUNNING', 0, '{}', ?, ?)`
+      ).run(runId, s.id, s.current_version, datasetIdentity, datasetSha256, configHash, executionMode, executionEnv, runStartedAt, runStartedAt);
+
+      const baseParams = JSON.parse(s.params_json) as StrategyParams;
+      const emp5 = getActiveEmp005Weights();
+      const mgr2 = getActiveMgr002Weights();
+      const simCostOpts = {
+        initialBalance: 10_000,
+        spreadPips: 2.2,
+        commissionPerLot: 3.5,
+        slippagePips: 0.5,
+        swapPerNight: 3.0,
+        riskPerTradePct: 0.5,
+        strategyCode: s.code,
+        fidelityMode: 'RULE_FAITHFUL' as SimulatorFidelityMode,
+        timeframe: tf,
+      };
+
+      const stageViews: StrategyResearchCheckpointView[] = [];
+      const blockingReasons: string[] = [];
+      let histBacktestId: string | null = null;
+      let oosBacktestId: string | null = null;
+      let costEvalId: string | null = null;
+      let robustnessId: string | null = null;
+      let fullSampleSimCache: ReturnType<typeof simulateStrategyOnBars> | null = null;
+      let oosSimSummary: { inSampleTrades: number; inSamplePf: number; oosTrades: number; oosPf: number; oosNetProfit: number } | null = null;
+      let wfSummary: { positiveWindows: number; totalFolds: number; strictlyNonOverlapping: boolean } | null = null;
+      let dsrPboSummary: ReturnType<typeof computePurgedDsrAndPbo> | null = null;
+      let bootstrapSummary: ReturnType<typeof computeBootstrapCI> | null = null;
+      let mcSummary: ReturnType<typeof runSeededMonteCarloBounded> | null = null;
+      let stressNetProfit: number | null = null;
+      let dispatchManifest: TargetedExternalDispatchManifest | null = null;
+      let dataBlockedHalted = false;
+
+      const getExistingCheckpoint = (stageCode: string) =>
+        db
+          .prepare(
+            `SELECT * FROM strategy_research_stage_checkpoints
+             WHERE strategy_id = ? AND strategy_version = ? AND dataset_sha256 = ? AND config_hash = ? AND stage_code = ?`
+          )
+          .get(s.id, s.current_version, datasetSha256, configHash, stageCode) as Record<string, any> | undefined;
+
+      const upsertTest = db.prepare(
+        `INSERT INTO mgr2_test_runs (test_id, title, expected_result, actual_result, evidence, pass_or_fail, remaining_issues, executed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(test_id) DO UPDATE SET
+           actual_result = excluded.actual_result,
+           evidence = excluded.evidence,
+           pass_or_fail = excluded.pass_or_fail,
+           remaining_issues = excluded.remaining_issues,
+           executed_at = excluded.executed_at`
+      );
+
+      for (const stageDef of TWELVE_RESEARCH_STAGES) {
+        if (!selectedStagesSet.has(stageDef.stageNumber)) {
+          const existing = getExistingCheckpoint(stageDef.stageCode);
+          stageViews.push({
+            stageNumber: stageDef.stageNumber,
+            stageCode: stageDef.stageCode,
+            title: stageDef.title,
+            status: (existing?.status as ResearchStageStatus) ?? 'PENDING',
+            reusedFromCheckpoint: Boolean(existing),
+            executionEnv: existing?.execution_env ?? 'UNEXECUTED',
+            externalJobId: existing?.external_job_id ?? null,
+            externalWorkflowRunId: existing?.external_workflow_run_id ?? null,
+            externalResultSha256: existing?.external_result_sha256 ?? null,
+            backtestId: existing?.backtest_id ?? null,
+            robustnessId: existing?.robustness_id ?? null,
+            costEvalId: existing?.cost_eval_id ?? null,
+            metrics: existing?.metrics_json ? JSON.parse(existing.metrics_json) : null,
+            evidenceRef: existing?.evidence_ref_json ? JSON.parse(existing.evidence_ref_json) : null,
+            reason: existing?.reason ?? 'Not selected in requested stages',
+            startedAt: existing?.started_at ?? null,
+            completedAt: existing?.completed_at ?? null,
+          });
+          continue;
+        }
+
+        // Check resume / idempotency before executing stage
+        const existing = getExistingCheckpoint(stageDef.stageCode);
+        if (
+          resumeEnabled &&
+          !forceRerun &&
+          existing &&
+          isCheckpointEvidenceValid({
+            status: existing.status,
+            stage_code: existing.stage_code,
+            backtest_id: existing.backtest_id ?? null,
+            robustness_id: existing.robustness_id ?? null,
+            cost_eval_id: existing.cost_eval_id ?? null,
+            external_result_sha256: existing.external_result_sha256 ?? null,
+          })
+        ) {
+          if (stageDef.stageCode === 'HISTORICAL_BACKTESTING') histBacktestId = existing.backtest_id ?? histBacktestId;
+          if (stageDef.stageCode === 'OUT_OF_SAMPLE_VALIDATION') oosBacktestId = existing.backtest_id ?? oosBacktestId;
+          if (stageDef.stageCode === 'TRANSACTION_COSTS_AND_SLIPPAGE') costEvalId = existing.cost_eval_id ?? costEvalId;
+          if (stageDef.stageCode === 'ROBUSTNESS_AND_STRESS_TESTING') robustnessId = existing.robustness_id ?? robustnessId;
+          stageViews.push({
+            stageNumber: stageDef.stageNumber,
+            stageCode: stageDef.stageCode,
+            title: stageDef.title,
+            status: existing.status as ResearchStageStatus,
+            reusedFromCheckpoint: true,
+            executionEnv: existing.execution_env,
+            externalJobId: existing.external_job_id ?? null,
+            externalWorkflowRunId: existing.external_workflow_run_id ?? null,
+            externalResultSha256: existing.external_result_sha256 ?? null,
+            backtestId: existing.backtest_id ?? null,
+            robustnessId: existing.robustness_id ?? null,
+            costEvalId: existing.cost_eval_id ?? null,
+            metrics: existing.metrics_json ? JSON.parse(existing.metrics_json) : null,
+            evidenceRef: existing.evidence_ref_json ? JSON.parse(existing.evidence_ref_json) : null,
+            reason: existing.reason ?? 'Reused valid PASS checkpoint',
+            startedAt: existing.started_at ?? null,
+            completedAt: existing.completed_at ?? null,
+          });
+          continue;
+        }
+
+        // In COORDINATOR_ONLY mode, preserve verified external outcomes and otherwise delegate heavy stages without repeating locally
+        if (executionMode === 'COORDINATOR_ONLY' && stageDef.heavyCompute && dataAvailable && !dataBlockedHalted) {
+          if (existing?.external_result_sha256 && !forceRerun && (existing.status === 'PASS' || existing.status === 'FAIL')) {
+            stageViews.push({
+              stageNumber: stageDef.stageNumber,
+              stageCode: stageDef.stageCode,
+              title: stageDef.title,
+              status: existing.status as ResearchStageStatus,
+              reusedFromCheckpoint: true,
+              executionEnv: existing.execution_env,
+              externalJobId: existing.external_job_id ?? null,
+              externalWorkflowRunId: existing.external_workflow_run_id ?? null,
+              externalResultSha256: existing.external_result_sha256 ?? null,
+              backtestId: existing.backtest_id ?? null,
+              robustnessId: existing.robustness_id ?? null,
+              costEvalId: existing.cost_eval_id ?? null,
+              metrics: existing.metrics_json ? JSON.parse(existing.metrics_json) : null,
+              evidenceRef: existing.evidence_ref_json ? JSON.parse(existing.evidence_ref_json) : null,
+              reason: existing.reason ?? 'Preserved verified external compute outcome',
+              startedAt: existing.started_at ?? null,
+              completedAt: existing.completed_at ?? null,
+            });
+            continue;
+          }
+          if (!dispatchManifest) {
+            dispatchManifest = buildTargetedExternalDispatchManifest({
+              strategyId: s.id,
+              strategyVersion: s.current_version,
+              strategyCode: s.code,
+              timeframe: dukTf,
+              stagesRequested: [4, 6, 7, 8, 10],
+              mcPaths: Math.max(1000, mcPaths),
+              bootstrapIterations: Math.max(1000, opts?.bootstrapIterations ?? 1000),
+            });
+          }
+          const reason = 'Delegated to GitHub Actions external compute (Render coordinator will not repeat heavy workload).';
+          upsertResearchCheckpoint({
+            strategyId: s.id,
+            strategyVersion: s.current_version,
+            datasetSha256,
+            configHash,
+            stageNumber: stageDef.stageNumber,
+            stageCode: stageDef.stageCode,
+            status: 'DISPATCHED_EXTERNAL',
+            executionEnv: 'RENDER_COORDINATOR',
+            evidenceRef: { workflowFile: dispatchManifest.workflowFile, cliCommand: dispatchManifest.cliCommand, datasetSha256 },
+            reason,
+            completedAt: null,
+          });
+          upsertTest.run(
+            `TEST-${s.id}-S${String(stageDef.stageNumber).padStart(2, '0')}-${stageDef.stageCode}`,
+            `${stageDef.title} (${s.id})`,
+            'Execute on GitHub Actions external compute and ingest verified envelope',
+            'status=DISPATCHED_EXTERNAL (not yet executed remotely)',
+            `workflow=${dispatchManifest.workflowFile} datasetSha256=${datasetSha256}`,
+            'NOT_RUN',
+            reason,
+            null
+          );
+          stageViews.push({
+            stageNumber: stageDef.stageNumber,
+            stageCode: stageDef.stageCode,
+            title: stageDef.title,
+            status: 'DISPATCHED_EXTERNAL',
+            reusedFromCheckpoint: false,
+            executionEnv: 'RENDER_COORDINATOR',
+            externalJobId: null,
+            externalWorkflowRunId: null,
+            externalResultSha256: null,
+            backtestId: null,
+            robustnessId: null,
+            costEvalId: null,
+            metrics: null,
+            evidenceRef: { workflowFile: dispatchManifest.workflowFile, datasetSha256 },
+            reason,
+            startedAt: new Date().toISOString(),
+            completedAt: null,
+          });
+          continue;
+        }
+
+        // Stop cleanly if data unavailable
+        if ((!dataAvailable || dataBlockedHalted) && stageDef.stageNumber <= 10) {
+          const reason = dataUnavailableReason || 'Blocked due to unavailable or insufficient historical data.';
+          upsertResearchCheckpoint({
+            strategyId: s.id,
+            strategyVersion: s.current_version,
+            datasetSha256,
+            configHash,
+            stageNumber: stageDef.stageNumber,
+            stageCode: stageDef.stageCode,
+            status: 'BLOCKED_DATA_UNAVAILABLE',
+            executionEnv,
+            reason,
+            completedAt: new Date().toISOString(),
+          });
+          upsertTest.run(
+            `TEST-${s.id}-S${String(stageDef.stageNumber).padStart(2, '0')}-${stageDef.stageCode}`,
+            `${stageDef.title} (${s.id})`,
+            'Verified historical dataset available',
+            'status=BLOCKED_DATA_UNAVAILABLE',
+            `scope=${effectiveScope} datasetSha256=${datasetSha256}`,
+            'FAIL',
+            reason,
+            new Date().toISOString()
+          );
+          if (!dataBlockedHalted) blockingReasons.push(`${stageDef.stageCode}: ${reason}`);
+          dataBlockedHalted = true;
+          stageViews.push({
+            stageNumber: stageDef.stageNumber,
+            stageCode: stageDef.stageCode,
+            title: stageDef.title,
+            status: 'BLOCKED_DATA_UNAVAILABLE',
+            reusedFromCheckpoint: false,
+            executionEnv,
+            externalJobId: null,
+            externalWorkflowRunId: null,
+            externalResultSha256: null,
+            backtestId: null,
+            robustnessId: null,
+            costEvalId: null,
+            metrics: null,
+            evidenceRef: null,
+            reason,
+            startedAt: new Date().toISOString(),
+            completedAt: new Date().toISOString(),
+          });
+          continue;
+        }
+
+        const stageStartedAt = new Date().toISOString();
+        upsertResearchCheckpoint({
+          strategyId: s.id,
+          strategyVersion: s.current_version,
+          datasetSha256,
+          configHash,
+          stageNumber: stageDef.stageNumber,
+          stageCode: stageDef.stageCode,
+          status: 'RUNNING',
+          executionEnv,
+          startedAt: stageStartedAt,
+          completedAt: null,
+        });
+        db.prepare(`UPDATE strategy_research_runs SET current_stage = ?, updated_at = ? WHERE run_id = ?`).run(
+          stageDef.stageNumber,
+          stageStartedAt,
+          runId
+        );
+
+        let stStatus: ResearchStageStatus = 'FAIL';
+        let stMetrics: Record<string, unknown> = {};
+        let stEvidence: Record<string, unknown> = { datasetIdentity, datasetSha256, scope: effectiveScope };
+        let stReason: string | null = null;
+        let stBacktestId: string | null = null;
+        let stCostEvalId: string | null = null;
+        let stRobustnessId: string | null = null;
+
+        try {
+          if (stageDef.stageNumber === 1) {
+            // Stage 1: Historical Data Validation
+            const dq = auditStrategyDataIntegrity(tf, {
+              allowDemoData: effectiveScope === 'DEMO',
+              minBars: 60,
+              customBars: loadedBars ?? undefined,
+              mode: effectiveScope === 'ARCHIVE_CSV_SPOT' ? 'ARCHIVE_CSV_SPOT' : effectiveScope === 'DEMO' ? 'DEMO' : undefined,
+            });
+            if (dq.suitabilityStatus === 'BLOCKED_UNRELIABLE') {
+              stStatus = 'BLOCKED_DATA_UNAVAILABLE';
+              stReason = dq.blockingReasons.join(' | ');
+              dataBlockedHalted = true;
+            } else {
+              stStatus = 'PASS';
+              stMetrics = {
+                totalBars: dukascopyIntegrity?.validBarsCount ?? dq.totalBars,
+                slicedBars: loadedBars?.length ?? 0,
+                invalidOhlc: dukascopyIntegrity?.excludedInvalidOhlc ?? 0,
+                negativeSpread: dukascopyIntegrity?.excludedNegativeSpread ?? 0,
+                duplicates: dukascopyIntegrity?.excludedDuplicateTs ?? dq.duplicateCount,
+                unexplainedGaps: dukascopyIntegrity?.unexplainedGapsCount ?? dq.missingGaps,
+                suitabilityStatus: dq.suitabilityStatus,
+              };
+              stEvidence = {
+                ...stEvidence,
+                firstIso: dukascopyIntegrity?.firstIso ?? null,
+                lastIso: dukascopyIntegrity?.lastIso ?? null,
+                spreadMedianUsd: dukascopyIntegrity?.spreadSummary.medianUsd ?? null,
+                dataQualityAuditId: dq.id,
+              };
+            }
+          } else if (stageDef.stageNumber === 2) {
+            // Stage 2: Historical Backtesting (persists backtests + backtest_trades + SHA-256 readback)
+            const btReq = {
+              strategyId: s.id,
+              testType: 'Historical Backtesting',
+              timeframe: tf,
+              initialBalance: 10_000,
+              accountType: 'ECN',
+              spreadPips: 2.2,
+              commissionPerLot: 3.5,
+              slippagePips: 0.5,
+              swapPerNight: 3.0,
+              allowDemoData: effectiveScope === 'DEMO',
+              dataSourceScope: effectiveScope,
+              ...(maxBarsSlice ? { maxBarsSlice } : {}),
+            };
+            const btRow = runQuantitativeBacktest(btReq as Parameters<typeof runQuantitativeBacktest>[0], actorId, actorRole) as {
+              id: string;
+              total_trades: number;
+              profit_factor: number;
+              net_profit: number;
+              max_drawdown: number;
+            };
+            histBacktestId = btRow.id;
+            stBacktestId = btRow.id;
+            const rb = verifyRawTradeLogReadback(btRow.id);
+            stStatus = rb.verified && btRow.total_trades > 0 ? 'PASS' : 'FAIL';
+            stMetrics = {
+              backtestId: btRow.id,
+              totalTrades: btRow.total_trades,
+              profitFactor: btRow.profit_factor,
+              netProfit: btRow.net_profit,
+              maxDrawdownPct: btRow.max_drawdown,
+              rawTradesVerified: rb.verified,
+              persistedRawTrades: rb.persistedCount,
+            };
+            stEvidence = { ...stEvidence, backtestId: btRow.id, rawTradeReadbackVerified: rb.verified };
+            if (stStatus !== 'PASS') {
+              stReason = !rb.verified ? rb.issues.join(' | ') : 'Zero trades generated during historical backtesting';
+            }
+          } else if (stageDef.stageNumber === 3) {
+            // Stage 3: Out-of-Sample Validation (persists backtests + backtest_trades + minOosTrades gate)
+            const btReq = {
+              strategyId: s.id,
+              testType: 'Out-of-Sample',
+              timeframe: tf,
+              initialBalance: 10_000,
+              accountType: 'ECN',
+              spreadPips: 2.2,
+              commissionPerLot: 3.5,
+              slippagePips: 0.5,
+              swapPerNight: 3.0,
+              allowDemoData: effectiveScope === 'DEMO',
+              dataSourceScope: effectiveScope,
+              ...(maxBarsSlice ? { maxBarsSlice } : {}),
+            };
+            const oosRow = runQuantitativeBacktest(btReq as Parameters<typeof runQuantitativeBacktest>[0], actorId, actorRole) as {
+              id: string;
+              total_trades: number;
+              profit_factor: number;
+              net_profit: number;
+              max_drawdown: number;
+            };
+            oosBacktestId = oosRow.id;
+            stBacktestId = oosRow.id;
+            const isSim = isBarsForEval.length >= 40 ? simulateStrategyOnBars(isBarsForEval, baseParams, simCostOpts) : null;
+            oosSimSummary = {
+              inSampleTrades: isSim?.totalTrades ?? 0,
+              inSamplePf: isSim?.profitFactor ?? 0,
+              oosTrades: oosRow.total_trades,
+              oosPf: oosRow.profit_factor,
+              oosNetProfit: oosRow.net_profit,
+            };
+            const minOosReq = emp5.minOosTrades ?? 22;
+            const rb = verifyRawTradeLogReadback(oosRow.id);
+            const passedOos = rb.verified && oosRow.total_trades >= minOosReq && oosRow.profit_factor >= 1.05;
+            stStatus = passedOos ? 'PASS' : 'FAIL';
+            stMetrics = {
+              backtestId: oosRow.id,
+              oosTrades: oosRow.total_trades,
+              minOosRequired: minOosReq,
+              oosProfitFactor: oosRow.profit_factor,
+              oosNetProfit: oosRow.net_profit,
+              oosMaxDrawdownPct: oosRow.max_drawdown,
+              inSampleTrades: isSim?.totalTrades ?? null,
+              inSamplePf: isSim?.profitFactor ?? null,
+              embargoBars: embargoCount,
+            };
+            stEvidence = { ...stEvidence, backtestId: oosRow.id, rawTradeReadbackVerified: rb.verified };
+            if (!passedOos) {
+              stReason = !rb.verified
+                ? rb.issues.join(' | ')
+                : oosRow.total_trades < minOosReq
+                  ? `OOS trades (${oosRow.total_trades}) < EMP-005 minimum (${minOosReq})`
+                  : `OOS PF (${oosRow.profit_factor}) < 1.05 threshold`;
+            }
+          } else if (stageDef.stageNumber === 4) {
+            // Stage 4: Walk-Forward Validation
+            const wfBars = loadedBars ?? [];
+            const wfRes = runRollingWalkForwardOnBars(wfBars, baseParams, {
+              ...simCostOpts,
+              foldCount: wfFoldCount,
+              embargoBars: Math.max(1, embargoCount || 2),
+            });
+            const folds = wfRes.walkForwardFolds;
+            const positiveWindows = folds.filter((f) => f.totalTrades > 0 && f.profitFactor >= 1.0).length;
+            let nonOverlapping = true;
+            for (let i = 1; i < folds.length; i++) {
+              if (folds[i].testStartTs <= folds[i - 1].testEndTs) {
+                nonOverlapping = false;
+                break;
+              }
+            }
+            wfSummary = { positiveWindows, totalFolds: folds.length, strictlyNonOverlapping: nonOverlapping };
+            stStatus = positiveWindows >= 2 && nonOverlapping ? 'PASS' : 'FAIL';
+            stMetrics = { positiveWindows, totalFolds: folds.length, strictlyNonOverlapping: nonOverlapping };
+            if (stStatus !== 'PASS') stReason = `Walk-Forward positive windows=${positiveWindows}/${folds.length}, nonOverlapping=${nonOverlapping}`;
+          } else if (stageDef.stageNumber === 5) {
+            // Stage 5: Causal Processing & Look-Ahead Prevention
+            const simCheck: ReturnType<typeof simulateStrategyOnBars> =
+              fullSampleSimCache ?? simulateStrategyOnBars(loadedBars ?? [], baseParams, simCostOpts);
+            fullSampleSimCache = simCheck;
+            const causalFill = simCheck.simulatorFidelity?.entryFillModel === 'NEXT_BAR_OPEN_CAUSAL';
+            let nonOverlap = false;
+            try {
+              if (isBarsForEval.length > 0 && oosBarsForEval.length > 0) {
+                assertNonOverlappingIsOos(isBarsForEval, oosBarsForEval);
+                nonOverlap = true;
+              }
+            } catch {
+              nonOverlap = false;
+            }
+            stStatus = causalFill && nonOverlap ? 'PASS' : 'FAIL';
+            stMetrics = {
+              entryFillModel: simCheck.simulatorFidelity?.entryFillModel ?? 'UNKNOWN',
+              fidelityMode: simCheck.simulatorFidelity?.mode ?? 'UNKNOWN',
+              fidelityStatus: simCheck.simulatorFidelity?.fidelityStatus ?? 'UNKNOWN',
+              strictlyNonOverlappingIsOos: nonOverlap,
+              embargoBars: embargoCount,
+            };
+            if (stStatus !== 'PASS') {
+              stReason = `Causal check failed: entryFillModel=${simCheck.simulatorFidelity?.entryFillModel}, nonOverlap=${nonOverlap}`;
+            }
+          } else if (stageDef.stageNumber === 6) {
+            // Stage 6: Overfitting Analysis (Parameter Sensitivity + IS/OOS degradation)
+            const barsForSens = loadedBars ?? [];
+            const fastBase = Math.max(6, baseParams.fastMa ?? 20);
+            const slowBase = Math.max(fastBase + 8, baseParams.slowMa ?? 50);
+            const variants = [
+              { label: '-20%', params: { ...baseParams, fastMa: Math.max(5, Math.round(fastBase * 0.8)), slowMa: Math.max(15, Math.round(slowBase * 0.8)) } },
+              { label: 'base', params: baseParams },
+              { label: '+20%', params: { ...baseParams, fastMa: Math.round(fastBase * 1.2), slowMa: Math.round(slowBase * 1.2) } },
+            ].map((v) => {
+              const simV = simulateStrategyOnBars(barsForSens, v.params, simCostOpts);
+              return { variant: v.label, pf: simV.profitFactor, trades: simV.totalTrades, stable: simV.profitFactor >= 1.0 };
+            });
+            const stableCount = variants.filter((v) => v.stable).length;
+            const degraded =
+              oosSimSummary &&
+              oosSimSummary.inSamplePf >= 1.5 &&
+              oosSimSummary.oosPf < oosSimSummary.inSamplePf * mgr2.oosConsistencyThreshold;
+            const overfittingRisk = degraded
+              ? 'HIGH_OVERFITTING_DETECTED'
+              : stableCount < 2 || !oosSimSummary || oosSimSummary.oosPf < 1.0
+                ? 'MODERATE_FRAGILITY_RISK'
+                : 'LOW_OVERFITTING_RISK';
+            stStatus = overfittingRisk === 'LOW_OVERFITTING_RISK' ? 'PASS' : 'FAIL';
+            stMetrics = { overfittingRisk, stableVariants: stableCount, totalVariants: variants.length, variants };
+            if (stStatus !== 'PASS') stReason = `Overfitting risk classified as ${overfittingRisk}`;
+          } else if (stageDef.stageNumber === 7) {
+            // Stage 7: PBO and DSR (strict thresholds unchanged: DSR >= 0.95, PBO < 0.50)
+            const simFull: ReturnType<typeof simulateStrategyOnBars> =
+              fullSampleSimCache ?? simulateStrategyOnBars(loadedBars ?? [], baseParams, simCostOpts);
+            fullSampleSimCache = simFull;
+            const pnls = simFull.trades.map((t) => t.net_pnl);
+            dsrPboSummary = computePurgedDsrAndPbo(pnls);
+            const passesDsr = dsrPboSummary.statisticalStatus === 'VALID' && dsrPboSummary.dsr !== null && dsrPboSummary.dsr >= 0.95;
+            const passesPbo = dsrPboSummary.statisticalStatus === 'VALID' && dsrPboSummary.pbo !== null && dsrPboSummary.pbo < 0.5;
+            stStatus = passesDsr && passesPbo ? 'PASS' : 'FAIL';
+            stMetrics = {
+              dsr: dsrPboSummary.dsr,
+              pbo: dsrPboSummary.pbo,
+              statisticalStatus: dsrPboSummary.statisticalStatus,
+              dsrSrStdSource: dsrPboSummary.dsrSrStdSource,
+              pboMethod: dsrPboSummary.pboMethod,
+              passesDsr95: passesDsr,
+              passesPbo50: passesPbo,
+            };
+            if (stStatus !== 'PASS') {
+              stReason = `Strict statistical gate failed: DSR=${dsrPboSummary.dsr} (req >= 0.95), PBO=${dsrPboSummary.pbo} (req < 0.50), status=${dsrPboSummary.statisticalStatus}`;
+            }
+          } else if (stageDef.stageNumber === 8) {
+            // Stage 8: Monte Carlo and Bootstrap (bounded paths)
+            const simFull: ReturnType<typeof simulateStrategyOnBars> =
+              fullSampleSimCache ?? simulateStrategyOnBars(loadedBars ?? [], baseParams, simCostOpts);
+            fullSampleSimCache = simFull;
+            const pnls = simFull.trades.map((t) => t.net_pnl);
+            bootstrapSummary = computeBootstrapCI(pnls, `${s.id}-${tf}-${datasetSha256.slice(0, 8)}`);
+            mcSummary = runSeededMonteCarloBounded(pnls, 10_000, mcPaths);
+            const bootPass = bootstrapSummary.ciLow !== null && bootstrapSummary.ciLow > 0;
+            const mcPass = typeof mcSummary.worstDrawdown95Pct === 'number' && mcSummary.worstDrawdown95Pct <= 6.0;
+            stStatus = bootPass && mcPass ? 'PASS' : 'FAIL';
+            stMetrics = {
+              bootstrapMean: bootstrapSummary.mean,
+              bootstrapCiLow: bootstrapSummary.ciLow,
+              bootstrapCiHigh: bootstrapSummary.ciHigh,
+              mcSimulations: mcSummary.simulations,
+              mcWorstDd95Pct: mcSummary.worstDrawdown95Pct,
+              mcPositivePathRatePct: mcSummary.positivePathRatePct,
+              bootPass,
+              mcPass,
+            };
+            if (stStatus !== 'PASS') {
+              stReason = `MC/Bootstrap gate failed: bootCiLow=${bootstrapSummary.ciLow} (req > 0), mcDd95=${mcSummary.worstDrawdown95Pct}% (req <= 6.0%)`;
+            }
+          } else if (stageDef.stageNumber === 9) {
+            // Stage 9: Transaction Costs and Slippage (persists mgr2_cost_evaluations linked to backtest_id)
+            const costs = evaluateRealisticTradingCosts(
+              {
+                strategyId: s.id,
+                timeframe: tf,
+                accountType: 'ECN',
+                dataSourceScope: effectiveScope,
+                allowDemoData: effectiveScope === 'DEMO',
+                backtestId: histBacktestId ?? undefined,
+              },
+              actorId,
+              actorRole
+            );
+            costEvalId = costs.id;
+            stCostEvalId = costs.id;
+            stStatus = !costs.turnsNegativeAfterCosts && costs.netPerformance.profit > 0 ? 'PASS' : 'FAIL';
+            stMetrics = {
+              costEvalId: costs.id,
+              backtestId: histBacktestId,
+              grossProfit: costs.grossPerformance.profit,
+              totalCosts: costs.netPerformance.totalCosts,
+              netProfit: costs.netPerformance.profit,
+              turnsNegativeAfterCosts: costs.turnsNegativeAfterCosts,
+              isEstimated: costs.isEstimated,
+            };
+            stEvidence = { ...stEvidence, costEvalId: costs.id, backtestId: histBacktestId };
+            if (stStatus !== 'PASS') {
+              stReason = costs.approvalBlockedReason || `Net profit after costs (${costs.netPerformance.profit}) <= 0`;
+            }
+          } else if (stageDef.stageNumber === 10) {
+            // Stage 10: Robustness and Stress Testing
+            const barsForStress = loadedBars ?? [];
+            const stressFactor = emp5.costStressMultiplier / 1.5;
+            const stressSim = simulateStrategyOnBars(barsForStress, baseParams, {
+              ...simCostOpts,
+              spreadPips: Number((simCostOpts.spreadPips * 2.5 * stressFactor).toFixed(2)),
+              slippagePips: Number((simCostOpts.slippagePips * 3.0 * stressFactor + 0.5).toFixed(2)),
+              swapPerNight: Number((6.0 * stressFactor).toFixed(2)),
+            });
+            stressNetProfit = stressSim.netProfit;
+            const rbId = `RBS-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+            const nowRb = new Date().toISOString();
+            const allStatPass =
+              Boolean(oosSimSummary && oosSimSummary.oosTrades >= (emp5.minOosTrades ?? 22) && oosSimSummary.oosPf >= 1.05) &&
+              Boolean(wfSummary && wfSummary.positiveWindows >= 2 && wfSummary.strictlyNonOverlapping) &&
+              Boolean(dsrPboSummary && dsrPboSummary.statisticalStatus === 'VALID' && (dsrPboSummary.dsr ?? 0) >= 0.95 && (dsrPboSummary.pbo ?? 1) < 0.5) &&
+              Boolean(bootstrapSummary && (bootstrapSummary.ciLow ?? -1) > 0) &&
+              Boolean(mcSummary && typeof mcSummary.worstDrawdown95Pct === 'number' && mcSummary.worstDrawdown95Pct <= 6.0) &&
+              stressSim.netProfit > -500;
+            const robustnessScore = allStatPass ? 85 : Math.min(49, stressSim.netProfit > 0 ? 45 : 25);
+            const overfittingRisk =
+              dsrPboSummary && dsrPboSummary.pbo !== null && dsrPboSummary.pbo >= 0.5
+                ? 'HIGH_OVERFITTING_DETECTED'
+                : allStatPass
+                  ? 'LOW_OVERFITTING_RISK'
+                  : 'MODERATE_FRAGILITY_RISK';
+            db.prepare(
+              `INSERT INTO mgr2_robustness_runs (
+                id, strategy_id, timeframe, oos_result_json, walk_forward_json, parameter_sensitivity_json,
+                regime_performance_json, stress_test_json, monte_carlo_json, multi_period_comparison_json,
+                robustness_score, overfitting_risk, passed, data_source, notes, created_by, created_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            ).run(
+              rbId,
+              s.id,
+              tf,
+              JSON.stringify(oosSimSummary ?? {}),
+              JSON.stringify(wfSummary ?? {}),
+              JSON.stringify({}),
+              JSON.stringify({ statisticalValidation: dsrPboSummary, bootstrapCI: bootstrapSummary }),
+              JSON.stringify({ spreadStressPf: stressSim.profitFactor, spreadStressNet: stressSim.netProfit, maxDd: stressSim.maxDrawdown }),
+              JSON.stringify(mcSummary ?? {}),
+              JSON.stringify({}),
+              robustnessScore,
+              overfittingRisk,
+              allStatPass ? 1 : 0,
+              datasetIdentity,
+              `12-stage orchestrated stress check (mode=${executionMode}, sha256=${datasetSha256.slice(0, 12)})`,
+              actorId,
+              nowRb
+            );
+            robustnessId = rbId;
+            stRobustnessId = rbId;
+            stStatus = stressSim.netProfit > -500 && allStatPass ? 'PASS' : 'FAIL';
+            stMetrics = {
+              robustnessId: rbId,
+              stressNetProfit: stressSim.netProfit,
+              stressPf: stressSim.profitFactor,
+              stressMaxDdPct: stressSim.maxDrawdown,
+              robustnessScore,
+              passedAllGates: allStatPass,
+            };
+            stEvidence = { ...stEvidence, robustnessId: rbId };
+            if (stStatus !== 'PASS') stReason = `Stress/robustness composite gate failed (stressNet=${stressSim.netProfit}, allStatPass=${allStatPass})`;
+          } else if (stageDef.stageNumber === 11) {
+            // Stage 11: Independent Validation (readback audit of persisted DB evidence; NEVER self-approves MGR-003/MGR-004!)
+            const hBtOk = histBacktestId ? verifyRawTradeLogReadback(histBacktestId).verified : false;
+            const oBtOk = oosBacktestId ? verifyRawTradeLogReadback(oosBacktestId).verified : false;
+            const costRowOk = costEvalId
+              ? Boolean(db.prepare(`SELECT id FROM mgr2_cost_evaluations WHERE id = ?`).get(costEvalId))
+              : false;
+            const gateNow = db.prepare(`SELECT mgr003_risk_review_status, mgr004_quality_review_status FROM mgr2_approval_gates WHERE strategy_id = ?`).get(s.id) as
+              | { mgr003_risk_review_status: string; mgr004_quality_review_status: string }
+              | undefined;
+            const evidenceAuditOk = hBtOk && oBtOk && costRowOk;
+            stStatus = evidenceAuditOk ? 'PASS' : 'BLOCKED';
+            stMetrics = {
+              historicalBacktestReadbackOk: hBtOk,
+              oosBacktestReadbackOk: oBtOk,
+              costEvaluationPersisted: costRowOk,
+              robustnessPersisted: Boolean(robustnessId),
+              mgr003RiskReviewStatus: gateNow?.mgr003_risk_review_status ?? 'PENDING',
+              mgr004QualityReviewStatus: gateNow?.mgr004_quality_review_status ?? 'PENDING',
+              humanAuditSelfApproved: false,
+            };
+            stReason = evidenceAuditOk
+              ? 'Stored DB evidence hashes & counts independently verified; human MGR-003/MGR-004 sign-off remains PENDING until reviewed.'
+              : 'Required backtest or cost evaluation evidence missing from database.';
+          } else if (stageDef.stageNumber === 12) {
+            // Stage 12: Final Research Readiness Review (syncs protocol & approval gate truthfully; ZERO auto-approval!)
+            const gateAfter = syncStrategyApprovalGate(s.id) as Record<string, any> | null;
+            const stagePassCount = stageViews.filter((v) => v.status === 'PASS').length;
+            const stageFailCount = stageViews.filter((v) => v.status === 'FAIL').length;
+            const extPendingCount = stageViews.filter((v) => v.status === 'DISPATCHED_EXTERNAL').length;
+            const protoStages = TWELVE_RESEARCH_STAGES.map((def) => {
+              const sv = stageViews.find((x) => x.stageCode === def.stageCode);
+              return { step: def.stageNumber, code: def.stageCode, title: def.title, done: sv?.status === 'PASS', status: sv?.status ?? 'PENDING' };
+            });
+            const nowProto = new Date().toISOString();
+            const oosPassed = stageViews.find((x) => x.stageCode === 'OUT_OF_SAMPLE_VALIDATION')?.status === 'PASS' ? 1 : 0;
+            const wfPassed = stageViews.find((x) => x.stageCode === 'WALK_FORWARD_VALIDATION')?.status === 'PASS' ? 1 : 0;
+            const overfitLabel =
+              stageViews.find((x) => x.stageCode === 'OVERFITTING_ANALYSIS')?.metrics?.overfittingRisk ?? 'NOT_EVALUATED';
+            db.prepare(
+              `INSERT INTO mgr2_strategy_protocols (
+                strategy_id, protocol_stages_json, completed_stages_count, overfitting_risk, oos_verified,
+                walk_forward_verified, sent_to_mgr3, sent_to_mgr4, submitted_to_ceo, validation_notes, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?)
+              ON CONFLICT(strategy_id) DO UPDATE SET
+                protocol_stages_json = excluded.protocol_stages_json,
+                completed_stages_count = excluded.completed_stages_count,
+                overfitting_risk = excluded.overfitting_risk,
+                oos_verified = excluded.oos_verified,
+                walk_forward_verified = excluded.walk_forward_verified,
+                validation_notes = excluded.validation_notes,
+                updated_at = excluded.updated_at`
+            ).run(
+              s.id,
+              JSON.stringify(protoStages),
+              stagePassCount,
+              String(overfitLabel),
+              oosPassed,
+              wfPassed,
+              `12-stage run ${runId} (${executionMode}): PASS=${stagePassCount}/11 prior stages, FAIL=${stageFailCount}, EXTERNAL_PENDING=${extPendingCount}. Auto-approval disabled.`,
+              nowProto
+            );
+            const readyForHumanAudit = stagePassCount === 11 && stageFailCount === 0 && extPendingCount === 0;
+            stStatus = readyForHumanAudit ? 'PASS' : extPendingCount > 0 ? 'DISPATCHED_EXTERNAL' : 'BLOCKED';
+            stMetrics = {
+              priorStagesPassed: stagePassCount,
+              priorStagesFailed: stageFailCount,
+              externalComputePending: extPendingCount,
+              readyForHumanAudit,
+              autoApproved: false,
+              currentGate: gateAfter?.current_gate ?? 'HISTORICAL_TESTING',
+            };
+            stReason = readyForHumanAudit
+              ? 'All 11 prior research stages passed with verified evidence. Ready for MGR-003, MGR-004, and CEO-001 review (NO auto-approval).'
+              : extPendingCount > 0
+                ? 'Awaiting verified GitHub Actions external compute envelope before final readiness review.'
+                : 'One or more prior research stages failed or remain incomplete.';
+          }
+        } catch (err) {
+          stStatus = 'FAIL';
+          stReason = err instanceof Error ? err.message : String(err);
+        }
+
+        const stageCompletedAt = new Date().toISOString();
+        upsertResearchCheckpoint({
+          strategyId: s.id,
+          strategyVersion: s.current_version,
+          datasetSha256,
+          configHash,
+          stageNumber: stageDef.stageNumber,
+          stageCode: stageDef.stageCode,
+          status: stStatus,
+          executionEnv,
+          backtestId: stBacktestId,
+          robustnessId: stRobustnessId,
+          costEvalId: stCostEvalId,
+          metrics: stMetrics,
+          evidenceRef: stEvidence,
+          reason: stReason,
+          startedAt: stageStartedAt,
+          completedAt: stageCompletedAt,
+        });
+
+        upsertTest.run(
+          `TEST-${s.id}-S${String(stageDef.stageNumber).padStart(2, '0')}-${stageDef.stageCode}`,
+          `${stageDef.title} (${s.id})`,
+          'Stage executes with persisted verifiable evidence and passes institutional threshold',
+          `status=${stStatus} metrics=${JSON.stringify(stMetrics)}`,
+          `runId=${runId} scope=${effectiveScope} sha256=${datasetSha256} bt=${stBacktestId ?? 'N/A'} cost=${stCostEvalId ?? 'N/A'} rb=${stRobustnessId ?? 'N/A'}`,
+          stStatus === 'PASS' ? 'PASS' : stStatus === 'DISPATCHED_EXTERNAL' ? 'NOT_RUN' : 'FAIL',
+          stReason ?? 'None',
+          stageCompletedAt
+        );
+
+        if (stStatus !== 'PASS' && stStatus !== 'DISPATCHED_EXTERNAL' && stReason) {
+          blockingReasons.push(`${stageDef.stageCode}: ${stReason}`);
+        }
+
+        stageViews.push({
+          stageNumber: stageDef.stageNumber,
+          stageCode: stageDef.stageCode,
+          title: stageDef.title,
+          status: stStatus,
+          reusedFromCheckpoint: false,
+          executionEnv,
+          externalJobId: null,
+          externalWorkflowRunId: null,
+          externalResultSha256: null,
+          backtestId: stBacktestId,
+          robustnessId: stRobustnessId,
+          costEvalId: stCostEvalId,
+          metrics: stMetrics,
+          evidenceRef: stEvidence,
+          reason: stReason,
+          startedAt: stageStartedAt,
+          completedAt: stageCompletedAt,
+        });
+      }
+
+      const gateFinal = db.prepare(`SELECT * FROM mgr2_approval_gates WHERE strategy_id = ?`).get(s.id) as Record<string, any> | null;
+      const separatedStatuses = buildSeparatedStrategyStatuses(s, stageViews, gateFinal);
+      const passedCount = stageViews.filter((v) => v.status === 'PASS').length;
+      const failedCount = stageViews.filter((v) => v.status === 'FAIL').length;
+      const externalPendingCount = stageViews.filter((v) => v.status === 'DISPATCHED_EXTERNAL').length;
+      const blockedDataCount = stageViews.filter((v) => v.status === 'BLOCKED_DATA_UNAVAILABLE').length;
+      const allPassed = passedCount === TWELVE_RESEARCH_STAGES.length;
+      const runStatus =
+        blockedDataCount > 0
+          ? 'BLOCKED_DATA_UNAVAILABLE'
+          : externalPendingCount > 0
+            ? 'AWAITING_EXTERNAL_COMPUTE'
+            : failedCount > 0
+              ? 'COMPLETED_WITH_FAILURES'
+              : allPassed
+                ? 'COMPLETED_ALL_STAGES_PASS'
+                : 'PARTIAL_COMPLETED';
+      const runCompletedAt = new Date().toISOString();
+
+      const summaryObj = {
+        runId,
+        strategyId: s.id,
+        strategyCode: s.code,
+        strategyVersion: s.current_version,
+        executionMode,
+        executionEnv,
+        dataSourceScope: effectiveScope,
+        datasetIdentity,
+        datasetSha256,
+        configHash,
+        runStatus,
+        passed: allPassed,
+        stagesPassed: passedCount,
+        stagesFailed: failedCount,
+        stagesBlockedData: blockedDataCount,
+        stagesDispatchedExternal: externalPendingCount,
+        stagesReused: stageViews.filter((v) => v.reusedFromCheckpoint).length,
+        statuses: separatedStatuses,
+        histBacktestId,
+        oosBacktestId,
+        costEvalId,
+        robustnessId,
+        fullSampleTrades: fullSampleSimCache?.totalTrades ?? null,
+        fullSampleProfitFactor: fullSampleSimCache?.profitFactor ?? null,
+        fullSampleNetProfit: fullSampleSimCache?.netProfit ?? null,
+        oosResult: oosSimSummary,
+        walkForward: wfSummary,
+        statisticalValidation: dsrPboSummary
+          ? {
+              dsr: dsrPboSummary.dsr,
+              pbo: dsrPboSummary.pbo,
+              dsrSrStdSource: dsrPboSummary.dsrSrStdSource,
+              pboMethod: dsrPboSummary.pboMethod,
+              statisticalStatus: dsrPboSummary.statisticalStatus,
+              bootstrapCI: bootstrapSummary,
+            }
+          : null,
+        monteCarlo: mcSummary,
+        stressNetProfit,
+        blockingReasons,
+        externalDispatchManifest: dispatchManifest,
+        stageCheckpoints: stageViews,
+      };
+
+      db.prepare(
+        `UPDATE strategy_research_runs SET status = ?, current_stage = ?, summary_json = ?, updated_at = ?, completed_at = ? WHERE run_id = ?`
+      ).run(runStatus, stageViews.length, JSON.stringify(summaryObj), runCompletedAt, runCompletedAt, runId);
+
+      results.push(summaryObj);
+    } finally {
+      releaseStrategyResearchLock(s.id, runId);
+    }
+  }
+
+  const nowEnd = new Date().toISOString();
+  const targetLabel = strategies.map((x) => x.id).join(',') || 'NONE';
+  db.prepare(`UPDATE mgr2_engines SET last_run_at = ?, last_output_summary = ?, updated_at = ? WHERE engine_id = 'STR-23'`).run(
+    nowEnd,
+    `12-stage research completion (${executionMode}) executed for [${targetLabel}] (strict gates, zero auto-approval)`,
+    nowEnd
+  );
+
+  appendAuditLog(actorId, actorRole, 'RUN_SUPREME_STRATEGY_RESEARCH_COMPLETION', 'strategies', targetLabel, {
+    executionMode,
+    dataSourceScope: requestedScope,
+    strategiesCount: results.length,
+    startedAt: programStartedAt,
+    completedAt: nowEnd,
+    approvalGranted: false,
+  });
+
+  return {
+    status: 'COMPLETED',
+    executionMode,
+    executionEnv,
+    completedAt: nowEnd,
+    approvalGranted: false,
+    results,
+  };
 }
 
 export const FIVE_STAGE_STRATEGY_LIFECYCLE = Object.freeze({

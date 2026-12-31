@@ -108,6 +108,34 @@ export interface ExternalResearchResultPayload {
   validationStatus: ExternalValidationStatus;
   warnings: string[];
   errors: string[];
+  /** Optional targeted registered-strategy metadata (backwards compatible) */
+  strategyId?: string;
+  strategyVersion?: string;
+  stagesRequested?: number[];
+  stageResults?: Array<{
+    stageNumber: number;
+    stageCode: string;
+    status: 'PASS' | 'FAIL' | 'BLOCKED' | 'BLOCKED_DATA_UNAVAILABLE';
+    metrics?: Record<string, unknown>;
+    reason?: string | null;
+    evidenceRef?: Record<string, unknown> | null;
+  }>;
+  backtestEvidence?: {
+    totalTrades: number;
+    profitFactor: number;
+    netProfit: number;
+    oosTrades?: number | null;
+    oosProfitFactor?: number | null;
+    oosNetProfit?: number | null;
+    walkForwardPositive?: number | null;
+    walkForwardTotal?: number | null;
+    dsr?: number | null;
+    pbo?: number | null;
+    bootstrapCiLow?: number | null;
+    bootstrapCiHigh?: number | null;
+    mcDd95Pct?: number | null;
+    stressNetProfit?: number | null;
+  } | null;
 }
 
 export interface ExternalResearchResultEnvelope extends ExternalResearchResultPayload {
@@ -125,6 +153,8 @@ export interface ExternalEnvIsolationCheck {
 export interface VerifyExternalResearchResultOptions {
   requireMatchingCodeVersion?: boolean;
   requireLocalDatasetVerification?: boolean;
+  expectedStrategyId?: string;
+  expectedStrategyVersion?: string;
 }
 
 export interface ExternalResultVerificationReport {
@@ -328,6 +358,11 @@ export interface CycleSummaryLike {
     peakRssMb?: number;
   };
   outcomes: Array<Record<string, unknown>>;
+  strategyId?: string;
+  strategyVersion?: string;
+  stagesRequested?: number[];
+  stageResults?: ExternalResearchResultPayload['stageResults'];
+  backtestEvidence?: ExternalResearchResultPayload['backtestEvidence'];
 }
 
 export function buildExternalResearchResultEnvelope(
@@ -424,6 +459,11 @@ export function buildExternalResearchResultEnvelope(
     validationStatus,
     warnings,
     errors,
+    ...(cycleSummary.strategyId ? { strategyId: cycleSummary.strategyId } : {}),
+    ...(cycleSummary.strategyVersion ? { strategyVersion: cycleSummary.strategyVersion } : {}),
+    ...(cycleSummary.stagesRequested ? { stagesRequested: cycleSummary.stagesRequested } : {}),
+    ...(cycleSummary.stageResults ? { stageResults: cycleSummary.stageResults } : {}),
+    ...(cycleSummary.backtestEvidence !== undefined ? { backtestEvidence: cycleSummary.backtestEvidence } : {}),
   };
 
   const resultSha256 = computeExternalResultSha256(payload);
@@ -551,6 +591,15 @@ export function verifyExternalResearchResult(
     errors.push(`SECRET_OR_PII_LEAK_DETECTED: ${secretFindings.join(', ')}`);
   }
 
+  if (opts.expectedStrategyId && envelope.strategyId && envelope.strategyId !== opts.expectedStrategyId) {
+    errors.push(`STRATEGY_ID_MISMATCH: expected=${opts.expectedStrategyId} external=${envelope.strategyId}`);
+  } else if (opts.expectedStrategyId && !envelope.strategyId) {
+    warnings.push(`EXTERNAL_ENVELOPE_MISSING_STRATEGY_ID: expected=${opts.expectedStrategyId}`);
+  }
+  if (opts.expectedStrategyVersion && envelope.strategyVersion && envelope.strategyVersion !== opts.expectedStrategyVersion) {
+    errors.push(`STRATEGY_VERSION_MISMATCH: expected=${opts.expectedStrategyVersion} external=${envelope.strategyVersion}`);
+  }
+
   return {
     valid: errors.length === 0 && envelope.validationStatus === 'VALID',
     authority: EXTERNAL_RESEARCH_AUTHORITY,
@@ -564,5 +613,72 @@ export function verifyExternalResearchResult(
     secretScanClean,
     warnings,
     errors,
+  };
+}
+
+export interface TargetedExternalDispatchManifest {
+  manifestType: 'SUPREME_EXTERNAL_COMPUTE_DISPATCH_V1';
+  workflowFile: '.github/workflows/external-research-compute.yml';
+  authority: typeof EXTERNAL_RESEARCH_AUTHORITY;
+  strategyId: string;
+  strategyVersion: string;
+  strategyCode: string;
+  timeframe: SupportedExternalTimeframe;
+  datasetIdentity: string;
+  datasetSha256: string | null;
+  stagesRequested: number[];
+  researchParameters: ExternalResearchParameters;
+  cliCommand: string;
+  createdAtUtc: string;
+  dispatchedRemoteVerified: false;
+  note: string;
+}
+
+export function buildTargetedExternalDispatchManifest(input: {
+  strategyId: string;
+  strategyVersion: string;
+  strategyCode: string;
+  timeframe: string;
+  stagesRequested?: number[];
+  mcPaths?: number;
+  bootstrapIterations?: number;
+  seed?: number;
+}): TargetedExternalDispatchManifest {
+  const tf = input.timeframe.trim().toUpperCase();
+  const validated = validateBoundedExternalParameters({
+    timeframe: (EXTERNAL_EXECUTION_BOUNDS.allowedTimeframes as readonly string[]).includes(tf) ? tf : 'M15',
+    batchSize: 1,
+    seed: input.seed ?? 42,
+    mcPaths: input.mcPaths ?? 1000,
+    bootstrapIterations: input.bootstrapIterations ?? 1000,
+  });
+  const stages = input.stagesRequested?.length ? input.stagesRequested : [4, 6, 7, 8, 10];
+  const datasetSha256 = isDukascopyArchiveAvailable(validated.timeframe)
+    ? getDukascopyFileSha256(validated.timeframe)
+    : null;
+  const stagesCsv = stages.join(',');
+  return {
+    manifestType: 'SUPREME_EXTERNAL_COMPUTE_DISPATCH_V1',
+    workflowFile: '.github/workflows/external-research-compute.yml',
+    authority: EXTERNAL_RESEARCH_AUTHORITY,
+    strategyId: input.strategyId,
+    strategyVersion: input.strategyVersion,
+    strategyCode: input.strategyCode,
+    timeframe: validated.timeframe,
+    datasetIdentity: DUKASCOPY_SOURCE_ID,
+    datasetSha256,
+    stagesRequested: stages,
+    researchParameters: {
+      batchSize: 1,
+      seed: validated.seed,
+      mcPaths: validated.mcPaths,
+      bootstrapIterations: validated.bootstrapIterations,
+      fastScreenBeforeFullValidation: false,
+      useCache: false,
+    },
+    cliCommand: `npx tsx scripts/run-external-research.ts --strategy-id ${input.strategyId} --strategy-version ${input.strategyVersion} --timeframe ${validated.timeframe} --stages ${stagesCsv} --mc-paths ${validated.mcPaths} --bootstrap ${validated.bootstrapIterations} --seed ${validated.seed} --out /tmp/external_research_${input.strategyId}.json`,
+    createdAtUtc: new Date().toISOString(),
+    dispatchedRemoteVerified: false,
+    note: 'Manifest prepared by Render coordinator without running heavy MC/Bootstrap locally. Dispatch on GitHub Actions, then ingest the resulting SHA-256 sealed envelope via POST /api/mgr2/strategies/:id/external-compute/ingest.',
   };
 }

@@ -982,13 +982,18 @@ export function simulateCanonicalFamilyForBacktest(
     timeframe?: 'M15' | 'H1' | 'H4';
   }
 ): any {
+  const tfUpper = (opts.timeframe ?? 'M15').toUpperCase() as 'M15' | 'H1' | 'H4';
+  const tfDurationMs =
+    tfUpper === 'H4' ? 4 * 60 * 60_000 : tfUpper === 'H1' ? 60 * 60_000 : 15 * 60_000;
+  const tfM1Expected =
+    tfUpper === 'H4' ? 240 : tfUpper === 'H1' ? 60 : 15;
   const bidAskBars = bars.map((b) => {
     const spread = b.spread ?? (opts.spreadPips * 0.1);
     const half = spread / 2;
     return {
       ts: b.ts,
       tsIsoUtc: new Date(b.ts).toISOString(),
-      closeTs: b.ts + 15 * 60_000,
+      closeTs: b.ts + tfDurationMs,
       bidOpen: b.open - half,
       bidHigh: b.high - half,
       bidLow: b.low - half,
@@ -1003,13 +1008,13 @@ export function simulateCanonicalFamilyForBacktest(
       spreadMax: spread,
       spreadMean: spread,
       tickCount: b.volume ?? 100,
-      m1BarsPresent: 15,
-      m1BarsExpected: 15,
+      m1BarsPresent: tfM1Expected,
+      m1BarsExpected: tfM1Expected,
       isFullBucket: true,
       negSpreadTicks: 0,
       policyClass: null,
       symbol: 'XAUUSD',
-      timeframe: opts.timeframe ?? 'M15',
+      timeframe: tfUpper,
       data_source: b.data_source ?? 'CANONICAL_ADAPTER',
       is_demo: b.is_demo ?? 0,
     };
@@ -1149,13 +1154,13 @@ export function simulateCanonicalFamilyForBacktest(
     monthlyReturns: Array.from(monthlyMap.entries()).map(([month, pnl]) => ({ month, pnl })),
     simulatorFidelity: {
       mode: 'RULE_FAITHFUL',
-      fidelityStatus: 'VERIFIED',
+      fidelityStatus: 'PARTIAL',
       strategyCode: familyOrCode,
       entryFillModel: 'NEXT_BAR_OPEN_CAUSAL',
       implementedConditions: ['CANONICAL_BID_ASK_ARCHIVE_SIMULATION', 'ALL_9_FAMILIES_SUPPORT'],
-      partialConditions: [],
+      partialConditions: ['SINGLE_TIMEFRAME_OHLC_REPLAY'],
       missingConditions: [],
-      unimplementedExternalGates: [],
+      unimplementedExternalGates: ['HISTORICAL_NEWS_CONSENSUS_EMP008'],
     },
     partialExitsCount: 0,
     breakEvenMovesCount: 0,

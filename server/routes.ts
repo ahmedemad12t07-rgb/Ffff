@@ -185,8 +185,11 @@ import {
   evaluateOpportunityProtocol,
   evaluateRealisticTradingCosts,
   generateMgr2Report,
+  buildStrategyExternalComputeDispatchManifest,
   getMgr2CommandCenterState,
   getStrategyLifecycleStageProgress,
+  getStrategyResearchCompletionStatus,
+  ingestExternalResearchResultForStrategy,
   optimizeStrategySafely,
   recordStrategyVersionSnapshot,
   revertExperiment,
@@ -198,6 +201,8 @@ import {
   selectIntelligentStrategies,
   validateStrategyAntiOverfit,
   type Mgr2ReportType,
+  type ResearchDataSourceScope,
+  type ResearchExecutionMode,
 } from './engines/strategyDirectorEngine.ts';
 import {
   consumeSubordinateHandoffs,
@@ -4063,10 +4068,80 @@ export function registerApiRoutes(app: Express): void {
 
   app.post('/api/mgr2/strategies/run-completion-program', requireAuth, requirePermission('manage_strategies'), (req: Request, res: Response) => {
     try {
-      const out = runSupremeStrategyResearchCompletionProgram(req.user!.id, req.user!.role_id);
+      const body = (req.body ?? {}) as {
+        strategyId?: string;
+        executionMode?: ResearchExecutionMode;
+        dataSourceScope?: ResearchDataSourceScope;
+        forceRerun?: boolean;
+        resume?: boolean;
+        stages?: number[];
+        mcPaths?: number;
+        bootstrapIterations?: number;
+      };
+      const allowedModes = new Set<ResearchExecutionMode>(['COORDINATOR_ONLY', 'TARGETED_LOCAL_LIGHT', 'INGEST_EXTERNAL']);
+      const allowedScopes = new Set<ResearchDataSourceScope>(['DUKASCOPY_6YR_BID_ASK', 'ARCHIVE_CSV_SPOT', 'AUTO', 'MARKET_DATA_REAL', 'DEMO']);
+      const executionMode = body.executionMode && allowedModes.has(body.executionMode) ? body.executionMode : 'COORDINATOR_ONLY';
+      const dataSourceScope = body.dataSourceScope && allowedScopes.has(body.dataSourceScope) ? body.dataSourceScope : 'DUKASCOPY_6YR_BID_ASK';
+      const stages = Array.isArray(body.stages)
+        ? body.stages.map((n) => Math.trunc(Number(n))).filter((n) => Number.isFinite(n) && n >= 1 && n <= 12)
+        : undefined;
+      const out = runSupremeStrategyResearchCompletionProgram(req.user!.id, req.user!.role_id, {
+        strategyId: typeof body.strategyId === 'string' && body.strategyId.trim() ? body.strategyId.trim() : undefined,
+        executionMode,
+        dataSourceScope,
+        forceRerun: Boolean(body.forceRerun),
+        resume: body.resume !== false,
+        stages,
+        mcPaths: typeof body.mcPaths === 'number' && Number.isFinite(body.mcPaths) ? body.mcPaths : undefined,
+        bootstrapIterations: typeof body.bootstrapIterations === 'number' && Number.isFinite(body.bootstrapIterations) ? body.bootstrapIterations : undefined,
+      });
       res.json(out);
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'فشل تنفيذ برنامج استكمال أبحاث الاستراتيجيات.' });
+      const msg = err instanceof Error ? err.message : 'فشل تنفيذ برنامج استكمال أبحاث الاستراتيجيات.';
+      const statusCode = msg.startsWith('STRATEGY_RUN_LOCKED') ? 409 : msg.startsWith('STRATEGY_NOT_FOUND') ? 404 : 400;
+      res.status(statusCode).json({ error: msg });
+    }
+  });
+
+  app.get('/api/mgr2/strategies/:id/research-status', requireAuth, requirePermission('manage_strategies'), (req: Request, res: Response) => {
+    try {
+      const status = getStrategyResearchCompletionStatus(String(req.params.id));
+      if (!status) {
+        res.status(404).json({ error: 'الاستراتيجية غير موجودة.' });
+        return;
+      }
+      res.json(status);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'تعذر قراءة حالة أبحاث الاستراتيجية.' });
+    }
+  });
+
+  app.post('/api/mgr2/strategies/:id/external-compute/manifest', requireAuth, requirePermission('manage_strategies'), (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as { stagesRequested?: number[]; mcPaths?: number; bootstrapIterations?: number; seed?: number };
+      const manifest = buildStrategyExternalComputeDispatchManifest(String(req.params.id), {
+        stagesRequested: Array.isArray(body.stagesRequested)
+          ? body.stagesRequested.map((n) => Math.trunc(Number(n))).filter((n) => Number.isFinite(n) && n >= 1 && n <= 12)
+          : undefined,
+        mcPaths: typeof body.mcPaths === 'number' ? body.mcPaths : undefined,
+        bootstrapIterations: typeof body.bootstrapIterations === 'number' ? body.bootstrapIterations : undefined,
+        seed: typeof body.seed === 'number' ? body.seed : undefined,
+      });
+      res.json(manifest);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'تعذر إنشاء بيان التشغيل الخارجي.';
+      res.status(msg.startsWith('STRATEGY_NOT_FOUND') ? 404 : 400).json({ error: msg });
+    }
+  });
+
+  app.post('/api/mgr2/strategies/:id/external-compute/ingest', requireAuth, requirePermission('manage_strategies'), (req: Request, res: Response) => {
+    try {
+      const envelope = req.body?.envelope ?? req.body;
+      const result = ingestExternalResearchResultForStrategy(String(req.params.id), envelope, req.user!.id, req.user!.role_id);
+      res.status(200).json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'فشل التحقق من نتيجة الحساب الخارجي.';
+      res.status(msg.startsWith('STRATEGY_NOT_FOUND') ? 404 : 400).json({ error: msg });
     }
   });
 

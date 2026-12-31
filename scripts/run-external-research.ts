@@ -24,6 +24,9 @@ interface CliArgs {
   sourceCommitSha: string;
   workflowRunId: string | null;
   workerThreads: number | null;
+  strategyId: string | null;
+  strategyVersion: string | null;
+  stagesRequested: number[];
 }
 
 function parseCliArgs(argv: string[]): CliArgs {
@@ -66,6 +69,12 @@ function parseCliArgs(argv: string[]): CliArgs {
     sourceCommitSha: map.get('source-commit') ?? process.env.GITHUB_SHA ?? 'LOCAL_UNCOMMITTED_SNAPSHOT',
     workflowRunId: map.get('workflow-run-id') ?? process.env.GITHUB_RUN_ID ?? null,
     workerThreads,
+    strategyId: map.get('strategy-id') ?? process.env.EXT_RESEARCH_STRATEGY_ID ?? null,
+    strategyVersion: map.get('strategy-version') ?? process.env.EXT_RESEARCH_STRATEGY_VERSION ?? null,
+    stagesRequested: (map.get('stages') ?? process.env.EXT_RESEARCH_STAGES ?? '')
+      .split(',')
+      .map((x) => Math.trunc(Number(x.trim())))
+      .filter((n) => Number.isFinite(n) && n >= 1 && n <= 12),
   };
 }
 
@@ -141,17 +150,135 @@ async function main(): Promise<void> {
       '../server/engines/strategicResearchOrchestrator.ts'
     );
 
-    const cycleSummary = await runBoundedResearchCycle({
-      timeframe: validated.timeframe,
-      batchSize: validated.batchSize,
-      seed: validated.seed,
-      mcPaths: validated.mcPaths,
-      bootstrapIterations: validated.bootstrapIterations,
-      fastScreenBeforeFullValidation: args.fastScreenBeforeFullValidation,
-      useCache: false,
-      triggerSource: executionMode,
-      workerThreads: args.workerThreads ?? undefined,
-    });
+    let cycleSummary: import('../server/engines/externalResearchComputeContract.ts').CycleSummaryLike;
+    if (args.strategyId) {
+      const { initDatabase } = await import('../server/db.ts');
+      initDatabase();
+      const { runSupremeStrategyResearchCompletionProgram } = await import(
+        '../server/engines/strategyDirectorEngine.ts'
+      );
+      const { getDukascopyStrictIsOosSplit } = await import(
+        '../server/engines/dukascopyArchiveAdapter.ts'
+      );
+      const { CANONICAL_RESEARCH_CODE_VERSION } = await import(
+        '../server/engines/canonicalResearchContract.ts'
+      );
+      const split = getDukascopyStrictIsOosSplit(validated.timeframe);
+      const targetedStart = Date.now();
+      const targetedOut = runSupremeStrategyResearchCompletionProgram(executionMode, 'DIRECTOR', {
+        strategyId: args.strategyId,
+        executionMode: 'TARGETED_LOCAL_LIGHT',
+        dataSourceScope: 'DUKASCOPY_6YR_BID_ASK',
+        stages: args.stagesRequested.length ? args.stagesRequested : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+        mcPaths: validated.mcPaths,
+        bootstrapIterations: validated.bootstrapIterations,
+        resume: false,
+        forceRerun: true,
+      });
+      const r = targetedOut.results[0];
+      const durationMs = Date.now() - targetedStart;
+      const rawCheckpoints = (r?.stageCheckpoints ?? []) as Array<{
+        stageNumber: number;
+        stageCode: string;
+        status: string;
+        metrics?: Record<string, unknown> | null;
+        reason?: string | null;
+        evidenceRef?: Record<string, unknown> | null;
+      }>;
+      const stageResults = rawCheckpoints.map((cp) => ({
+        stageNumber: cp.stageNumber,
+        stageCode: cp.stageCode,
+        status: (cp.status === 'PASS' || cp.status === 'FAIL' || cp.status === 'BLOCKED' || cp.status === 'BLOCKED_DATA_UNAVAILABLE'
+          ? cp.status
+          : 'BLOCKED') as 'PASS' | 'FAIL' | 'BLOCKED' | 'BLOCKED_DATA_UNAVAILABLE',
+        metrics: cp.metrics ?? undefined,
+        reason: cp.reason ?? null,
+        evidenceRef: cp.evidenceRef ?? null,
+      }));
+      cycleSummary = {
+        cycleId: r?.runId ?? `RCY-STRAT-${Date.now()}`,
+        codeVersion: CANONICAL_RESEARCH_CODE_VERSION,
+        timeframe: validated.timeframe,
+        dataSource: split.dataSource,
+        archiveSha256: split.sha256,
+        barsInSample: split.inSampleBars.length,
+        barsEmbargo: split.embargoBars.length,
+        barsOutOfSample: split.outOfSampleBars.length,
+        strictlyNonOverlappingSplit: split.strictlyNonOverlapping,
+        hypothesesGenerated: 1,
+        experimentsRun: 1,
+        cacheHits: 0,
+        preliminaryRejected: 0,
+        fullValidationsRun: 1,
+        strictGatesPassed: r?.passed ? 1 : 0,
+        rejectionRatePct: r?.passed ? 0 : 100,
+        topRejectionReason: r?.passed ? null : r?.blockingReasons?.[0] ?? 'GATE_NOT_PASSED',
+        totalDurationMs: durationMs,
+        memoryTelemetry: { peakRssMb: Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(2)), workersUsed: 1 },
+        outcomes: r
+          ? [
+              {
+                hypothesisId: `STRAT-TARGET-${r.strategyId}`,
+                experimentId: r.robustnessId ?? null,
+                strategyCode: r.strategyCode ?? r.strategyId,
+                family: 'REGISTERED_STRATEGY',
+                configHash: r.configHash ?? '',
+                status: r.passed ? 'STRICT_PASS' : 'VALIDATION_FAILED',
+                isTrades: r.oosResult?.inSampleTrades ?? null,
+                isProfitFactor: r.oosResult?.inSamplePf ?? null,
+                oosTrades: r.oosResult?.oosTrades ?? null,
+                oosProfitFactor: r.oosResult?.oosPf ?? null,
+                oosNetProfit: r.oosResult?.oosNetProfit ?? null,
+                dsr: r.statisticalValidation?.dsr ?? null,
+                dsrMethod: r.statisticalValidation?.dsrSrStdSource ?? null,
+                pbo: r.statisticalValidation?.pbo ?? null,
+                pboMethod: r.statisticalValidation?.pboMethod ?? null,
+                bhFdrQ: null,
+                bonferroniP: null,
+                bootstrapCiLow: r.statisticalValidation?.bootstrapCI?.ciLow ?? null,
+                mcDd95Pct: r.monteCarlo?.worstDrawdown95Pct ?? null,
+                walkForward: r.walkForward ? `${r.walkForward.positiveWindows}/${r.walkForward.totalFolds}` : null,
+                walkForwardMethod: 'NON_OVERLAPPING_ROLLING_FIXED_PARAMS',
+                failureReasons: r.blockingReasons ?? [],
+              },
+            ]
+          : [],
+        strategyId: args.strategyId,
+        strategyVersion: r?.strategyVersion ?? args.strategyVersion ?? '1.0.0',
+        stagesRequested: args.stagesRequested.length ? args.stagesRequested : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+        stageResults,
+        backtestEvidence: r
+          ? {
+              totalTrades: r.fullSampleTrades ?? 0,
+              profitFactor: r.fullSampleProfitFactor ?? 0,
+              netProfit: r.fullSampleNetProfit ?? 0,
+              oosTrades: r.oosResult?.oosTrades ?? null,
+              oosProfitFactor: r.oosResult?.oosPf ?? null,
+              oosNetProfit: r.oosResult?.oosNetProfit ?? null,
+              walkForwardPositive: r.walkForward?.positiveWindows ?? null,
+              walkForwardTotal: r.walkForward?.totalFolds ?? null,
+              dsr: r.statisticalValidation?.dsr ?? null,
+              pbo: r.statisticalValidation?.pbo ?? null,
+              bootstrapCiLow: r.statisticalValidation?.bootstrapCI?.ciLow ?? null,
+              bootstrapCiHigh: r.statisticalValidation?.bootstrapCI?.ciHigh ?? null,
+              mcDd95Pct: r.monteCarlo?.worstDrawdown95Pct ?? null,
+              stressNetProfit: r.stressNetProfit ?? null,
+            }
+          : null,
+      };
+    } else {
+      cycleSummary = await runBoundedResearchCycle({
+        timeframe: validated.timeframe,
+        batchSize: validated.batchSize,
+        seed: validated.seed,
+        mcPaths: validated.mcPaths,
+        bootstrapIterations: validated.bootstrapIterations,
+        fastScreenBeforeFullValidation: args.fastScreenBeforeFullValidation,
+        useCache: false,
+        triggerSource: executionMode,
+        workerThreads: args.workerThreads ?? undefined,
+      });
+    }
 
     clearAllHistoricalCaches();
 
