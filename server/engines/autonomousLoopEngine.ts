@@ -50,6 +50,10 @@ import {
   syncStrategyApprovalGate,
 } from './strategyDirectorEngine.ts';
 import {
+  startAutonomousResearchScheduler,
+  stopAutonomousResearchScheduler,
+} from './strategicResearchOrchestrator.ts';
+import {
   runGroup1SpecialistTelemetry,
   type Group1MindStatus,
 } from './group1LiveTelemetry.ts';
@@ -2140,6 +2144,13 @@ export function initAutonomousSystem(): void {
   // Always keep the 15-second SL/TP monitor running so any open demo position is protected 24/7
   startDemoPriceMonitor(PRICE_MONITOR_INTERVAL_MS);
 
+  // Start bounded autonomous strategy research scheduler (respects RESEARCH_AUTONOMOUS_ENABLED & single-flight & RAM guard)
+  try {
+    startAutonomousResearchScheduler();
+  } catch (err) {
+    console.warn('[AutonomousLoop] Research scheduler startup warning:', err instanceof Error ? err.message : err);
+  }
+
   const enabled = isFullAutoEnabled();
   if (!enabled) {
     console.log('[AutonomousLoop] Initialized in PAUSED state (FULL_AUTO_ENABLED=false); 15s SL/TP monitor active.');
@@ -2156,6 +2167,7 @@ export function stopAutonomousSystem(): void {
   stopMasterLoopTimer();
   stopOutboxDrainTimer();
   stopDemoPriceMonitor();
+  stopAutonomousResearchScheduler();
 }
 
 export function getAutonomousHealthAndStatus() {

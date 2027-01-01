@@ -16,6 +16,7 @@ import {
   initAutonomousSystem,
   stopAutonomousSystem,
 } from './server/engines/autonomousLoopEngine.ts';
+import { syncEmp005StrategiesToCanonicalRegistry } from './server/engines/strategicResearchOrchestrator.ts';
 import {
   closePostgresPool,
   flushPostgresSync,
@@ -334,6 +335,12 @@ async function startServer() {
       } catch (err) {
         autonomousStatus = 'FAILED';
         console.warn('[Startup] Autonomous initialization warning:', err instanceof Error ? err.message : err);
+      }
+
+      try {
+        syncEmp005StrategiesToCanonicalRegistry('SYSTEM_BOOT');
+      } catch (err) {
+        console.warn('[Startup] EMP-005 strategy registry sync warning:', err instanceof Error ? err.message : err);
       }
 
       startupCompletedAtMs = Date.now();

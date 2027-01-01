@@ -38,6 +38,12 @@ function deterministicSeedFromString(input: string): number {
   return (parseInt(hex, 16) >>> 0) || 42197;
 }
 
+/**
+ * INTERNAL_MIND_LEARNING_ONLY: IID bootstrap helper strictly scoped to internal
+ * mind shadow learning comparisons (EMP-005..EMP-010). Strategy certification
+ * gates in MGR-002 MUST use canonical moving-block bootstrap from
+ * `canonicalResearchContract.ts` (`runMovingBlockBootstrapCi`).
+ */
 export function computeBootstrapCI(
   values: number[],
   seedStr: string,
@@ -205,6 +211,12 @@ export type StatisticalComputationStatus =
   | 'PROVENANCE_REJECTED'
   | 'TIE_OR_ZERO_VARIANCE';
 
+/**
+ * INTERNAL_MIND_LEARNING_ONLY: Purged fold loss-proxy PBO & single-series DSR
+ * strictly scoped to internal mind shadow learning (EMP-005..EMP-010).
+ * Strategy certification gates in MGR-002 MUST use canonical Bailey (2014) DSR,
+ * CSCV PBO, and BH-FDR from `canonicalResearchContract.ts`.
+ */
 export function computePurgedDsrAndPbo(
   returnsSeries: number[],
   numTrials = 6,

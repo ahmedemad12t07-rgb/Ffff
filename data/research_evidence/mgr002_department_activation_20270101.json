@@ -1,0 +1,326 @@
+{
+  "verifiedAtUtc": "2027-01-01T09:54:29.602Z",
+  "liveRegimeM15": "ظروف غير مناسبة للتداول",
+  "cycleId": "RCY-1798797267466-A965",
+  "tasksDelegated": [
+    "TSK-RES-4E4F42107774",
+    "TSK-RES-64771CF28365",
+    "TSK-RES-D58CC1385BBF",
+    "TSK-RES-BD74FE2AEA38"
+  ],
+  "emp005HandoffId": "HO5-MGR002-1798797269512-993A4D",
+  "emp006Context": {
+    "levelsCount": 729,
+    "eventsCount": 675,
+    "contractDatasetId": "E6DS-H1-MYCTG6XE-7A62",
+    "contractPacketId": "E6PKT-MGR-002-MYCTG6Y9-88F8"
+  },
+  "emp007Context": {
+    "meanSpreadUsd": 0.6651,
+    "p95SpreadUsd": 0.7956,
+    "peerContractsCount": 12
+  },
+  "emp010Context": {
+    "barsTagged": 200,
+    "sessionCounts": {
+      "ASIAN_SESSION": 53,
+      "LONDON_SESSION": 44,
+      "LONDON_NEWYORK_OVERLAP": 36,
+      "NEWYORK_PM_SESSION": 43,
+      "MARKET_CLOSED_UTC": 9,
+      "ROLLOVER_PACIFIC": 15
+    },
+    "blockedSpreadOrRolloverBars": 95
+  },
+  "cycleStats": {
+    "timeframe": "H1",
+    "hypothesesGenerated": 13,
+    "uniqueHypothesesTested": 13,
+    "duplicateHypothesesRejected": 0,
+    "experimentsRun": 13,
+    "cacheHits": 0,
+    "preliminaryRejected": 5,
+    "fullValidationsRun": 8,
+    "strictGatesPassed": 0,
+    "handoffsConsumed": 2,
+    "handoffsConsumedTotal": 8,
+    "totalDurationMs": 2059,
+    "peakRssMb": 333.77
+  },
+  "before": {
+    "mgr2": {
+      "id": "MGR-002",
+      "status": "ACTIVE",
+      "task_count": 0,
+      "last_updated": "2027-01-01T09:54:18.730Z"
+    },
+    "subs": [
+      {
+        "id": "EMP-005",
+        "status": "ACTIVE",
+        "task_count": 5
+      },
+      {
+        "id": "EMP-006",
+        "status": "ACTIVE",
+        "task_count": 5
+      },
+      {
+        "id": "EMP-007",
+        "status": "ACTIVE",
+        "task_count": 5
+      },
+      {
+        "id": "EMP-010",
+        "status": "ACTIVE",
+        "task_count": 5
+      }
+    ],
+    "emp005Handoffs": 0,
+    "emp006Datasets": 0,
+    "emp006Contracts": 0,
+    "emp007Contracts": 12,
+    "consumptions": 6,
+    "enginesRun": 10
+  },
+  "after": {
+    "mgr2": {
+      "id": "MGR-002",
+      "status": "ACTIVE",
+      "task_count": 1,
+      "last_updated": "2027-01-01T09:54:29.525Z"
+    },
+    "subs": [
+      {
+        "id": "EMP-005",
+        "status": "ACTIVE",
+        "task_count": 6
+      },
+      {
+        "id": "EMP-006",
+        "status": "ACTIVE",
+        "task_count": 6
+      },
+      {
+        "id": "EMP-007",
+        "status": "ACTIVE",
+        "task_count": 6
+      },
+      {
+        "id": "EMP-010",
+        "status": "ACTIVE",
+        "task_count": 6
+      }
+    ],
+    "emp005Handoffs": 1,
+    "emp006Datasets": 1,
+    "emp006Contracts": 1,
+    "emp007Contracts": 12,
+    "emp010Snapshots": 9,
+    "consumptions": 8,
+    "consumptionsByUnit": [
+      {
+        "source_unit": "EMP-005",
+        "source_table": "emp005_handoffs",
+        "c": 1
+      },
+      {
+        "source_unit": "EMP-006",
+        "source_table": "emp006_contracts",
+        "c": 1
+      },
+      {
+        "source_unit": "EMP-007",
+        "source_table": "emp007_peer_contracts",
+        "c": 6
+      }
+    ],
+    "enginesRunCount": 17,
+    "enginesPopulated": [
+      "STR-01",
+      "STR-02",
+      "STR-03",
+      "STR-05",
+      "STR-06",
+      "STR-10",
+      "STR-11",
+      "STR-12",
+      "STR-13",
+      "STR-14",
+      "STR-15",
+      "STR-18",
+      "STR-19",
+      "STR-21",
+      "STR-22",
+      "STR-23",
+      "STR-24"
+    ],
+    "enginesNull": [
+      "STR-04",
+      "STR-07",
+      "STR-08",
+      "STR-09",
+      "STR-16",
+      "STR-17",
+      "STR-20"
+    ],
+    "messagePairs": [
+      {
+        "sender_id": "EMP-005",
+        "receiver_id": "MGR-002",
+        "c": 7
+      },
+      {
+        "sender_id": "EMP-006",
+        "receiver_id": "MGR-002",
+        "c": 7
+      },
+      {
+        "sender_id": "EMP-007",
+        "receiver_id": "MGR-002",
+        "c": 7
+      },
+      {
+        "sender_id": "EMP-010",
+        "receiver_id": "MGR-002",
+        "c": 6
+      },
+      {
+        "sender_id": "MGR-002",
+        "receiver_id": "EMP-005",
+        "c": 6
+      },
+      {
+        "sender_id": "MGR-002",
+        "receiver_id": "EMP-006",
+        "c": 6
+      },
+      {
+        "sender_id": "MGR-002",
+        "receiver_id": "EMP-007",
+        "c": 6
+      },
+      {
+        "sender_id": "MGR-002",
+        "receiver_id": "EMP-010",
+        "c": 6
+      }
+    ],
+    "tasksByStatus": [
+      {
+        "assigned_agent_id": "EMP-005",
+        "status": "COMPLETED",
+        "c": 6
+      },
+      {
+        "assigned_agent_id": "EMP-006",
+        "status": "COMPLETED",
+        "c": 6
+      },
+      {
+        "assigned_agent_id": "EMP-007",
+        "status": "COMPLETED",
+        "c": 6
+      },
+      {
+        "assigned_agent_id": "EMP-010",
+        "status": "COMPLETED",
+        "c": 6
+      }
+    ],
+    "strategiesApproved": 0,
+    "strategiesTotal": 4,
+    "researchCyclesTotal": 8,
+    "hypothesesQueueTotal": 271,
+    "integrityCheck": "ok"
+  },
+  "departmentHealth": {
+    "checkedAt": "2027-01-01T09:54:29.575Z",
+    "managerId": "MGR-002",
+    "managerStatus": "ACTIVE",
+    "managerOrchestratedCycles": 1,
+    "directSubordinatesCount": 4,
+    "activeSubordinatesCount": 4,
+    "inactiveOrFlaggedCount": 0,
+    "twoWayConnectedCount": 4,
+    "recoveredStaleTaskIds": [],
+    "designedFunctionalUnitsNonPhysical": 15,
+    "subordinates": [
+      {
+        "id": "EMP-005",
+        "nameAr": "مهندس الاستراتيجيات الكمي TITAN QUANT SUPREME",
+        "nameEn": "TITAN QUANT SUPREME — Quantitative Strategy Engineer",
+        "status": "ACTIVE",
+        "taskCount": 6,
+        "lastUpdated": "2027-01-01T09:54:29.514Z",
+        "inboundMessagesFromMgr2": 6,
+        "outboundMessagesToMgr2": 7,
+        "lastResearchTaskId": "TSK-RES-4E4F42107774",
+        "lastResearchTaskStatus": "COMPLETED",
+        "stuckTasksCount": 0,
+        "failedTasksCount": 0,
+        "inactiveOrDegraded": false,
+        "flagReason": null
+      },
+      {
+        "id": "EMP-006",
+        "nameAr": "محلل السيولة وسلوك السوق",
+        "nameEn": "Liquidity & Market Behavior Analyst",
+        "status": "ACTIVE",
+        "taskCount": 6,
+        "lastUpdated": "2027-01-01T09:54:28.031Z",
+        "inboundMessagesFromMgr2": 6,
+        "outboundMessagesToMgr2": 7,
+        "lastResearchTaskId": "TSK-RES-64771CF28365",
+        "lastResearchTaskStatus": "COMPLETED",
+        "stuckTasksCount": 0,
+        "failedTasksCount": 0,
+        "inactiveOrDegraded": false,
+        "flagReason": null
+      },
+      {
+        "id": "EMP-007",
+        "nameAr": "مختص تحسين الدخول والخروج",
+        "nameEn": "Entry & Exit Optimization Specialist",
+        "status": "ACTIVE",
+        "taskCount": 6,
+        "lastUpdated": "2027-01-01T09:54:28.122Z",
+        "inboundMessagesFromMgr2": 6,
+        "outboundMessagesToMgr2": 7,
+        "lastResearchTaskId": "TSK-RES-D58CC1385BBF",
+        "lastResearchTaskStatus": "COMPLETED",
+        "stuckTasksCount": 0,
+        "failedTasksCount": 0,
+        "inactiveOrDegraded": false,
+        "flagReason": null
+      },
+      {
+        "id": "EMP-010",
+        "nameAr": "مراقب جلسات التداول",
+        "nameEn": "Trading Sessions Monitor",
+        "status": "ACTIVE",
+        "taskCount": 6,
+        "lastUpdated": "2027-01-01T09:54:28.123Z",
+        "inboundMessagesFromMgr2": 6,
+        "outboundMessagesToMgr2": 6,
+        "lastResearchTaskId": "TSK-RES-BD74FE2AEA38",
+        "lastResearchTaskStatus": "COMPLETED",
+        "stuckTasksCount": 0,
+        "failedTasksCount": 0,
+        "inactiveOrDegraded": false,
+        "flagReason": null
+      }
+    ]
+  },
+  "throughputMetricsSummary": {
+    "totalCycles": 8,
+    "completedCycles": 8,
+    "hypothesesGenerated": 312,
+    "uniqueHypotheses": 271,
+    "approvedStrategiesCount": 0,
+    "totalFamiliesAvailable": 13,
+    "queueDepth": 0,
+    "stuckJobs": 0,
+    "deadLetterCount": 0
+  }
+}

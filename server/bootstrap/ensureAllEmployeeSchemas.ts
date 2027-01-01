@@ -10,6 +10,8 @@ import { ensureEmp013Database } from '../../EMP_013/repositories/sqliteEmp013Rep
 import { ensureEmp014Database } from '../../EMP_014/repositories/sqliteEmp014Repo.ts';
 import { ensureEmp015Database } from '../../EMP_015/repositories/sqliteEmp015Repo.ts';
 import { ensureAuditIntelligenceSchema } from '../../audit-intelligence/db/auditStore.ts';
+import { ensureStrategicOrchestratorTables } from '../engines/strategicResearchOrchestrator.ts';
+import { ensureStrategyResearchCheckpointTables } from '../engines/strategyDirectorEngine.ts';
 
 export interface SchemaBootstrapResult {
   initialized: string[];
@@ -17,8 +19,9 @@ export interface SchemaBootstrapResult {
 }
 
 /**
- * Idempotently initializes all EMP-005..EMP-015 and Audit Intelligence SQLite schemas
- * BEFORE PostgreSQL cold-start hydration runs so tables are never silently skipped.
+ * Idempotently initializes all EMP-005..EMP-015, Audit Intelligence, and MGR-002
+ * research orchestrator/checkpoint SQLite schemas BEFORE PostgreSQL cold-start
+ * hydration runs so tables are never silently skipped.
  */
 export function ensureAllEmployeeSchemas(): SchemaBootstrapResult {
   const steps: Array<[string, () => void]> = [
@@ -34,6 +37,8 @@ export function ensureAllEmployeeSchemas(): SchemaBootstrapResult {
     ['EMP-014', ensureEmp014Database],
     ['EMP-015', ensureEmp015Database],
     ['AUDIT_INTELLIGENCE', ensureAuditIntelligenceSchema],
+    ['MGR2_RESEARCH_ORCHESTRATOR', ensureStrategicOrchestratorTables],
+    ['MGR2_RESEARCH_CHECKPOINTS', ensureStrategyResearchCheckpointTables],
   ];
 
   const initialized: string[] = [];

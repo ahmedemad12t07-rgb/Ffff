@@ -264,9 +264,9 @@ describe('CHK-POST-REPAIR-VALIDATION-20261230 — Targeted Defect Correction & I
     expect(() => validateAndResolveFamilyParameters('DONCHIAN_EMA_TREND', { atrMultSl: Number.NaN })).toThrow(InvalidStrategyParameterError);
     expect(() => validateAndResolveFamilyParameters('DONCHIAN_EMA_TREND', { atrMultSl: 99 })).toThrow(InvalidStrategyParameterError);
 
-    // Confirm all 9 canonical families exist and accept their canonical defaults cleanly
+    // Confirm all 13 canonical families exist and accept their canonical defaults cleanly
     const families = Object.keys(CANONICAL_FAMILY_PARAM_SCHEMAS) as CanonicalStrategyFamily[];
-    expect(families.length).toBe(9);
+    expect(families.length).toBe(13);
     for (const fam of families) {
       const defaults: Record<string, number> = {};
       for (const spec of CANONICAL_FAMILY_PARAM_SCHEMAS[fam]) defaults[spec.key] = spec.defaultValue;

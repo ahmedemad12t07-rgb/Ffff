@@ -210,6 +210,11 @@ import {
   getStrategicOrchestratorOverview,
   recordCeoSubmissionDecision,
   runBoundedResearchCycle,
+  enqueueResearchJob,
+  getResearchSchedulerStatus,
+  getResearchThroughputDashboardMetrics,
+  runFastThreeStageDiscoveryFunnel,
+  setAutonomousResearchSchedulerEnabled,
 } from './engines/strategicResearchOrchestrator.ts';
 import { getDukascopyArchiveInventorySummary, type DukascopyTimeframe } from './engines/dukascopyArchiveAdapter.ts';
 import {
@@ -4310,6 +4315,88 @@ export function registerApiRoutes(app: Express): void {
       res.json(getStrategicOrchestratorOverview());
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'فشل تحميل حالة منسق الأبحاث.' });
+    }
+  });
+
+  app.get('/api/mgr2/orchestrator/metrics', requireAuth, (_req: Request, res: Response) => {
+    try {
+      res.json({ ok: true, ...getResearchThroughputDashboardMetrics() });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'فشل تحميل مقاييس الإنتاجية البحثية.' });
+    }
+  });
+
+  app.get('/api/mgr2/orchestrator/scheduler/status', requireAuth, (_req: Request, res: Response) => {
+    try {
+      res.json({ ok: true, ...getResearchSchedulerStatus() });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'فشل تحميل حالة مجدول الأبحاث.' });
+    }
+  });
+
+  app.post('/api/mgr2/orchestrator/scheduler/enqueue', requireAuth, requireRole(['DIRECTOR', 'CEO', 'SUPER ADMIN']), (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const tfRaw = String(body.timeframe ?? 'H4').toUpperCase();
+      const allowedTfs: DukascopyTimeframe[] = ['M5', 'M15', 'M30', 'H1', 'H4', 'D1'];
+      if (!allowedTfs.includes(tfRaw as DukascopyTimeframe)) {
+        res.status(400).json({ ok: false, error: 'إطار زمني غير صالح.' });
+        return;
+      }
+      const batchSize = Math.min(120, Math.max(1, Number(body.batchSize ?? 13)));
+      const priority = Math.min(100, Math.max(1, Number(body.priority ?? 40)));
+      const enqueued = enqueueResearchJob({
+        timeframe: tfRaw as DukascopyTimeframe,
+        batchSize,
+        priority,
+        idempotencyKey: body.idempotencyKey ? String(body.idempotencyKey) : undefined,
+        triggerSource: `API:${req.user!.id}`,
+      });
+      res.json({ ok: true, ...enqueued });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'فشل جدولة مهمة البحث.' });
+    }
+  });
+
+  app.post('/api/mgr2/orchestrator/scheduler/toggle', requireAuth, requireRole(['CEO', 'SUPER ADMIN']), (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as { enabled?: boolean };
+      if (typeof body.enabled !== 'boolean') {
+        res.status(400).json({ ok: false, error: 'يجب تحديد enabled كقيمة منطقية.' });
+        return;
+      }
+      res.json({ ok: true, ...setAutonomousResearchSchedulerEnabled(body.enabled, req.user!.id, req.user!.role_id) });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'فشل تعديل حالة مجدول الأبحاث.' });
+    }
+  });
+
+  app.post('/api/mgr2/orchestrator/discovery-funnel', requireAuth, requireRole(['DIRECTOR', 'CEO', 'SUPER ADMIN']), async (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const allowedTfs: DukascopyTimeframe[] = ['M5', 'M15', 'M30', 'H1', 'H4', 'D1'];
+      const rawTfs = Array.isArray(body.timeframes) ? body.timeframes : ['H4', 'H1', 'D1', 'M30'];
+      const timeframes = rawTfs
+        .map((t) => String(t).toUpperCase())
+        .filter((t): t is DukascopyTimeframe => allowedTfs.includes(t as DukascopyTimeframe));
+      const result = await runFastThreeStageDiscoveryFunnel({
+        timeframes: timeframes.length > 0 ? timeframes : ['H4', 'H1', 'D1', 'M30'],
+        roundsPerTimeframe: Math.min(8, Math.max(1, Number(body.roundsPerTimeframe ?? 2))),
+        batchSizePerRound: Math.min(26, Math.max(13, Number(body.batchSizePerRound ?? 13))),
+        shortlistPerTimeframe: Math.min(12, Math.max(2, Number(body.shortlistPerTimeframe ?? 5))),
+        minScreenIsTrades: Number(body.minScreenIsTrades ?? 15),
+        minScreenIsProfitFactor: Number(body.minScreenIsProfitFactor ?? 1.0),
+        startingExplorationRound: Number(body.startingExplorationRound ?? 1),
+        seedBase: Number(body.seedBase ?? 500),
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'فشل تشغيل مسار الاكتشاف السريع ذي الثلاث مراحل.';
+      if (msg.startsWith('RESEARCH_CYCLE_IN_FLIGHT')) {
+        res.status(409).json({ ok: false, code: 'RESEARCH_CYCLE_IN_FLIGHT', error: msg });
+        return;
+      }
+      res.status(500).json({ ok: false, error: msg });
     }
   });
 

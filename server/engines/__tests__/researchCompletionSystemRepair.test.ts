@@ -315,8 +315,8 @@ describe('MANDATORY ENGINEERING REPAIR — 12-Stage Resumable Research Completio
     }
   });
 
-  it('13. GitHub Actions compute coordination: COORDINATOR_ONLY delegates heavy stages and ingests verified SHA-256 envelope (rejecting tampering)', () => {
-    // A) COORDINATOR_ONLY marks heavy stages as DISPATCHED_EXTERNAL with dispatch manifest
+  it('13. GitHub Actions compute coordination: COORDINATOR_ONLY reports honest BLOCKED when remote dispatch credentials are absent and ingests verified SHA-256 envelope (rejecting tampering)', () => {
+    // A) Without GitHub credentials/receipt, COORDINATOR_ONLY MUST mark heavy stages BLOCKED (never fake DISPATCHED_EXTERNAL)
     const coordOut = director.runSupremeStrategyResearchCompletionProgram('RENDER-COORD', 'DIRECTOR', {
       strategyId: secondStrategyId,
       executionMode: 'COORDINATOR_ONLY',
@@ -328,8 +328,12 @@ describe('MANDATORY ENGINEERING REPAIR — 12-Stage Resumable Research Completio
     expect(r.externalDispatchManifest).toBeTruthy();
     expect(r.externalDispatchManifest.workflowFile).toBe('.github/workflows/external-research-compute.yml');
     expect(r.externalDispatchManifest.dispatchedRemoteVerified).toBe(false);
-    expect(r.stageCheckpoints.find((c: any) => c.stageCode === 'MONTE_CARLO_AND_BOOTSTRAP').status).toBe('DISPATCHED_EXTERNAL');
-    expect(r.stageCheckpoints.find((c: any) => c.stageCode === 'PBO_AND_DSR').status).toBe('DISPATCHED_EXTERNAL');
+    const mcCp = r.stageCheckpoints.find((c: any) => c.stageCode === 'MONTE_CARLO_AND_BOOTSTRAP');
+    const dsrCp = r.stageCheckpoints.find((c: any) => c.stageCode === 'PBO_AND_DSR');
+    expect(mcCp.status).toBe('BLOCKED');
+    expect(dsrCp.status).toBe('BLOCKED');
+    expect(String(mcCp.reason)).toContain('EXTERNAL_DISPATCH_BLOCKED');
+    expect(String(dsrCp.reason)).toContain('EXTERNAL_DISPATCH_BLOCKED');
 
     // B) Build authentic sealed envelope matching target strategy timeframe & SHA-256
     const strat2 = dbMod.db.prepare(`SELECT id, code, current_version, timeframe FROM strategies WHERE id = ?`).get(secondStrategyId) as {

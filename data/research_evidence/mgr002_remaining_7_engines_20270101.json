@@ -1,0 +1,150 @@
+{
+  "verifiedAtUtc": "2027-01-01T10:01:04.897Z",
+  "liveStrategyMutated": false,
+  "liveStrategyStatus": "DRAFT",
+  "approvedStrategiesCount": 0,
+  "mgr2EnginesTotal": 24,
+  "mgr2EnginesPopulatedCount": 24,
+  "mgr2EnginesNull": [],
+  "target7Status": [
+    {
+      "engine_id": "STR-04",
+      "before": null,
+      "after": "2027-01-01T10:01:04.864Z",
+      "summary": "M15 S/R=0S/0R, zones=0D/0Sup"
+    },
+    {
+      "engine_id": "STR-07",
+      "before": null,
+      "after": "2027-01-01T10:01:02.257Z",
+      "summary": "Isolated IS-only optimization for XAU-BOS-LIQ-V1: 6 candidates logged to mgr2_experiments; winner OOS PF=0 (live params unchanged)"
+    },
+    {
+      "engine_id": "STR-08",
+      "before": null,
+      "after": "2027-01-01T10:01:04.852Z",
+      "summary": "Compared QSTR-001 vs QSTR-002 -> UNDECIDED_TESTS_NOT_RUN"
+    },
+    {
+      "engine_id": "STR-09",
+      "before": null,
+      "after": "2027-01-01T10:01:04.854Z",
+      "summary": "QSTR-001 M15: entry=DATA UNAVAILABLE, invalidation=DATA UNAVAILABLE, rr=N/A"
+    },
+    {
+      "engine_id": "STR-16",
+      "before": null,
+      "after": "2027-01-01T10:01:04.854Z",
+      "summary": "M2OPP-1798797664854: NO TRADE – DATA UNAVAILABLE"
+    },
+    {
+      "engine_id": "STR-17",
+      "before": null,
+      "after": "2027-01-01T10:01:04.854Z",
+      "summary": "M2OPP-1798797664854: NO TRADE – DATA UNAVAILABLE"
+    },
+    {
+      "engine_id": "STR-20",
+      "before": null,
+      "after": "2027-01-01T10:01:02.285Z",
+      "summary": "EXP-1798797662276-37: TESTED_INFERIOR (reverted=true)"
+    }
+  ],
+  "directExecutionEvidence": {
+    "STR04_supportResistance": {
+      "status": "DATA UNAVAILABLE",
+      "supportLevels": 0,
+      "resistanceLevels": 0,
+      "demandZones": 0,
+      "supplyZones": 0
+    },
+    "STR07_optimization": {
+      "liveStrategyMutated": false,
+      "selectionBasis": "IS_ONLY_ZERO_OOS_LEAKAGE",
+      "candidatesCount": 6,
+      "winnerOosResult": {
+        "trades": 0,
+        "profitFactor": 0,
+        "netProfit": 0,
+        "maxDrawdown": 0,
+        "overfitFlag": false,
+        "minOosRequired": 30
+      },
+      "savedExperimentIds": [
+        "EXP-OPT-1798797662257-0-5FFC",
+        "EXP-OPT-1798797662258-1-32DB",
+        "EXP-OPT-1798797662258-2-F141",
+        "EXP-OPT-1798797662258-3-E59C",
+        "EXP-OPT-1798797662259-4-F2AF",
+        "EXP-OPT-1798797662259-5-21BD"
+      ]
+    },
+    "STR08_multiStrategy": {
+      "strategyA": "STRAT-001",
+      "strategyB": "STRAT-002",
+      "winner": "UNDECIDED_TESTS_NOT_RUN"
+    },
+    "STR09_STR16_STR17_opportunity": {
+      "reportId": "M2OPP-1798797662261",
+      "verdict": "NO TRADE – DATA UNAVAILABLE",
+      "entryZone": "DATA UNAVAILABLE",
+      "invalidationLevel": "DATA UNAVAILABLE",
+      "rrRatio": null,
+      "dataQuality": "DATA UNAVAILABLE",
+      "confidenceScore": 0,
+      "rejectionReasonsCount": 6
+    },
+    "STR20_experiment": {
+      "experimentId": "EXP-1798797662276-37",
+      "status": "TESTED_INFERIOR",
+      "revertedToBase": 1,
+      "oosPassed": 0,
+      "walkForwardPassed": 0,
+      "summary": "مرفوضة: لم تثبت التجربة تفوقاً موثوقاً (Exp Net=215, Exp OOS PF=0 مقابل Base Net=-107.45, Base OOS PF=0.32) — أبقيت النسخة الأصلية دون تغيير."
+    }
+  },
+  "dbCounts": {
+    "mgr2_experiments": 7,
+    "mgr2_opportunity_reports": 2,
+    "emp005_handoffs": 3,
+    "emp006_contracts": 2,
+    "emp007_peer_contracts": 12,
+    "research_cycles": 10,
+    "research_handoff_consumptions": 11,
+    "integrityCheck": "ok"
+  },
+  "integratedCycle": {
+    "cycleId": "RCY-1798797662290-03C2",
+    "timeframe": "H1",
+    "experimentsRun": 13,
+    "strictGatesPassed": 0,
+    "handoffsConsumedTotal": 11,
+    "integratedEngineContext": {
+      "status": "INTEGRATED",
+      "regime": "ظروف غير مناسبة للتداول",
+      "supportResistance": {
+        "status": "DATA UNAVAILABLE",
+        "supportLevels": 0,
+        "resistanceLevels": 0,
+        "demandZones": 0,
+        "supplyZones": 0
+      },
+      "falseSignals": {
+        "whipsawRiskScore": 0.694,
+        "flagsCount": 5
+      },
+      "multiStrategyWinner": "UNDECIDED_TESTS_NOT_RUN",
+      "opportunityVerdict": "NO TRADE – DATA UNAVAILABLE",
+      "opportunityReportId": "M2OPP-1798797664854",
+      "experimentsSummary": {
+        "total": 7,
+        "testedInferior": 1,
+        "rejectedHoldOriginal": 1,
+        "candidatesForValidation": 0,
+        "isRankedTrials": 5,
+        "latestUpdatedAt": "2027-01-01T10:01:02.285Z"
+      }
+    },
+    "durationMs": 2577
+  }
+}

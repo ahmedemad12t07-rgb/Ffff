@@ -4348,15 +4348,15 @@ function seedMgr2Data(): void {
     insertSrc.run(sr[0], sr[1], sr[2], sr[3], sr[4], sr[5], sr[6], sr[7], sr[8]);
   }
 
-  // Seed 12-stage Strategy Protocols for existing strategies if missing
+  // Seed 12-stage Strategy Protocols for existing strategies if missing (honest 0 completed stages until executed!)
   const existingStrats = db.prepare(`SELECT id FROM strategies`).all() as Array<{ id: string }>;
   const baseStages = [
-    { step: 1, title: 'تحديد الفكرة والفرضية', done: true },
-    { step: 2, title: 'تحديد ظروف السوق المناسبة', done: true },
-    { step: 3, title: 'كتابة قواعد الدخول والخروج', done: true },
-    { step: 4, title: 'تحديد شروط إلغاء الإشارة', done: true },
-    { step: 5, title: 'تحديد الإطار الزمني', done: true },
-    { step: 6, title: 'تحديد البيانات المطلوبة', done: true },
+    { step: 1, title: 'تحديد الفكرة والفرضية', done: false },
+    { step: 2, title: 'تحديد ظروف السوق المناسبة', done: false },
+    { step: 3, title: 'كتابة قواعد الدخول والخروج', done: false },
+    { step: 4, title: 'تحديد شروط إلغاء الإشارة', done: false },
+    { step: 5, title: 'تحديد الإطار الزمني', done: false },
+    { step: 6, title: 'تحديد البيانات المطلوبة', done: false },
     { step: 7, title: 'إجراء الاختبار التاريخي', done: false },
     { step: 8, title: 'إجراء اختبار خارج العينة OOS', done: false },
     { step: 9, title: 'قياس الأداء والمخاطر', done: false },
@@ -4368,7 +4368,7 @@ function seedMgr2Data(): void {
     `INSERT OR IGNORE INTO mgr2_strategy_protocols (
       strategy_id, protocol_stages_json, completed_stages_count, overfitting_risk, oos_verified,
       walk_forward_verified, sent_to_mgr3, sent_to_mgr4, submitted_to_ceo, validation_notes, updated_at
-    ) VALUES (?, ?, 6, 'NOT_EVALUATED', 0, 0, 0, 0, 0, 'مسودة موثقة بانتظار الاختبار التاريخي وOOS', ?)`
+    ) VALUES (?, ?, 0, 'NOT_EVALUATED', 0, 0, 0, 0, 0, 'مسودة غير مختبرة — لم تُنفّذ أي مرحلة بحث بعد (0/12).', ?)`
   );
   for (const st of existingStrats) {
     insertProto.run(st.id, JSON.stringify(baseStages), now);

@@ -60,7 +60,27 @@ export type CanonicalStrategyFamily =
   | 'BOLLINGER_RSI_REVERSION'
   | 'SESSION_OPEN_BREAKOUT'
   | 'LIQUIDITY_SWEEP_REVERSAL'
-  | 'VOLATILITY_EXPANSION_BREAKOUT';
+  | 'VOLATILITY_EXPANSION_BREAKOUT'
+  | 'MOMENTUM_ROC_TREND'
+  | 'VOLATILITY_SQUEEZE_BREAKOUT'
+  | 'REGIME_ADAPTIVE_HYBRID'
+  | 'MTF_PULLBACK_CONTINUATION';
+
+export const CANONICAL_STATISTICAL_CONTRACT = Object.freeze({
+  version: '2.1.0',
+  thresholds: STRICT_GOVERNANCE_THRESHOLDS,
+  methods: {
+    dsr: 'BAILEY_LOPEZ_DE_PRADO_2014',
+    pbo: 'BAILEY_CSCV_8_BLOCK_70_SPLITS',
+    bootstrap: 'CIRCULAR_MOVING_BLOCK_BOOTSTRAP',
+    fdr: 'BENJAMINI_HOCHBERG_STEP_UP',
+    monteCarlo: 'BOOTSTRAP_WITH_REPLACEMENT_FIXED_EQUITY',
+    walkForward: 'ROLLING_WALK_FORWARD_TRAIN_OPT_WITH_EMBARGO',
+    executionModel: 'NEXT_BAR_OPEN_CAUSAL_BID_ASK_SL_FIRST',
+  },
+  defaultMcPaths: 1000,
+  defaultBootstrapIterations: 1000,
+});
 
 export interface CanonicalResearchContract {
   strategyId: string;
@@ -128,7 +148,8 @@ export interface CanonicalTradeOutcome {
   mtfAlignedAtEntry: boolean;
 }
 
-export const CANONICAL_RESEARCH_CODE_VERSION = '2.0.0-CHK-POST-REPAIR-DEFECT-CORRECTION-20261230';
+export const CANONICAL_RESEARCH_CODE_VERSION = '2.1.0-MGR002-HIGH-THROUGHPUT-20270101';
+export const CANONICAL_EXECUTION_MODEL_VERSION = 'NEXT_BAR_OPEN_BID_ASK_SL_FIRST_TRIPLE_SWAP_V2';
 
 export interface CanonicalParameterSpec {
   key: string;
@@ -238,6 +259,53 @@ export const CANONICAL_FAMILY_PARAM_SCHEMAS: Record<CanonicalStrategyFamily, Can
     { key: 'atrMultSl', integer: false, min: 0.5, max: 5.0, defaultValue: 1.6, description: 'Stop loss distance in ATR multiples' },
     { key: 'rrRatio', integer: false, min: 0.6, max: 6.0, defaultValue: 2.3, description: 'Take profit risk-reward multiple' },
     { key: 'maxHoldBars', integer: true, min: 4, max: 500, defaultValue: 72, description: 'Maximum holding bars before time exit' },
+  ],
+  MOMENTUM_ROC_TREND: [
+    { key: 'rocPeriod', integer: true, min: 4, max: 60, defaultValue: 12, description: 'Rate-of-change impulse lookback bars' },
+    { key: 'rocThresholdPct', integer: false, min: 0.05, max: 3.0, defaultValue: 0.35, description: 'Minimum absolute ROC% for momentum entry' },
+    { key: 'trendEma', integer: true, min: 20, max: 400, defaultValue: 80, description: 'Trend filter EMA period' },
+    { key: 'rsiPeriod', integer: true, min: 5, max: 50, defaultValue: 14, description: 'Wilder RSI period' },
+    { key: 'rsiMin', integer: false, min: 35, max: 70, defaultValue: 50, description: 'RSI floor for bullish momentum' },
+    { key: 'rsiMax', integer: false, min: 55, max: 95, defaultValue: 78, description: 'RSI cap preventing exhaustion buys' },
+    { key: 'atrPeriod', integer: true, min: 5, max: 50, defaultValue: 14, description: 'Wilder ATR period' },
+    { key: 'atrMultSl', integer: false, min: 0.5, max: 5.0, defaultValue: 1.7, description: 'Stop loss distance in ATR multiples' },
+    { key: 'rrRatio', integer: false, min: 0.8, max: 6.0, defaultValue: 2.4, description: 'Take profit risk-reward multiple' },
+    { key: 'maxHoldBars', integer: true, min: 4, max: 500, defaultValue: 48, description: 'Maximum holding bars before time exit' },
+  ],
+  VOLATILITY_SQUEEZE_BREAKOUT: [
+    { key: 'bbPeriod', integer: true, min: 10, max: 100, defaultValue: 20, description: 'Bollinger width lookback period' },
+    { key: 'squeezeRatioMax', integer: false, min: 0.3, max: 2.5, defaultValue: 0.85, description: 'Max BB std / ATR ratio confirming compression' },
+    { key: 'breakoutAtrMult', integer: false, min: 0.2, max: 2.5, defaultValue: 0.7, description: 'Minimum close breakout beyond band edge in ATR' },
+    { key: 'adxPeriod', integer: true, min: 5, max: 50, defaultValue: 14, description: 'Wilder ADX period' },
+    { key: 'adxMin', integer: false, min: 5, max: 50, defaultValue: 15, description: 'Minimum ADX confirming release from squeeze' },
+    { key: 'atrPeriod', integer: true, min: 5, max: 50, defaultValue: 14, description: 'Wilder ATR period' },
+    { key: 'atrMultSl', integer: false, min: 0.5, max: 5.0, defaultValue: 1.5, description: 'Stop loss distance in ATR multiples' },
+    { key: 'rrRatio', integer: false, min: 0.8, max: 6.0, defaultValue: 2.5, description: 'Take profit risk-reward multiple' },
+    { key: 'maxHoldBars', integer: true, min: 4, max: 500, defaultValue: 72, description: 'Maximum holding bars before time exit' },
+  ],
+  REGIME_ADAPTIVE_HYBRID: [
+    { key: 'adxPeriod', integer: true, min: 5, max: 50, defaultValue: 14, description: 'Wilder ADX regime switch period' },
+    { key: 'adxRegimeSwitch', integer: false, min: 12, max: 45, defaultValue: 24, description: 'ADX threshold switching between mean-rev and trend modes' },
+    { key: 'fastMa', integer: true, min: 5, max: 60, defaultValue: 14, description: 'Fast EMA for trend regime mode' },
+    { key: 'slowMa', integer: true, min: 15, max: 200, defaultValue: 40, description: 'Slow EMA for trend regime mode' },
+    { key: 'bbPeriod', integer: true, min: 10, max: 100, defaultValue: 20, description: 'Rolling Z-score period for ranging regime mode' },
+    { key: 'zScoreEntry', integer: false, min: 1.0, max: 3.5, defaultValue: 1.8, description: 'Z-score threshold in ranging regime mode' },
+    { key: 'rsiPeriod', integer: true, min: 5, max: 50, defaultValue: 14, description: 'Wilder RSI period' },
+    { key: 'atrPeriod', integer: true, min: 5, max: 50, defaultValue: 14, description: 'Wilder ATR period' },
+    { key: 'atrMultSl', integer: false, min: 0.5, max: 5.0, defaultValue: 1.6, description: 'Volatility-adjusted stop loss in ATR multiples' },
+    { key: 'rrRatio', integer: false, min: 0.8, max: 6.0, defaultValue: 2.0, description: 'Take profit risk-reward multiple' },
+    { key: 'maxHoldBars', integer: true, min: 4, max: 500, defaultValue: 96, description: 'Maximum holding bars before time exit' },
+  ],
+  MTF_PULLBACK_CONTINUATION: [
+    { key: 'trendEma', integer: true, min: 20, max: 400, defaultValue: 100, description: 'Anchor trend EMA period' },
+    { key: 'fastMa', integer: true, min: 5, max: 60, defaultValue: 20, description: 'Pullback mean EMA period' },
+    { key: 'rsiPeriod', integer: true, min: 5, max: 50, defaultValue: 14, description: 'Wilder RSI period' },
+    { key: 'rsiMin', integer: false, min: 15, max: 50, defaultValue: 38, description: 'Pullback oversold RSI cap for uptrend BUY' },
+    { key: 'rsiMax', integer: false, min: 50, max: 85, defaultValue: 62, description: 'Pullback overbought RSI floor for downtrend SELL' },
+    { key: 'atrPeriod', integer: true, min: 5, max: 50, defaultValue: 14, description: 'Wilder ATR period' },
+    { key: 'atrMultSl', integer: false, min: 0.5, max: 5.0, defaultValue: 1.4, description: 'Stop loss distance in ATR multiples' },
+    { key: 'rrRatio', integer: false, min: 0.8, max: 6.0, defaultValue: 2.2, description: 'Take profit risk-reward multiple' },
+    { key: 'maxHoldBars', integer: true, min: 4, max: 500, defaultValue: 64, description: 'Maximum holding bars before time exit' },
   ],
 };
 
@@ -1034,6 +1102,10 @@ export function simulateCanonicalFamilyForBacktest(
     'SESSION_OPEN_BREAKOUT': 'SESSION_OPEN_BREAKOUT',
     'LIQUIDITY_SWEEP_REVERSAL': 'LIQUIDITY_SWEEP_REVERSAL',
     'VOLATILITY_EXPANSION_BREAKOUT': 'VOLATILITY_EXPANSION_BREAKOUT',
+    'MOMENTUM_ROC_TREND': 'MOMENTUM_ROC_TREND',
+    'VOLATILITY_SQUEEZE_BREAKOUT': 'VOLATILITY_SQUEEZE_BREAKOUT',
+    'REGIME_ADAPTIVE_HYBRID': 'REGIME_ADAPTIVE_HYBRID',
+    'MTF_PULLBACK_CONTINUATION': 'MTF_PULLBACK_CONTINUATION',
   };
 
   const codeUpper = String(familyOrCode || '').toUpperCase();
@@ -1412,6 +1484,8 @@ function simulateContractOnBidAskSlice(
     (p.donchianPeriod ?? 0) + 2,
     (p.swingLookback ?? 0) + 2,
     (p.rangeBars ?? 0) + 2,
+    (p.rocPeriod ?? 0) + 2,
+    (p.bbPeriod ?? 0) + 2,
     (p.atrLookback ?? 0) + atrPeriod + 2,
     p.adxPeriod !== undefined ? p.adxPeriod * 2 + 2 : 0
   );
@@ -1745,6 +1819,66 @@ function simulateContractOnBidAskSlice(
         if (barRange > curAtr * p.rangeAtrMult && curAtr > prevAtr * p.expansionMult) {
           if (bar.bidClose > bar.bidOpen && fE > sE) signal = 'BUY';
           else if (bar.bidClose < bar.bidOpen && fE < sE) signal = 'SELL';
+        }
+        break;
+      }
+      case 'MOMENTUM_ROC_TREND': {
+        const rocP = p.rocPeriod;
+        const tE = trendEma ? trendEma[i] : NaN;
+        if (i < rocP + 1 || Number.isNaN(tE)) break;
+        const prevClose = closes[i - rocP];
+        if (!prevClose || prevClose <= 0) break;
+        const rocPct = ((bar.bidClose - prevClose) / prevClose) * 100;
+        const prevEma = trendEma ? trendEma[i - 1] : NaN;
+        if (rocPct >= p.rocThresholdPct && bar.bidClose > tE && tE >= prevEma && curRsi >= p.rsiMin && curRsi <= p.rsiMax) {
+          signal = 'BUY';
+        } else if (rocPct <= -p.rocThresholdPct && bar.bidClose < tE && tE <= prevEma && curRsi <= 100 - p.rsiMin && curRsi >= 100 - p.rsiMax) {
+          signal = 'SELL';
+        }
+        break;
+      }
+      case 'VOLATILITY_SQUEEZE_BREAKOUT': {
+        const m = bbSma ? bbSma[i] : NaN;
+        const sd = bbStd ? bbStd[i] : NaN;
+        const prevSd = bbStd && i > 1 ? bbStd[i - 1] : NaN;
+        if (Number.isNaN(m) || Number.isNaN(sd) || Number.isNaN(prevSd) || curAtr <= 1e-6) break;
+        if (Number.isNaN(curAdx) || curAdx < p.adxMin) break;
+        const prevSqueezed = prevSd / curAtr <= p.squeezeRatioMax;
+        if (!prevSqueezed) break;
+        const breakBuf = curAtr * p.breakoutAtrMult;
+        if (bar.bidClose > m + 2 * sd - breakBuf && bar.bidClose > bar.bidOpen) signal = 'BUY';
+        else if (bar.bidClose < m - 2 * sd + breakBuf && bar.bidClose < bar.bidOpen) signal = 'SELL';
+        break;
+      }
+      case 'REGIME_ADAPTIVE_HYBRID': {
+        if (Number.isNaN(curAdx)) break;
+        if (curAdx >= p.adxRegimeSwitch) {
+          const fE = fastEma ? fastEma[i] : NaN;
+          const sE = slowEma ? slowEma[i] : NaN;
+          const pf = fastEma ? fastEma[i - 1] : NaN;
+          const ps = slowEma ? slowEma[i - 1] : NaN;
+          if (Number.isNaN(fE) || Number.isNaN(sE) || Number.isNaN(pf) || Number.isNaN(ps)) break;
+          if (pf <= ps && fE > sE && curRsi >= 48 && curRsi <= 75) signal = 'BUY';
+          else if (pf >= ps && fE < sE && curRsi <= 52 && curRsi >= 25) signal = 'SELL';
+        } else {
+          const m = bbSma ? bbSma[i] : NaN;
+          const sd = bbStd ? bbStd[i] : NaN;
+          if (Number.isNaN(m) || Number.isNaN(sd) || sd <= 1e-6) break;
+          const z = (bar.bidClose - m) / sd;
+          if (z <= -p.zScoreEntry && curRsi <= 36) signal = 'BUY';
+          else if (z >= p.zScoreEntry && curRsi >= 64) signal = 'SELL';
+        }
+        break;
+      }
+      case 'MTF_PULLBACK_CONTINUATION': {
+        const tE = trendEma ? trendEma[i] : NaN;
+        const fE = fastEma ? fastEma[i] : NaN;
+        const prevRsi = i > 0 ? rsi[i - 1] : NaN;
+        if (Number.isNaN(tE) || Number.isNaN(fE) || Number.isNaN(prevRsi)) break;
+        if (bar.bidClose > tE && bar.bidLow <= fE && bar.bidClose > fE && prevRsi <= p.rsiMin && curRsi > prevRsi) {
+          signal = 'BUY';
+        } else if (bar.bidClose < tE && bar.bidHigh >= fE && bar.bidClose < fE && prevRsi >= p.rsiMax && curRsi < prevRsi) {
+          signal = 'SELL';
         }
         break;
       }
