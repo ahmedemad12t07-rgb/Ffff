@@ -1105,15 +1105,22 @@ function simulateTradePnlFromBars(params: {
   atr14: number;
   slAtrMultiplier: number;
   tpRrRatio: number;
-  lots?: number;
-}): { pnlUsd: number; exitReason: 'TP' | 'SL' | 'HORIZON_CLOSE' | 'NO_TRADE'; barsEvaluated: number } {
+  lots: number | null;
+  contractSize: number | null;
+}): { pnlUsd: number | null; exitReason: 'TP' | 'SL' | 'HORIZON_CLOSE' | 'NO_TRADE' | 'MISSING_BROKER_SPECS'; barsEvaluated: number } {
   if (params.direction === 'WAIT') {
     return { pnlUsd: 0, exitReason: 'NO_TRADE', barsEvaluated: params.bars.length };
   }
   if (params.bars.length === 0) {
     return { pnlUsd: 0, exitReason: 'NO_TRADE', barsEvaluated: 0 };
   }
-  const usdPerPoint = (params.lots ?? 0.05) * 100;
+  if (
+    typeof params.lots !== 'number' || !Number.isFinite(params.lots) || params.lots <= 0 ||
+    typeof params.contractSize !== 'number' || !Number.isFinite(params.contractSize) || params.contractSize <= 0
+  ) {
+    return { pnlUsd: null, exitReason: 'MISSING_BROKER_SPECS', barsEvaluated: 0 };
+  }
+  const usdPerPoint = params.lots * params.contractSize;
   const slDist = Math.max(2.0, round2(params.atr14 * params.slAtrMultiplier));
   const tpDist = round2(slDist * params.tpRrRatio);
 
@@ -1504,6 +1511,18 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
     const shadowSlMult = Number(emp7CmpShadowVer?.weights?.slAtrMultiplier ?? activeSlMult);
     const shadowTpRr = Number(emp7CmpShadowVer?.weights?.tpRrRatio ?? activeTpRr);
 
+    const rpSpecs = db
+      .prepare(`SELECT broker_contract_size, broker_min_lot FROM risk_profiles WHERE id = 'DEFAULT-RISK'`)
+      .get() as { broker_contract_size?: number | null; broker_min_lot?: number | null } | undefined;
+    const simContractSize =
+      typeof rpSpecs?.broker_contract_size === 'number' && Number.isFinite(rpSpecs.broker_contract_size) && rpSpecs.broker_contract_size > 0
+        ? rpSpecs.broker_contract_size
+        : null;
+    const simLots =
+      typeof rpSpecs?.broker_min_lot === 'number' && Number.isFinite(rpSpecs.broker_min_lot) && rpSpecs.broker_min_lot > 0
+        ? rpSpecs.broker_min_lot
+        : null;
+
     const activeSim = simulateTradePnlFromBars({
       direction: activeDir,
       entryPrice,
@@ -1512,6 +1531,8 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
       atr14: atr,
       slAtrMultiplier: activeSlMult,
       tpRrRatio: activeTpRr,
+      lots: simLots,
+      contractSize: simContractSize,
     });
     const shadowSim = simulateTradePnlFromBars({
       direction: shadowDir,
@@ -1521,7 +1542,31 @@ export function backfillUnresolvedCounterfactualWaitsAndComparisons(params: {
       atr14: atr,
       slAtrMultiplier: shadowSlMult,
       tpRrRatio: shadowTpRr,
+      lots: simLots,
+      contractSize: simContractSize,
     });
+
+    if (activeSim.pnlUsd === null || shadowSim.pnlUsd === null) {
+      unresolvedComparisonsCount += 1;
+      updateShadowComparisonCounterfactual({
+        id: cmp.id,
+        simulatedPnlDelta: null,
+        provenance: 'UNRESOLVED_MISSING_BROKER_SPECS',
+        evidenceProvenance: 'UNKNOWN',
+        candleSource: singleSource,
+        evaluationHorizon: evalHorizonLabel,
+        evaluatedAt: nowIso,
+        counterfactualDetails: {
+          status: 'UNRESOLVED',
+          unresolvedReason: 'REQUEST_MORE_DATA_MISSING_BROKER_SPECS',
+          missingSpecs: [
+            ...(simContractSize === null ? ['broker_contract_size'] : []),
+            ...(simLots === null ? ['broker_min_lot'] : []),
+          ],
+        },
+      });
+      continue;
+    }
 
     const pnlDelta = round2(shadowSim.pnlUsd - activeSim.pnlUsd);
     const replayDatasetId = `MARKET_DATA_XAUUSD_M15_${bars[0].ts}_${bars[bars.length - 1].ts}`;

@@ -213,21 +213,34 @@ export const DemoTradingTerminal: React.FC<Props> = ({
 
   const { quote, account, riskProfile, openPositions, closedPositions } = state;
   const floatingTotal = openPositions.reduce((s, p) => s + Number(p.unrealized_pnl || 0), 0);
-  const contractSize = Number(riskProfile.broker_contract_size || 100);
-  const leverage = Number(riskProfile.broker_leverage || 100);
+  const contractSize =
+    riskProfile.broker_contract_size !== null && Number(riskProfile.broker_contract_size) > 0
+      ? Number(riskProfile.broker_contract_size)
+      : null;
+  const leverage =
+    riskProfile.broker_leverage !== null && Number(riskProfile.broker_leverage) > 0
+      ? Number(riskProfile.broker_leverage)
+      : null;
+  const accountEquity =
+    account.equity !== null && Number(account.equity) > 0
+      ? Number(account.equity)
+      : account.balance !== null && Number(account.balance) > 0
+        ? Number(account.balance)
+        : null;
   const parsedLots = Number(lots);
   const execPricePreview = quote ? (direction === 'BUY' ? quote.ask : quote.bid) : null;
   const estMargin =
-    execPricePreview && Number.isFinite(parsedLots) && parsedLots > 0
+    execPricePreview && contractSize && leverage && Number.isFinite(parsedLots) && parsedLots > 0
       ? Number(((parsedLots * contractSize * execPricePreview) / leverage).toFixed(2))
-      : 0;
+      : null;
 
   const previewSlTp = (() => {
-    if (!execPricePreview) return null;
-    const safeLots = Number.isFinite(parsedLots) && parsedLots > 0 ? parsedLots : 0.1;
+    if (!execPricePreview || !contractSize || !accountEquity) return null;
+    const safeLots = Number.isFinite(parsedLots) && parsedLots > 0 ? parsedLots : Number(riskProfile.broker_min_lot || 0);
+    if (!Number.isFinite(safeLots) || safeLots <= 0) return null;
     const dollarPerPoint = Math.max(0.01, safeLots * contractSize);
     const maxRiskPct = Math.max(0.1, Number(riskProfile.max_risk_per_trade_pct || 2));
-    const maxRiskUsd = Math.max(25, Number(account.equity || account.balance || 10000) * (maxRiskPct / 100));
+    const maxRiskUsd = Math.max(25, accountEquity * (maxRiskPct / 100));
     const minSafeDist = Math.max(2.5, Number(((quote?.spread ?? 0.35) * 5).toFixed(2)));
     let slDist = 5.0;
     if (dollarPerPoint * 5.0 > maxRiskUsd) {
@@ -389,7 +402,9 @@ export const DemoTradingTerminal: React.FC<Props> = ({
           <div className="font-mono-num mt-1 text-sm font-bold text-[#20B486]" dir="ltr">
             {account.margin_level !== null ? `${account.margin_level.toFixed(1)}%` : '∞ Safe'}
           </div>
-          <div className="text-[9px] text-[#9298A5]">1:{leverage} · {contractSize}oz</div>
+          <div className="text-[9px] text-[#9298A5]">
+            {leverage && contractSize ? `1:${leverage} · ${contractSize}oz` : 'مواصفات الوسيط غير مكتملة'}
+          </div>
         </div>
       </div>
 
@@ -550,13 +565,13 @@ export const DemoTradingTerminal: React.FC<Props> = ({
           <div className="flex items-center justify-between rounded-lg border border-[#292E38] bg-[#11141B] px-3 py-2 text-[11px] text-[#9298A5]">
             <span>الهامش التقديري المطلوب:</span>
             <span className="font-mono-num font-bold text-[#F4D675]" dir="ltr">
-              ${estMargin.toFixed(2)}
+              {estMargin !== null ? `$${estMargin.toFixed(2)}` : 'أكمل مواصفات الوسيط'}
             </span>
           </div>
 
           <button
             type="submit"
-            disabled={!canTrade || submitting || !quote || riskProfile.halted === 1}
+            disabled={!canTrade || submitting || !quote || riskProfile.halted === 1 || estMargin === null}
             className={`w-full rounded-lg py-2.5 text-xs font-bold transition disabled:opacity-50 ${
               direction === 'BUY'
                 ? 'bg-[#20B486] text-[#08090D] hover:bg-[#27cc99]'

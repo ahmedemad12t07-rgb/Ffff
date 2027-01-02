@@ -136,7 +136,13 @@ function getArchiveCacheLimits() {
 
 const BYTES_PER_DECODED_BAR_EST = 420;
 const decodedCache = new Map<string, { result: DukascopyLoadResult; estBytes: number }>();
+const integrityReportCache = new Map<string, { sig: string; report: DukascopyIntegrityReport }>();
 const sha256Cache = new Map<string, string>();
+
+function getFileSignature(fp: string): string {
+  const st = fs.statSync(fp);
+  return `${st.size}:${Math.floor(st.mtimeMs)}`;
+}
 
 export interface DukascopyCacheTelemetry {
   cachedTimeframes: string[];
@@ -201,6 +207,10 @@ function percentile(sorted: number[], p: number): number | null {
 
 function cacheSet(key: string, val: DukascopyLoadResult): void {
   const { maxCacheBytes, maxCachedTimeframes } = getArchiveCacheLimits();
+  if (maxCachedTimeframes <= 0 || maxCacheBytes <= 0) {
+    decodedCache.clear();
+    return;
+  }
   if (decodedCache.has(key)) decodedCache.delete(key);
   const estBytes = val.bars.length * BYTES_PER_DECODED_BAR_EST;
   if (estBytes > maxCacheBytes) {
@@ -262,10 +272,11 @@ export function loadCompactHigherTfCloses(tf: DukascopyTimeframe): CompactHigher
   if (!fs.existsSync(fp)) {
     throw new Error(`DUKASCOPY_ARCHIVE_MISSING: File not found for ${tf}: ${path.relative(process.cwd(), fp)}`);
   }
-  const gzBuf = fs.readFileSync(fp);
+  let gzBuf: Buffer | null = fs.readFileSync(fp);
   const sha256 = crypto.createHash('sha256').update(gzBuf).digest('hex');
   sha256Cache.set(fp, sha256);
   const csvBuf = zlib.gunzipSync(gzBuf);
+  gzBuf = null;
   const isH4Policy = tf === 'H4';
   const isD1Policy = tf === 'D1';
   const durationMs = TF_DURATION_MS[tf];
@@ -323,11 +334,13 @@ export function loadDukascopyBidAskArchive(
     return decodedCache.get(cacheKey)!.result;
   }
 
-  const gzBuf = fs.readFileSync(fp);
+  let gzBuf: Buffer | null = fs.readFileSync(fp);
+  const gzSizeBytes = gzBuf.length;
   const sha256 = crypto.createHash('sha256').update(gzBuf).digest('hex');
   sha256Cache.set(fp, sha256);
 
   const csvBuf = zlib.gunzipSync(gzBuf);
+  gzBuf = null;
   if (csvBuf.length === 0) {
     throw new Error(`DUKASCOPY_ARCHIVE_EMPTY: ${tf} archive contains no rows.`);
   }
@@ -527,7 +540,7 @@ export function loadDukascopyBidAskArchive(
     filePath: fp,
     relativePath: path.relative(process.cwd(), fp),
     sha256,
-    sizeBytes: gzBuf.length,
+    sizeBytes: gzSizeBytes,
     dataSource: DUKASCOPY_SOURCE_ID,
     dataCategory: 'HISTORICAL_DUKASCOPY_BID_ASK',
     rawRows,
@@ -556,6 +569,14 @@ export function loadDukascopyBidAskArchive(
     demoMixed: false,
   };
 
+  if (!isFiltered) {
+    try {
+      integrityReportCache.set(tf, { sig: getFileSignature(fp), report });
+    } catch {
+      // non-fatal
+    }
+  }
+
   const result: DukascopyLoadResult = { report, bars };
   if (opts?.useCache !== false && !isFiltered) {
     cacheSet(cacheKey, result);
@@ -573,8 +594,11 @@ export const DUKASCOPY_OOS_START_MS = Date.parse('2024-01-08T00:00:00.000Z');
  * Embargo: 2024-01-01 .. 2024-01-07 UTC (excluded)
  * OOS:     2024-01-08 .. 2025-12-09 UTC
  */
-export function getDukascopyStrictIsOosSplit(tf: DukascopyTimeframe): DukascopyIsOosSplit {
-  const loaded = loadDukascopyBidAskArchive(tf);
+export function getDukascopyStrictIsOosSplit(
+  tf: DukascopyTimeframe,
+  preloaded?: DukascopyLoadResult
+): DukascopyIsOosSplit {
+  const loaded = preloaded ?? loadDukascopyBidAskArchive(tf);
   const inSampleBars: DukascopyBidAskBar[] = [];
   const embargoBars: DukascopyBidAskBar[] = [];
   const outOfSampleBars: DukascopyBidAskBar[] = [];
@@ -607,10 +631,215 @@ export function getDukascopyStrictIsOosSplit(tf: DukascopyTimeframe): DukascopyI
   };
 }
 
+/**
+ * Lightweight metadata-only report builder that avoids allocating full 20-field
+ * DukascopyBidAskBar JS objects when only integrity stats are needed.
+ */
+function buildDukascopyIntegrityReportOnly(tf: DukascopyTimeframe): DukascopyIntegrityReport {
+  const fp = DUKASCOPY_FILES[tf];
+  if (!fs.existsSync(fp)) {
+    throw new Error(`DUKASCOPY_ARCHIVE_MISSING: File not found for ${tf}: ${path.relative(process.cwd(), fp)}`);
+  }
+  const sig = getFileSignature(fp);
+  const cached = integrityReportCache.get(tf);
+  if (cached && cached.sig === sig) {
+    return cached.report;
+  }
+
+  let gzBuf: Buffer | null = fs.readFileSync(fp);
+  const gzSizeBytes = gzBuf.length;
+  const sha256 = crypto.createHash('sha256').update(gzBuf).digest('hex');
+  sha256Cache.set(fp, sha256);
+  const csvBuf = zlib.gunzipSync(gzBuf);
+  gzBuf = null;
+  if (csvBuf.length === 0) {
+    throw new Error(`DUKASCOPY_ARCHIVE_EMPTY: ${tf} archive contains no rows.`);
+  }
+
+  const isH4Policy = tf === 'H4';
+  const isD1Policy = tf === 'D1';
+  const durationMs = TF_DURATION_MS[tf];
+  const colIdx = new Map<string, number>();
+  const getCol = (parts: string[], name: string): string | undefined => {
+    const idx = colIdx.get(name);
+    return idx !== undefined ? parts[idx] : undefined;
+  };
+
+  let rawRows = 0;
+  let excludedInvalidSyntax = 0;
+  let excludedInvalidOhlc = 0;
+  let excludedNegativeSpread = 0;
+  let excludedDuplicateTs = 0;
+  let outOfOrderSortedCount = 0;
+  let excludedPolicyPartialCount = 0;
+  let abnormalSpreadCount = 0;
+  let prevTs = -1;
+  let headerParsed = false;
+
+  const seenTs = new Set<number>();
+  const tsList: number[] = [];
+  const spreadVals: number[] = [];
+  let spreadSum = 0;
+
+  forEachBufferLine(csvBuf, (line, lineIndex) => {
+    if (lineIndex === 0) {
+      const header = line.split(',').map((h) => h.trim());
+      header.forEach((h, i) => colIdx.set(h, i));
+      headerParsed = true;
+      return;
+    }
+    rawRows++;
+    const parts = line.split(',');
+    const ts = parseFinite(getCol(parts, isH4Policy || isD1Policy ? 'ts_ms' : 'ts_utc_ms'));
+    const bidOpen = parseFinite(getCol(parts, 'bid_open'));
+    const bidHigh = parseFinite(getCol(parts, 'bid_high'));
+    const bidLow = parseFinite(getCol(parts, 'bid_low'));
+    const bidClose = parseFinite(getCol(parts, 'bid_close'));
+    const askOpen = parseFinite(getCol(parts, 'ask_open'));
+    const askHigh = parseFinite(getCol(parts, 'ask_high'));
+    const askLow = parseFinite(getCol(parts, 'ask_low'));
+    const askClose = parseFinite(getCol(parts, 'ask_close'));
+
+    if (
+      ts === null ||
+      bidOpen === null ||
+      bidHigh === null ||
+      bidLow === null ||
+      bidClose === null ||
+      askOpen === null ||
+      askHigh === null ||
+      askLow === null ||
+      askClose === null
+    ) {
+      excludedInvalidSyntax++;
+      return;
+    }
+
+    if (isH4Policy) {
+      if (getCol(parts, 'is_rollover_aware_valid') !== '1') {
+        excludedPolicyPartialCount++;
+        return;
+      }
+    } else if (isD1Policy) {
+      if ((getCol(parts, 'session_class') ?? null) === 'HOLIDAY_OR_PARTIAL') {
+        excludedPolicyPartialCount++;
+        return;
+      }
+    }
+
+    if (
+      bidHigh < bidLow ||
+      askHigh < askLow ||
+      bidHigh < Math.max(bidOpen, bidClose) - 1e-6 ||
+      bidLow > Math.min(bidOpen, bidClose) + 1e-6 ||
+      askHigh < Math.max(askOpen, askClose) - 1e-6 ||
+      askLow > Math.min(askOpen, askClose) + 1e-6 ||
+      bidOpen <= 0 ||
+      askOpen <= 0
+    ) {
+      excludedInvalidOhlc++;
+      return;
+    }
+
+    const negSpreadTicks = Number(getCol(parts, 'neg_spread_ticks') ?? '0') || 0;
+    const spreadOpen = parseFinite(getCol(parts, 'spread_open')) ?? askOpen - bidOpen;
+    const spreadClose = parseFinite(getCol(parts, 'spread_close')) ?? askClose - bidClose;
+    const spreadMean = parseFinite(getCol(parts, 'spread_mean')) ?? (spreadOpen + spreadClose) / 2;
+
+    if (askOpen < bidOpen - 1e-6 || askClose < bidClose - 1e-6 || spreadMean < -1e-6 || negSpreadTicks > 0) {
+      excludedNegativeSpread++;
+      return;
+    }
+
+    if (seenTs.has(ts)) {
+      excludedDuplicateTs++;
+      return;
+    }
+    seenTs.add(ts);
+
+    if (prevTs > 0 && ts < prevTs) {
+      outOfOrderSortedCount++;
+    }
+    prevTs = ts;
+
+    if (spreadMean > 3.0) {
+      abnormalSpreadCount++;
+    }
+
+    const clampedSpread = Math.max(0, spreadMean);
+    tsList.push(ts);
+    spreadVals.push(clampedSpread);
+    spreadSum += clampedSpread;
+  });
+
+  if (!headerParsed || rawRows === 0) {
+    throw new Error(`DUKASCOPY_ARCHIVE_EMPTY: ${tf} archive contains no rows.`);
+  }
+  seenTs.clear();
+
+  if (outOfOrderSortedCount > 0) {
+    tsList.sort((a, b) => a - b);
+  }
+
+  let unexplainedGapsCount = 0;
+  let weekendOrClosedGapsCount = 0;
+  for (let i = 1; i < tsList.length; i++) {
+    const gap = tsList[i] - tsList[i - 1];
+    if (gap > durationMs * 1.5) {
+      const midGapTs = Math.floor((tsList[i] + tsList[i - 1]) / 2);
+      if (isGoldMarketClosedUtc(midGapTs).closed || gap >= 2 * 24 * 3600_000) {
+        weekendOrClosedGapsCount++;
+      } else {
+        unexplainedGapsCount++;
+      }
+    }
+  }
+  spreadVals.sort((a, b) => a - b);
+
+  const firstTs = tsList[0] ?? null;
+  const lastTs = tsList[tsList.length - 1] ?? null;
+  const report: DukascopyIntegrityReport = {
+    timeframe: tf,
+    filePath: fp,
+    relativePath: path.relative(process.cwd(), fp),
+    sha256,
+    sizeBytes: gzSizeBytes,
+    dataSource: DUKASCOPY_SOURCE_ID,
+    dataCategory: 'HISTORICAL_DUKASCOPY_BID_ASK',
+    rawRows,
+    validBarsCount: tsList.length,
+    excludedInvalidSyntax,
+    excludedInvalidOhlc,
+    excludedNegativeSpread,
+    excludedDuplicateTs,
+    outOfOrderSortedCount,
+    excludedPolicyPartialCount,
+    unexplainedGapsCount,
+    weekendOrClosedGapsCount,
+    abnormalSpreadCount,
+    firstTs,
+    lastTs,
+    firstIso: firstTs !== null ? new Date(firstTs).toISOString() : null,
+    lastIso: lastTs !== null ? new Date(lastTs).toISOString() : null,
+    spreadSummary: {
+      minUsd: spreadVals.length ? Number(spreadVals[0].toFixed(4)) : null,
+      medianUsd: percentile(spreadVals, 50),
+      p95Usd: percentile(spreadVals, 95),
+      maxUsd: spreadVals.length ? Number(spreadVals[spreadVals.length - 1].toFixed(4)) : null,
+      meanUsd: spreadVals.length ? Number((spreadSum / spreadVals.length).toFixed(4)) : null,
+    },
+    futuresMixed: false,
+    demoMixed: false,
+  };
+
+  integrityReportCache.set(tf, { sig, report });
+  return report;
+}
+
 export function getDukascopyArchiveInventorySummary(
   timeframes: DukascopyTimeframe[] = ['M15', 'M30', 'H1', 'H4', 'D1']
 ): DukascopyIntegrityReport[] {
-  return timeframes.map((tf) => loadDukascopyBidAskArchive(tf, { useCache: false }).report);
+  return timeframes.map((tf) => buildDukascopyIntegrityReportOnly(tf));
 }
 
 /**

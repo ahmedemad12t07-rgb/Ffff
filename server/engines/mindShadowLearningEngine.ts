@@ -1284,7 +1284,14 @@ function getEffectiveRiskLimitsForStress(): {
   const acct = db.prepare(`SELECT equity, balance FROM accounts WHERE id = 'ACC-PRIMARY'`).get() as
     | { equity?: number | null; balance?: number | null }
     | undefined;
-  const equity = Number(acct?.equity ?? acct?.balance ?? 10000) || 10000;
+  const rawEquity = acct?.equity ?? acct?.balance;
+  if (rawEquity === null || rawEquity === undefined || !Number.isFinite(Number(rawEquity)) || Number(rawEquity) <= 0) {
+    throw Object.assign(
+      new Error('REQUEST_MORE_DATA: رصيد/سيولة الحساب غير متوفرة لاختبار الضغط — تم منع افتراض 10000.'),
+      { code: 'REQUEST_MORE_DATA', missingFields: ['equity'] }
+    );
+  }
+  const equity = Number(rawEquity);
 
   return {
     maxTotalDrawdownPct: Math.max(

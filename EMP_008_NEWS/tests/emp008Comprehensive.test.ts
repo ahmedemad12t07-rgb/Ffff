@@ -139,8 +139,14 @@ describe('EMP-008 Comprehensive Source, Adapter & Security Suite (AUD-TSK-0002)'
     expect(EMP008_SOURCE_ADAPTERS.FRED.hasRequiredCredentials()).toBe(false);
     expect(EMP008_SOURCE_ADAPTERS.ALFRED.hasRequiredCredentials()).toBe(false);
     expect(EMP008_SOURCE_ADAPTERS.ISM.hasRequiredCredentials()).toBe(false);
-    expect(EMP008_SOURCE_ADAPTERS.LICENSED_NEWS_PROVIDER.hasRequiredCredentials()).toBe(false);
+    // Default unset URL uses free keyless Forex Factory weekly calendar
+    expect(EMP008_SOURCE_ADAPTERS.LICENSED_NEWS_PROVIDER.hasRequiredCredentials()).toBe(true);
     expect(EMP008_SOURCE_ADAPTERS.LICENSED_NEWS_PROVIDER.buildHeaders().Authorization).toBeUndefined();
+
+    // Paid provider override without API key still requires credentials
+    process.env.EMP008_NEWS_API_URL = 'https://api.financialmodelingprep.com/api/v3/economic_calendar';
+    expect(EMP008_SOURCE_ADAPTERS.LICENSED_NEWS_PROVIDER.hasRequiredCredentials()).toBe(false);
+    delete process.env.EMP008_NEWS_API_URL;
 
     // Free official public feeds require no API keys
     expect(EMP008_SOURCE_ADAPTERS.FED.hasRequiredCredentials()).toBe(true);
@@ -150,7 +156,7 @@ describe('EMP-008 Comprehensive Source, Adapter & Security Suite (AUD-TSK-0002)'
     expect(EMP008_SOURCE_ADAPTERS.OECD.hasRequiredCredentials()).toBe(true);
     expect(EMP008_SOURCE_ADAPTERS.WORLD_BANK.hasRequiredCredentials()).toBe(true);
 
-    // When configured, LICENSED_NEWS_PROVIDER attaches Bearer header
+    // When configured with paid provider + key, LICENSED_NEWS_PROVIDER attaches Bearer header
     process.env.EMP008_NEWS_API_URL = 'https://api.financialmodelingprep.com/api/v3/economic_calendar';
     process.env.EMP008_NEWS_API_KEY = 'dummy-test-bearer-token';
     expect(EMP008_SOURCE_ADAPTERS.LICENSED_NEWS_PROVIDER.hasRequiredCredentials()).toBe(true);

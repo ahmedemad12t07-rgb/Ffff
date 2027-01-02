@@ -389,12 +389,27 @@ export const RiskPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleFillStandardGoldSpecs}
+                  title="يملأ الحقول مؤقتاً كنموذج مرجعي يدوي فقط ولا يحفظ تلقائياً — راجع مواصفات وسيطك الفعلية قبل الاعتماد."
                   className="text-xs text-[#D4AF37] underline-offset-4 hover:underline"
                 >
-                  مواصفات XAUUSD القياسية
+                  تعبئة نموذج مرجعي يدوي (راجع وسيطك)
                 </button>
               </div>
             </div>
+
+            {([
+              prof.broker_contract_size,
+              prof.broker_tick_size,
+              prof.broker_tick_value,
+              prof.broker_leverage,
+              prof.broker_min_lot,
+              prof.broker_lot_step,
+              prof.broker_max_lot,
+            ].some((v) => v === null || v === undefined || Number(v) <= 0)) && (
+              <div className="mt-3 rounded-lg border border-[#E34D59]/40 bg-[#E34D59]/10 px-3 py-2 text-[11px] text-[#F5A3A9]">
+                بعض مواصفات الوسيط غير مدخلة. لا يخمّن النظام هذه القيم؛ أدخلها يدوياً من منصة وسيطك (MT5/Contract Specification) ثم اضغط «اعتماد الحدود والمواصفات».
+              </div>
+            )}
 
             <div className="mt-4">
               <div className="mb-1 flex justify-between text-xs text-[#9298A5]">
@@ -411,23 +426,24 @@ export const RiskPage: React.FC = () => {
 
             <form onSubmit={handleSaveSpecs} className="mt-4 grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
               {[
-                ['max_daily_drawdown_pct', 'حد التراجع اليومي %'],
-                ['max_total_drawdown_pct', 'حد التراجع الكلي %'],
-                ['max_risk_per_trade_pct', 'مخاطرة الصفقة %'],
-                ['broker_contract_size', 'Contract Size'],
-                ['broker_tick_size', 'Tick Size'],
-                ['broker_tick_value', 'Tick Value ($)'],
-                ['broker_leverage', 'Leverage'],
-                ['broker_min_lot', 'Min Lot'],
-                ['broker_lot_step', 'Lot Step'],
-                ['broker_max_lot', 'Max Lot'],
-              ].map(([k, lbl]) => (
+                ['max_daily_drawdown_pct', 'حد التراجع اليومي %', 'مثال: 2'],
+                ['max_total_drawdown_pct', 'حد التراجع الكلي %', 'مثال: 6'],
+                ['max_risk_per_trade_pct', 'مخاطرة الصفقة %', 'مثال: 0.5'],
+                ['broker_contract_size', 'Contract Size', 'أدخل من وسيطك'],
+                ['broker_tick_size', 'Tick Size', 'أدخل من وسيطك'],
+                ['broker_tick_value', 'Tick Value ($)', 'أدخل من وسيطك'],
+                ['broker_leverage', 'Leverage', 'أدخل من وسيطك'],
+                ['broker_min_lot', 'Min Lot', 'أدخل من وسيطك'],
+                ['broker_lot_step', 'Lot Step', 'أدخل من وسيطك'],
+                ['broker_max_lot', 'Max Lot', 'أدخل من وسيطك'],
+              ].map(([k, lbl, ph]) => (
                 <div key={k}>
                   <label className="mb-1 block text-[#9298A5]">{lbl}</label>
                   <input
                     type="number"
                     step="any"
                     dir="ltr"
+                    placeholder={ph}
                     value={specsForm[k as keyof typeof specsForm]}
                     onChange={(e) => setSpecsForm({ ...specsForm, [k]: e.target.value })}
                     className="font-mono-num w-full rounded border border-[#292E38] bg-[#08090D] px-2.5 py-1.5 text-[#F5F5F5]"

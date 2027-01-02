@@ -130,6 +130,21 @@ export function clearAllHistoricalCaches(): void {
   clearCsvArchiveCache();
 }
 
+let masterCycleInFlightProbe: (() => boolean) | null = null;
+
+export function registerMasterCycleInFlightProbe(probe: (() => boolean) | null): void {
+  masterCycleInFlightProbe = probe;
+}
+
+const ESTIMATED_EXTRA_RSS_MB_BY_TF: Record<DukascopyTimeframe, number> = {
+  D1: 20,
+  H4: 45,
+  H1: 95,
+  M30: 155,
+  M15: 250,
+  M5: 420,
+};
+
 function yieldEventLoop(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
@@ -1267,15 +1282,40 @@ export async function runBoundedResearchCycle(opts: BoundedResearchCycleOptions 
   const runtimeProfile = getRuntimeComputeProfile();
   const tStage2 = Date.now();
   const memBeforeLoad = getProcessMemoryMb();
-  if (timeframe === 'M15' && runtimeProfile.isMemoryConstrained512) {
+  if (runtimeProfile.isMemoryConstrained512) {
     clearAllHistoricalCaches();
+    const estExtraMb = ESTIMATED_EXTRA_RSS_MB_BY_TF[timeframe] ?? 150;
+    const containerCeilingMb = runtimeProfile.heapLimitMb ?? runtimeProfile.effectiveMemoryMb;
+    const projectedRssMb = memBeforeLoad.rssMb + estExtraMb;
+    const allowOverride = process.env.ALLOW_UNSAFE_512MB_RESEARCH === 'true';
+    if (!allowOverride && (timeframe === 'M5' || timeframe === 'M15' || projectedRssMb > containerCeilingMb + 64)) {
+      db.prepare(
+        `UPDATE research_cycles SET status = 'MEMORY_GUARD_BLOCKED', summary_json = ?, completed_at = ? WHERE cycle_id = ?`
+      ).run(
+        JSON.stringify({
+          error: 'MEMORY_GUARD_BLOCKED',
+          reason: 'OFFLOADED_TO_GITHUB_ACTIONS',
+          rssMb: memBeforeLoad.rssMb,
+          estimatedAdditionalRssMb: estExtraMb,
+          projectedRssMb,
+          containerCeilingMb,
+          timeframe,
+          workflowFile: '.github/workflows/external-research-compute.yml',
+        }),
+        new Date().toISOString(),
+        cycleId
+      );
+      throw new Error(
+        `MEMORY_GUARD_BLOCKED: timeframe=${timeframe} requires ~${estExtraMb}MB extra RAM (current rssMb=${memBeforeLoad.rssMb}, ceiling=${containerCeilingMb}MB). Execute heavy research via GitHub Actions (.github/workflows/external-research-compute.yml).`
+      );
+    }
   }
   const preloadedCompactMtf: { h1: CompactHigherTfSeries; h4: CompactHigherTfSeries } | undefined =
     timeframe === 'M15'
       ? { h1: loadCompactHigherTfCloses('H1'), h4: loadCompactHigherTfCloses('H4') }
       : undefined;
-  const archive = loadDukascopyBidAskArchive(timeframe);
-  const split = getDukascopyStrictIsOosSplit(timeframe);
+  const archive = loadDukascopyBidAskArchive(timeframe, { useCache: !runtimeProfile.isMemoryConstrained512 && useCache });
+  const split = getDukascopyStrictIsOosSplit(timeframe, archive);
   const memAfterLoad = getProcessMemoryMb();
   let peakRssMb = Math.max(memBeforeLoad.rssMb, memAfterLoad.rssMb);
 
@@ -2356,6 +2396,9 @@ export async function runBoundedResearchCycle(opts: BoundedResearchCycleOptions 
 
   return finalSummary;
   } finally {
+    if (getRuntimeComputeProfile().isMemoryConstrained512) {
+      clearAllHistoricalCaches();
+    }
     if (activeResearchCycleId === cycleId) {
       activeResearchCycleId = null;
       activeResearchCycleTimeframe = null;
@@ -2850,9 +2893,23 @@ export async function runResearchSchedulerTick(opts: { forceEnqueue?: boolean } 
     // safe if minimal test DB lacks risk_profiles
   }
 
+  if (masterCycleInFlightProbe?.()) {
+    return { status: 'SKIPPED_MASTER_CYCLE_IN_FLIGHT' as const };
+  }
+
+  const runtimeProfile = getRuntimeComputeProfile();
+  if (runtimeProfile.isMemoryConstrained512 && process.env.ALLOW_LOCAL_512MB_RESEARCH_SCHEDULER !== 'true') {
+    lastSchedulerError = 'OFFLOADED_TO_GITHUB_ACTIONS_512MB_GUARD';
+    return { status: 'SKIPPED_OFFLOADED_TO_GITHUB_ACTIONS' as const };
+  }
+
   const mem = getProcessMemoryMb();
-  if (mem.rssMb > getMaxResearchRssMb() * 0.92) {
-    lastSchedulerError = `MEMORY_PRESSURE_GUARD: rssMb=${mem.rssMb} > 92% of ${getMaxResearchRssMb()}MB`;
+  const heapGuardLimitMb = runtimeProfile.heapLimitMb ? runtimeProfile.heapLimitMb * 0.8 : null;
+  if (
+    mem.rssMb > getMaxResearchRssMb() * 0.92 ||
+    (heapGuardLimitMb !== null && mem.heapUsedMb > heapGuardLimitMb)
+  ) {
+    lastSchedulerError = `MEMORY_PRESSURE_GUARD: rssMb=${mem.rssMb} > 92% of ${getMaxResearchRssMb()}MB (heapUsed=${mem.heapUsedMb}MB)`;
     return { status: 'SKIPPED_MEMORY_PRESSURE' as const, rssMb: mem.rssMb };
   }
 
@@ -3372,6 +3429,14 @@ export function startAutonomousResearchScheduler(tickIntervalMs = DEFAULT_SCHEDU
   ensureStrategicOrchestratorTables();
   if (process.env.NODE_ENV === 'test' || process.env.VITEST) return;
   if (!isAutonomousResearchSchedulerEnabled()) return;
+  const runtimeProfile = getRuntimeComputeProfile();
+  if (runtimeProfile.isMemoryConstrained512 && process.env.ALLOW_LOCAL_512MB_RESEARCH_SCHEDULER !== 'true') {
+    lastSchedulerError = 'OFFLOADED_TO_GITHUB_ACTIONS_512MB_GUARD';
+    console.log(
+      '[StrategicOrchestrator] Memory-constrained runtime (<=512MB): in-process heavy research scheduler paused and offloaded to GitHub Actions (.github/workflows/external-research-compute.yml).'
+    );
+    return;
+  }
   if (researchSchedulerTimer) return;
   researchSchedulerTimer = setInterval(() => {
     void runResearchSchedulerTick();
@@ -3396,10 +3461,15 @@ export function getResearchSchedulerStatus() {
   const recentJobs = db
     .prepare(`SELECT * FROM research_job_queue ORDER BY created_at DESC LIMIT 20`)
     .all() as ResearchJobRow[];
+  const runtimeProfile = getRuntimeComputeProfile();
+  const offloadedToExternalRunner =
+    runtimeProfile.isMemoryConstrained512 && process.env.ALLOW_LOCAL_512MB_RESEARCH_SCHEDULER !== 'true';
   return {
     enabled: isAutonomousResearchSchedulerEnabled(),
     timerActive: researchSchedulerTimer !== null,
     inFlight: researchSchedulerInFlight,
+    offloadedToGitHubActions: offloadedToExternalRunner,
+    externalWorkflowFile: '.github/workflows/external-research-compute.yml',
     tickIntervalMs: DEFAULT_SCHEDULER_TICK_MS,
     autoEnqueueIntervalMs: DEFAULT_AUTO_ENQUEUE_INTERVAL_MS,
     nextRoundRobinTimeframe: RESEARCH_ROUND_ROBIN_TFS[roundRobinTfIndex % RESEARCH_ROUND_ROBIN_TFS.length],

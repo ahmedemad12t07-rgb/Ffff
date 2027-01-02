@@ -902,7 +902,13 @@ export function markToMarketOpenPositions(
       .all() as DemoPositionRow[];
 
     const account = db.prepare(`SELECT * FROM accounts WHERE id = 'ACC-PRIMARY'`).get() as DemoAccountRow;
-    const balance = Number(account.balance ?? 10000);
+    if (account.balance === null || account.balance === undefined || !Number.isFinite(Number(account.balance))) {
+      throw Object.assign(
+        new Error('REQUEST_MORE_DATA: رصيد الحساب (balance) مفقود — تم منع افتراض 10000.'),
+        { status: 400, code: 'REQUEST_MORE_DATA', missingFields: ['balance'] }
+      );
+    }
+    const balance = Number(account.balance);
     const totalFloating = round2(remainingOpen.reduce((sum, p) => sum + Number(p.unrealized_pnl || 0), 0));
     const totalUsedMargin = round2(remainingOpen.reduce((sum, p) => sum + Number(p.margin_used || 0), 0));
     const equity = round2(balance + totalFloating);
@@ -1318,13 +1324,23 @@ export async function openDemoTrade(params: {
       : null;
 
   const needsAutoSlTp = userSl === null || userTp === null;
+  const rawAccountEquity = account.equity ?? account.balance;
+  if (
+    needsAutoSlTp &&
+    (rawAccountEquity === null || rawAccountEquity === undefined || !Number.isFinite(Number(rawAccountEquity)) || Number(rawAccountEquity) <= 0)
+  ) {
+    throw Object.assign(
+      new Error('REQUEST_MORE_DATA: رصيد/سيولة الحساب مفقودة — تم منع افتراض 10000 لحساب وقف الخسارة وجني الأرباح.'),
+      { status: 400, code: 'REQUEST_MORE_DATA', missingFields: ['equity'] }
+    );
+  }
   const defaults = needsAutoSlTp
     ? computeDefaultDemoSlTp({
         direction: params.direction,
         entryPrice,
         lots: roundedLots,
         contractSize,
-        equity: Number(account.equity || account.balance || 10000),
+        equity: Number(rawAccountEquity),
         maxRiskPerTradePct,
         spread: quote.spread,
       })

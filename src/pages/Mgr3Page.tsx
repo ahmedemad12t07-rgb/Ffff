@@ -616,14 +616,28 @@ export const Mgr3Page: React.FC = () => {
     setNotice(null);
     setBusy(true);
     try {
+      const eqVal = Number(sizingForm.equity);
+      const riskVal = Number(sizingForm.riskPercentage);
+      const entryVal = Number(sizingForm.entryPrice);
+      const slVal = Number(sizingForm.stopLoss);
+      if (
+        !Number.isFinite(eqVal) || eqVal <= 0 ||
+        !Number.isFinite(riskVal) || riskVal <= 0 ||
+        !Number.isFinite(entryVal) || entryVal <= 0 ||
+        !Number.isFinite(slVal) || slVal <= 0
+      ) {
+        setError('يرجى إدخال قيم صريحة وموجبة للسيولة والمخاطرة وسعر الدخول ووقف الخسارة في حاسبة الحجم أولاً.');
+        setBusy(false);
+        return;
+      }
       const out = await apiRequest<{ memoryRecordId: string }>('/api/mgr3/calculation-errors/correct', {
         method: 'POST',
         body: JSON.stringify({
           errorDescription: calcErrDesc,
-          equity: Number(sizingForm.equity || 10000),
-          riskPercentage: Number(sizingForm.riskPercentage || 0.5),
-          entryPrice: Number(sizingForm.entryPrice || 2650),
-          stopLoss: Number(sizingForm.stopLoss || 2640),
+          equity: eqVal,
+          riskPercentage: riskVal,
+          entryPrice: entryVal,
+          stopLoss: slVal,
         }),
       });
       setCalcErrDesc('');

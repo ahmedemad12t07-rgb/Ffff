@@ -98,28 +98,36 @@ export async function restoreAuthSession(): Promise<
   | ({ authenticated: true } & AuthSessionResponse)
   | { authenticated: false }
 > {
-  try {
-    const res = await fetch('/api/auth/session/restore', {
-      method: 'POST',
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'SupremeGoldClient',
-      },
-    });
-    if (!res.ok) return { authenticated: false };
-    const data = await parseApiJson<
-      | ({ authenticated: true } & AuthSessionResponse)
-      | { authenticated: false }
-    >(res, '/api/auth/session/restore');
-    if (data.authenticated && 'token' in data && data.token) {
-      setSessionToken(data.token, data.expiresAt);
-      return data;
+  const maxAttempts = 4;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const res = await fetch('/api/auth/session/restore', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SupremeGoldClient',
+        },
+      });
+      if (res.status === 503 && attempt < maxAttempts) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        continue;
+      }
+      if (!res.ok) return { authenticated: false };
+      const data = await parseApiJson<
+        | ({ authenticated: true } & AuthSessionResponse)
+        | { authenticated: false }
+      >(res, '/api/auth/session/restore');
+      if (data.authenticated && 'token' in data && data.token) {
+        setSessionToken(data.token, data.expiresAt);
+        return data;
+      }
+      return { authenticated: false };
+    } catch {
+      return { authenticated: false };
     }
-    return { authenticated: false };
-  } catch {
-    return { authenticated: false };
   }
+  return { authenticated: false };
 }
 
 export async function logoutAuthSession(): Promise<void> {

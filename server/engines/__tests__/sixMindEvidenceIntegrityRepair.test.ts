@@ -59,6 +59,7 @@ function clearTestTables(): void {
   db.prepare(`DELETE FROM autonomous_cycles`).run();
   db.prepare(`DELETE FROM market_data`).run();
   db.prepare(`DELETE FROM positions`).run();
+  db.prepare(`UPDATE accounts SET balance = 10000, equity = 10000, available_margin = 10000, connection_status = 'DEMO_ACTIVE' WHERE id = 'ACC-PRIMARY'`).run();
 }
 
 function createShadowCandidate(mindId: LearningMindId = 'CEO-001') {

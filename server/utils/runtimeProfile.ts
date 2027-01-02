@@ -4,6 +4,7 @@ import os from 'node:os';
 export interface RuntimeComputeProfile {
   cpuCount: number;
   effectiveMemoryMb: number;
+  heapLimitMb: number | null;
   isMemoryConstrained512: boolean;
   isGitHubActions: boolean;
   isRender: boolean;
@@ -16,6 +17,15 @@ export interface RuntimeComputeProfile {
   recommendedSqliteCacheKb: number;
   recommendedSqliteMmapBytes: number;
   recommendedPgPoolMax: number;
+}
+
+function readNodeOptionsHeapLimitMb(): number | null {
+  const raw = process.env.NODE_OPTIONS || '';
+  const match = raw.match(/--max-old-space-size=(\d+)/);
+  if (!match) return null;
+  const parsed = Number(match[1]);
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  return parsed;
 }
 
 function readPositiveIntFromFile(filePath: string): number | null {
@@ -44,30 +54,33 @@ export function getEffectiveMemoryLimitMb(): number {
     readPositiveIntFromFile('/sys/fs/cgroup/memory.max') ??
     readPositiveIntFromFile('/sys/fs/cgroup/memory/memory.limit_in_bytes');
 
+  let effective = hostMemMb;
   if (cgroupBytes !== null) {
     const cgroupMb = Math.round(cgroupBytes / (1024 * 1024));
     // Ignore bogus near-infinite cgroup defaults (>= host RAM)
     if (cgroupMb >= 128 && cgroupMb < hostMemMb) {
-      return cgroupMb;
+      effective = cgroupMb;
     }
   }
 
-  return hostMemMb;
+  return effective;
 }
 
 export function getRuntimeComputeProfile(): RuntimeComputeProfile {
   const cpuCount = Math.max(1, os.cpus().length || 1);
   const effectiveMemoryMb = getEffectiveMemoryLimitMb();
+  const heapLimitMb = readNodeOptionsHeapLimitMb();
   const isGitHubActions = process.env.GITHUB_ACTIONS === 'true';
   const isRender = process.env.RENDER === 'true';
-  const isMemoryConstrained512 = effectiveMemoryMb <= 768;
+  const isHeapConstrained512 = heapLimitMb !== null && heapLimitMb <= 512;
+  const isMemoryConstrained512 = effectiveMemoryMb <= 768 || isHeapConstrained512;
 
   const envMaxRss = Number(process.env.MAX_RESEARCH_RSS_MB);
   const maxResearchRssMb =
     Number.isFinite(envMaxRss) && envMaxRss > 0
       ? envMaxRss
       : isMemoryConstrained512
-        ? Math.max(440, Math.floor(effectiveMemoryMb * 0.9))
+        ? Math.min(380, Math.max(256, Math.floor((heapLimitMb ?? effectiveMemoryMb) * 0.9)))
         : Math.floor(effectiveMemoryMb * 0.9);
 
   const envWorkers = Number(process.env.RESEARCH_WORKER_THREADS);
@@ -80,25 +93,29 @@ export function getRuntimeComputeProfile(): RuntimeComputeProfile {
 
   const envDukaTfs = Number(process.env.MAX_CACHED_TIMEFRAMES);
   const recommendedDukascopyCacheTimeframes =
-    Number.isFinite(envDukaTfs) && envDukaTfs >= 1
+    Number.isFinite(envDukaTfs) && envDukaTfs >= 0
       ? Math.floor(envDukaTfs)
-      : effectiveMemoryMb >= 2048
-        ? 6
-        : effectiveMemoryMb >= 1024
-          ? 3
-          : 1;
+      : isMemoryConstrained512
+        ? 0
+        : effectiveMemoryMb >= 2048
+          ? 6
+          : effectiveMemoryMb >= 1024
+            ? 3
+            : 1;
 
   const envDukaCacheMb = Number(process.env.MAX_ARCHIVE_CACHE_MB);
   const recommendedDukascopyCacheBytes =
-    Number.isFinite(envDukaCacheMb) && envDukaCacheMb >= 16
+    Number.isFinite(envDukaCacheMb) && envDukaCacheMb >= 0
       ? Math.floor(envDukaCacheMb * 1024 * 1024)
-      : (effectiveMemoryMb >= 2048
-          ? Math.min(2048, Math.floor(effectiveMemoryMb * 0.35))
-          : effectiveMemoryMb >= 1024
-            ? 256
-            : 96) *
-        1024 *
-        1024;
+      : isMemoryConstrained512
+        ? 0
+        : (effectiveMemoryMb >= 2048
+            ? Math.min(2048, Math.floor(effectiveMemoryMb * 0.35))
+            : effectiveMemoryMb >= 1024
+              ? 256
+              : 96) *
+          1024 *
+          1024;
 
   const envCsvArchives = Number(process.env.MAX_CACHED_CSV_ARCHIVES);
   const recommendedCsvCacheArchives =
@@ -143,6 +160,7 @@ export function getRuntimeComputeProfile(): RuntimeComputeProfile {
   return {
     cpuCount,
     effectiveMemoryMb,
+    heapLimitMb,
     isMemoryConstrained512,
     isGitHubActions,
     isRender,

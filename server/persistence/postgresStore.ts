@@ -796,6 +796,22 @@ export async function ensurePostgresSchema(pool: Pool): Promise<void> {
   await ensureMindLearningPostgresSchema(pool);
 }
 
+export async function awaitBoundedPostgresSync<T>(promise: Promise<T>, timeoutMs = 3000): Promise<T | null> {
+  if (!isPostgresConfigured()) return null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), timeoutMs);
+        if (typeof timer.unref === 'function') timer.unref();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function syncUserToPostgres(user: {
   id: string;
   email: string;
@@ -836,6 +852,7 @@ export async function syncUserToPostgres(user: {
     return true;
   } catch (err) {
     pgLastError = err instanceof Error ? err.message : String(err);
+    console.warn(`[PostgresStore] syncUserToPostgres failed for ${user.id}:`, pgLastError);
     return false;
   }
 }
@@ -912,10 +929,19 @@ export async function syncSessionToPostgres(session: {
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
        ON CONFLICT (id) DO UPDATE SET
          refresh_token_hash = EXCLUDED.refresh_token_hash,
-         access_jti = EXCLUDED.access_jti,
-         expires_at = EXCLUDED.expires_at,
-         last_active_at = EXCLUDED.last_active_at,
-         revoked_at = EXCLUDED.revoked_at`,
+         access_jti = CASE
+           WHEN EXCLUDED.last_active_at >= pg_user_sessions.last_active_at THEN EXCLUDED.access_jti
+           ELSE pg_user_sessions.access_jti
+         END,
+         expires_at = CASE
+           WHEN EXCLUDED.last_active_at >= pg_user_sessions.last_active_at THEN EXCLUDED.expires_at
+           ELSE pg_user_sessions.expires_at
+         END,
+         last_active_at = CASE
+           WHEN EXCLUDED.last_active_at >= pg_user_sessions.last_active_at THEN EXCLUDED.last_active_at
+           ELSE pg_user_sessions.last_active_at
+         END,
+         revoked_at = COALESCE(pg_user_sessions.revoked_at, EXCLUDED.revoked_at)`,
       [
         session.id,
         session.user_id,
@@ -932,6 +958,7 @@ export async function syncSessionToPostgres(session: {
     return true;
   } catch (err) {
     pgLastError = err instanceof Error ? err.message : String(err);
+    console.warn(`[PostgresStore] syncSessionToPostgres failed for ${session.id}:`, pgLastError);
     return false;
   }
 }
@@ -1699,16 +1726,22 @@ export async function pushExtendedSqliteSnapshotToPostgres(
   };
   // Build envelope string without intermediate cloned object containing base64 data
   const headerPrefix = JSON.stringify(headerObj).slice(0, -1);
-  const payloadText = `${headerPrefix},"data":"${streamed.gzipBuffer.toString('base64')}"}`;
+  let payloadText: string | null = `${headerPrefix},"data":"${streamed.gzipBuffer.toString('base64')}"}`;
+  // Release raw gzip buffer before issuing the network query to lower peak memory on 512MB hosts
+  (streamed as { gzipBuffer: Buffer | null }).gzipBuffer = null;
 
-  await pool.query(
-    `INSERT INTO pg_institution_snapshots (snapshot_key, payload_json, updated_at)
-     VALUES ($1, $2, $3)
-     ON CONFLICT (snapshot_key) DO UPDATE SET
-       payload_json = EXCLUDED.payload_json,
-       updated_at = EXCLUDED.updated_at`,
-    [EXTENDED_SNAPSHOT_KEY, payloadText, now]
-  );
+  try {
+    await pool.query(
+      `INSERT INTO pg_institution_snapshots (snapshot_key, payload_json, updated_at)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (snapshot_key) DO UPDATE SET
+         payload_json = EXCLUDED.payload_json,
+         updated_at = EXCLUDED.updated_at`,
+      [EXTENDED_SNAPSHOT_KEY, payloadText, now]
+    );
+  } finally {
+    payloadText = null;
+  }
 
   return {
     pushed: true,
@@ -2402,6 +2435,146 @@ export async function pushInstitutionSnapshotToPostgres(
          updated_at = EXCLUDED.updated_at`,
       [JSON.stringify(payload), new Date().toISOString()]
     );
+  } catch (err) {
+    recordSectionError(err);
+  }
+
+  // 0. Backfill users, user_sessions, and user_workspace_state so transient PG blips never lose accounts/sessions
+  try {
+    const hasUsersTable = sqliteDb.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'users'`).get();
+    if (hasUsersTable) {
+      const localUsers = sqliteDb
+        .prepare(`SELECT id, email, full_name, password_hash, role_id, status, firebase_uid, created_at, last_login_at FROM users`)
+        .all() as Array<Record<string, unknown>>;
+      for (const u of localUsers) {
+        try {
+          await pool.query(
+            `INSERT INTO pg_institution_users (id, email, full_name, password_hash, role_id, status, firebase_uid, created_at, last_login_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+             ON CONFLICT (id) DO UPDATE SET
+               email = EXCLUDED.email,
+               full_name = EXCLUDED.full_name,
+               password_hash = EXCLUDED.password_hash,
+               role_id = EXCLUDED.role_id,
+               status = EXCLUDED.status,
+               firebase_uid = COALESCE(EXCLUDED.firebase_uid, pg_institution_users.firebase_uid),
+               last_login_at = COALESCE(EXCLUDED.last_login_at, pg_institution_users.last_login_at)`,
+            [
+              String(u.id),
+              String(u.email),
+              String(u.full_name),
+              String(u.password_hash),
+              String(u.role_id),
+              String(u.status),
+              u.firebase_uid == null ? null : String(u.firebase_uid),
+              toIsoTimestamp(u.created_at),
+              toOptionalIsoTimestamp(u.last_login_at),
+            ]
+          );
+        } catch (userErr) {
+          console.warn(
+            `[PostgresStore] Backfill user skipped (${String(u.id)}):`,
+            userErr instanceof Error ? userErr.message : String(userErr)
+          );
+        }
+      }
+    }
+
+    const hasSessionsTable = sqliteDb
+      .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user_sessions'`)
+      .get();
+    if (hasSessionsTable) {
+      const localSessions = sqliteDb
+        .prepare(
+          `SELECT id, user_id, refresh_token_hash, access_jti, remember_me, user_agent, expires_at, last_active_at, revoked_at, created_at
+           FROM user_sessions
+           ORDER BY last_active_at DESC
+           LIMIT 500`
+        )
+        .all() as Array<Record<string, unknown>>;
+      for (const s of localSessions) {
+        try {
+          await pool.query(
+            `INSERT INTO pg_user_sessions (id, user_id, refresh_token_hash, access_jti, remember_me, user_agent, expires_at, last_active_at, revoked_at, created_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+             ON CONFLICT (id) DO UPDATE SET
+               refresh_token_hash = EXCLUDED.refresh_token_hash,
+               access_jti = CASE
+                 WHEN EXCLUDED.last_active_at >= pg_user_sessions.last_active_at THEN EXCLUDED.access_jti
+                 ELSE pg_user_sessions.access_jti
+               END,
+               expires_at = CASE
+                 WHEN EXCLUDED.last_active_at >= pg_user_sessions.last_active_at THEN EXCLUDED.expires_at
+                 ELSE pg_user_sessions.expires_at
+               END,
+               last_active_at = CASE
+                 WHEN EXCLUDED.last_active_at >= pg_user_sessions.last_active_at THEN EXCLUDED.last_active_at
+                 ELSE pg_user_sessions.last_active_at
+               END,
+               revoked_at = COALESCE(pg_user_sessions.revoked_at, EXCLUDED.revoked_at)`,
+            [
+              String(s.id),
+              String(s.user_id),
+              String(s.refresh_token_hash),
+              String(s.access_jti),
+              toIntFlag(s.remember_me, 1),
+              s.user_agent == null ? null : String(s.user_agent),
+              toIsoTimestamp(s.expires_at),
+              toIsoTimestamp(s.last_active_at),
+              toOptionalIsoTimestamp(s.revoked_at),
+              toIsoTimestamp(s.created_at),
+            ]
+          );
+        } catch (sessErr) {
+          console.warn(
+            `[PostgresStore] Backfill session skipped (${String(s.id)}):`,
+            sessErr instanceof Error ? sessErr.message : String(sessErr)
+          );
+        }
+      }
+    }
+
+    const hasWsTable = sqliteDb
+      .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user_workspace_state'`)
+      .get();
+    if (hasWsTable) {
+      const localWs = sqliteDb
+        .prepare(
+          `SELECT user_id, last_page, active_filters_json, draft_state_json, preferences_json, last_transaction_id, updated_at
+           FROM user_workspace_state`
+        )
+        .all() as Array<Record<string, unknown>>;
+      for (const w of localWs) {
+        try {
+          await pool.query(
+            `INSERT INTO pg_user_workspace_state (user_id, last_page, active_filters_json, draft_state_json, preferences_json, last_transaction_id, updated_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7)
+             ON CONFLICT (user_id) DO UPDATE SET
+               last_page = EXCLUDED.last_page,
+               active_filters_json = EXCLUDED.active_filters_json,
+               draft_state_json = EXCLUDED.draft_state_json,
+               preferences_json = EXCLUDED.preferences_json,
+               last_transaction_id = COALESCE(EXCLUDED.last_transaction_id, pg_user_workspace_state.last_transaction_id),
+               updated_at = EXCLUDED.updated_at
+             WHERE EXCLUDED.updated_at >= pg_user_workspace_state.updated_at`,
+            [
+              String(w.user_id),
+              String(w.last_page),
+              toJsonText(w.active_filters_json, '{}'),
+              toJsonText(w.draft_state_json, '{}'),
+              toJsonText(w.preferences_json, '{}'),
+              w.last_transaction_id == null ? null : String(w.last_transaction_id),
+              toIsoTimestamp(w.updated_at),
+            ]
+          );
+        } catch (wsErr) {
+          console.warn(
+            `[PostgresStore] Backfill workspace skipped (${String(w.user_id)}):`,
+            wsErr instanceof Error ? wsErr.message : String(wsErr)
+          );
+        }
+      }
+    }
   } catch (err) {
     recordSectionError(err);
   }
@@ -3194,12 +3367,35 @@ async function runHydrateFromPostgresOnDemandImpl(
     ]);
 
     const applyAuthAndSessionBatch = sqliteDb.transaction(() => {
-      const insUser = sqliteDb.prepare(
-        `INSERT OR IGNORE INTO users (id, email, full_name, password_hash, role_id, status, firebase_uid, created_at, last_login_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      const findUserByEmail = sqliteDb.prepare(`SELECT id FROM users WHERE email = ?`);
+      const upsertUser = sqliteDb.prepare(
+        `INSERT INTO users (id, email, full_name, password_hash, role_id, status, firebase_uid, created_at, last_login_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           email = excluded.email,
+           full_name = excluded.full_name,
+           password_hash = excluded.password_hash,
+           role_id = excluded.role_id,
+           status = excluded.status,
+           firebase_uid = COALESCE(excluded.firebase_uid, users.firebase_uid),
+           last_login_at = CASE
+             WHEN excluded.last_login_at IS NOT NULL AND (users.last_login_at IS NULL OR excluded.last_login_at >= users.last_login_at)
+               THEN excluded.last_login_at
+             ELSE users.last_login_at
+           END`
+      );
+      const validUserIds = new Set<string>(
+        (sqliteDb.prepare(`SELECT id FROM users`).all() as Array<{ id: string }>).map((r) => r.id)
       );
       for (const u of usersRes.rows) {
-        const info = insUser.run(
+        const emailOwner = findUserByEmail.get(u.email) as { id: string } | undefined;
+        if (emailOwner && emailOwner.id !== u.id) {
+          console.warn(
+            `[PostgresStore] Hydration skipped user ${String(u.id)}: email ${String(u.email)} already bound locally to ${emailOwner.id}.`
+          );
+          continue;
+        }
+        const info = upsertUser.run(
           u.id,
           u.email,
           u.full_name,
@@ -3210,15 +3406,42 @@ async function runHydrateFromPostgresOnDemandImpl(
           toIsoTimestamp(u.created_at),
           toOptionalIsoTimestamp(u.last_login_at)
         );
+        validUserIds.add(String(u.id));
         restoredCounts.users += info.changes;
       }
 
-      const insSess = sqliteDb.prepare(
-        `INSERT OR IGNORE INTO user_sessions (id, user_id, refresh_token_hash, access_jti, remember_me, user_agent, expires_at, last_active_at, revoked_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      const findSessionByRefreshHash = sqliteDb.prepare(`SELECT id FROM user_sessions WHERE refresh_token_hash = ?`);
+      const upsertSess = sqliteDb.prepare(
+        `INSERT INTO user_sessions (id, user_id, refresh_token_hash, access_jti, remember_me, user_agent, expires_at, last_active_at, revoked_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           refresh_token_hash = excluded.refresh_token_hash,
+           access_jti = CASE
+             WHEN excluded.last_active_at >= user_sessions.last_active_at THEN excluded.access_jti
+             ELSE user_sessions.access_jti
+           END,
+           expires_at = CASE
+             WHEN excluded.last_active_at >= user_sessions.last_active_at THEN excluded.expires_at
+             ELSE user_sessions.expires_at
+           END,
+           last_active_at = CASE
+             WHEN excluded.last_active_at >= user_sessions.last_active_at THEN excluded.last_active_at
+             ELSE user_sessions.last_active_at
+           END,
+           revoked_at = COALESCE(user_sessions.revoked_at, excluded.revoked_at)`
       );
       for (const s of sessRes.rows) {
-        const info = insSess.run(
+        if (!validUserIds.has(String(s.user_id))) {
+          continue;
+        }
+        const hashOwner = findSessionByRefreshHash.get(s.refresh_token_hash) as { id: string } | undefined;
+        if (hashOwner && hashOwner.id !== s.id) {
+          console.warn(
+            `[PostgresStore] Hydration skipped session ${String(s.id)}: refresh_token_hash already belongs to ${hashOwner.id}.`
+          );
+          continue;
+        }
+        const info = upsertSess.run(
           s.id,
           s.user_id,
           s.refresh_token_hash,
@@ -3233,12 +3456,23 @@ async function runHydrateFromPostgresOnDemandImpl(
         restoredCounts.sessions += info.changes;
       }
 
-      const insWs = sqliteDb.prepare(
-        `INSERT OR IGNORE INTO user_workspace_state (user_id, last_page, active_filters_json, draft_state_json, preferences_json, last_transaction_id, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      const upsertWs = sqliteDb.prepare(
+        `INSERT INTO user_workspace_state (user_id, last_page, active_filters_json, draft_state_json, preferences_json, last_transaction_id, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           last_page = excluded.last_page,
+           active_filters_json = excluded.active_filters_json,
+           draft_state_json = excluded.draft_state_json,
+           preferences_json = excluded.preferences_json,
+           last_transaction_id = COALESCE(excluded.last_transaction_id, user_workspace_state.last_transaction_id),
+           updated_at = excluded.updated_at
+         WHERE excluded.updated_at >= user_workspace_state.updated_at`
       );
       for (const w of wsRes.rows) {
-        const info = insWs.run(
+        if (!validUserIds.has(String(w.user_id))) {
+          continue;
+        }
+        const info = upsertWs.run(
           w.user_id,
           w.last_page,
           toJsonText(w.active_filters_json, '{}'),
@@ -3349,6 +3583,7 @@ async function runHydrateFromPostgresOnDemandImpl(
     anySectionSucceeded = true;
   } catch (err) {
     pgLastError = err instanceof Error ? err.message : String(err);
+    console.warn('[PostgresStore] Auth/session hydration section error:', pgLastError);
   }
 
   // 1. accounts (parent FK for positions & orders)

@@ -1,0 +1,60 @@
+name: External Research Result Importer (Signed, No DB)
+
+on:
+  workflow_run:
+    workflows:
+      - "External Research Compute (Isolated)"
+    types:
+      - completed
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  upload-signed-results:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout repository (read-only)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@1d0ff469b7ec7b3cb9d8673fde0c81c44821de2a # v4.0.2
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies cleanly
+        run: npm ci --include=dev --legacy-peer-deps
+
+      - name: Download verified result artifacts from isolated run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+          path: ${{ runner.temp }}/ext_results
+          merge-multiple: true
+
+      - name: Sign and import each verified artifact (no DATABASE_URL)
+        env:
+          APP_BASE_URL: ${{ secrets.APP_BASE_URL }}
+          EXTERNAL_RESEARCH_IMPORT_SECRET: ${{ secrets.EXTERNAL_RESEARCH_IMPORT_SECRET }}
+          GITHUB_RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          shopt -s nullglob
+          files=("${RUNNER_TEMP}"/ext_results/external_research_result_*.json)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "No external_research_result_*.json artifacts found for run ${GITHUB_RUN_ID}"
+            exit 0
+          fi
+          for f in "${files[@]}"; do
+            echo "Uploading verified envelope: ${f}"
+            npx tsx scripts/upload-external-research.ts --file "$f"
+          done

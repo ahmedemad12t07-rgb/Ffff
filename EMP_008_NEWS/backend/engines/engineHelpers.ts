@@ -105,6 +105,7 @@ const ALLOWED_EXTERNAL_HOSTS = new Set<string>([
   'data.worldbank.org',
   'api.twelvedata.com',
   'api.financialmodelingprep.com',
+  'nfs.faireconomy.media',
 ]);
 
 function isPrivateOrLoopbackIp(host: string): boolean {

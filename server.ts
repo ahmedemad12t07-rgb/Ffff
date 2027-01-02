@@ -24,6 +24,7 @@ import {
   hydrateFromPostgresOnDemand,
   isPostgresConfigured,
 } from './server/persistence/postgresStore.ts';
+import { assertProductionSessionSecret } from './server/auth.ts';
 import { registerApiRoutes } from './server/routes.ts';
 
 const app = express();
@@ -37,9 +38,7 @@ app.use((req, res, next) => {
   }
   next();
 });
-if (process.env.NODE_ENV === 'production' && !process.env.SESSION_SECRET?.trim()) {
-  console.warn('[Security] WARNING: SESSION_SECRET env var is unset in production. Set a strong SESSION_SECRET in Render environment settings.');
-}
+assertProductionSessionSecret();
 
 type StageStatus = 'PENDING' | 'RUNNING' | 'COMPLETED' | 'SKIPPED' | 'FAILED';
 
@@ -185,7 +184,20 @@ async function startServer() {
   }
 
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '5mb' }));
+  app.use(
+    express.json({
+      limit: '5mb',
+      verify: (req, _res, buf) => {
+        const url = String((req as { originalUrl?: string; url?: string }).originalUrl || req.url || '');
+        if (url.startsWith('/api/research/external-results/import')) {
+          (req as { rawBody?: string }).rawBody = buf.toString('utf8');
+        }
+      },
+    })
+  );
+
+  app.locals.isStartupHydrationPending = () =>
+    isPostgresConfigured() && (startupHydrationStatus === 'PENDING' || startupHydrationStatus === 'RUNNING');
 
   // Prevent cold-boot API requests (/api/auth/session/restore, /api/dashboard, etc.) from racing ahead
   // of Stage 1 PostgreSQL hydration on ephemeral Render containers. /health & /api/health bypass this above.
@@ -199,7 +211,7 @@ async function startServer() {
       await Promise.race([
         hydrationBarrierPromise,
         new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, 12_000);
+          timer = setTimeout(resolve, 30_000);
           if (typeof timer.unref === 'function') timer.unref();
         }),
       ]);

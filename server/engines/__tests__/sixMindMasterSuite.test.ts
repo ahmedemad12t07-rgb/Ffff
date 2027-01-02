@@ -710,8 +710,8 @@ describe('SUPREME SIX-MIND MASTER REPAIR & EVOLUTION VERIFICATION SUITE', () => 
     expect(sltp2.defaultStopLoss).toBeLessThan(sltp1.defaultStopLoss);
     expect(sltp2.defaultTakeProfit).toBeGreaterThan(sltp1.defaultTakeProfit);
 
-    const prov1 = computeProvisionalSlTp({ direction: 'BUY', entryPrice: 3710, atr14: 4.0, slAtrMultiplier: 1.1, tpRrRatio: 1.6 });
-    const prov2 = computeProvisionalSlTp({ direction: 'BUY', entryPrice: 3710, atr14: 4.0, slAtrMultiplier: 2.2, tpRrRatio: 3.0 });
+    const prov1 = computeProvisionalSlTp({ direction: 'BUY', entryPrice: 3710, lots: 0.05, contractSize: 100, equity: 10000, maxRiskPerTradePct: 1.0, atr14: 4.0, slAtrMultiplier: 1.1, tpRrRatio: 1.6 });
+    const prov2 = computeProvisionalSlTp({ direction: 'BUY', entryPrice: 3710, lots: 0.05, contractSize: 100, equity: 10000, maxRiskPerTradePct: 1.0, atr14: 4.0, slAtrMultiplier: 2.2, tpRrRatio: 3.0 });
     expect(prov2.stopLoss).toBeLessThan(prov1.stopLoss);
     expect(prov2.takeProfit).toBeGreaterThan(prov1.takeProfit);
 
@@ -758,6 +758,9 @@ describe('SUPREME SIX-MIND MASTER REPAIR & EVOLUTION VERIFICATION SUITE', () => 
   });
 
   it('Phase 0.5 & Phase 2: backfills >1 unresolved WAIT cycles, replays historical bars honestly or marks UNRESOLVED, and scores all 10 reward dimensions', () => {
+    db.prepare(
+      `UPDATE risk_profiles SET broker_contract_size = 100, broker_min_lot = 0.05, broker_lot_step = 0.01, broker_max_lot = 20, broker_tick_size = 0.01, broker_tick_value = 1, broker_leverage = 100 WHERE id = 'DEFAULT-RISK'`
+    ).run();
     const baselines = ensureMindLearningBaselines();
     // Seed 3 historical WAIT autonomous cycles + 2 diverged shadow comparisons
     const insCycle = db.prepare(

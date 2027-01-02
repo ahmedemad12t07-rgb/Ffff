@@ -246,6 +246,16 @@ export class Mt5BridgeEngine {
     const margin = Number(row?.used_margin ?? 0);
     const freeMargin = Number(row?.available_margin ?? Math.max(0, equity - margin));
 
+    const riskLevRow = db
+      .prepare(`SELECT broker_leverage FROM risk_profiles WHERE id = 'DEFAULT-RISK'`)
+      .get() as { broker_leverage: number | null } | undefined;
+    const configuredLev =
+      riskLevRow?.broker_leverage !== null &&
+      riskLevRow?.broker_leverage !== undefined &&
+      Number(riskLevRow.broker_leverage) > 0
+        ? Number(riskLevRow.broker_leverage)
+        : null;
+
     const demoData: Mt5AccountData = {
       login: 'DEMO-LOCAL-01',
       broker: row?.broker_name || 'SUPREME GOLD DEMO DESK (Deriv / Yahoo+Biquote)',
@@ -255,7 +265,7 @@ export class Mt5BridgeEngine {
       margin: Number(margin.toFixed(2)),
       freeMargin: Number(freeMargin.toFixed(2)),
       marginLevel: row?.margin_level ?? (margin > 0 ? Number(((equity / margin) * 100).toFixed(2)) : null),
-      leverage: 100,
+      leverage: configuredLev,
       floatingPnl: Number((equity - balance).toFixed(2)),
       server: 'Deriv-Yahoo-InApp-Demo',
       isDemo: true,
@@ -304,6 +314,15 @@ export class Mt5BridgeEngine {
           const bal = Number(dbAcct.balance);
           const eq = Number(dbAcct.equity ?? bal);
           const mar = Number(dbAcct.used_margin ?? 0);
+          const riskLevRow = db
+            .prepare(`SELECT broker_leverage FROM risk_profiles WHERE id = 'DEFAULT-RISK'`)
+            .get() as { broker_leverage: number | null } | undefined;
+          const configuredLev =
+            riskLevRow?.broker_leverage !== null &&
+            riskLevRow?.broker_leverage !== undefined &&
+            Number(riskLevRow.broker_leverage) > 0
+              ? Number(riskLevRow.broker_leverage)
+              : null;
           acct = {
             login: dbAcct.is_demo ? 'DEMO-LOCAL-01' : 'MT5-LINKED',
             broker: dbAcct.broker_name || 'SUPREME GOLD DEMO DESK',
@@ -313,7 +332,7 @@ export class Mt5BridgeEngine {
             margin: Number(mar.toFixed(2)),
             freeMargin: Number((dbAcct.available_margin ?? Math.max(0, eq - mar)).toFixed(2)),
             marginLevel: dbAcct.margin_level ?? null,
-            leverage: 100,
+            leverage: configuredLev,
             floatingPnl: Number((eq - bal).toFixed(2)),
             server: dbAcct.is_demo ? 'Deriv-Yahoo-InApp-Demo' : 'MT5-Bridge',
             isDemo: Boolean(dbAcct.is_demo),

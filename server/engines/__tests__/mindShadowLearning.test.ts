@@ -89,6 +89,7 @@ describe('6-Mind Shadow Learning & PostgreSQL/SQLite Mirror Engine', () => {
   beforeEach(() => {
     // Reset risk halt & audit findings state cleanly inside isolated temp DB
     db.prepare(`UPDATE risk_profiles SET halted = 0, halt_reason = NULL, max_total_drawdown_pct = 25, max_risk_per_trade_pct = 5 WHERE id = 'DEFAULT-RISK'`).run();
+    db.prepare(`UPDATE accounts SET balance = 10000, equity = 10000, available_margin = 10000, connection_status = 'DEMO_ACTIVE' WHERE id = 'ACC-PRIMARY'`).run();
     db.prepare(`DELETE FROM audit_findings`).run();
     db.prepare(`DELETE FROM mgr4_findings`).run();
     try {

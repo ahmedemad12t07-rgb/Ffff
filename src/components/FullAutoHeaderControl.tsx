@@ -402,13 +402,15 @@ export const FullAutoHeaderControl: React.FC<FullAutoHeaderControlProps> = ({
             <div className="rounded-xl border border-[#292E38] bg-[#151922] p-2.5">
               <div className="text-[10px] text-[#9298A5]">الصفقات المفتوحة</div>
               <div className="mt-0.5 font-en font-bold text-[#F5F5F5]">
-                {openCount} / {maxOpen} (0.05 Lots)
+                {openCount} / {maxOpen}
               </div>
             </div>
             <div className="rounded-xl border border-[#292E38] bg-[#151922] p-2.5">
               <div className="text-[10px] text-[#9298A5]">الرصيد / السيولة</div>
               <div className="mt-0.5 font-en font-bold text-emerald-300">
-                ${(statusData?.account?.equity ?? 10000).toFixed(2)}
+                {statusData?.account?.equity !== null && statusData?.account?.equity !== undefined
+                  ? `$${Number(statusData.account.equity).toFixed(2)}`
+                  : 'غير متوفر'}
               </div>
             </div>
           </div>

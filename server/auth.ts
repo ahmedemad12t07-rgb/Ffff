@@ -11,9 +11,27 @@ export const REFRESH_COOKIE_NAME = 'sg_refresh_token';
 
 let cachedSigningSecret: string | null = null;
 
+export const MIN_PRODUCTION_SESSION_SECRET_LENGTH = 32;
+
+export function assertProductionSessionSecret(env: NodeJS.ProcessEnv = process.env): string | null {
+  const isProd = env.NODE_ENV === 'production';
+  const isTest = env.VITEST === 'true';
+  const isOfflineBuild = env.OFFLINE_BUILD_MODE === 'true';
+  if (!isProd || isTest || isOfflineBuild) {
+    return env.SESSION_SECRET?.trim() || null;
+  }
+  const secret = env.SESSION_SECRET?.trim() || '';
+  if (secret.length < MIN_PRODUCTION_SESSION_SECRET_LENGTH) {
+    throw new Error(
+      `FATAL: SESSION_SECRET must be set to at least ${MIN_PRODUCTION_SESSION_SECRET_LENGTH} characters in production (NODE_ENV=production). Generate one with: openssl rand -hex 32`
+    );
+  }
+  return secret;
+}
+
 function getSessionSigningSecret(): string {
-  const envSecret = process.env.SESSION_SECRET?.trim();
-  if (envSecret) return envSecret;
+  const prodChecked = assertProductionSessionSecret();
+  if (prodChecked) return prodChecked;
   if (cachedSigningSecret) return cachedSigningSecret;
 
   try {
@@ -129,16 +147,42 @@ function hashRefreshToken(rawToken: string): string {
   return crypto.createHash('sha256').update(rawToken).digest('hex');
 }
 
+export async function syncSessionRecordToPostgres(sessionId: string): Promise<boolean> {
+  const row = db
+    .prepare(
+      `SELECT id, user_id, refresh_token_hash, access_jti, remember_me, user_agent, expires_at, last_active_at, revoked_at, created_at
+       FROM user_sessions WHERE id = ?`
+    )
+    .get(sessionId) as
+    | {
+        id: string;
+        user_id: string;
+        refresh_token_hash: string;
+        access_jti: string;
+        remember_me: number;
+        user_agent: string | null;
+        expires_at: string;
+        last_active_at: string;
+        revoked_at: string | null;
+        created_at: string;
+      }
+    | undefined;
+  if (!row) return false;
+  return await syncSessionToPostgres(row);
+}
+
 export function createPersistentSession(
   user: AuthUser,
   rememberMe = true,
-  userAgent?: string | null
+  userAgent?: string | null,
+  options?: { deferPostgresSync?: boolean }
 ): {
   accessToken: string;
   refreshToken: string;
   sessionId: string;
   expiresAt: string;
   refreshExpiresAt: string;
+  syncPromise: Promise<boolean>;
 } {
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
@@ -166,18 +210,20 @@ export function createPersistentSession(
     nowIso
   );
 
-  void syncSessionToPostgres({
-    id: sessionId,
-    user_id: user.id,
-    refresh_token_hash: refreshHash,
-    access_jti: accessJti,
-    remember_me: rememberMe ? 1 : 0,
-    user_agent: userAgent ? String(userAgent).slice(0, 240) : null,
-    expires_at: refreshExpiresAt,
-    last_active_at: nowIso,
-    revoked_at: null,
-    created_at: nowIso,
-  });
+  const syncPromise = options?.deferPostgresSync
+    ? Promise.resolve(false)
+    : syncSessionToPostgres({
+        id: sessionId,
+        user_id: user.id,
+        refresh_token_hash: refreshHash,
+        access_jti: accessJti,
+        remember_me: rememberMe ? 1 : 0,
+        user_agent: userAgent ? String(userAgent).slice(0, 240) : null,
+        expires_at: refreshExpiresAt,
+        last_active_at: nowIso,
+        revoked_at: null,
+        created_at: nowIso,
+      });
 
   const accessToken = signSessionToken(user, { sessionId, jti: accessJti, expiresAtMs: accessExpMs });
 
@@ -187,6 +233,7 @@ export function createPersistentSession(
     sessionId,
     expiresAt: new Date(accessExpMs).toISOString(),
     refreshExpiresAt,
+    syncPromise,
   };
 }
 
@@ -201,6 +248,7 @@ export function rotateOrRefreshSession(
   refreshExpiresAt: string;
   user: AuthUser;
   permissions: string[];
+  syncPromise: Promise<boolean>;
 } | null {
   if (!rawRefreshToken || typeof rawRefreshToken !== 'string') return null;
   const refreshHash = hashRefreshToken(rawRefreshToken.trim());
@@ -246,7 +294,7 @@ export function rotateOrRefreshSession(
      WHERE id = ?`
   ).run(newJti, nextRefreshExp, nowIso, userAgent ? String(userAgent).slice(0, 240) : null, row.session_id);
 
-  void syncSessionToPostgres({
+  const syncPromise = syncSessionToPostgres({
     id: row.session_id,
     user_id: row.user_id,
     refresh_token_hash: refreshHash,
@@ -282,11 +330,16 @@ export function rotateOrRefreshSession(
     refreshExpiresAt: nextRefreshExp,
     user,
     permissions: getUserPermissions(user.role_id),
+    syncPromise,
   };
 }
 
-export function revokeSessionByRefreshTokenOrId(opts: { refreshToken?: string | null; sessionId?: string | null }): void {
+export function revokeSessionByRefreshTokenOrId(opts: {
+  refreshToken?: string | null;
+  sessionId?: string | null;
+}): Promise<boolean> {
   const now = new Date().toISOString();
+  const tasks: Array<Promise<boolean>> = [];
   if (opts.refreshToken) {
     const hash = hashRefreshToken(opts.refreshToken.trim());
     const row = db.prepare(`SELECT * FROM user_sessions WHERE refresh_token_hash = ?`).get(hash) as
@@ -304,7 +357,7 @@ export function revokeSessionByRefreshTokenOrId(opts: { refreshToken?: string | 
       | undefined;
     if (row) {
       db.prepare(`UPDATE user_sessions SET revoked_at = ? WHERE id = ?`).run(now, row.id);
-      void syncSessionToPostgres({ ...row, revoked_at: now });
+      tasks.push(syncSessionToPostgres({ ...row, revoked_at: now }));
     }
   }
   if (opts.sessionId) {
@@ -323,9 +376,11 @@ export function revokeSessionByRefreshTokenOrId(opts: { refreshToken?: string | 
       | undefined;
     if (row) {
       db.prepare(`UPDATE user_sessions SET revoked_at = ? WHERE id = ?`).run(now, row.id);
-      void syncSessionToPostgres({ ...row, revoked_at: now });
+      tasks.push(syncSessionToPostgres({ ...row, revoked_at: now }));
     }
   }
+  if (tasks.length === 0) return Promise.resolve(false);
+  return Promise.all(tasks).then((results) => results.every(Boolean));
 }
 
 export function isHttpsRequest(req: Request): boolean {

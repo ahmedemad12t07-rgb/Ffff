@@ -1,6 +1,9 @@
 name: External Research Compute (Isolated)
 
 on:
+  schedule:
+    # Run heavy 6-timeframe isolated research automatically on GitHub Actions (16GB RAM) instead of Render 512MB
+    - cron: "0 */6 * * *"
   workflow_dispatch:
     inputs:
       timeframe:
@@ -97,19 +100,23 @@ jobs:
           server/engines/__tests__/strategicDivisionFullRepair.test.ts
 
   external-research-prepare:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
     outputs:
       timeframes: ${{ steps.plan.outputs.timeframes }}
+      batch_size: ${{ steps.plan.outputs.batch_size }}
+      mc_paths: ${{ steps.plan.outputs.mc_paths }}
+      bootstrap_iterations: ${{ steps.plan.outputs.bootstrap_iterations }}
+      seed: ${{ steps.plan.outputs.seed }}
     env:
-      INPUT_TF: ${{ inputs.timeframe }}
-      INPUT_BATCH: ${{ inputs.batch_size }}
-      INPUT_MC: ${{ inputs.mc_paths }}
-      INPUT_BOOT: ${{ inputs.bootstrap_iterations }}
-      INPUT_SEED: ${{ inputs.seed }}
+      INPUT_TF: ${{ inputs.timeframe || 'ALL' }}
+      INPUT_BATCH: ${{ inputs.batch_size || '12' }}
+      INPUT_MC: ${{ inputs.mc_paths || '1000' }}
+      INPUT_BOOT: ${{ inputs.bootstrap_iterations || '1000' }}
+      INPUT_SEED: ${{ inputs.seed || '42' }}
     steps:
       - name: Validate inputs and compute parallel timeframe matrix
         id: plan
@@ -135,9 +142,13 @@ jobs:
           else
             echo "timeframes=[\"$INPUT_TF\"]" >> "$GITHUB_OUTPUT"
           fi
+          echo "batch_size=$INPUT_BATCH" >> "$GITHUB_OUTPUT"
+          echo "mc_paths=$INPUT_MC" >> "$GITHUB_OUTPUT"
+          echo "bootstrap_iterations=$INPUT_BOOT" >> "$GITHUB_OUTPUT"
+          echo "seed=$INPUT_SEED" >> "$GITHUB_OUTPUT"
 
   external-research-job:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     needs: external-research-prepare
     runs-on: ubuntu-latest
     timeout-minutes: 350
@@ -149,10 +160,10 @@ jobs:
         timeframe: ${{ fromJson(needs.external-research-prepare.outputs.timeframes) }}
     env:
       EXT_RESEARCH_TIMEFRAME: ${{ matrix.timeframe }}
-      EXT_RESEARCH_BATCH_SIZE: ${{ inputs.batch_size }}
-      EXT_RESEARCH_MC_PATHS: ${{ inputs.mc_paths }}
-      EXT_RESEARCH_BOOTSTRAP: ${{ inputs.bootstrap_iterations }}
-      EXT_RESEARCH_SEED: ${{ inputs.seed }}
+      EXT_RESEARCH_BATCH_SIZE: ${{ needs.external-research-prepare.outputs.batch_size }}
+      EXT_RESEARCH_MC_PATHS: ${{ needs.external-research-prepare.outputs.mc_paths }}
+      EXT_RESEARCH_BOOTSTRAP: ${{ needs.external-research-prepare.outputs.bootstrap_iterations }}
+      EXT_RESEARCH_SEED: ${{ needs.external-research-prepare.outputs.seed }}
     steps:
       - name: Checkout repository (read-only)
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2

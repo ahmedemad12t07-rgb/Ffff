@@ -27,11 +27,13 @@ import {
   rotateOrRefreshSession,
   setRefreshCookie,
   signSessionToken,
+  syncSessionRecordToPostgres,
   verifyFirebaseIdToken,
   verifyPassword,
   verifySessionToken,
 } from './auth.ts';
 import {
+  awaitBoundedPostgresSync,
   deleteUserFromPostgres,
   getPersistenceStatus,
   getPostgresPool,
@@ -47,6 +49,13 @@ import {
   syncWorkspaceToPostgres,
 } from './persistence/postgresStore.ts';
 import { runPostgresInternalSelfTest } from './persistence/postgresSelfTest.ts';
+import {
+  EXTERNAL_RESEARCH_AUTHORITY,
+  scanSerializedTextForSecretLeaks,
+  verifyExternalResearchImportSignature,
+  verifyExternalResearchResult,
+  type ExternalResearchResultEnvelope,
+} from './engines/externalResearchComputeContract.ts';
 import {
   acquireSyncLock,
   applyMigration03Safely,
@@ -560,7 +569,7 @@ export function registerApiRoutes(app: Express): void {
     };
   };
 
-  const issueOwnerSession = (req: Request, res: Response, rememberMe = true) => {
+  const issueOwnerSession = async (req: Request, res: Response, rememberMe = true, firebaseUid?: string | null) => {
     const now = new Date().toISOString();
     let row = db
       .prepare(`SELECT id, email, full_name, password_hash, role_id, status, firebase_uid, created_at, last_login_at FROM users WHERE email = ?`)
@@ -583,9 +592,9 @@ export function registerApiRoutes(app: Express): void {
       const fullName = 'المالك والمدير الأعلى (Owner / Super Admin)';
       const randomPassHash = hashPassword(crypto.randomBytes(24).toString('hex'));
       db.prepare(
-        `INSERT INTO users (id, email, full_name, password_hash, role_id, status, created_at, last_login_at)
-         VALUES (?, ?, ?, ?, 'SUPER ADMIN', 'ACTIVE', ?, ?)`
-      ).run(userId, OWNER_EMAIL, fullName, randomPassHash, now, now);
+        `INSERT INTO users (id, email, full_name, password_hash, role_id, status, firebase_uid, created_at, last_login_at)
+         VALUES (?, ?, ?, ?, 'SUPER ADMIN', 'ACTIVE', ?, ?, ?)`
+      ).run(userId, OWNER_EMAIL, fullName, randomPassHash, firebaseUid ?? null, now, now);
       row = {
         id: userId,
         email: OWNER_EMAIL,
@@ -593,23 +602,29 @@ export function registerApiRoutes(app: Express): void {
         password_hash: randomPassHash,
         role_id: 'SUPER ADMIN',
         status: 'ACTIVE',
-        firebase_uid: null,
+        firebase_uid: firebaseUid ?? null,
         created_at: now,
         last_login_at: now,
       };
       appendAuditLog(userId, 'SUPER ADMIN', 'OWNER_AUTO_PROVISION', 'users', userId, { email: OWNER_EMAIL });
     } else {
+      const nextFirebaseUid = row.firebase_uid || firebaseUid || null;
       if (row.role_id !== 'SUPER ADMIN' || row.status !== 'ACTIVE') {
-        db.prepare(`UPDATE users SET role_id = 'SUPER ADMIN', status = 'ACTIVE', last_login_at = ? WHERE id = ?`).run(now, row.id);
+        db.prepare(
+          `UPDATE users SET role_id = 'SUPER ADMIN', status = 'ACTIVE', firebase_uid = COALESCE(firebase_uid, ?), last_login_at = ? WHERE id = ?`
+        ).run(firebaseUid ?? null, now, row.id);
         row.role_id = 'SUPER ADMIN';
         row.status = 'ACTIVE';
       } else {
-        db.prepare(`UPDATE users SET last_login_at = ? WHERE id = ?`).run(now, row.id);
+        db.prepare(
+          `UPDATE users SET firebase_uid = COALESCE(firebase_uid, ?), last_login_at = ? WHERE id = ?`
+        ).run(firebaseUid ?? null, now, row.id);
       }
+      row.firebase_uid = nextFirebaseUid;
       row.last_login_at = now;
     }
 
-    void syncUserToPostgres(row);
+    await awaitBoundedPostgresSync(syncUserToPostgres(row));
 
     const user = {
       id: row.id,
@@ -619,7 +634,10 @@ export function registerApiRoutes(app: Express): void {
       status: 'ACTIVE',
       firebase_uid: row.firebase_uid,
     };
-    const session = createPersistentSession(user, rememberMe, String(req.headers['user-agent'] || ''));
+    const session = createPersistentSession(user, rememberMe, String(req.headers['user-agent'] || ''), {
+      deferPostgresSync: true,
+    });
+    await awaitBoundedPostgresSync(syncSessionRecordToPostgres(session.sessionId));
     setRefreshCookie(res, req, session.refreshToken, rememberMe ? REFRESH_SESSION_TTL_MS : ACCESS_TOKEN_TTL_MS);
     const workspaceState = ensureUserWorkspaceState(user.id);
     appendAuditLog(row.id, 'SUPER ADMIN', 'OWNER_DIRECT_LOGIN', 'users', row.id, { email: row.email, sessionId: session.sessionId });
@@ -681,7 +699,7 @@ export function registerApiRoutes(app: Express): void {
     };
   };
 
-  app.post('/api/auth/bootstrap', authRateLimit('bootstrap', 10, 60_000), (req: Request, res: Response) => {
+  app.post('/api/auth/bootstrap', authRateLimit('bootstrap', 10, 60_000), async (req: Request, res: Response) => {
     const existing = db.prepare(`SELECT COUNT(*) as cnt FROM users`).get() as { cnt: number };
     if (existing.cnt > 0) {
       res.status(409).json({ error: 'تم تهيئة المؤسسة مسبقاً. يرجى تسجيل الدخول.' });
@@ -711,23 +729,28 @@ export function registerApiRoutes(app: Express): void {
        VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?)`
     ).run(userId, cleanEmail, cleanFullName, passwordHash, assignedRole, now, now);
 
-    void syncUserToPostgres({
-      id: userId,
-      email: cleanEmail,
-      full_name: cleanFullName,
-      password_hash: passwordHash,
-      role_id: assignedRole,
-      status: 'ACTIVE',
-      firebase_uid: null,
-      created_at: now,
-      last_login_at: now,
-    });
+    await awaitBoundedPostgresSync(
+      syncUserToPostgres({
+        id: userId,
+        email: cleanEmail,
+        full_name: cleanFullName,
+        password_hash: passwordHash,
+        role_id: assignedRole,
+        status: 'ACTIVE',
+        firebase_uid: null,
+        created_at: now,
+        last_login_at: now,
+      })
+    );
 
     appendAuditLog(userId, assignedRole, 'BOOTSTRAP_ADMIN', 'users', userId, { email: cleanEmail, role: assignedRole });
     addSystemEvent('AUTH', 'INFO', 'تهيئة الحساب القيادي الأول', `تم إنشاء حساب ${assignedRole} للبريد ${cleanEmail}`, userId);
 
     const user = { id: userId, email: cleanEmail, full_name: cleanFullName, role_id: assignedRole, status: 'ACTIVE' };
-    const session = createPersistentSession(user, keepSignedIn, String(req.headers['user-agent'] || ''));
+    const session = createPersistentSession(user, keepSignedIn, String(req.headers['user-agent'] || ''), {
+      deferPostgresSync: true,
+    });
+    await awaitBoundedPostgresSync(syncSessionRecordToPostgres(session.sessionId));
     setRefreshCookie(res, req, session.refreshToken, keepSignedIn ? REFRESH_SESSION_TTL_MS : ACCESS_TOKEN_TTL_MS);
     const workspaceState = ensureUserWorkspaceState(user.id);
     res.status(201).json({
@@ -740,7 +763,7 @@ export function registerApiRoutes(app: Express): void {
     });
   });
 
-  app.post('/api/auth/login', authRateLimit('login', 15, 60_000), (req: Request, res: Response) => {
+  app.post('/api/auth/login', authRateLimit('login', 15, 60_000), async (req: Request, res: Response) => {
     const { email, password, rememberMe } = req.body as {
       email?: string;
       password?: string;
@@ -785,7 +808,7 @@ export function registerApiRoutes(app: Express): void {
 
     const now = new Date().toISOString();
     db.prepare(`UPDATE users SET last_login_at = ? WHERE id = ?`).run(now, row.id);
-    void syncUserToPostgres({ ...row, last_login_at: now });
+    await awaitBoundedPostgresSync(syncUserToPostgres({ ...row, last_login_at: now }));
 
     const user = {
       id: row.id,
@@ -795,7 +818,10 @@ export function registerApiRoutes(app: Express): void {
       status: row.status,
       firebase_uid: row.firebase_uid,
     };
-    const session = createPersistentSession(user, keepSignedIn, String(req.headers['user-agent'] || ''));
+    const session = createPersistentSession(user, keepSignedIn, String(req.headers['user-agent'] || ''), {
+      deferPostgresSync: true,
+    });
+    await awaitBoundedPostgresSync(syncSessionRecordToPostgres(session.sessionId));
     setRefreshCookie(res, req, session.refreshToken, keepSignedIn ? REFRESH_SESSION_TTL_MS : ACCESS_TOKEN_TTL_MS);
     const workspaceState = ensureUserWorkspaceState(user.id);
     appendAuditLog(row.id, row.role_id, 'LOGIN_SUCCESS', 'users', row.id, { email: row.email, sessionId: session.sessionId });
@@ -826,8 +852,7 @@ export function registerApiRoutes(app: Express): void {
     const now = new Date().toISOString();
 
     if (verified.email === OWNER_EMAIL) {
-      const ownerPayload = issueOwnerSession(req, res, keepSignedIn);
-      db.prepare(`UPDATE users SET firebase_uid = COALESCE(firebase_uid, ?) WHERE id = ?`).run(verified.uid, ownerPayload.user.id);
+      const ownerPayload = await issueOwnerSession(req, res, keepSignedIn, verified.uid);
       res.json(ownerPayload);
       return;
     }
@@ -875,7 +900,7 @@ export function registerApiRoutes(app: Express): void {
       row.firebase_uid = row.firebase_uid || verified.uid;
     }
 
-    void syncUserToPostgres({ ...row, last_login_at: now });
+    await awaitBoundedPostgresSync(syncUserToPostgres({ ...row, last_login_at: now }));
     const user = {
       id: row.id,
       email: row.email,
@@ -884,7 +909,10 @@ export function registerApiRoutes(app: Express): void {
       status: row.status,
       firebase_uid: row.firebase_uid,
     };
-    const session = createPersistentSession(user, keepSignedIn, String(req.headers['user-agent'] || ''));
+    const session = createPersistentSession(user, keepSignedIn, String(req.headers['user-agent'] || ''), {
+      deferPostgresSync: true,
+    });
+    await awaitBoundedPostgresSync(syncSessionRecordToPostgres(session.sessionId));
     setRefreshCookie(res, req, session.refreshToken, keepSignedIn ? REFRESH_SESSION_TTL_MS : ACCESS_TOKEN_TTL_MS);
     const workspaceState = ensureUserWorkspaceState(user.id);
     appendAuditLog(row.id, row.role_id, 'FIREBASE_LOGIN_SUCCESS', 'users', row.id, { email: row.email, sessionId: session.sessionId });
@@ -899,7 +927,7 @@ export function registerApiRoutes(app: Express): void {
     });
   });
 
-  app.post('/api/auth/register', authRateLimit('register', 10, 60_000), (req: Request, res: Response) => {
+  app.post('/api/auth/register', authRateLimit('register', 10, 60_000), async (req: Request, res: Response) => {
     const allowReg = getSettingValue<boolean>('allow_registration', false);
     if (!allowReg) {
       res.status(403).json({ error: 'التسجيل الذاتي مغلق حالياً وفق سياسة المؤسسة. اطلب من مدير النظام إنشاء حسابك.' });
@@ -933,21 +961,26 @@ export function registerApiRoutes(app: Express): void {
        VALUES (?, ?, ?, ?, 'VIEWER', 'ACTIVE', ?, ?)`
     ).run(userId, cleanEmail, cleanFullName, passwordHash, now, now);
 
-    void syncUserToPostgres({
-      id: userId,
-      email: cleanEmail,
-      full_name: cleanFullName,
-      password_hash: passwordHash,
-      role_id: 'VIEWER',
-      status: 'ACTIVE',
-      firebase_uid: null,
-      created_at: now,
-      last_login_at: now,
-    });
+    await awaitBoundedPostgresSync(
+      syncUserToPostgres({
+        id: userId,
+        email: cleanEmail,
+        full_name: cleanFullName,
+        password_hash: passwordHash,
+        role_id: 'VIEWER',
+        status: 'ACTIVE',
+        firebase_uid: null,
+        created_at: now,
+        last_login_at: now,
+      })
+    );
 
     appendAuditLog(userId, 'VIEWER', 'SELF_REGISTER', 'users', userId, { email: cleanEmail });
     const user = { id: userId, email: cleanEmail, full_name: cleanFullName, role_id: 'VIEWER', status: 'ACTIVE' };
-    const session = createPersistentSession(user, keepSignedIn, String(req.headers['user-agent'] || ''));
+    const session = createPersistentSession(user, keepSignedIn, String(req.headers['user-agent'] || ''), {
+      deferPostgresSync: true,
+    });
+    await awaitBoundedPostgresSync(syncSessionRecordToPostgres(session.sessionId));
     setRefreshCookie(res, req, session.refreshToken, keepSignedIn ? REFRESH_SESSION_TTL_MS : ACCESS_TOKEN_TTL_MS);
     const workspaceState = ensureUserWorkspaceState(user.id);
     res.status(201).json({
@@ -960,9 +993,17 @@ export function registerApiRoutes(app: Express): void {
     });
   });
 
-  app.post('/api/auth/session/restore', (req: Request, res: Response) => {
+  app.post('/api/auth/session/restore', async (req: Request, res: Response) => {
     if (!isValidCookieCsrfRequest(req)) {
       res.status(403).json({ error: 'طلب استعادة الجلسة مرفوض أمنياً (CSRF).' });
+      return;
+    }
+    if (req.app.locals.isStartupHydrationPending?.()) {
+      res.status(503).json({
+        error_code: 'HYDRATION_IN_PROGRESS',
+        retryable: true,
+        error: 'جارٍ استعادة بيانات المؤسسة والجلسات من قاعدة البيانات، يرجى إعادة المحاولة خلال ثوانٍ.',
+      });
       return;
     }
     const rawRefresh = getRefreshTokenFromReq(req);
@@ -976,6 +1017,7 @@ export function registerApiRoutes(app: Express): void {
       res.json({ authenticated: false });
       return;
     }
+    await awaitBoundedPostgresSync(rotated.syncPromise);
     const maxAge = Math.max(60_000, Date.parse(rotated.refreshExpiresAt) - Date.now());
     setRefreshCookie(res, req, rotated.refreshToken, maxAge);
     const workspaceState = ensureUserWorkspaceState(rotated.user.id);
@@ -990,9 +1032,17 @@ export function registerApiRoutes(app: Express): void {
     });
   });
 
-  app.post('/api/auth/refresh', (req: Request, res: Response) => {
+  app.post('/api/auth/refresh', async (req: Request, res: Response) => {
     if (!isValidCookieCsrfRequest(req)) {
       res.status(403).json({ error: 'طلب تجديد الجلسة مرفوض أمنياً (CSRF).' });
+      return;
+    }
+    if (req.app.locals.isStartupHydrationPending?.()) {
+      res.status(503).json({
+        error_code: 'HYDRATION_IN_PROGRESS',
+        retryable: true,
+        error: 'جارٍ استعادة بيانات المؤسسة والجلسات من قاعدة البيانات، يرجى إعادة المحاولة خلال ثوانٍ.',
+      });
       return;
     }
     const rawRefresh = getRefreshTokenFromReq(req);
@@ -1006,6 +1056,7 @@ export function registerApiRoutes(app: Express): void {
       res.status(401).json({ error: 'انتهت صلاحية الجلسة، يرجى تسجيل الدخول.' });
       return;
     }
+    await awaitBoundedPostgresSync(rotated.syncPromise);
     const maxAge = Math.max(60_000, Date.parse(rotated.refreshExpiresAt) - Date.now());
     setRefreshCookie(res, req, rotated.refreshToken, maxAge);
     const workspaceState = ensureUserWorkspaceState(rotated.user.id);
@@ -1019,7 +1070,7 @@ export function registerApiRoutes(app: Express): void {
     });
   });
 
-  app.post('/api/auth/logout', (req: Request, res: Response) => {
+  app.post('/api/auth/logout', async (req: Request, res: Response) => {
     const rawRefresh = getRefreshTokenFromReq(req);
     if (rawRefresh && !isValidCookieCsrfRequest(req)) {
       res.status(403).json({ error: 'طلب تسجيل الخروج مرفوض أمنياً (CSRF).' });
@@ -1031,7 +1082,7 @@ export function registerApiRoutes(app: Express): void {
       const payload = verifySessionToken(authHeader.slice(7).trim());
       if (payload?.sid) sessionId = payload.sid;
     }
-    revokeSessionByRefreshTokenOrId({ refreshToken: rawRefresh, sessionId });
+    await awaitBoundedPostgresSync(revokeSessionByRefreshTokenOrId({ refreshToken: rawRefresh, sessionId }));
     clearRefreshCookie(res, req);
     // Deliberately NEVER modifies trading_sessions, user_workspace_state, or institution_transactions
     res.json({ ok: true, tradingSessionsPreserved: true });
@@ -1061,7 +1112,7 @@ export function registerApiRoutes(app: Express): void {
     );
   });
 
-  app.delete('/api/auth/sessions/:id', requireAuth, (req: Request, res: Response) => {
+  app.delete('/api/auth/sessions/:id', requireAuth, async (req: Request, res: Response) => {
     const target = db
       .prepare(`SELECT id, user_id FROM user_sessions WHERE id = ?`)
       .get(req.params.id) as { id: string; user_id: string } | undefined;
@@ -1073,7 +1124,7 @@ export function registerApiRoutes(app: Express): void {
       res.status(403).json({ error: 'غير مصرح بإنهاء جلسة مستخدم آخر.' });
       return;
     }
-    revokeSessionByRefreshTokenOrId({ sessionId: target.id });
+    await awaitBoundedPostgresSync(revokeSessionByRefreshTokenOrId({ sessionId: target.id }));
     if (target.id === req.sessionId) {
       clearRefreshCookie(res, req);
     }
@@ -1966,8 +2017,50 @@ export function registerApiRoutes(app: Express): void {
     const now = new Date().toISOString();
     const current = getRiskProfile();
 
-    const num = (v: unknown, fallback: number | null) =>
-      v === null || v === '' || v === undefined ? fallback : Number(v);
+    const parseRequiredPos = (key: string, v: unknown, fallback: number): number | { error: string } => {
+      if (v === undefined) return fallback;
+      const n = Number(v);
+      if (v === null || v === '' || !Number.isFinite(n) || n <= 0) {
+        return { error: `القيمة ${key} يجب أن تكون رقماً موجباً صالحاً.` };
+      }
+      return n;
+    };
+    const parseNullablePos = (key: string, v: unknown, fallback: number | null): number | null | { error: string } => {
+      if (v === undefined) return fallback;
+      if (v === null || v === '') return null;
+      const n = Number(v);
+      if (!Number.isFinite(n) || n <= 0) {
+        return { error: `القيمة ${key} يجب أن تكون رقماً موجباً صالحاً أو فارغة.` };
+      }
+      return n;
+    };
+
+    const fields = {
+      max_daily_drawdown_pct: parseRequiredPos('max_daily_drawdown_pct', body.max_daily_drawdown_pct, current.max_daily_drawdown_pct),
+      max_total_drawdown_pct: parseRequiredPos('max_total_drawdown_pct', body.max_total_drawdown_pct, current.max_total_drawdown_pct),
+      max_risk_per_trade_pct: parseRequiredPos('max_risk_per_trade_pct', body.max_risk_per_trade_pct, current.max_risk_per_trade_pct),
+      max_open_lots: parseRequiredPos('max_open_lots', body.max_open_lots, current.max_open_lots),
+      min_margin_level_pct: parseRequiredPos('min_margin_level_pct', body.min_margin_level_pct, current.min_margin_level_pct),
+      broker_contract_size: parseNullablePos('broker_contract_size', body.broker_contract_size, current.broker_contract_size),
+      broker_tick_size: parseNullablePos('broker_tick_size', body.broker_tick_size, current.broker_tick_size),
+      broker_tick_value: parseNullablePos('broker_tick_value', body.broker_tick_value, current.broker_tick_value),
+      broker_leverage: parseNullablePos('broker_leverage', body.broker_leverage, current.broker_leverage),
+      broker_min_lot: parseNullablePos('broker_min_lot', body.broker_min_lot, current.broker_min_lot),
+      broker_lot_step: parseNullablePos('broker_lot_step', body.broker_lot_step, current.broker_lot_step),
+      broker_max_lot: parseNullablePos('broker_max_lot', body.broker_max_lot, current.broker_max_lot),
+    };
+    const invalid = Object.values(fields).find((v): v is { error: string } => typeof v === 'object' && v !== null && 'error' in v);
+    if (invalid) {
+      res.status(400).json({ error: invalid.error });
+      return;
+    }
+
+    const minLot = fields.broker_min_lot as number | null;
+    const maxLot = fields.broker_max_lot as number | null;
+    if (minLot !== null && maxLot !== null && minLot > maxLot) {
+      res.status(400).json({ error: 'broker_min_lot لا يمكن أن يكون أكبر من broker_max_lot.' });
+      return;
+    }
 
     db.prepare(
       `UPDATE risk_profiles SET
@@ -1987,18 +2080,18 @@ export function registerApiRoutes(app: Express): void {
         updated_at = ?
       WHERE id = 'DEFAULT-RISK'`
     ).run(
-      num(body.max_daily_drawdown_pct, current.max_daily_drawdown_pct),
-      num(body.max_total_drawdown_pct, current.max_total_drawdown_pct),
-      num(body.max_risk_per_trade_pct, current.max_risk_per_trade_pct),
-      num(body.max_open_lots, current.max_open_lots),
-      num(body.min_margin_level_pct, current.min_margin_level_pct),
-      num(body.broker_contract_size, current.broker_contract_size),
-      num(body.broker_tick_size, current.broker_tick_size),
-      num(body.broker_tick_value, current.broker_tick_value),
-      num(body.broker_leverage, current.broker_leverage),
-      num(body.broker_min_lot, current.broker_min_lot),
-      num(body.broker_lot_step, current.broker_lot_step),
-      num(body.broker_max_lot, current.broker_max_lot),
+      fields.max_daily_drawdown_pct as number,
+      fields.max_total_drawdown_pct as number,
+      fields.max_risk_per_trade_pct as number,
+      fields.max_open_lots as number,
+      fields.min_margin_level_pct as number,
+      fields.broker_contract_size as number | null,
+      fields.broker_tick_size as number | null,
+      fields.broker_tick_value as number | null,
+      fields.broker_leverage as number | null,
+      fields.broker_min_lot as number | null,
+      fields.broker_lot_step as number | null,
+      fields.broker_max_lot as number | null,
       req.user!.id,
       now
     );
@@ -4150,6 +4243,169 @@ export function registerApiRoutes(app: Express): void {
     }
   });
 
+  // Ensure signed external research import table exists (replay-protected, evidence-only, no DATABASE_URL exposed to runners)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS external_research_imports (
+      id TEXT PRIMARY KEY,
+      job_id TEXT NOT NULL,
+      nonce TEXT UNIQUE NOT NULL,
+      source TEXT NOT NULL,
+      timeframe TEXT NOT NULL,
+      workflow_run_id TEXT,
+      source_commit_sha TEXT,
+      result_sha256 TEXT UNIQUE NOT NULL,
+      experiments_run INTEGER NOT NULL DEFAULT 0,
+      strict_gates_passed INTEGER NOT NULL DEFAULT 0,
+      validation_status TEXT NOT NULL,
+      authority TEXT NOT NULL,
+      envelope_json TEXT NOT NULL,
+      verification_json TEXT NOT NULL,
+      received_at TEXT NOT NULL
+    );
+  `);
+
+  app.post('/api/research/external-results/import', (req: Request, res: Response) => {
+    const rawBody = (req as { rawBody?: string }).rawBody ?? JSON.stringify(req.body ?? {});
+    const secret = process.env.EXTERNAL_RESEARCH_IMPORT_SECRET;
+    if (!secret || secret.trim().length < 32) {
+      res.status(503).json({
+        error_code: 'IMPORT_SECRET_NOT_CONFIGURED',
+        error: 'EXTERNAL_RESEARCH_IMPORT_SECRET غير مضبوط أو أقصر من 32 حرفاً.',
+      });
+      return;
+    }
+
+    const sigCheck = verifyExternalResearchImportSignature({
+      rawBody,
+      timestamp: typeof req.headers['x-research-timestamp'] === 'string' ? req.headers['x-research-timestamp'] : undefined,
+      nonce: typeof req.headers['x-research-nonce'] === 'string' ? req.headers['x-research-nonce'] : undefined,
+      signature: typeof req.headers['x-research-signature-256'] === 'string' ? req.headers['x-research-signature-256'] : undefined,
+      secret,
+    });
+    if (!sigCheck.ok) {
+      appendAuditLog('GITHUB_ACTIONS', 'EXTERNAL_COMPUTE', 'EXTERNAL_IMPORT_SIGNATURE_REJECTED', 'external_research_imports', null, {
+        reason: sigCheck.error ?? 'UNKNOWN',
+      });
+      res.status(401).json({
+        error_code: sigCheck.error ?? 'UNAUTHORIZED_SIGNATURE',
+        error: 'فشل التحقق من التوقيع الرقمي لنتيجة البحث الخارجية.',
+      });
+      return;
+    }
+
+    const nonce = String(req.headers['x-research-nonce']).trim();
+    const existingNonce = db.prepare(`SELECT id FROM external_research_imports WHERE nonce = ?`).get(nonce);
+    if (existingNonce) {
+      res.status(409).json({
+        error_code: 'REPLAY_NONCE_REJECTED',
+        error: 'تم رفض الطلب المكرر (nonce مستخدم مسبقاً).',
+      });
+      return;
+    }
+
+    const leaks = scanSerializedTextForSecretLeaks(rawBody);
+    if (leaks.length > 0) {
+      res.status(400).json({ error_code: 'SECRET_LEAK_DETECTED', leaks });
+      return;
+    }
+
+    const envelope = req.body as ExternalResearchResultEnvelope;
+    const verification = verifyExternalResearchResult(envelope, {
+      requireMatchingCodeVersion: true,
+      requireLocalDatasetVerification: true,
+    });
+    if (!verification.valid) {
+      appendAuditLog('GITHUB_ACTIONS', 'EXTERNAL_COMPUTE', 'EXTERNAL_IMPORT_VERIFICATION_FAILED', 'external_research_imports', null, {
+        jobId: envelope?.jobId ?? null,
+        errors: verification.errors,
+      });
+      res.status(400).json({
+        error_code: 'INVALID_EXTERNAL_RESULT_ENVELOPE',
+        verification,
+      });
+      return;
+    }
+
+    const existingHash = db
+      .prepare(`SELECT id, received_at FROM external_research_imports WHERE result_sha256 = ?`)
+      .get(envelope.resultSha256) as { id: string; received_at: string } | undefined;
+    if (existingHash) {
+      res.status(200).json({
+        ok: true,
+        duplicate: true,
+        id: existingHash.id,
+        receivedAt: existingHash.received_at,
+        authority: EXTERNAL_RESEARCH_AUTHORITY,
+        approvalGranted: false,
+      });
+      return;
+    }
+
+    const importId = `EXTIMP-${Date.now()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+    const receivedAt = new Date().toISOString();
+    const source = String(req.headers['x-research-source'] || 'GITHUB_ACTIONS').slice(0, 64);
+
+    db.prepare(
+      `INSERT INTO external_research_imports (
+        id, job_id, nonce, source, timeframe, workflow_run_id, source_commit_sha,
+        result_sha256, experiments_run, strict_gates_passed, validation_status,
+        authority, envelope_json, verification_json, received_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      importId,
+      envelope.jobId,
+      nonce,
+      source,
+      envelope.timeframe,
+      envelope.workflowRunId ?? null,
+      envelope.sourceCommitSha ?? null,
+      envelope.resultSha256,
+      Number(envelope.summary?.experimentsRun ?? 0),
+      Number(envelope.summary?.strictGatesPassed ?? 0),
+      envelope.validationStatus,
+      EXTERNAL_RESEARCH_AUTHORITY,
+      rawBody,
+      JSON.stringify(verification),
+      receivedAt
+    );
+
+    appendAuditLog('GITHUB_ACTIONS', 'EXTERNAL_COMPUTE', 'EXTERNAL_RESEARCH_RESULT_IMPORTED', 'external_research_imports', importId, {
+      jobId: envelope.jobId,
+      timeframe: envelope.timeframe,
+      resultSha256: envelope.resultSha256,
+      experimentsRun: envelope.summary?.experimentsRun ?? 0,
+      strictGatesPassed: envelope.summary?.strictGatesPassed ?? 0,
+      approvalGranted: false,
+    });
+    schedulePostgresSnapshotSync(db);
+
+    res.status(201).json({
+      ok: true,
+      id: importId,
+      jobId: envelope.jobId,
+      timeframe: envelope.timeframe,
+      resultSha256: envelope.resultSha256,
+      authority: EXTERNAL_RESEARCH_AUTHORITY,
+      approvalGranted: false,
+      receivedAt,
+    });
+  });
+
+  app.get('/api/research/external-results', requireAuth, (req: Request, res: Response) => {
+    const limitRaw = Number(req.query.limit ?? 30);
+    const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(100, Math.trunc(limitRaw))) : 30;
+    const rows = db
+      .prepare(
+        `SELECT id, job_id, source, timeframe, workflow_run_id, source_commit_sha, result_sha256,
+                experiments_run, strict_gates_passed, validation_status, authority, received_at
+         FROM external_research_imports
+         ORDER BY received_at DESC
+         LIMIT ?`
+      )
+      .all(limit);
+    res.json({ items: rows, count: rows.length, liveTrading: 'DISABLED_NO_LIVE_TRADING' });
+  });
+
   // V1.1: Continuous Strategy Experimentation Engine (STR-20)
   app.post('/api/mgr2/experiments', requireAuth, requirePermission('manage_strategies'), (req: Request, res: Response) => {
     try {
@@ -4621,6 +4877,21 @@ export function registerApiRoutes(app: Express): void {
       res.status(400).json({ error: 'يرجى توثيق وصف الخطأ الحسابي وتصحيحه.' });
       return;
     }
+    const eqVal = Number(equity);
+    const riskVal = Number(riskPercentage);
+    const entryVal = Number(entryPrice);
+    const slVal = Number(stopLoss);
+    if (
+      !Number.isFinite(eqVal) || eqVal <= 0 ||
+      !Number.isFinite(riskVal) || riskVal <= 0 ||
+      !Number.isFinite(entryVal) || entryVal <= 0 ||
+      !Number.isFinite(slVal) || slVal <= 0
+    ) {
+      res.status(400).json({
+        error: 'REQUEST_MORE_DATA: يجب إدخال قيم موجبة صريحة لكل من السيولة ونسبة المخاطرة وسعر الدخول ووقف الخسارة (دون قيم افتراضية).',
+      });
+      return;
+    }
     const out = reportAndCorrectCalculationError(
       {
         originalReportId,
@@ -4628,11 +4899,11 @@ export function registerApiRoutes(app: Express): void {
         faultyParameters: { originalReportId: originalReportId || 'MANUAL', reportedAt: new Date().toISOString() },
         correctedSizingInput: {
           accountCurrency: 'USD',
-          balance: Number(equity || 10000),
-          equity: Number(equity || 10000),
-          riskPercentage: Number(riskPercentage || 0.5),
-          entryPrice: Number(entryPrice || 2650),
-          stopLoss: Number(stopLoss || 2640),
+          balance: eqVal,
+          equity: eqVal,
+          riskPercentage: riskVal,
+          entryPrice: entryVal,
+          stopLoss: slVal,
           spreadPips: 2,
           commissionPerLot: 0,
           slippagePips: 0.5,

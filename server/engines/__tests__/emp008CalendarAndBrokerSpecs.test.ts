@@ -384,7 +384,9 @@ describe('EMP-008 Calendar Auto-Sync & Broker Specs Fail-Closed Fixes', () => {
     expect(fetchMock).not.toHaveBeenCalled();
     setOfflineBuildMode(false, 'SYSTEM');
 
-    // 2) Missing credentials preserves lastSuccessAt
+    // 2) Keyed paid provider missing API key preserves lastSuccessAt and returns MISSING_CREDENTIALS
+    process.env.EMP008_NEWS_API_URL = 'https://calendar.example.test/v1/economic';
+    delete process.env.EMP008_NEWS_API_KEY;
     const missingCredsRes = await sourceAdapters.syncEmp008EconomicCalendar({ nowMs: LONDON_NY_OVERLAP_MS });
     expect(missingCredsRes.ok).toBe(false);
     expect(missingCredsRes.status).toBe('MISSING_CREDENTIALS');
@@ -474,7 +476,9 @@ describe('EMP-008 Calendar Auto-Sync & Broker Specs Fail-Closed Fixes', () => {
     mockMarketFeeds(LONDON_NY_OVERLAP_MS);
     const syncSpy = vi.spyOn(sourceAdapters, 'syncEmp008EconomicCalendar');
 
-    // No credentials configured -> auto-sync runs, records MISSING_CREDENTIALS, cycle blocks with STALE_NEWS_BLOCK
+    // Paid provider override without API key -> auto-sync runs, records MISSING_CREDENTIALS, cycle blocks with STALE_NEWS_BLOCK
+    process.env.EMP008_NEWS_API_URL = 'https://calendar.example.test/v1/economic';
+    delete process.env.EMP008_NEWS_API_KEY;
     const blockedCycle = await runMasterAutonomousCycle('MANUAL_TRIGGER');
     expect(syncSpy).toHaveBeenCalledTimes(1);
     expect(blockedCycle.status).toBe('COMPLETED');

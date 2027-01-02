@@ -178,7 +178,7 @@ const FORBIDDEN_SECRET_PATTERNS: ReadonlyArray<{ label: string; regex: RegExp }>
   { label: 'GITHUB_PAT_TOKEN', regex: /\bgh[pousr]_[A-Za-z0-9]{20,}\b/ },
   { label: 'GOOGLE_API_KEY', regex: /\bAIzaSy[A-Za-z0-9_-]{30,}\b/ },
   { label: 'PRIVATE_KEY_PEM', regex: /-----BEGIN [A-Z ]+PRIVATE KEY-----/ },
-  { label: 'SENSITIVE_ENV_ASSIGNMENT', regex: /\b(DATABASE_URL|SESSION_SECRET|GEMINI_API_KEY|DERIV_API_TOKEN|B2_APPLICATION_KEY|TWELVE_DATA_API_KEY)\s*=\s*['"]?[^\s'"`]{6,}/i },
+  { label: 'SENSITIVE_ENV_ASSIGNMENT', regex: /\b(DATABASE_URL|SESSION_SECRET|EXTERNAL_RESEARCH_IMPORT_SECRET|GEMINI_API_KEY|DERIV_API_TOKEN|B2_APPLICATION_KEY|TWELVE_DATA_API_KEY)\s*=\s*['"]?[^\s'"`]{6,}/i },
   { label: 'PERSONAL_EMAIL_PII', regex: /\b[a-zA-Z0-9._%+-]+@(?:gmail|yahoo|outlook|hotmail|proton)\.[a-z]{2,}\b/i },
 ];
 
@@ -682,3 +682,69 @@ export function buildTargetedExternalDispatchManifest(input: {
     note: 'Manifest prepared by Render coordinator without running heavy MC/Bootstrap locally. Dispatch on GitHub Actions, then ingest the resulting SHA-256 sealed envelope via POST /api/mgr2/strategies/:id/external-compute/ingest.',
   };
 }
+
+export const EXTERNAL_IMPORT_MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
+export const EXTERNAL_IMPORT_MIN_SECRET_LENGTH = 32;
+
+export function signExternalResearchImportPayload(params: {
+  rawBody: string;
+  timestamp: string;
+  nonce: string;
+  secret: string;
+}): string {
+  const { rawBody, timestamp, nonce, secret } = params;
+  if (!secret || secret.trim().length < EXTERNAL_IMPORT_MIN_SECRET_LENGTH) {
+    throw new Error(`EXTERNAL_RESEARCH_IMPORT_SECRET must be at least ${EXTERNAL_IMPORT_MIN_SECRET_LENGTH} characters.`);
+  }
+  const digest = crypto
+    .createHmac('sha256', secret.trim())
+    .update(`${timestamp}.${nonce}.${rawBody}`, 'utf8')
+    .digest('hex');
+  return `sha256=${digest}`;
+}
+
+export function verifyExternalResearchImportSignature(params: {
+  rawBody: string;
+  timestamp: string | undefined;
+  nonce: string | undefined;
+  signature: string | undefined;
+  secret: string | undefined;
+  nowMs?: number;
+  maxSkewMs?: number;
+}): { ok: boolean; error?: string } {
+  const secret = params.secret?.trim() ?? '';
+  if (secret.length < EXTERNAL_IMPORT_MIN_SECRET_LENGTH) {
+    return { ok: false, error: 'IMPORT_SECRET_NOT_CONFIGURED' };
+  }
+  const timestamp = String(params.timestamp ?? '').trim();
+  const nonce = String(params.nonce ?? '').trim();
+  const signature = String(params.signature ?? '').trim();
+  if (!timestamp || !nonce || !signature) {
+    return { ok: false, error: 'MISSING_SIGNATURE_HEADERS' };
+  }
+  if (nonce.length < 8 || nonce.length > 128 || !/^[A-Za-z0-9._:-]+$/.test(nonce)) {
+    return { ok: false, error: 'INVALID_NONCE' };
+  }
+  const tsMs = /^\d+$/.test(timestamp) ? Number(timestamp) : Date.parse(timestamp);
+  const nowMs = params.nowMs ?? Date.now();
+  const maxSkewMs = params.maxSkewMs ?? EXTERNAL_IMPORT_MAX_CLOCK_SKEW_MS;
+  if (!Number.isFinite(tsMs) || Math.abs(nowMs - tsMs) > maxSkewMs) {
+    return { ok: false, error: 'TIMESTAMP_OUT_OF_WINDOW' };
+  }
+  if (!/^sha256=[a-f0-9]{64}$/i.test(signature)) {
+    return { ok: false, error: 'MALFORMED_SIGNATURE' };
+  }
+  const expected = signExternalResearchImportPayload({
+    rawBody: params.rawBody,
+    timestamp,
+    nonce,
+    secret,
+  });
+  const sigBuf = Buffer.from(signature.toLowerCase(), 'utf8');
+  const expBuf = Buffer.from(expected.toLowerCase(), 'utf8');
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return { ok: false, error: 'SIGNATURE_MISMATCH' };
+  }
+  return { ok: true };
+}
+

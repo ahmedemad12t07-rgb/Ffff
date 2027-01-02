@@ -3,6 +3,7 @@ import { isOfflineBuildMode } from '../offlineMode.ts';
 import { ensureEmp008Database } from '../../EMP_008_NEWS/backend/db.ts';
 import {
   EMP008_MAX_CALENDAR_AGE_MS,
+  evaluateCalendarCoverage,
   getEmp008CalendarSyncState,
   type Emp008CalendarSyncStatus,
 } from '../../EMP_008_NEWS/backend/adapters/sourceAdapters.ts';
@@ -159,10 +160,10 @@ function round2(n: number): number {
 export function computeProvisionalSlTp(params: {
   direction: 'BUY' | 'SELL';
   entryPrice: number;
-  lots?: number;
-  contractSize?: number;
-  equity?: number;
-  maxRiskPerTradePct?: number;
+  lots?: number | null;
+  contractSize?: number | null;
+  equity?: number | null;
+  maxRiskPerTradePct?: number | null;
   spread?: number;
   atr14?: number | null;
   emp7Weights?: Record<string, number>;
@@ -178,15 +179,38 @@ export function computeProvisionalSlTp(params: {
   const tpRrRatio = Number.isFinite(rawTpRr)
     ? Math.min(3.2, Math.max(1.4, Number(rawTpRr)))
     : 2.0;
-  const atrAnchor =
-    typeof params.atr14 === 'number' && Number.isFinite(params.atr14) && params.atr14 > 0
-      ? params.atr14
-      : 3.3333;
+  const missingFields: string[] = [];
+  if (typeof params.atr14 !== 'number' || !Number.isFinite(params.atr14) || params.atr14 <= 0) {
+    missingFields.push('atr14');
+  }
+  if (typeof params.lots !== 'number' || !Number.isFinite(params.lots) || params.lots <= 0) {
+    missingFields.push('lots');
+  }
+  if (typeof params.contractSize !== 'number' || !Number.isFinite(params.contractSize) || params.contractSize <= 0) {
+    missingFields.push('contractSize');
+  }
+  if (typeof params.equity !== 'number' || !Number.isFinite(params.equity) || params.equity <= 0) {
+    missingFields.push('equity');
+  }
+  if (
+    typeof params.maxRiskPerTradePct !== 'number' ||
+    !Number.isFinite(params.maxRiskPerTradePct) ||
+    params.maxRiskPerTradePct <= 0
+  ) {
+    missingFields.push('maxRiskPerTradePct');
+  }
+  if (missingFields.length > 0) {
+    throw Object.assign(
+      new Error(`REQUEST_MORE_DATA: قيم ناقصة لحساب SL/TP المبدئي (${missingFields.join(', ')}) — تم منع استخدام أي قيمة افتراضية.`),
+      { code: 'REQUEST_MORE_DATA', missingFields }
+    );
+  }
+  const atrAnchor = params.atr14!;
   const nominalSlDistance = round2(Math.max(2.5, Math.min(18.0, atrAnchor * slAtrMultiplier)));
-  const lots = params.lots ?? 0.05;
-  const contractSize = params.contractSize ?? 100;
-  const equity = params.equity ?? 10000;
-  const maxRiskPct = params.maxRiskPerTradePct ?? 1.0;
+  const lots = params.lots!;
+  const contractSize = params.contractSize!;
+  const equity = params.equity!;
+  const maxRiskPct = params.maxRiskPerTradePct!;
   const spread =
     typeof params.spread === 'number' && Number.isFinite(params.spread) && params.spread >= 0
       ? params.spread
@@ -242,8 +266,15 @@ export function evaluateEmp008ActiveNewsRisk(
   const hasValidLastSuccess = Number.isFinite(parsedLastSuccessMs);
   const syncAgeMs = hasValidLastSuccess ? Math.max(0, nowMs - parsedLastSuccessMs) : Number.POSITIVE_INFINITY;
   const syncAgeMinutes = hasValidLastSuccess ? Number((syncAgeMs / 60_000).toFixed(1)) : null;
+  const requiresCoverageCheck =
+    syncState.providerId === 'FOREX_FACTORY_FREE' ||
+    Boolean(syncState.coverageStartUtc) ||
+    Boolean(syncState.coverageEndUtc);
+  const coverageCheck = requiresCoverageCheck
+    ? evaluateCalendarCoverage(syncState.coverageStartUtc, syncState.coverageEndUtc, nowMs)
+    : { covered: true, reason: null };
   const isCalendarSyncStaleOrFailed =
-    syncState.status !== 'SUCCESS' || !hasValidLastSuccess || syncAgeMs > maxSyncAgeMs;
+    syncState.status !== 'SUCCESS' || !hasValidLastSuccess || syncAgeMs > maxSyncAgeMs || !coverageCheck.covered;
 
   const activeEvents: Emp008ActiveNewsRisk['activeEvents'] = [];
   let hasBlockingWindow = false;
@@ -420,7 +451,9 @@ export function evaluateEmp008ActiveNewsRisk(
           ? `فشل آخر جلب للتقويم الاقتصادي (${syncState.status}${syncState.lastError ? `: ${syncState.lastError}` : ''})`
           : !hasValidLastSuccess
             ? 'الطابع الزمني لآخر مزامنة تقويم اقتصادي غير صالح'
-            : `آخر مزامنة ناجحة للتقويم الاقتصادي قديمة (${syncAgeMinutes} دقيقة > الحد الأقصى ${maxAgeMin} دقيقة)`;
+            : !coverageCheck.covered
+              ? `التقويم الاقتصادي لا يغطي الفترة الحالية (${coverageCheck.reason})`
+              : `آخر مزامنة ناجحة للتقويم الاقتصادي قديمة (${syncAgeMinutes} دقيقة > الحد الأقصى ${maxAgeMin} دقيقة)`;
     const blockReason = `STALE_NEWS_BLOCK: ${reasonDetail} — يُمنع التداول ولا يُسمح بإرجاع CLEAR.`;
     return {
       specialistId: 'EMP-008',
@@ -480,7 +513,10 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
     typeof input.maxSpreadUsd === 'number' && input.maxSpreadUsd > 0
       ? input.maxSpreadUsd
       : DEFAULT_MAX_AUTONOMOUS_SPREAD_USD;
-  const requestedLots = round2(Math.max(0.01, input.requestedLots ?? 0.05));
+  const requestedLots =
+    typeof input.requestedLots === 'number' && Number.isFinite(input.requestedLots) && input.requestedLots > 0
+      ? round2(input.requestedLots)
+      : null;
   const enforceRegimeAndSignals = input.enforceRegimeAndSignals !== false;
 
   const blockReasons: UnifiedPreExecutionGateResult['blockReasons'] = [];
@@ -898,7 +934,7 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
   }
 
   let suggestedPositionSize: number | null = requestedLots;
-  let finalLots = requestedLots;
+  let finalLots: number = requestedLots ?? 0;
   let correlatedExposureBlocked = false;
 
   if (missingBrokerSpecs.length > 0) {
@@ -924,10 +960,21 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
       blockReasons.push({ code: 'MGR003_ACCOUNT_BALANCE_MISSING', source: 'MGR-003', detail: msg });
     } else {
     const equity = Number(rawEquity);
+    const provisionalLots = requestedLots ?? brokerOverride.minLot!;
+    if (
+      typeof mgr2Snapshot.indicators.atr14 !== 'number' ||
+      !Number.isFinite(mgr2Snapshot.indicators.atr14) ||
+      mgr2Snapshot.indicators.atr14 <= 0
+    ) {
+      mgr3Allowed = false;
+      const msg = 'REQUEST_MORE_DATA: مؤشر ATR(14) غير متوفر أو غير صالح — تم منع حساب SL/TP بقيمة افتراضية (3.3333).';
+      mgr3Reasons.push(msg);
+      blockReasons.push({ code: 'REQUEST_MORE_DATA', source: 'MGR-003', detail: msg });
+    } else {
     const provisional = computeProvisionalSlTp({
       direction: input.direction,
       entryPrice,
-      lots: requestedLots,
+      lots: provisionalLots,
       contractSize: brokerOverride.contractSize!,
       equity,
       maxRiskPerTradePct: riskConfig.max_risk_per_trade_pct,
@@ -980,10 +1027,11 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
           ceoDefensiveSizeMult
         )
       );
+      const baseDesiredLots = requestedLots ?? (sizing.suggestedPositionSize ?? provisionalLots);
       const boundedLots = Math.min(
-        requestedLots,
-        sizing.suggestedPositionSize ?? requestedLots,
-        requestedLots * combinedMultiplier
+        baseDesiredLots,
+        sizing.suggestedPositionSize ?? baseDesiredLots,
+        baseDesiredLots * combinedMultiplier
       );
       const stepped = Math.floor(boundedLots / brokerOverride.lotStep! + 1e-9) * brokerOverride.lotStep!;
       finalLots = round2(stepped);
@@ -1015,6 +1063,7 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
           blockReasons.push({ code: 'MGR003_CORRELATED_EXPOSURE_BLOCKED', source: 'MGR-003', detail: msg });
         }
       }
+    }
     }
     }
   }

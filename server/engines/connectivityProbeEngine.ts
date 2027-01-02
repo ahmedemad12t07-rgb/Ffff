@@ -1,7 +1,7 @@
 import { appendAuditLog, db } from '../db.ts';
 import { isOfflineBuildMode } from '../offlineMode.ts';
 import { schedulePostgresSnapshotSync } from '../persistence/postgresStore.ts';
-import { probeEmp008SourceAdapter } from '../../EMP_008_NEWS/backend/adapters/sourceAdapters.ts';
+import { probeEmp008SourceAdapter, syncEmp008EconomicCalendar } from '../../EMP_008_NEWS/backend/adapters/sourceAdapters.ts';
 import { ingestPublicLiveObservations } from '../../EMP_009/src/adapters/macroAdapters.ts';
 import { derivEngine } from './derivEngine.ts';
 import { probeFreeMarketConnectivity } from './freeGoldFeedEngine.ts';
@@ -223,18 +223,6 @@ export async function runFullConnectivityProbe(
       );
 
       db.prepare(
-        `UPDATE connectivity_checks
-         SET connection_status = 'CONNECTED',
-             last_successful_check = ?,
-             last_error = NULL,
-             latency_ms = ?,
-             data_freshness = 'LIVE_MACRO_DXY_US10Y',
-             health_status = 'HEALTHY',
-             updated_at = ?
-         WHERE service_key = 'economic_calendar_api'`
-      ).run(now, macroLatency, now);
-
-      db.prepare(
         `UPDATE agents
          SET status = 'ACTIVE',
              implementation_status = 'IMPLEMENTED',
@@ -247,11 +235,89 @@ export async function runFullConnectivityProbe(
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'فشل فحص تغذية الماكرو';
+    console.warn('[ConnectivityProbe] Macro DXY/US10Y probe warning:', msg);
+  }
+
+  // 6b. Real Economic Calendar API probe (strictly reflects EMP-008 official calendar sync — never DXY/US10Y!)
+  const calStart = Date.now();
+  try {
+    const calSync = await syncEmp008EconomicCalendar({
+      triggerSource: 'CONNECTIVITY_PROBE',
+      actorId,
+      actorRole,
+    });
+    const calLatency = Date.now() - calStart;
+    if (calSync.ok) {
+      const freshnessTag =
+        calSync.providerId === 'FOREX_FACTORY_FREE'
+          ? `FOREX_FACTORY_FREE_${calSync.cached ? 'CACHED' : 'LIVE'} (${calSync.eventsSynced} events${calSync.coverageStartUtc ? ` · ${calSync.coverageStartUtc.slice(0, 10)}..${calSync.coverageEndUtc?.slice(0, 10)}` : ''})`
+          : `OFFICIAL_CALENDAR_LIVE (${calSync.eventsSynced} events)`;
+      db.prepare(
+        `UPDATE connectivity_checks
+         SET connection_status = 'CONNECTED',
+             last_successful_check = ?,
+             last_error = NULL,
+             latency_ms = ?,
+             data_freshness = ?,
+             health_status = 'HEALTHY',
+             updated_at = ?
+         WHERE service_key = 'economic_calendar_api'`
+      ).run(
+        calSync.lastSuccessAt ?? now,
+        calLatency,
+        freshnessTag,
+        now
+      );
+    } else if (calSync.status === 'MISSING_CREDENTIALS') {
+      db.prepare(
+        `UPDATE connectivity_checks
+         SET connection_status = 'NOT_CONFIGURED',
+             last_error = ?,
+             latency_ms = ?,
+             data_freshness = 'MISSING_API_CREDENTIALS',
+             health_status = 'DEGRADED',
+             updated_at = ?
+         WHERE service_key = 'economic_calendar_api'`
+      ).run(
+        calSync.error || 'EMP008_NEWS_API_URL / EMP008_NEWS_API_KEY غير مهيأة في الخادم — التقويم الاقتصادي الحقيقي غير متصل.',
+        calLatency,
+        now
+      );
+    } else if (calSync.status === 'OFFLINE_BLOCKED') {
+      db.prepare(
+        `UPDATE connectivity_checks
+         SET connection_status = 'OFFLINE',
+             last_error = ?,
+             latency_ms = ?,
+             data_freshness = 'OFFLINE_BUILD_MODE',
+             health_status = 'DEGRADED',
+             updated_at = ?
+         WHERE service_key = 'economic_calendar_api'`
+      ).run(calSync.error || 'تم منع جلب التقويم الاقتصادي لأن OFFLINE_BUILD_MODE مفعّل.', calLatency, now);
+    } else {
+      db.prepare(
+        `UPDATE connectivity_checks
+         SET connection_status = 'ERROR',
+             last_error = ?,
+             latency_ms = ?,
+             data_freshness = 'SYNC_FAILED',
+             health_status = 'DEGRADED',
+             updated_at = ?
+         WHERE service_key = 'economic_calendar_api'`
+      ).run(calSync.error || 'فشل جلب التقويم الاقتصادي الحقيقي.', calLatency, now);
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'فشل فحص التقويم الاقتصادي الحقيقي';
     db.prepare(
       `UPDATE connectivity_checks
-       SET connection_status = 'ERROR', last_error = ?, latency_ms = ?, health_status = 'DEGRADED', updated_at = ?
+       SET connection_status = 'ERROR',
+           last_error = ?,
+           latency_ms = ?,
+           data_freshness = 'SYNC_FAILED',
+           health_status = 'DEGRADED',
+           updated_at = ?
        WHERE service_key = 'economic_calendar_api'`
-    ).run(msg, Date.now() - macroStart, now);
+    ).run(msg, Date.now() - calStart, now);
   }
 
   // 7. Institutional News & Official Release Feeds probe (EMP-008: FED, CFTC, US_TREASURY, WORLD_BANK, IMF, LICENSED_XAUUSD_PROVIDER)

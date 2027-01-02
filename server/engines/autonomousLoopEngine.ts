@@ -50,6 +50,7 @@ import {
   syncStrategyApprovalGate,
 } from './strategyDirectorEngine.ts';
 import {
+  registerMasterCycleInFlightProbe,
   startAutonomousResearchScheduler,
   stopAutonomousResearchScheduler,
 } from './strategicResearchOrchestrator.ts';
@@ -2175,8 +2176,13 @@ function stopOutboxDrainTimer(): void {
   }
 }
 
+export function isMasterAutonomousCycleInFlight(): boolean {
+  return cycleInFlight;
+}
+
 export function initAutonomousSystem(): void {
   loadPersistedEngineState();
+  registerMasterCycleInFlightProbe(isMasterAutonomousCycleInFlight);
   try {
     const recovered = recoverStaleProcessingOutboxEntries(120_000, db);
     if (recovered > 0) {
@@ -2210,6 +2216,7 @@ export function initAutonomousSystem(): void {
 }
 
 export function stopAutonomousSystem(): void {
+  registerMasterCycleInFlightProbe(null);
   stopMasterLoopTimer();
   stopOutboxDrainTimer();
   stopDemoPriceMonitor();
