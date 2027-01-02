@@ -2,6 +2,11 @@ import { db } from '../db.ts';
 import { isOfflineBuildMode } from '../offlineMode.ts';
 import { ensureEmp008Database } from '../../EMP_008_NEWS/backend/db.ts';
 import {
+  EMP008_MAX_CALENDAR_AGE_MS,
+  getEmp008CalendarSyncState,
+  type Emp008CalendarSyncStatus,
+} from '../../EMP_008_NEWS/backend/adapters/sourceAdapters.ts';
+import {
   ensureEmp011Database,
   getActiveEmergencyHalt,
   getActiveRiskPolicy,
@@ -40,7 +45,7 @@ import { getFastActiveWeightsSnapshot, type LearningMindId } from './mindShadowL
 
 export interface Emp008ActiveNewsRisk {
   specialistId: 'EMP-008';
-  status: 'CLEAR' | 'CAUTION_REDUCED' | 'BLOCKED';
+  status: 'CLEAR' | 'CAUTION_REDUCED' | 'BLOCKED' | 'STALE_NEWS_BLOCK';
   sizeMultiplier: number;
   confidenceAdjustment: number;
   activeEvents: Array<{
@@ -54,6 +59,9 @@ export interface Emp008ActiveNewsRisk {
   unresolvedConflictsCount: number;
   blockReason: string | null;
   summary: string;
+  syncStatus?: Emp008CalendarSyncStatus;
+  lastSuccessfulSyncAt?: string | null;
+  syncAgeMinutes?: number | null;
 }
 
 export interface UnifiedGateInput {
@@ -215,12 +223,27 @@ function ensurePrimaryDemoSlotIfUnlinked(): void {
   return;
 }
 
-export function evaluateEmp008ActiveNewsRisk(nowMs = Date.now()): Emp008ActiveNewsRisk {
+export function evaluateEmp008ActiveNewsRisk(
+  nowMs = Date.now(),
+  options?: { maxSyncAgeMs?: number }
+): Emp008ActiveNewsRisk {
   try {
     ensureEmp008Database();
   } catch {
     // non-fatal if emp008 tables already exist or fail partially
   }
+
+  const maxSyncAgeMs =
+    typeof options?.maxSyncAgeMs === 'number' && Number.isFinite(options.maxSyncAgeMs) && options.maxSyncAgeMs > 0
+      ? options.maxSyncAgeMs
+      : EMP008_MAX_CALENDAR_AGE_MS;
+  const syncState = getEmp008CalendarSyncState();
+  const parsedLastSuccessMs = syncState.lastSuccessAt ? Date.parse(syncState.lastSuccessAt) : NaN;
+  const hasValidLastSuccess = Number.isFinite(parsedLastSuccessMs);
+  const syncAgeMs = hasValidLastSuccess ? Math.max(0, nowMs - parsedLastSuccessMs) : Number.POSITIVE_INFINITY;
+  const syncAgeMinutes = hasValidLastSuccess ? Number((syncAgeMs / 60_000).toFixed(1)) : null;
+  const isCalendarSyncStaleOrFailed =
+    syncState.status !== 'SUCCESS' || !hasValidLastSuccess || syncAgeMs > maxSyncAgeMs;
 
   const activeEvents: Emp008ActiveNewsRisk['activeEvents'] = [];
   let hasBlockingWindow = false;
@@ -382,6 +405,35 @@ export function evaluateEmp008ActiveNewsRisk(nowMs = Date.now()): Emp008ActiveNe
       unresolvedConflictsCount,
       blockReason,
       summary: blockReason,
+      syncStatus: syncState.status,
+      lastSuccessfulSyncAt: syncState.lastSuccessAt,
+      syncAgeMinutes,
+    };
+  }
+
+  if (isCalendarSyncStaleOrFailed) {
+    const maxAgeMin = Math.round(maxSyncAgeMs / 60_000);
+    const reasonDetail =
+      syncState.status === 'NEVER_SYNCED'
+        ? 'لم تتم مزامنة التقويم الاقتصادي لـ EMP-008 بعد'
+        : syncState.status !== 'SUCCESS'
+          ? `فشل آخر جلب للتقويم الاقتصادي (${syncState.status}${syncState.lastError ? `: ${syncState.lastError}` : ''})`
+          : !hasValidLastSuccess
+            ? 'الطابع الزمني لآخر مزامنة تقويم اقتصادي غير صالح'
+            : `آخر مزامنة ناجحة للتقويم الاقتصادي قديمة (${syncAgeMinutes} دقيقة > الحد الأقصى ${maxAgeMin} دقيقة)`;
+    const blockReason = `STALE_NEWS_BLOCK: ${reasonDetail} — يُمنع التداول ولا يُسمح بإرجاع CLEAR.`;
+    return {
+      specialistId: 'EMP-008',
+      status: 'STALE_NEWS_BLOCK',
+      sizeMultiplier: 0,
+      confidenceAdjustment: -30,
+      activeEvents,
+      unresolvedConflictsCount,
+      blockReason,
+      summary: blockReason,
+      syncStatus: syncState.status,
+      lastSuccessfulSyncAt: syncState.lastSuccessAt,
+      syncAgeMinutes,
     };
   }
 
@@ -399,6 +451,9 @@ export function evaluateEmp008ActiveNewsRisk(nowMs = Date.now()): Emp008ActiveNe
       unresolvedConflictsCount,
       blockReason: null,
       summary,
+      syncStatus: syncState.status,
+      lastSuccessfulSyncAt: syncState.lastSuccessAt,
+      syncAgeMinutes,
     };
   }
 
@@ -410,7 +465,10 @@ export function evaluateEmp008ActiveNewsRisk(nowMs = Date.now()): Emp008ActiveNe
     activeEvents,
     unresolvedConflictsCount,
     blockReason: null,
-    summary: 'لا توجد أخبار اقتصادية عالية التأثير أو إنذارات نشطة ضمن نافذة التنفيذ (-30/+45 دقيقة).',
+    summary: `التقويم الاقتصادي محدّث (${syncAgeMinutes ?? 0} دقيقة) ولا توجد أخبار عالية التأثير ضمن نافذة التنفيذ (-30/+45 دقيقة).`,
+    syncStatus: syncState.status,
+    lastSuccessfulSyncAt: syncState.lastSuccessAt,
+    syncAgeMinutes,
   };
 }
 
@@ -502,9 +560,17 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
     warnings.push(...emp010.warnings);
   }
 
-  // 4. EMP-008 Active High-Impact Economic News & Alert Window
+  // 4. EMP-008 Active High-Impact Economic News, Calendar Freshness & Alert Window
   const emp008 = evaluateEmp008ActiveNewsRisk(nowMs);
-  if (emp008.status === 'BLOCKED') {
+  if (emp008.status === 'STALE_NEWS_BLOCK') {
+    blockReasons.push({
+      code: 'STALE_NEWS_BLOCK',
+      source: 'EMP-008',
+      detail: emp008.blockReason || emp008.summary,
+      actualValue: emp008.syncAgeMinutes ?? emp008.syncStatus ?? 'UNKNOWN',
+      thresholdValue: Math.round(EMP008_MAX_CALENDAR_AGE_MS / 60_000),
+    });
+  } else if (emp008.status === 'BLOCKED') {
     blockReasons.push({
       code: 'EMP008_HIGH_IMPACT_NEWS_WINDOW',
       source: 'EMP-008',
@@ -721,16 +787,31 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
   const acctRow = db.prepare(`SELECT currency, balance, equity FROM accounts WHERE id = 'ACC-PRIMARY'`).get() as
     | { currency?: string; balance?: number | null; equity?: number | null }
     | undefined;
-  const brokerOverride = {
-    contractSize: Number(profile.broker_contract_size || 100),
-    tickSize: Number(profile.broker_tick_size || 0.01),
-    tickValue: Number(profile.broker_tick_value || 1.0),
-    leverage: Number(profile.broker_leverage || 100),
-    minLot: Number(profile.broker_min_lot || 0.01),
-    lotStep: Number(profile.broker_lot_step || 0.01),
-    maxLot: Number(profile.broker_max_lot || 50),
-    accountCurrency: String(acctRow?.currency || 'USD').toUpperCase(),
+  const toNullablePositive = (v: unknown): number | null => {
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : null;
   };
+  const accountCurrency = String(acctRow?.currency ?? '').trim().toUpperCase();
+  const brokerOverride = {
+    contractSize: toNullablePositive(profile.broker_contract_size),
+    tickSize: toNullablePositive(profile.broker_tick_size),
+    tickValue: toNullablePositive(profile.broker_tick_value),
+    leverage: toNullablePositive(profile.broker_leverage),
+    minLot: toNullablePositive(profile.broker_min_lot),
+    lotStep: toNullablePositive(profile.broker_lot_step),
+    maxLot: toNullablePositive(profile.broker_max_lot),
+    accountCurrency,
+  };
+  const missingBrokerSpecs: string[] = [];
+  if (brokerOverride.contractSize === null) missingBrokerSpecs.push('broker_contract_size');
+  if (brokerOverride.tickSize === null) missingBrokerSpecs.push('broker_tick_size');
+  if (brokerOverride.tickValue === null) missingBrokerSpecs.push('broker_tick_value');
+  if (brokerOverride.leverage === null) missingBrokerSpecs.push('broker_leverage');
+  if (brokerOverride.minLot === null) missingBrokerSpecs.push('broker_min_lot');
+  if (brokerOverride.lotStep === null) missingBrokerSpecs.push('broker_lot_step');
+  if (brokerOverride.maxLot === null) missingBrokerSpecs.push('broker_max_lot');
+  if (!brokerOverride.accountCurrency) missingBrokerSpecs.push('account_currency');
 
   const acctSnap = inspectAccountProtection();
   const capProt = evaluateDynamicCapitalProtection();
@@ -820,7 +901,20 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
   let finalLots = requestedLots;
   let correlatedExposureBlocked = false;
 
-  if (input.direction === 'BUY' || input.direction === 'SELL') {
+  if (missingBrokerSpecs.length > 0) {
+    mgr3Allowed = false;
+    const msg = `مواصفات الوسيط غير مكتملة (${missingBrokerSpecs.join('، ')}). تم رفض العملية بحالة REQUEST_MORE_DATA التزاماً بحظر التخمين.`;
+    mgr3Reasons.push(msg);
+    blockReasons.push({
+      code: 'REQUEST_MORE_DATA',
+      source: 'MGR-003',
+      detail: msg,
+      actualValue: missingBrokerSpecs.join(','),
+      thresholdValue: 'ALL_BROKER_SPECS_REQUIRED',
+    });
+    suggestedPositionSize = null;
+    finalLots = 0;
+  } else if (input.direction === 'BUY' || input.direction === 'SELL') {
     const entryPrice = input.direction === 'BUY' ? input.quote.ask : input.quote.bid;
     const rawEquity = acctSnap.equity ?? acctSnap.balance;
     if (rawEquity === null || rawEquity === undefined || !Number.isFinite(Number(rawEquity)) || Number(rawEquity) <= 0) {
@@ -834,7 +928,7 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
       direction: input.direction,
       entryPrice,
       lots: requestedLots,
-      contractSize: brokerOverride.contractSize,
+      contractSize: brokerOverride.contractSize!,
       equity,
       maxRiskPerTradePct: riskConfig.max_risk_per_trade_pct,
       spread: input.quote.spread,
@@ -891,19 +985,19 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
         sizing.suggestedPositionSize ?? requestedLots,
         requestedLots * combinedMultiplier
       );
-      const stepped = Math.floor(boundedLots / brokerOverride.lotStep + 1e-9) * brokerOverride.lotStep;
+      const stepped = Math.floor(boundedLots / brokerOverride.lotStep! + 1e-9) * brokerOverride.lotStep!;
       finalLots = round2(stepped);
 
-      if (finalLots < brokerOverride.minLot) {
+      if (finalLots < brokerOverride.minLot!) {
         mgr3Allowed = false;
-        const msg = `حجم العقد المنضبط (${finalLots}) أقل من الحد الأدنى (${brokerOverride.minLot}) بعد تطبيق معاملات المخاطر والسيولة.`;
+        const msg = `حجم العقد المنضبط (${finalLots}) أقل من الحد الأدنى (${brokerOverride.minLot!}) بعد تطبيق معاملات المخاطر والسيولة.`;
         mgr3Reasons.push(msg);
         blockReasons.push({
           code: 'MGR003_SIZE_BELOW_MIN_LOT',
           source: 'MGR-003',
           detail: msg,
           actualValue: finalLots,
-          thresholdValue: brokerOverride.minLot,
+          thresholdValue: brokerOverride.minLot!,
         });
         finalLots = 0;
       } else {
@@ -1048,6 +1142,7 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
     quoteGuard.allowed &&
     emp010.tradeEligibility !== 'BLOCKED' &&
     emp008.status !== 'BLOCKED' &&
+    emp008.status !== 'STALE_NEWS_BLOCK' &&
     mgr2Allowed &&
     mgr3Allowed &&
     blockReasons.length === 0 &&
@@ -1079,7 +1174,7 @@ export function evaluateUnifiedPreExecutionGate(input: UnifiedGateInput): Unifie
 
   const riskClearance = !mgr3Allowed
     ? 'BLOCKED_MGR003_EMP011'
-    : !quoteGuard.allowed || emp010.tradeEligibility === 'BLOCKED' || emp008.status === 'BLOCKED'
+    : !quoteGuard.allowed || emp010.tradeEligibility === 'BLOCKED' || emp008.status === 'BLOCKED' || emp008.status === 'STALE_NEWS_BLOCK'
       ? 'BLOCKED_MARKET_NEWS_SESSION'
       : !isActionableSignal
         ? 'NEUTRAL_WAIT'

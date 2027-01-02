@@ -253,15 +253,39 @@ export function computeDefaultDemoSlTp(params: {
   };
 }
 
+function toNullablePositiveSpec(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
 function getBrokerParameters() {
   const profile = getRiskProfile();
+  const contractSize = toNullablePositiveSpec(profile.broker_contract_size);
+  const tickSize = toNullablePositiveSpec(profile.broker_tick_size);
+  const tickValue = toNullablePositiveSpec(profile.broker_tick_value);
+  const leverage = toNullablePositiveSpec(profile.broker_leverage);
+  const minLot = toNullablePositiveSpec(profile.broker_min_lot);
+  const lotStep = toNullablePositiveSpec(profile.broker_lot_step);
+  const maxLot = toNullablePositiveSpec(profile.broker_max_lot);
+  const missingBrokerSpecs: string[] = [];
+  if (contractSize === null) missingBrokerSpecs.push('broker_contract_size');
+  if (tickSize === null) missingBrokerSpecs.push('broker_tick_size');
+  if (tickValue === null) missingBrokerSpecs.push('broker_tick_value');
+  if (leverage === null) missingBrokerSpecs.push('broker_leverage');
+  if (minLot === null) missingBrokerSpecs.push('broker_min_lot');
+  if (lotStep === null) missingBrokerSpecs.push('broker_lot_step');
+  if (maxLot === null) missingBrokerSpecs.push('broker_max_lot');
   return {
     profile,
-    contractSize: Number(profile.broker_contract_size || 100),
-    leverage: Number(profile.broker_leverage || 100),
-    minLot: Number(profile.broker_min_lot || 0.01),
-    lotStep: Number(profile.broker_lot_step || 0.01),
-    maxLot: Number(profile.broker_max_lot || 50),
+    contractSize,
+    tickSize,
+    tickValue,
+    leverage,
+    minLot,
+    lotStep,
+    maxLot,
+    missingBrokerSpecs,
     maxOpenLots: Number(profile.max_open_lots || 5),
     maxRiskPerTradePct: Number(profile.max_risk_per_trade_pct || 2),
     minMarginLevelPct: Number(profile.min_margin_level_pct || 100),
@@ -587,6 +611,12 @@ function finalizePositionCloseInTx(params: {
   account: DemoAccountRow;
 } {
   const { contractSize } = getBrokerParameters();
+  if (contractSize === null) {
+    throw Object.assign(
+      new Error('REQUEST_MORE_DATA: حجم العقد (broker_contract_size) مفقود — لا يمكن احتساب الربح/الخسارة المحققة بقيمة افتراضية.'),
+      { status: 400, code: 'REQUEST_MORE_DATA', missingSpecs: ['broker_contract_size'] }
+    );
+  }
   const now = new Date().toISOString();
   const effectivePriceSource = params.priceSource || params.position.price_source || 'Deriv WS / Yahoo+Biquote';
   const diff =
@@ -741,6 +771,13 @@ export function markToMarketOpenPositions(
   }
 
   const { contractSize } = getBrokerParameters();
+  if (contractSize === null) {
+    return {
+      account: currentAccount,
+      autoClosedIds: [],
+      autoClosedTrades: [],
+    };
+  }
   const autoClosedIds: string[] = [];
   const autoClosedTrades: AutoClosedDemoTrade[] = [];
   const autoClosedEvents: Array<{
@@ -1109,7 +1146,17 @@ export async function openDemoTrade(params: {
     }
   };
 
-  const { profile, contractSize, leverage, minLot, lotStep, maxLot, maxOpenLots, maxRiskPerTradePct } = getBrokerParameters();
+  const {
+    profile,
+    contractSize: rawContractSize,
+    leverage: rawLeverage,
+    minLot: rawMinLot,
+    lotStep: rawLotStep,
+    maxLot: rawMaxLot,
+    missingBrokerSpecs,
+    maxOpenLots,
+    maxRiskPerTradePct,
+  } = getBrokerParameters();
   if (profile.halted === 1) {
     const errMsg = `النظام متوقف حالياً بواسطة Kill Switch (${profile.halt_reason || 'Emergency Halt'}). لا يمكن فتح صفقات جديدة.`;
     recordDirectGateRejection({
@@ -1141,6 +1188,24 @@ export async function openDemoTrade(params: {
       throw haltErr;
     }
   }
+
+  if (missingBrokerSpecs.length > 0) {
+    const errMsg = `REQUEST_MORE_DATA: مواصفات الوسيط غير مكتملة (${missingBrokerSpecs.join('، ')}). تم رفض العملية التزاماً بحظر التخمين.`;
+    recordDirectGateRejection({
+      blockerSource: 'MGR-003',
+      decisionClass: 'REJECT',
+      reasonCode: 'REQUEST_MORE_DATA',
+      detail: errMsg,
+      status: 400,
+    });
+    throw Object.assign(new Error(errMsg), { status: 400, code: 'REQUEST_MORE_DATA', missingSpecs: missingBrokerSpecs });
+  }
+
+  const contractSize = rawContractSize!;
+  const leverage = rawLeverage!;
+  const minLot = rawMinLot!;
+  const lotStep = rawLotStep!;
+  const maxLot = rawMaxLot!;
 
   if (params.direction !== 'BUY' && params.direction !== 'SELL') {
     throw Object.assign(new Error('اتجاه الصفقة يجب أن يكون BUY أو SELL.'), { status: 400 });

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../../db.ts';
 import { isOfflineBuildMode, setOfflineBuildMode } from '../../offlineMode.ts';
 import { ensureEmp008Database } from '../../../EMP_008_NEWS/backend/db.ts';
+import * as sourceAdapters from '../../../EMP_008_NEWS/backend/adapters/sourceAdapters.ts';
 import {
   approveEmergencyRecovery,
   ensureEmp011Database,
@@ -168,7 +169,10 @@ function resetTestGovernanceState(nowMs = LONDON_NY_OVERLAP_MS) {
 
   db.prepare(
     `UPDATE risk_profiles
-     SET halted = 0, halt_reason = NULL, updated_at = ?
+     SET halted = 0, halt_reason = NULL,
+         broker_contract_size = 100, broker_tick_size = 0.01, broker_tick_value = 1,
+         broker_leverage = 100, broker_min_lot = 0.01, broker_lot_step = 0.01, broker_max_lot = 50,
+         updated_at = ?
      WHERE id = 'DEFAULT-RISK'`
   ).run(nowIso);
   db.prepare(
@@ -184,6 +188,24 @@ function resetTestGovernanceState(nowMs = LONDON_NY_OVERLAP_MS) {
   db.prepare(`DELETE FROM emp008_alert_delivery_registry`).run();
   db.prepare(`DELETE FROM emp008_conflicting_reports`).run();
   db.prepare(`DELETE FROM mgr1_economic_events`).run();
+  const freshSyncIso = new Date(nowMs - 5 * 60_000).toISOString();
+  db.prepare(
+    `INSERT INTO emp008_settings (key, value_json, updated_by, updated_at)
+     VALUES (?, ?, 'EMP-008', ?)
+     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`
+  ).run(
+    sourceAdapters.EMP008_CALENDAR_SYNC_STATE_KEY,
+    JSON.stringify({
+      status: 'SUCCESS',
+      providerId: 'LICENSED_NEWS_PROVIDER',
+      lastAttemptAt: freshSyncIso,
+      lastSuccessAt: freshSyncIso,
+      lastError: null,
+      eventsSynced: 0,
+      triggerSource: 'TEST_FIXTURE',
+    }),
+    freshSyncIso
+  );
   approveEmergencyRecovery({
     actorId: 'TEST-RESET',
     actorRole: 'ADMIN',
@@ -220,6 +242,35 @@ function mockLiveEnvironment(nowMs: number, quoteOverrides: Partial<freeGoldFeed
   vi.spyOn(connectivityProbe, 'runFullConnectivityProbe').mockResolvedValue(
     db.prepare(`SELECT * FROM connectivity_checks ORDER BY service_key ASC`).all() as any
   );
+  vi.spyOn(sourceAdapters, 'syncEmp008EconomicCalendar').mockImplementation(async (opts) => {
+    const syncIso = new Date(opts?.nowMs ?? nowMs).toISOString();
+    db.prepare(
+      `INSERT INTO emp008_settings (key, value_json, updated_by, updated_at)
+       VALUES (?, ?, 'EMP-008', ?)
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`
+    ).run(
+      sourceAdapters.EMP008_CALENDAR_SYNC_STATE_KEY,
+      JSON.stringify({
+        status: 'SUCCESS',
+        providerId: 'LICENSED_NEWS_PROVIDER',
+        lastAttemptAt: syncIso,
+        lastSuccessAt: syncIso,
+        lastError: null,
+        eventsSynced: 0,
+        triggerSource: opts?.triggerSource || 'TEST_MOCK',
+      }),
+      syncIso
+    );
+    return {
+      ok: true,
+      status: 'SUCCESS',
+      providerId: 'LICENSED_NEWS_PROVIDER',
+      eventsSynced: 0,
+      lastAttemptAt: syncIso,
+      lastSuccessAt: syncIso,
+      error: null,
+    };
+  });
   return { quote, fetchSpy, candleSpy };
 }
 

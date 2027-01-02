@@ -27,6 +27,7 @@ import {
 } from '../strategyDirectorEngine.ts';
 import { runHonestStressScenarioReplay } from '../mindStressReplayEngine.ts';
 import { evaluateEmp008ActiveNewsRisk } from '../preExecutionGate.ts';
+import { EMP008_CALENDAR_SYNC_STATE_KEY } from '../../../EMP_008_NEWS/backend/adapters/sourceAdapters.ts';
 import { getActiveMindWeights, MIND_LEARNING_PROFILES } from '../mindShadowLearningEngine.ts';
 import { assertEmp005ZeroExecutionAuthority } from '../mindLearningProfiles.ts';
 import { ensureEmp008Database } from '../../../EMP_008_NEWS/backend/db.ts';
@@ -308,6 +309,23 @@ describe('Historical Data Pipeline Isolation, CSV Archive & Six-Mind Safety', ()
     const isoNow = new Date(nowMs).toISOString();
 
     db.prepare(`DELETE FROM emp008_economic_calendar`).run();
+    db.prepare(
+      `INSERT INTO emp008_settings (key, value_json, updated_by, updated_at)
+       VALUES (?, ?, 'EMP-008', ?)
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`
+    ).run(
+      EMP008_CALENDAR_SYNC_STATE_KEY,
+      JSON.stringify({
+        status: 'SUCCESS',
+        providerId: 'LICENSED_NEWS_PROVIDER',
+        lastAttemptAt: isoNow,
+        lastSuccessAt: isoNow,
+        lastError: null,
+        eventsSynced: 0,
+        triggerSource: 'TEST_FIXTURE',
+      }),
+      isoNow
+    );
     const insCal = db.prepare(
       `INSERT INTO emp008_economic_calendar (event_id, canonical_event_id, event_name, country, currency, indicator_id, reference_period, scheduled_at, original_timezone, utc_time, local_time, importance, release_status, official_source, last_update, data_class, pit_status, created_at)
        VALUES (?, ?, ?, 'US', 'USD', 'ISM', '2026-12', ?, 'UTC', ?, ?, 'HIGH', 'SCHEDULED', ?, ?, ?, 'FIRST_PRINT', ?)`

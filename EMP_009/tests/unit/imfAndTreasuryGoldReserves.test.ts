@@ -76,12 +76,15 @@ describe('EMP-009: SRC-WGC Optional & Free Official IMF / U.S. Treasury Gold Res
   });
 
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-29T12:00:00.000Z'));
     dbMod.ensureEmp009Database();
     delete process.env.WGC_DATA_TOKEN;
     vi.spyOn(offlineMode, 'isOfflineBuildMode').mockReturnValue(false);
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     process.env = { ...originalEnv };
     vi.restoreAllMocks();
   });

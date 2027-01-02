@@ -571,3 +571,381 @@ export async function probeEmp008SourceAdapter(
     message: `Probe failed cleanly (${lastErr}); failure logged with fallback ${adapter.fallbackProviderId || 'NONE'}.`,
   };
 }
+
+export const EMP008_CALENDAR_SYNC_STATE_KEY = 'CALENDAR_SYNC_STATE_JSON';
+export const EMP008_MAX_CALENDAR_AGE_MS = 60 * 60 * 1000; // 60 minutes
+
+export type Emp008CalendarSyncStatus =
+  | 'NEVER_SYNCED'
+  | 'SUCCESS'
+  | 'FAILED'
+  | 'MISSING_CREDENTIALS'
+  | 'OFFLINE_BLOCKED';
+
+export interface Emp008CalendarSyncState {
+  status: Emp008CalendarSyncStatus;
+  providerId: string | null;
+  lastAttemptAt: string | null;
+  lastSuccessAt: string | null;
+  lastError: string | null;
+  eventsSynced: number;
+  triggerSource: string | null;
+}
+
+export interface Emp008CalendarSyncResult {
+  ok: boolean;
+  status: Emp008CalendarSyncStatus;
+  providerId: string | null;
+  eventsSynced: number;
+  lastAttemptAt: string;
+  lastSuccessAt: string | null;
+  error: string | null;
+}
+
+export function getEmp008CalendarSyncState(): Emp008CalendarSyncState {
+  try {
+    const row = db
+      .prepare(`SELECT value_json FROM emp008_settings WHERE key = ?`)
+      .get(EMP008_CALENDAR_SYNC_STATE_KEY) as { value_json?: string } | undefined;
+    if (!row?.value_json) {
+      return {
+        status: 'NEVER_SYNCED',
+        providerId: null,
+        lastAttemptAt: null,
+        lastSuccessAt: null,
+        lastError: 'لم تتم مزامنة التقويم الاقتصادي لـ EMP-008 بعد.',
+        eventsSynced: 0,
+        triggerSource: null,
+      };
+    }
+    const parsed = JSON.parse(row.value_json) as Partial<Emp008CalendarSyncState>;
+    const validStatuses = new Set<Emp008CalendarSyncStatus>([
+      'NEVER_SYNCED',
+      'SUCCESS',
+      'FAILED',
+      'MISSING_CREDENTIALS',
+      'OFFLINE_BLOCKED',
+    ]);
+    const status = parsed.status && validStatuses.has(parsed.status) ? parsed.status : 'NEVER_SYNCED';
+    return {
+      status,
+      providerId: typeof parsed.providerId === 'string' ? parsed.providerId : null,
+      lastAttemptAt: typeof parsed.lastAttemptAt === 'string' ? parsed.lastAttemptAt : null,
+      lastSuccessAt: typeof parsed.lastSuccessAt === 'string' ? parsed.lastSuccessAt : null,
+      lastError: typeof parsed.lastError === 'string' ? parsed.lastError : null,
+      eventsSynced: Number.isFinite(Number(parsed.eventsSynced)) ? Math.max(0, Math.floor(Number(parsed.eventsSynced))) : 0,
+      triggerSource: typeof parsed.triggerSource === 'string' ? parsed.triggerSource : null,
+    };
+  } catch {
+    return {
+      status: 'FAILED',
+      providerId: null,
+      lastAttemptAt: null,
+      lastSuccessAt: null,
+      lastError: 'تعذر قراءة حالة مزامنة التقويم الاقتصادي من emp008_settings.',
+      eventsSynced: 0,
+      triggerSource: null,
+    };
+  }
+}
+
+function saveEmp008CalendarSyncState(state: Emp008CalendarSyncState, actorId = 'EMP-008'): void {
+  const nowIso = state.lastAttemptAt || new Date().toISOString();
+  db.prepare(
+    `INSERT INTO emp008_settings (key, value_json, updated_by, updated_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET
+       value_json = excluded.value_json,
+       updated_by = excluded.updated_by,
+       updated_at = excluded.updated_at`
+  ).run(EMP008_CALENDAR_SYNC_STATE_KEY, JSON.stringify(state), actorId, nowIso);
+}
+
+function normalizeCalendarImportance(raw: unknown): 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL' {
+  const upper = String(raw ?? '').trim().toUpperCase();
+  if (upper.includes('CRIT') || upper === '3') return 'CRITICAL';
+  if (upper.includes('HIGH') || upper === 'RED' || upper === '2') return 'HIGH';
+  if (upper.includes('MED') || upper.includes('MOD') || upper === 'ORANGE' || upper === '1') return 'MEDIUM';
+  return 'LOW';
+}
+
+function parseNumericOrNull(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
+function extractCalendarEventArray(payload: unknown): Array<Record<string, unknown>> | null {
+  if (Array.isArray(payload)) {
+    return payload.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object' && !Array.isArray(x)));
+  }
+  if (payload && typeof payload === 'object') {
+    const obj = payload as Record<string, unknown>;
+    const candidate = obj.economicCalendar ?? obj.events ?? obj.data ?? obj.items ?? obj.result;
+    if (Array.isArray(candidate)) {
+      return candidate.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object' && !Array.isArray(x)));
+    }
+  }
+  return null;
+}
+
+function parseEventUtcIso(raw: Record<string, unknown>): string | null {
+  const candidates = [raw.utc_time, raw.scheduled_at, raw.date, raw.time, raw.timestamp, raw.datetime];
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim()) {
+      const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(c.trim())
+        ? `${c.trim().replace(' ', 'T')}Z`
+        : c.trim();
+      const ts = Date.parse(normalized);
+      if (Number.isFinite(ts)) {
+        return new Date(ts).toISOString();
+      }
+    } else if (typeof c === 'number' && Number.isFinite(c) && c > 0) {
+      const ms = c > 1e12 ? c : c * 1000;
+      return new Date(ms).toISOString();
+    }
+  }
+  return null;
+}
+
+export async function syncEmp008EconomicCalendar(options?: {
+  nowMs?: number;
+  triggerSource?: string;
+  actorId?: string;
+  actorRole?: string;
+}): Promise<Emp008CalendarSyncResult> {
+  const nowMs = typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const triggerSource = options?.triggerSource || 'AUTONOMOUS_LOOP';
+  const actorId = options?.actorId || 'EMP-008';
+  const actorRole = options?.actorRole || 'SPECIALIST';
+  const providerId = 'LICENSED_NEWS_PROVIDER';
+  const prevState = getEmp008CalendarSyncState();
+
+  const recordFailure = (status: Emp008CalendarSyncStatus, errorCode: string, errorMsg: string, httpStatus: number | null = null): Emp008CalendarSyncResult => {
+    const safeErr = redactUrlAndSecrets(errorMsg).slice(0, 400);
+    saveEmp008CalendarSyncState(
+      {
+        status,
+        providerId,
+        lastAttemptAt: nowIso,
+        lastSuccessAt: prevState.lastSuccessAt, // NEVER fabricate or bump lastSuccessAt on failure
+        lastError: safeErr,
+        eventsSynced: 0,
+        triggerSource,
+      },
+      actorId
+    );
+    try {
+      logSourceFailure(providerId, httpStatus, errorCode, safeErr, null);
+      db.prepare(
+        `UPDATE emp008_news_sources
+         SET connection_status = ?, last_failed_retrieval = ?, last_http_status = ?, evidence_reference = ?, updated_at = ?
+         WHERE provider_id = ?`
+      ).run(
+        status === 'MISSING_CREDENTIALS' || status === 'OFFLINE_BLOCKED' ? 'ACCESS_PENDING' : 'DEGRADED',
+        nowIso,
+        httpStatus,
+        safeErr,
+        nowIso,
+        providerId
+      );
+    } catch {
+      // keep sync state authoritative even if optional logging table isn't seeded
+    }
+    return {
+      ok: false,
+      status,
+      providerId,
+      eventsSynced: 0,
+      lastAttemptAt: nowIso,
+      lastSuccessAt: prevState.lastSuccessAt,
+      error: safeErr,
+    };
+  };
+
+  if (isOfflineBuildMode()) {
+    logOfflineBypass(actorId, actorRole, 'EMP008_CALENDAR_AUTO_SYNC');
+    return recordFailure(
+      'OFFLINE_BLOCKED',
+      'OFFLINE_BUILD_MODE',
+      'وضع OFFLINE_BUILD_MODE مفعل — تم منع جلب التقويم الاقتصادي الخارجي؛ التداول محظور لحين توفر مزامنة حية.'
+    );
+  }
+
+  const adapter = EMP008_SOURCE_ADAPTERS[providerId];
+  if (!adapter || !adapter.hasRequiredCredentials()) {
+    return recordFailure(
+      'MISSING_CREDENTIALS',
+      'MISSING_CREDENTIALS',
+      'بيانات اعتماد التقويم الاقتصادي (EMP008_NEWS_API_URL / EMP008_NEWS_API_KEY) غير مهيأة في الخادم.'
+    );
+  }
+
+  const targetUrl = adapter.buildEndpointUrl();
+  const ssrf = validateExternalSourceUrl(targetUrl);
+  if (!ssrf.allowed) {
+    return recordFailure('FAILED', 'SSRF_BLOCKED', ssrf.reason);
+  }
+
+  const rl = recordAndCheckProviderRateLimit(providerId, adapter.maxRequestsPerMinute);
+  if (!rl.allowed) {
+    return recordFailure('FAILED', 'RATE_LIMIT_429', `HTTP 429 THROTTLED: ${providerId} exceeded ${rl.maxRequestsPerMinute} rpm`, 429);
+  }
+
+  const res = await fetchWithResilience(
+    `EMP008_CALENDAR_SYNC_${providerId}`,
+    targetUrl,
+    {
+      method: adapter.requestMethod,
+      headers: adapter.buildHeaders(),
+    },
+    {
+      timeoutMs: adapter.timeoutMs,
+      maxRetries: 1,
+      circuitBreaker: { failureThreshold: 3, cooldownMs: 30_000 },
+    }
+  );
+
+  if (!res.ok) {
+    return recordFailure(
+      'FAILED',
+      res.circuitOpen ? 'CIRCUIT_OPEN' : 'HTTP_SYNC_FAILURE',
+      res.error || 'فشل جلب التقويم الاقتصادي من المزود.',
+      res.httpStatus
+    );
+  }
+
+  let parsedPayload: unknown;
+  try {
+    parsedPayload = JSON.parse(res.text);
+  } catch {
+    return recordFailure('FAILED', 'INVALID_JSON', 'استجابة التقويم الاقتصادي ليست JSON صالحاً.', res.httpStatus ?? 200);
+  }
+
+  const rows = extractCalendarEventArray(parsedPayload);
+  if (!rows) {
+    return recordFailure('FAILED', 'INVALID_SCHEMA', 'بنية استجابة التقويم الاقتصادي لا تحتوي على مصفوفة أحداث صالحة.', res.httpStatus ?? 200);
+  }
+
+  const upsertStmt = db.prepare(
+    `INSERT INTO emp008_economic_calendar (
+       event_id, canonical_event_id, event_name, country, currency, indicator_id, reference_period,
+       scheduled_at, original_timezone, utc_time, local_time, actual, consensus, previous, revised_previous,
+       importance, release_status, official_source, last_update, cancellation_status, rescheduling_history_json,
+       data_class, pit_status, unit, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'UTC', ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 'NONE', '[]', 'OFFICIAL_API_SYNC', 'COMPLETE', ?, ?)
+     ON CONFLICT(event_id) DO UPDATE SET
+       event_name = excluded.event_name,
+       scheduled_at = excluded.scheduled_at,
+       utc_time = excluded.utc_time,
+       local_time = excluded.local_time,
+       actual = COALESCE(excluded.actual, emp008_economic_calendar.actual),
+       consensus = COALESCE(excluded.consensus, emp008_economic_calendar.consensus),
+       previous = COALESCE(excluded.previous, emp008_economic_calendar.previous),
+       importance = excluded.importance,
+       release_status = excluded.release_status,
+       last_update = excluded.last_update,
+       data_class = 'OFFICIAL_API_SYNC'`
+  );
+
+  let syncedCount = 0;
+  let skippedInvalid = 0;
+  const tx = db.transaction(() => {
+    for (const raw of rows.slice(0, 250)) {
+      const eventName = String(raw.event ?? raw.title ?? raw.event_name ?? raw.name ?? '').trim();
+      const utcIso = parseEventUtcIso(raw);
+      if (!eventName || !utcIso) {
+        skippedInvalid++;
+        continue;
+      }
+      const country = String(raw.country ?? 'US').trim().toUpperCase().slice(0, 8) || 'US';
+      const currency = String(raw.currency ?? 'USD').trim().toUpperCase().slice(0, 8) || 'USD';
+      const indicatorId = String(raw.indicator_id ?? raw.indicator ?? eventName)
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9_]+/g, '_')
+        .slice(0, 48) || 'MACRO_EVENT';
+      const refPeriod = utcIso.slice(0, 10);
+      const eventId = String(raw.event_id ?? raw.id ?? `SYNC-${country}-${indicatorId}-${utcIso.slice(0, 16).replace(/[:T-]/g, '')}`).slice(0, 96);
+      const canonicalId = String(raw.canonical_event_id ?? `CAN-${country}-${indicatorId}-${refPeriod}`).slice(0, 96);
+      const actual = parseNumericOrNull(raw.actual);
+      const consensus = parseNumericOrNull(raw.estimate ?? raw.consensus ?? raw.forecast);
+      const previous = parseNumericOrNull(raw.previous);
+      const importance = normalizeCalendarImportance(raw.impact ?? raw.importance);
+      const releaseStatus = actual !== null ? 'RELEASED' : 'SCHEDULED';
+      const unit = String(raw.unit ?? '').trim().slice(0, 16) || '';
+
+      upsertStmt.run(
+        eventId,
+        canonicalId,
+        eventName.slice(0, 180),
+        country,
+        currency,
+        indicatorId,
+        refPeriod,
+        utcIso,
+        utcIso,
+        utcIso,
+        actual,
+        consensus,
+        previous,
+        importance,
+        releaseStatus,
+        providerId,
+        nowIso,
+        unit,
+        nowIso
+      );
+      syncedCount++;
+    }
+  });
+  tx();
+
+  if (rows.length > 0 && syncedCount === 0) {
+    return recordFailure(
+      'FAILED',
+      'NO_VALID_EVENTS',
+      `استجابة المزود احتوت ${rows.length} عنصراً ولكن لم ينجح تحليل أي حدث صالح (${skippedInvalid} غير صالح).`,
+      res.httpStatus ?? 200
+    );
+  }
+
+  saveEmp008CalendarSyncState(
+    {
+      status: 'SUCCESS',
+      providerId,
+      lastAttemptAt: nowIso,
+      lastSuccessAt: nowIso,
+      lastError: null,
+      eventsSynced: syncedCount,
+      triggerSource,
+    },
+    actorId
+  );
+
+  try {
+    db.prepare(
+      `UPDATE emp008_news_sources
+       SET connection_status = 'CONNECTED', last_successful_retrieval = ?, last_http_status = ?, last_data_validation = ?, evidence_reference = ?, updated_at = ?
+       WHERE provider_id = ?`
+    ).run(nowIso, res.httpStatus ?? 200, nowIso, `CALENDAR_SYNC_OK (${syncedCount} events)`, nowIso, providerId);
+    appendEmp008AuditLog(actorId, actorRole, 'CALENDAR_AUTO_SYNC_SUCCESS', 'emp008_economic_calendar', providerId, {
+      eventsSynced: syncedCount,
+      skippedInvalid,
+      triggerSource,
+    });
+  } catch {
+    // non-fatal audit metadata
+  }
+
+  return {
+    ok: true,
+    status: 'SUCCESS',
+    providerId,
+    eventsSynced: syncedCount,
+    lastAttemptAt: nowIso,
+    lastSuccessAt: nowIso,
+    error: null,
+  };
+}

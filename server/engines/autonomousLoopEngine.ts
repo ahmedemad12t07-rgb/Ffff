@@ -63,6 +63,7 @@ import {
 } from './group2LiveTelemetry.ts';
 import { ensureEmp011Database, getActiveEmergencyHalt } from '../../EMP_011/database/sqliteStore.ts';
 import { ensureEmp014Database, listAuditFindings } from '../../EMP_014/repositories/sqliteEmp014Repo.ts';
+import { syncEmp008EconomicCalendar } from '../../EMP_008_NEWS/backend/adapters/sourceAdapters.ts';
 import {
   DEFAULT_MAX_AUTONOMOUS_SPREAD_USD,
   evaluateLiveQuoteForAutonomousTrade,
@@ -482,6 +483,13 @@ export function deriveAutonomousSignal(
   }
 
   // Integrate EMP-008 news risk, EMP-010 session clarity, MGR-002 regime & EMP-006 liquidity sweeps
+  if (context?.emp008Risk?.status === 'STALE_NEWS_BLOCK') {
+    return {
+      signal: 'WAIT',
+      confidence: Math.max(20, baseConf - 30),
+      rationale: `EMP-008 حظر الإشارة بسبب تقادم أو فشل مزامنة التقويم الاقتصادي (STALE_NEWS_BLOCK): ${context.emp008Risk.blockReason}`,
+    };
+  }
   if (context?.emp008Risk?.status === 'BLOCKED') {
     return {
       signal: 'WAIT',
@@ -794,6 +802,21 @@ export async function runMasterAutonomousCycle(
     marketRegime = mgr1Report.primary_regime;
 
     const emp006Snap = runSpecialistEmp006('M15');
+    // Automatically sync EMP-008 economic calendar every cycle (respects OFFLINE_BUILD_MODE & timeout).
+    // On failure or staleness, evaluateEmp008ActiveNewsRisk() fails closed with STALE_NEWS_BLOCK.
+    let emp008SyncNote = 'SKIPPED';
+    try {
+      const calSync = await withTimeout(
+        syncEmp008EconomicCalendar({ nowMs, triggerSource, actorId: 'EMP-008', actorRole: 'SPECIALIST' }),
+        FEED_CALL_TIMEOUT_MS,
+        'syncEmp008EconomicCalendar'
+      );
+      emp008SyncNote = calSync.ok
+        ? `OK(${calSync.eventsSynced})`
+        : `${calSync.status}`;
+    } catch (err) {
+      emp008SyncNote = `TIMEOUT_OR_ERR(${err instanceof Error ? err.message.slice(0, 60) : 'UNKNOWN'})`;
+    }
     const emp008Risk = evaluateEmp008ActiveNewsRisk(nowMs);
     const mgr2Preview = classifyMgr2MarketRegime('M15');
     const effectiveSpreadUsd = liveQuote.spreadReported === false ? null : liveQuote.spread;
@@ -901,10 +924,10 @@ export async function runMasterAutonomousCycle(
       status: 'COMPLETED',
       detail:
         unifiedGate.decisionClass === 'BLOCK' || unifiedGate.decisionClass === 'REJECT'
-          ? `تقرير ${mgr1Report.id} (${mgr1Report.primary_regime} | جلسة ${emp010Session.activeSession} | أخبار ${emp008Risk.status}) -> الإشارة ${rawSignal} صُنّفت ${unifiedGate.decisionClass} عبر ${unifiedGate.primaryBlockSource ?? 'UNIFIED_GATE'} (${unifiedGate.primaryBlockReason})`
+          ? `تقرير ${mgr1Report.id} (${mgr1Report.primary_regime} | جلسة ${emp010Session.activeSession} | أخبار ${emp008Risk.status} [مزامنة ${emp008SyncNote}]) -> الإشارة ${rawSignal} صُنّفت ${unifiedGate.decisionClass} عبر ${unifiedGate.primaryBlockSource ?? 'UNIFIED_GATE'} (${unifiedGate.primaryBlockReason})`
           : unifiedGate.decisionClass === 'WAIT'
-            ? `تقرير ${mgr1Report.id} (${mgr1Report.primary_regime} | جلسة ${emp010Session.activeSession} | أخبار ${emp008Risk.status}) -> لا توجد إشارة صالحة (WAIT · ثقة ${confidence}%)${unifiedGate.primaryBlockReason ? ` · حواجز سوق نشطة: ${unifiedGate.primaryBlockReason}` : ''}`
-            : `تقرير ${mgr1Report.id} (${mgr1Report.primary_regime} | جلسة ${emp010Session.activeSession} | أخبار ${emp008Risk.status}) -> القرار الموحد: ${signal} (ثقة ${confidence}%) · ${derived.rationale}`,
+            ? `تقرير ${mgr1Report.id} (${mgr1Report.primary_regime} | جلسة ${emp010Session.activeSession} | أخبار ${emp008Risk.status} [مزامنة ${emp008SyncNote}]) -> لا توجد إشارة صالحة (WAIT · ثقة ${confidence}%)${unifiedGate.primaryBlockReason ? ` · حواجز سوق نشطة: ${unifiedGate.primaryBlockReason}` : ''}`
+            : `تقرير ${mgr1Report.id} (${mgr1Report.primary_regime} | جلسة ${emp010Session.activeSession} | أخبار ${emp008Risk.status} [مزامنة ${emp008SyncNote}]) -> القرار الموحد: ${signal} (ثقة ${confidence}%) · ${derived.rationale}`,
       completedAt: nowB,
     });
 
@@ -1308,6 +1331,8 @@ export async function runMasterAutonomousCycle(
           'UNCONFIRMED_GAP_JUMP',
           'EMP010_SESSION_BLOCKED',
           'EMP008_HIGH_IMPACT_NEWS_WINDOW',
+          'STALE_NEWS_BLOCK',
+          'REQUEST_MORE_DATA',
           'MGR002_REGIME_UNSUITABLE',
           'MGR002_HIGH_VOL_CONFLICT',
           'MGR002_COUNTERTREND_BUY_REJECTED',
@@ -1341,8 +1366,10 @@ export async function runMasterAutonomousCycle(
             errGate?.primaryBlockSource ||
             (guardCode.startsWith('EMP010_')
               ? 'EMP-010'
-              : guardCode.startsWith('EMP008_')
+              : guardCode.startsWith('EMP008_') || guardCode === 'STALE_NEWS_BLOCK'
                 ? 'EMP-008'
+                : guardCode === 'REQUEST_MORE_DATA'
+                  ? 'MGR-003'
                 : guardCode.startsWith('EMP011_')
                   ? 'EMP-011'
                   : guardCode.startsWith('EMP014_')
@@ -1475,22 +1502,39 @@ export async function runMasterAutonomousCycle(
     }
 
     let emp011HaltedLabel = 'مستقر';
+    let mgr3SpecsSuffix = '';
     try {
       const riskProf = getRiskProfile();
       const acctSnap = inspectAccountProtection();
       const capProt = evaluateDynamicCapitalProtection();
+      const toNullablePositive = (v: unknown): number | null => {
+        if (v === null || v === undefined || v === '') return null;
+        const n = Number(v);
+        return Number.isFinite(n) && n > 0 ? n : null;
+      };
+      const mgr3BrokerOverride = {
+        contractSize: toNullablePositive(riskProf.broker_contract_size),
+        tickSize: toNullablePositive(riskProf.broker_tick_size),
+        tickValue: toNullablePositive(riskProf.broker_tick_value),
+        leverage: toNullablePositive(riskProf.broker_leverage),
+        minLot: toNullablePositive(riskProf.broker_min_lot),
+        lotStep: toNullablePositive(riskProf.broker_lot_step),
+        maxLot: toNullablePositive(riskProf.broker_max_lot),
+        accountCurrency: String(acctSnap.currency ?? '').trim().toUpperCase(),
+      };
+      const missingMgr3Specs: string[] = [];
+      if (mgr3BrokerOverride.contractSize === null) missingMgr3Specs.push('broker_contract_size');
+      if (mgr3BrokerOverride.tickSize === null) missingMgr3Specs.push('broker_tick_size');
+      if (mgr3BrokerOverride.tickValue === null) missingMgr3Specs.push('broker_tick_value');
+      if (mgr3BrokerOverride.leverage === null) missingMgr3Specs.push('broker_leverage');
+      if (mgr3BrokerOverride.minLot === null) missingMgr3Specs.push('broker_min_lot');
+      if (mgr3BrokerOverride.lotStep === null) missingMgr3Specs.push('broker_lot_step');
+      if (mgr3BrokerOverride.maxLot === null) missingMgr3Specs.push('broker_max_lot');
+      if (!mgr3BrokerOverride.accountCurrency) missingMgr3Specs.push('account_currency');
+
       const confGrade = gradeDataConfidenceV2({
         timeframe: 'M15',
-        brokerOverride: {
-          contractSize: Number(riskProf.broker_contract_size || 100),
-          tickSize: Number(riskProf.broker_tick_size || 0.01),
-          tickValue: Number(riskProf.broker_tick_value || 1.0),
-          leverage: Number(riskProf.broker_leverage || 100),
-          minLot: Number(riskProf.broker_min_lot || 0.01),
-          lotStep: Number(riskProf.broker_lot_step || 0.01),
-          maxLot: Number(riskProf.broker_max_lot || 50),
-          accountCurrency: acctSnap.currency || 'USD',
-        },
+        brokerOverride: mgr3BrokerOverride,
         commissionPerLot: 0,
         spreadPips: Number((liveQuote.spread * 10).toFixed(2)),
       });
@@ -1502,8 +1546,10 @@ export async function runMasterAutonomousCycle(
         emp011HaltedLabel = 'LOCAL_OK';
       }
       group1Statuses['MGR-003'] = 'ACTIVE';
+      mgr3SpecsSuffix =
+        missingMgr3Specs.length > 0 ? ` | REQUEST_MORE_DATA (${missingMgr3Specs.join(',')})` : '';
       db.prepare(`UPDATE agents SET status = 'ACTIVE', last_task = ?, last_updated = ? WHERE id = 'MGR-003'`).run(
-        `حماية رأس المال: ${capProt.action} | ثقة البيانات: ${confGrade.grade} | Equity $${acctSnap.equity ?? '—'} | EMP-011=${emp011HaltedLabel}`,
+        `حماية رأس المال: ${capProt.action} | ثقة البيانات: ${confGrade.grade}${mgr3SpecsSuffix} | Equity $${acctSnap.equity ?? '—'} | EMP-011=${emp011HaltedLabel}`,
         nowSync
       );
       syncNotes.push('MGR-003');
@@ -1574,7 +1620,7 @@ export async function runMasterAutonomousCycle(
       'CEO-001': `قيادة الدورة ${cycleId} · الأولوية: ${topPriorityText} · القرار: ${signal}`,
       'MGR-001': `تقرير ${mgr1Report.id} (${mgr1Report.primary_regime}) · ثقة ${confidence}%`,
       'MGR-002': mgr2SummaryTask,
-      'MGR-003': `حماية رأس المال: ${unifiedGate.mgr003.capitalAction} · ثقة=${unifiedGate.mgr003.dataConfidenceGrade} · EMP-011=${emp011HaltedLabel}`,
+      'MGR-003': `حماية رأس المال: ${unifiedGate.mgr003.capitalAction} · ثقة=${unifiedGate.mgr003.dataConfidenceGrade}${mgr3SpecsSuffix} · EMP-011=${emp011HaltedLabel}`,
       'MGR-004': `تدقيق MGR-004 مستقل · مخالفات EMP-014 الحرجة=${emp014OpenBlockers} · حظر MGR-004=${unifiedGate.mgr004.allowed ? 'لا' : 'نعم'} · قرار البوابة=${unifiedGate.decisionClass}`,
       'EMP-001': g1Telemetry.outcomes['EMP-001'].summaryText,
       'EMP-002': g1Telemetry.outcomes['EMP-002'].summaryText,

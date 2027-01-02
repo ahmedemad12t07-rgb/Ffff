@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
+import zlib from 'node:zlib';
 import { appendAuditLog, db } from '../db.ts';
 import { getRuntimeComputeProfile } from '../utils/runtimeProfile.ts';
 import { sendInterMindMessage } from './interMindBus.ts';
@@ -61,6 +62,40 @@ import { ensureEmp007Database } from '../../EMP_007_EXECUTION/backend/db.ts';
 // ═════════════════════════════════════════════════════════════════════════════
 
 const EVIDENCE_DIR = path.resolve(process.cwd(), 'data/research_evidence');
+const EMP006_SNAPSHOT_DIR = path.join(EVIDENCE_DIR, 'emp006_snapshots');
+
+function persistAndCompactEmp006Context<T extends {
+  datasetId: string;
+  levels?: unknown[];
+  events?: unknown[];
+  [key: string]: unknown;
+}>(rawContext: T): Omit<T, 'levels' | 'events'> & { snapshotRef: string | null; snapshotSha256: string | null } {
+  const { levels, events, ...compact } = rawContext;
+  const hasArrays = Array.isArray(levels) || Array.isArray(events);
+  if (!hasArrays) {
+    return { ...compact, snapshotRef: null, snapshotSha256: null };
+  }
+  const safeId = String(rawContext.datasetId || `DS6-${Date.now()}`).replace(/[^a-zA-Z0-9._-]+/g, '_');
+  const rawPayload = JSON.stringify({
+    datasetId: rawContext.datasetId,
+    levels: levels ?? [],
+    events: events ?? [],
+  });
+  const snapshotSha256 = crypto.createHash('sha256').update(rawPayload, 'utf8').digest('hex');
+  const relRef = `data/research_evidence/emp006_snapshots/${safeId}.json.gz`;
+  if (process.env.VITEST !== 'true') {
+    fs.mkdirSync(EMP006_SNAPSHOT_DIR, { recursive: true });
+    const absPath = path.join(EMP006_SNAPSHOT_DIR, `${safeId}.json.gz`);
+    if (!fs.existsSync(absPath)) {
+      fs.writeFileSync(absPath, zlib.gzipSync(Buffer.from(rawPayload, 'utf8')));
+    }
+  }
+  return {
+    ...compact,
+    snapshotRef: relRef,
+    snapshotSha256,
+  };
+}
 const DEFAULT_BATCH_SIZE = 6;
 const MAX_BATCH_SIZE = 120;
 const getMaxResearchRssMb = () => getRuntimeComputeProfile().maxResearchRssMb;
@@ -1326,11 +1361,24 @@ export async function runBoundedResearchCycle(opts: BoundedResearchCycleOptions 
   ]);
   stageTimings.subordinateContextMs = Date.now() - tStage2;
 
-  if (emp6Settled.status === 'fulfilled') {
-    completeResearchTask(taskEmp6.taskId, 'EMP-006', { summary: `Detected ${emp6Settled.value.levelsCount} levels / ${emp6Settled.value.eventsCount} events`, ...emp6Settled.value }, 'COMPLETED');
+  const compactEmp006Context =
+    emp6Settled.status === 'fulfilled' ? persistAndCompactEmp006Context(emp6Settled.value) : null;
+
+  if (emp6Settled.status === 'fulfilled' && compactEmp006Context) {
+    completeResearchTask(
+      taskEmp6.taskId,
+      'EMP-006',
+      { summary: `Detected ${emp6Settled.value.levelsCount} levels / ${emp6Settled.value.eventsCount} events`, ...compactEmp006Context },
+      'COMPLETED'
+    );
     recordMgr2EngineRun('STR-05', `EMP-006 ${timeframe}: ${emp6Settled.value.levelsCount} levels, ${emp6Settled.value.eventsCount} events, pkt=${emp6Settled.value.contractPacketId ?? 'NONE'}`);
   } else {
-    completeResearchTask(taskEmp6.taskId, 'EMP-006', { error: String(emp6Settled.reason) }, 'FAILED');
+    completeResearchTask(
+      taskEmp6.taskId,
+      'EMP-006',
+      { error: emp6Settled.status === 'rejected' ? String(emp6Settled.reason) : 'EMP-006 context unavailable' },
+      'FAILED'
+    );
   }
 
   if (emp7Settled.status === 'fulfilled') {
@@ -2233,7 +2281,7 @@ export async function runBoundedResearchCycle(opts: BoundedResearchCycleOptions 
       unifiedCache: getUnifiedHistoricalCacheTelemetry(),
     },
     governanceThresholdsUnchanged: STRICT_GOVERNANCE_THRESHOLDS,
-    emp006Context: emp6Settled.status === 'fulfilled' ? emp6Settled.value : { error: String(emp6Settled.reason) },
+    emp006Context: compactEmp006Context ?? { error: emp6Settled.status === 'rejected' ? String(emp6Settled.reason) : 'EMP-006 context unavailable' },
     emp007Context: emp7Settled.status === 'fulfilled' ? { meanSpreadUsd: emp7Settled.value.costReport.meanHistoricalSpreadUsd, p95SpreadUsd: emp7Settled.value.costReport.p95HistoricalSpreadUsd, peerContractsCount: emp7Settled.value.peerContractsCount } : { error: String(emp7Settled.reason) },
     emp010Context: emp10Settled.status === 'fulfilled' ? emp10Settled.value : { error: String(emp10Settled.reason) },
     outcomes,

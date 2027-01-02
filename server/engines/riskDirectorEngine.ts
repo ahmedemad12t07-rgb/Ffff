@@ -1962,10 +1962,38 @@ export function runExtremeScenarioStressSuite(
   const profile = getRiskProfile();
   const config = getActiveRiskConfig();
 
-  const tickSize = input.brokerOverride?.tickSize ?? profile.broker_tick_size ?? 0.01;
-  const tickValue = input.brokerOverride?.tickValue ?? profile.broker_tick_value ?? 1;
-  const contractSize = input.brokerOverride?.contractSize ?? profile.broker_contract_size ?? 100;
-  const leverage = input.brokerOverride?.leverage ?? profile.broker_leverage ?? 100;
+  const toNullablePositive = (v: unknown): number | null => {
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  };
+  const rawTickSize = toNullablePositive(
+    input.brokerOverride?.tickSize !== undefined ? input.brokerOverride.tickSize : profile.broker_tick_size
+  );
+  const rawTickValue = toNullablePositive(
+    input.brokerOverride?.tickValue !== undefined ? input.brokerOverride.tickValue : profile.broker_tick_value
+  );
+  const rawContractSize = toNullablePositive(
+    input.brokerOverride?.contractSize !== undefined ? input.brokerOverride.contractSize : profile.broker_contract_size
+  );
+  const rawLeverage = toNullablePositive(
+    input.brokerOverride?.leverage !== undefined ? input.brokerOverride.leverage : profile.broker_leverage
+  );
+  const missingSpecs: string[] = [];
+  if (rawContractSize === null) missingSpecs.push('broker_contract_size');
+  if (rawTickSize === null) missingSpecs.push('broker_tick_size');
+  if (rawTickValue === null) missingSpecs.push('broker_tick_value');
+  if (rawLeverage === null) missingSpecs.push('broker_leverage');
+  if (missingSpecs.length > 0) {
+    throw Object.assign(
+      new Error(`REQUEST_MORE_DATA: مواصفات الوسيط غير مكتملة لاختبار الإجهاد (${missingSpecs.join('، ')}).`),
+      { status: 400, code: 'REQUEST_MORE_DATA', missingSpecs }
+    );
+  }
+  const tickSize = rawTickSize!;
+  const tickValue = rawTickValue!;
+  const contractSize = rawContractSize!;
+  const leverage = rawLeverage!;
   const equity = Math.max(1, input.accountEquity);
   const lots = Math.max(0.01, input.proposedLots);
   const slDist = Math.max(0.5, input.stopLossDistancePrice);

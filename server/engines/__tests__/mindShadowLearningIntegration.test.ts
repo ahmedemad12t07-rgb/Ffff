@@ -8,6 +8,7 @@ import { registerApiRoutes } from '../../routes.ts';
 import { approveEmergencyRecovery, ensureEmp011Database } from '../../../EMP_011/database/sqliteStore.ts';
 import { ensureEmp014Database } from '../../../EMP_014/repositories/sqliteEmp014Repo.ts';
 import { ensureEmp008Database } from '../../../EMP_008_NEWS/backend/db.ts';
+import { EMP008_CALENDAR_SYNC_STATE_KEY } from '../../../EMP_008_NEWS/backend/adapters/sourceAdapters.ts';
 import * as connectivityProbe from '../connectivityProbeEngine.ts';
 import * as freeGoldFeed from '../freeGoldFeedEngine.ts';
 import * as postgresStore from '../../persistence/postgresStore.ts';
@@ -197,12 +198,36 @@ describe('Step 3 & Step 4: Non-Blocking Learning Hooks, Fast Cache, Governance S
       `DELETE FROM execution_reports WHERE order_id IN (SELECT id FROM orders WHERE account_id = 'ACC-PRIMARY')`
     ).run();
     db.prepare(`DELETE FROM orders WHERE account_id = 'ACC-PRIMARY'`).run();
-    db.prepare(`UPDATE risk_profiles SET halted = 0, halt_reason = NULL, max_total_drawdown_pct = 25, max_risk_per_trade_pct = 5 WHERE id = 'DEFAULT-RISK'`).run();
+    db.prepare(
+      `UPDATE risk_profiles
+       SET halted = 0, halt_reason = NULL, max_total_drawdown_pct = 25, max_risk_per_trade_pct = 5,
+           broker_contract_size = 100, broker_tick_size = 0.01, broker_tick_value = 1,
+           broker_leverage = 100, broker_min_lot = 0.01, broker_lot_step = 0.01, broker_max_lot = 50
+       WHERE id = 'DEFAULT-RISK'`
+    ).run();
     db.prepare(`DELETE FROM audit_findings`).run();
     db.prepare(`DELETE FROM mgr4_findings`).run();
     db.prepare(`DELETE FROM emp014_audit_findings`).run();
     db.prepare(`DELETE FROM emp008_economic_calendar`).run();
     db.prepare(`DELETE FROM mgr1_economic_events`).run();
+    const freshSyncIso = new Date(MARKET_OPEN_MS).toISOString();
+    db.prepare(
+      `INSERT INTO emp008_settings (key, value_json, updated_by, updated_at)
+       VALUES (?, ?, 'EMP-008', ?)
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at`
+    ).run(
+      EMP008_CALENDAR_SYNC_STATE_KEY,
+      JSON.stringify({
+        status: 'SUCCESS',
+        providerId: 'LICENSED_NEWS_PROVIDER',
+        lastAttemptAt: freshSyncIso,
+        lastSuccessAt: freshSyncIso,
+        lastError: null,
+        eventsSynced: 0,
+        triggerSource: 'TEST_FIXTURE',
+      }),
+      freshSyncIso
+    );
     approveEmergencyRecovery({
       actorId: 'TEST-CLEAN',
       actorRole: 'ADMIN',

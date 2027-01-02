@@ -523,7 +523,7 @@ describe('SUPREME SIX-MIND MASTER REPAIR & EVOLUTION VERIFICATION SUITE', () => 
         total_trades, avg_holding_minutes, transaction_costs, charts_json, config_json, created_by, created_at
       ) VALUES
         ('BT-HIST-1', ?, '1.0.0', 'Historical Backtesting', 'XAUUSD', 'M15', ?, ?, 10000, 'STANDARD', 0.35, 0, 0.2, 'Deriv', 0, 800, 2.0, 66.7, 9.0, 26.7, 40, 20, 30, 15, 100, '{}', '{}', 'ADMIN', ?),
-        ('BT-OOS-1', ?, '1.0.0', 'Out-of-Sample', 'XAUUSD', 'M15', ?, ?, 10000, 'STANDARD', 0.35, 0, 0.2, 'Deriv', 0, 300, 1.35, 56.0, 9.0, 12.0, 25, 15, 25, 15, 60, '{}', '{}', 'ADMIN', ?)`
+        ('BT-OOS-1', ?, '1.0.0', 'Out-of-Sample', 'XAUUSD', 'M15', ?, ?, 10000, 'STANDARD', 0.35, 0, 0.2, 'Deriv', 0, 300, 1.35, 56.0, 9.0, 12.0, 25, 15, 35, 15, 60, '{}', '{}', 'ADMIN', ?)`
     ).run(stratRow.id, nowIso, nowIso, nowIso, stratRow.id, nowIso, nowIso, nowIso);
     const oosLoose = validateStrategyAntiOverfit(stratRow.id, 'TEST', 'ADMIN', {
       'MGR-002': { oosConsistencyThreshold: 0.55 },
@@ -581,7 +581,7 @@ describe('SUPREME SIX-MIND MASTER REPAIR & EVOLUTION VERIFICATION SUITE', () => 
 
     // c) minOosTrades & d) maxDrawdownPenaltyWeight & e) costStressMultiplier
     const selMinLow = validateStrategyAntiOverfit(stratRow.id, 'TEST', 'ADMIN', {
-      'EMP-005': { minOosTrades: 15 },
+      'EMP-005': { minOosTrades: 30 },
     });
     const selMinHigh = validateStrategyAntiOverfit(stratRow.id, 'TEST', 'ADMIN', {
       'EMP-005': { minOosTrades: 40 },
